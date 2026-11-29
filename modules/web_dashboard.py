@@ -1720,7 +1720,14 @@ def collect_runtime_stats() -> Dict[str, Any]:
         "node_tables": [],
         "mesh_nodes_total": 0,
         "interfaces_active": 0,
+        "link_status": None,
     }
+    try:
+        from modules.link_status import collect_link_status
+
+        out["link_status"] = collect_link_status()
+    except Exception:
+        out["link_status"] = None
     try:
         import modules.bbstools as bbs
 
@@ -1825,6 +1832,76 @@ def _metric_card(title: str, value: str, sub: str = "", accent: str = "") -> str
       <div class="{val_cls.strip()}">{html_escape(value)}</div>
       <div class="metric-label metric-sub">{sub_text}</div>
     </div>"""
+
+
+_LINK_DOT_CLASS = {
+    "ok": "status-up status-dot--pulse",
+    "warn": "status-maintenance",
+    "down": "status-down status-dot--pulse",
+}
+
+
+def _status_card(
+    title: str,
+    value: str,
+    sub: str = "",
+    state: str = "unknown",
+    *,
+    kind: str = "",
+) -> str:
+    """KPI tile with a status dot (state: ok | warn | down | unknown)."""
+    dot_cls = _LINK_DOT_CLASS.get(state, "")
+    sub_text = html_escape(sub) if sub else "&nbsp;"
+    kind_attr = f' data-status-kind="{html_escape(kind)}"' if kind else ""
+    return f"""
+    <div class="metric-card metric-card--status h-100" data-link-state="{html_escape(state)}"{kind_attr}>
+      <div class="metric-label">{html_escape(title)}</div>
+      <div class="metric-value metric-value--status">
+        <span class="status-dot {dot_cls}" aria-hidden="true"></span>
+        <span class="metric-status-text">{html_escape(value)}</span>
+      </div>
+      <div class="metric-label metric-sub">{sub_text}</div>
+    </div>"""
+
+
+def _hardware_status_card(link: Optional[Dict[str, Any]]) -> str:
+    """Funk-Hardware tile from link_status.collect_link_status()['hardware']."""
+    title = "Funk-Hardware"
+    hw = (link or {}).get("hardware")
+    if not isinstance(hw, list) or not hw:
+        return _status_card(title, "—", "", "unknown", kind="hardware")
+    connected = [h for h in hw if h.get("connected")]
+    if connected:
+        labels = [str(h.get("type_label") or "") for h in connected]
+        sub = " · ".join(dict.fromkeys(l for l in labels if l))
+        return _status_card(title, "Verbunden", sub, "ok", kind="hardware")
+    first = hw[0]
+    state = "warn" if first.get("state") == "warn" else "down"
+    return _status_card(
+        title,
+        "Getrennt",
+        str(first.get("detail") or first.get("type_label") or ""),
+        state,
+        kind="hardware",
+    )
+
+
+def _mqtt_status_card(link: Optional[Dict[str, Any]]) -> str:
+    """MQTT tile from link_status.collect_link_status()['mqtt'] (node-side MQTT, no broker host known)."""
+    title = "MQTT-Status"
+    mqtt = (link or {}).get("mqtt")
+    if not isinstance(mqtt, dict):
+        return _status_card(title, "—", "", "unknown", kind="mqtt")
+    state = str(mqtt.get("state") or "unknown")
+    if state == "ok":
+        value, sub = "Verbunden", str(mqtt.get("detail") or mqtt.get("text") or "")
+    elif state == "warn":
+        value, sub = "Keine Daten", str(mqtt.get("text") or "")
+    elif state == "down":
+        value, sub = "Getrennt", str(mqtt.get("text") or "")
+    else:
+        value, sub = "Unbekannt", str(mqtt.get("text") or "")
+    return _status_card(title, value, sub, state, kind="mqtt")
 
 
 def _list_items(items: List[str], empty: str = "Keine Einträge") -> str:
@@ -1968,6 +2045,8 @@ def render_dashboard_page(data: Dict[str, Any]) -> str:
             f"{rt['interfaces_active']} Radio(s)",
             "text-success",
         ),
+        _hardware_status_card(rt.get("link_status")),
+        _mqtt_status_card(rt.get("link_status")),
     ]
 
     recent_cmds_html = _command_list_items(log["command_timestamps"][-12:])
@@ -2100,7 +2179,7 @@ def render_dashboard_page(data: Dict[str, Any]) -> str:
   <div class="col-lg-6">
     <div class="section-card">
       <h2 class="section-title h5"><i class="bi bi-clock-history me-2 text-success"></i>Letzte Befehle</h2>
-      <ul class="dash-list dash-scroll mb-0">{recent_cmds_html}</ul>
+      <ul class="dash-list dash-list--mono dash-scroll mb-0">{recent_cmds_html}</ul>
     </div>
   </div>
   <div class="col-lg-6">
