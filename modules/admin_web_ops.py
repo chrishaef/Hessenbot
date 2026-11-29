@@ -1369,7 +1369,6 @@ def build_channel_test_html(
   <h2 class="h5 mb-1">Channel-Test</h2>
   <p class="small text-muted mb-0">
     Antwort auf <code>test</code> / <code>Test</code> (ohne <code>!</code>): lange Testnachricht
-    (<code>QSL CFM - Absendername</code>, ohne Emoji)
     oder Emoji-Reaction — mit eigenem Emoji für Funk und MQTT.
   </p>
 </div>

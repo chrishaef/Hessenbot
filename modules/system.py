@@ -1093,13 +1093,12 @@ def _fmt_rf_signal(snr, rssi) -> str:
     return " · ".join(parts)
 
 
-def format_test_reply(message_from_id, deviceID, hop: str = "", snr=None, rssi=None) -> str:
-    """Long ``test`` reply: ``QSL CFM - {Absendername}`` (no emoji)."""
-    del hop, snr, rssi
+def format_test_reply(message_from_id, deviceID, hop: str, snr=None, rssi=None) -> str:
+    """`test` reply: sender, bot place + Maidenhead, MQTT/Funk + hops, optional SNR/RSSI."""
     long_name = get_name_from_number(message_from_id, "long", deviceID)
     if not long_name or str(long_name).startswith("!"):
         long_name = get_name_from_number(message_from_id, "short", deviceID)
-    return build_test_reply(long_name)
+    return build_test_reply(long_name, bot_place_name(), bot_maidenhead(), hop, snr, rssi)
 
 
 def _ping_signal_line(hop: str, snr=None, rssi=None) -> str:

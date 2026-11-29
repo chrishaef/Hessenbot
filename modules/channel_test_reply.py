@@ -29,8 +29,25 @@ def parse_hop_info(hop: str) -> tuple[int | None, str]:
     return None, "LoRa"
 
 
+def fmt_signal_line(snr, rssi) -> str:
+    """``📶 SNR x dB · RSSI y dBm`` or empty when neither value is usable."""
+    parts: list[str] = []
+    try:
+        sv = float(snr)
+        if sv not in (0.0, -128.0):
+            parts.append(f"SNR {sv:.1f}".rstrip("0").rstrip(".") + " dB")
+    except (TypeError, ValueError):
+        pass
+    try:
+        rv = float(rssi)
+        if rv != 0.0:
+            parts.append(f"RSSI {int(round(rv))} dBm")
+    except (TypeError, ValueError):
+        pass
+    return f"📶 {' · '.join(parts)}" if parts else ""
+
+
 MAX_REPLY_BYTES = 150
-TEST_REPLY_PREFIX = "QSL CFM - "
 _MIN_SENDER_CHARS = 1
 
 
@@ -46,19 +63,36 @@ def _truncate_sender(sender: str, room_bytes: int) -> str:
 
 def build_test_reply(
     sender: str,
-    place: str = "",
-    grid: str = "",
-    hop: str = "",
+    place: str,
+    grid: str,
+    hop: str,
     snr=None,
     rssi=None,
     max_bytes: int = MAX_REPLY_BYTES,
 ) -> str:
-    """Long ``test`` reply: exactly ``QSL CFM - {sender}``, no emoji.
+    """Sender, bot place + Maidenhead, MQTT/Funk + hops, optional SNR/RSSI (Funk only).
 
-    Place, grid, hop and signal are ignored (kept so existing callers stay valid).
-    The sender name is shortened only when the line would exceed ``max_bytes``.
+    The sender name is shortened so the reply stays within ``max_bytes`` (one packet,
+    below MESSAGE_CHUNK_SIZE, with headroom for the optional ``" @NODE"`` suffix).
     """
-    del place, grid, hop, snr, rssi
-    room = max_bytes - len(TEST_REPLY_PREFIX.encode("utf-8"))
+    loc = f"{place} · {grid}" if grid else place
+    hop_n, link = parse_hop_info(hop)
+    if link == "MQTT":
+        transport = "☁️ MQTT"
+        hop_txt = hop_count_label(hop_n) if hop_n else ""
+    else:
+        transport = "📡 Funk"
+        hop_txt = "direkt" if hop_n == 0 else (hop_count_label(hop_n) if hop_n else "")
+    tail = [
+        f"📍 {loc}",
+        f"{transport} · {hop_txt}" if hop_txt else transport,
+    ]
+    if link != "MQTT":
+        sig = fmt_signal_line(snr, rssi)
+        if sig:
+            tail.append(sig)
+    tail_text = "\n" + "\n".join(tail)
+    head_prefix = "🎙 Test von "
+    room = max_bytes - len((head_prefix + tail_text).encode("utf-8"))
     name = _truncate_sender(sender, max(room, 0))
-    return TEST_REPLY_PREFIX + name
+    return head_prefix + name + tail_text

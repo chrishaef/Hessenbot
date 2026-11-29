@@ -87,35 +87,58 @@ class TestFormatTestReply(unittest.TestCase):
 
         return build_test_reply("Chris", "Wiesbaden", "JO40FD", hop, snr, rssi)
 
-    def test_long_test_reply_is_qsl_cfm(self):
-        for hop in ("3 Hops MQTT", "1 Hop MQTT", "2 Hops Gateway", "Direct", "2 Hops Relay:1A", "1 Hop", ""):
-            out = self._fmt(hop, snr=9.5, rssi=-78)
-            self.assertEqual(out, "QSL CFM - Chris")
-            self.assertNotIn("\n", out)
-            self.assertNotIn("🎙", out)
-            self.assertNotIn("📍", out)
-            self.assertNotIn("📶", out)
+    def test_mqtt_multi_hop_omits_signal_line(self):
+        self.assertEqual(
+            self._fmt("3 Hops MQTT"),
+            "🎙 Test von Chris\n📍 Wiesbaden · JO40FD\n☁️ MQTT · 3 Hops",
+        )
+
+    def test_mqtt_ignores_signal_values(self):
+        self.assertNotIn("📶", self._fmt("1 Hop MQTT", snr=7.5, rssi=-90))
+
+    def test_gateway_counts_as_mqtt(self):
+        self.assertIn("☁️ MQTT · 2 Hops", self._fmt("2 Hops Gateway"))
+
+    def test_direct_lora(self):
+        self.assertEqual(
+            self._fmt("Direct", snr=9.5, rssi=-78),
+            "🎙 Test von Chris\n📍 Wiesbaden · JO40FD\n📡 Funk · direkt\n📶 SNR 9.5 dB · RSSI -78 dBm",
+        )
+
+    def test_lora_with_hops_and_relay_suffix(self):
+        out = self._fmt("2 Hops Relay:1A", snr=-3.25, rssi=-104)
+        self.assertIn("📡 Funk · 2 Hops", out)
+        self.assertIn("📶 SNR -3.2 dB · RSSI -104 dBm", out)
+
+    def test_lora_snr_missing_keeps_rssi(self):
+        out = self._fmt("2 Hops", snr=0, rssi=-104)
+        self.assertTrue(out.endswith("📶 RSSI -104 dBm"))
+
+    def test_lora_signal_missing_omits_line(self):
+        out = self._fmt("1 Hop")
+        self.assertEqual(out, "🎙 Test von Chris\n📍 Wiesbaden · JO40FD\n📡 Funk · 1 Hop")
+
+    def test_lora_unknown_hops(self):
+        self.assertIn("\n📡 Funk\n", self._fmt("", snr=5, rssi=-80))
 
     def test_long_sender_truncated_to_one_packet(self):
-        from modules.channel_test_reply import MAX_REPLY_BYTES, TEST_REPLY_PREFIX, build_test_reply
+        from modules.channel_test_reply import MAX_REPLY_BYTES, build_test_reply
 
-        for name in ("A" * 200, "Ünïcødé 🛰️ " * 20, "😀" * 80):
-            out = build_test_reply(
-                name,
-                "Bad Homburg vor der Höhe im Hochtaunuskreis",
-                "JO40FD",
-                "2 Hops Relay:1A",
-                -3.25,
-                -104,
-            )
+        for name in ("A" * 39, "Ünïcødé 🛰️ " * 4, "😀" * 20):
+            out = build_test_reply(name, "Bad Homburg vor der Höhe im Hochtaunuskreis", "JO40FD", "2 Hops Relay:1A", -3.25, -104)
             self.assertLessEqual(len(out.encode("utf-8")), MAX_REPLY_BYTES, name)
-            self.assertTrue(out.startswith(TEST_REPLY_PREFIX))
-            self.assertTrue(out.endswith("…"))
-            self.assertNotIn("\n", out)
-            self.assertNotIn("Bad Homburg", out)
+            self.assertLess(len(out), 160)
+            first = out.split("\n")[0]
+            self.assertTrue(first.startswith("🎙 Test von "))
+            self.assertTrue(first.endswith("…"))
+            self.assertIn("\n📍 Bad Homburg vor der Höhe im Hochtaunuskreis · JO40FD\n📡 Funk · 2 Hops\n📶 SNR -3.2 dB", out)
 
     def test_short_sender_not_truncated(self):
-        self.assertEqual(self._fmt("Direct", 9.5, -78), "QSL CFM - Chris")
+        self.assertTrue(self._fmt("Direct", 9.5, -78).startswith("🎙 Test von Chris\n"))
+
+    def test_fits_single_packet(self):
+        out = self._fmt("Direct", snr=9.5, rssi=-78)
+        self.assertLess(len(out.encode("utf-8")), 160)
 
 
 if __name__ == "__main__":
