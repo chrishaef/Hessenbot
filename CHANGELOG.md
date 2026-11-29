@@ -4,6 +4,10 @@ Notable changes for Hessenbot (Meshhessen). Format inspired by [Keep a Changelog
 
 ## [Unreleased]
 
+### Fixed
+
+- **Web-Portal Statistik**: Funk-Hardware-/MQTT-Kacheln sind gegen Fehler abgesichert (Link-Status wird nur aus der bereits geladenen Radio-Laufzeit gelesen, Kachel-Rendering mit Fallback „—“); ein Fehler dort kann das Portal nicht mehr beeinträchtigen
+
 ### Changed
 
 - **Web-Portal Statistik**: MeshHessen-Look (Anthrazit `#0f1419`/`#161d24`, Smaragd, Glas-Karten mit Blur, stärkere KPI-Zahlen, Monospace für Zeitstempel/Befehle) und zwei neue KPI-Kacheln **Funk-Hardware** und **MQTT-Status** (Live aus `link_status`, Platzhalter „—“ ohne Daten); Texte, Charts und Navigation unverändert

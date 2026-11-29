@@ -1,8 +1,16 @@
 # Unit tests for dashboard Funk-Hardware / MQTT KPI cards (no radio, no Flask).
 # Run: python -m pytest modules/test_dashboard_status_cards.py -q
+import sys
 import unittest
+from unittest import mock
 
-from modules.web_dashboard import _hardware_status_card, _mqtt_status_card
+from modules import web_dashboard
+from modules.web_dashboard import (
+    _hardware_status_card,
+    _mqtt_status_card,
+    _safe_link_status,
+    _safe_status_card,
+)
 
 
 def _link(hw_connected=True, mqtt_state="ok"):
@@ -39,6 +47,24 @@ class DashboardStatusCardTests(unittest.TestCase):
         self.assertIn("Verbunden", _mqtt_status_card(_link(mqtt_state="ok")))
         self.assertIn("Keine Daten", _mqtt_status_card(_link(mqtt_state="warn")))
         self.assertIn("Unbekannt", _mqtt_status_card(_link(mqtt_state="unknown")))
+
+    def test_safe_status_card_survives_malformed_link_data(self):
+        html = _safe_status_card(_hardware_status_card, {"hardware": ["not-a-dict"]}, "Funk-Hardware", "hardware")
+        self.assertIn('data-link-state="unknown"', html)
+        html = _safe_status_card(_mqtt_status_card, "garbage", "MQTT-Status", "mqtt")
+        self.assertIn('data-link-state="unknown"', html)
+
+    def test_safe_link_status_never_raises(self):
+        with mock.patch.dict(sys.modules, {"modules.system": object()}):
+            with mock.patch("modules.link_status.collect_link_status", side_effect=RuntimeError("boom")):
+                self.assertIsNone(_safe_link_status())
+        with mock.patch.dict(sys.modules):
+            sys.modules.pop("modules.system", None)
+            self.assertIsNone(_safe_link_status())
+
+    def test_collect_runtime_stats_tolerates_link_failure(self):
+        with mock.patch.object(web_dashboard, "_safe_link_status", return_value=None):
+            self.assertIsNone(web_dashboard.collect_runtime_stats()["link_status"])
 
 
 if __name__ == "__main__":

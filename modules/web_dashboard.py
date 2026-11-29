@@ -9,6 +9,7 @@ import pickle
 import platform
 import re
 import subprocess
+import sys
 import time
 from collections import Counter, defaultdict, deque
 from datetime import datetime, timedelta
@@ -1705,6 +1706,25 @@ def render_host_metrics_html() -> str:
 """
 
 
+def _safe_link_status() -> Optional[Dict[str, Any]]:
+    """Link tiles must never break the portal: only read an already-loaded radio runtime, never raise."""
+    try:
+        system_mod = sys.modules.get("modules.system")
+        if system_mod is None:
+            return None
+        from modules.link_status import collect_link_status
+
+        snap = collect_link_status(system_mod)
+        hw = snap.get("hardware")
+        mqtt = snap.get("mqtt")
+        return {
+            "hardware": hw if isinstance(hw, list) else [],
+            "mqtt": mqtt if isinstance(mqtt, dict) else None,
+        }
+    except Exception:
+        return None
+
+
 def collect_runtime_stats() -> Dict[str, Any]:
     import modules.settings as st
 
@@ -1722,12 +1742,7 @@ def collect_runtime_stats() -> Dict[str, Any]:
         "interfaces_active": 0,
         "link_status": None,
     }
-    try:
-        from modules.link_status import collect_link_status
-
-        out["link_status"] = collect_link_status()
-    except Exception:
-        out["link_status"] = None
+    out["link_status"] = _safe_link_status()
     try:
         import modules.bbstools as bbs
 
@@ -1904,6 +1919,13 @@ def _mqtt_status_card(link: Optional[Dict[str, Any]]) -> str:
     return _status_card(title, value, sub, state, kind="mqtt")
 
 
+def _safe_status_card(builder: Any, link: Any, title: str, kind: str) -> str:
+    try:
+        return builder(link if isinstance(link, dict) else None)
+    except Exception:
+        return _status_card(title, "—", "", "unknown", kind=kind)
+
+
 def _list_items(items: List[str], empty: str = "Keine Einträge") -> str:
     if not items:
         return f'<li class="text-muted">{html_escape(empty)}</li>'
@@ -2045,8 +2067,8 @@ def render_dashboard_page(data: Dict[str, Any]) -> str:
             f"{rt['interfaces_active']} Radio(s)",
             "text-success",
         ),
-        _hardware_status_card(rt.get("link_status")),
-        _mqtt_status_card(rt.get("link_status")),
+        _safe_status_card(_hardware_status_card, rt.get("link_status"), "Funk-Hardware", "hardware"),
+        _safe_status_card(_mqtt_status_card, rt.get("link_status"), "MQTT-Status", "mqtt"),
     ]
 
     recent_cmds_html = _command_list_items(log["command_timestamps"][-12:])
