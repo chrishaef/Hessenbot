@@ -14,7 +14,7 @@ import time
 from collections import Counter, defaultdict, deque
 from datetime import datetime, timedelta
 from html import escape as html_escape
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 import threading
 
 from modules.paths import path_in_repo, repo_root
@@ -1857,6 +1857,27 @@ _LINK_DOT_CLASS = {
 }
 
 
+_KPI_LOGOS: Dict[str, Tuple[str, str]] = {
+    "hardware": ("lora", "1"),
+    "mqtt": ("mqtt", "1"),
+}
+
+
+def _kpi_logo_html(kind: str) -> str:
+    """Decorative brand logo (light + dark variant, switched via CSS) for status tiles."""
+    entry = _KPI_LOGOS.get(kind)
+    if not entry:
+        return ""
+    name, ver = entry
+    base = f"/static/portal/{name}-logo"
+    return (
+        f'<span class="metric-logo metric-logo--{name}" aria-hidden="true">'
+        f'<img class="metric-logo-img metric-logo-img--light" src="{base}.png?v={ver}" alt="" decoding="async">'
+        f'<img class="metric-logo-img metric-logo-img--dark" src="{base}-dark.png?v={ver}" alt="" decoding="async">'
+        "</span>"
+    )
+
+
 def _status_card(
     title: str,
     value: str,
@@ -1870,8 +1891,11 @@ def _status_card(
     sub_lines = [sub] if isinstance(sub, str) else list(sub)
     sub_text = "<br>".join(html_escape(x) for x in sub_lines if x) or "&nbsp;"
     kind_attr = f' data-status-kind="{html_escape(kind)}" data-kpi="{html_escape(kind)}"' if kind else ""
+    logo = _kpi_logo_html(kind)
+    logo_cls = " metric-card--logo" if logo else ""
     return f"""
-    <div class="metric-card metric-card--status h-100" data-link-state="{html_escape(state)}"{kind_attr}>
+    <div class="metric-card metric-card--status{logo_cls} h-100" data-link-state="{html_escape(state)}"{kind_attr}>
+      {logo}
       <div class="metric-label">{html_escape(title)}</div>
       <div class="metric-value metric-value--status">
         <span class="status-dot {dot_cls}" aria-hidden="true"></span>

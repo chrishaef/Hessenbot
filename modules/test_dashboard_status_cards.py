@@ -86,6 +86,22 @@ class DashboardStatusCardTests(unittest.TestCase):
         self.assertIn("MQTT am Node aktiv<br>12 MQTT-Pakete seit Start", html)
         self.assertNotIn("Bot-Start", html)
 
+    def test_lora_and_mqtt_tiles_carry_logos_and_other_tiles_do_not(self):
+        import os
+
+        lora = _hardware_status_card(_link(True))
+        mqtt = _mqtt_status_card(_link())
+        self.assertIn("metric-card--logo", lora)
+        self.assertIn("/static/portal/lora-logo.png", lora)
+        self.assertIn("/static/portal/lora-logo-dark.png", lora)
+        self.assertIn("metric-card--logo", mqtt)
+        self.assertIn("/static/portal/mqtt-logo.png", mqtt)
+        self.assertIn("/static/portal/mqtt-logo-dark.png", mqtt)
+        self.assertNotIn("metric-logo", web_dashboard._metric_card("Nachrichten", "1", key="messages"))
+        root = os.path.join(os.path.dirname(__file__), "..", "static", "portal")
+        for name in ("lora-logo", "lora-logo-dark", "mqtt-logo", "mqtt-logo-dark"):
+            self.assertTrue(os.path.isfile(os.path.join(root, name + ".png")), name)
+
     def test_live_payload_covers_all_views(self):
         import tempfile
 

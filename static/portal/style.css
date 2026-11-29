@@ -2021,6 +2021,66 @@ pre.admin-pre {
   overflow-wrap: anywhere;
 }
 
+/* Brand logos in LoRa / MQTT status tiles (decorative, top-right; light/dark PNG variants + CSS glow). */
+.metric-card--logo {
+  position: relative;
+}
+
+.metric-logo {
+  position: absolute;
+  top: 0.55rem;
+  right: 0.75rem;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  height: 2.4rem;
+  max-width: 45%;
+  pointer-events: none;
+}
+
+.metric-logo-img {
+  display: block;
+  height: 100%;
+  width: auto;
+  max-width: 100%;
+  object-fit: contain;
+}
+
+.metric-logo-img--dark {
+  display: none;
+}
+
+.metric-logo--lora {
+  --logo-glow: 0, 174, 239;
+}
+
+.metric-logo--mqtt {
+  --logo-glow: 160, 60, 170;
+}
+
+.metric-logo-img--light {
+  filter: drop-shadow(0 0 5px rgba(var(--logo-glow), 0.4))
+    drop-shadow(0 0 1px rgba(var(--logo-glow), 0.35));
+}
+
+[data-bs-theme="dark"] .metric-logo-img--light {
+  display: none;
+}
+
+[data-bs-theme="dark"] .metric-logo-img--dark {
+  display: block;
+  filter: drop-shadow(0 0 7px rgba(var(--logo-glow), 0.55))
+    drop-shadow(0 0 2px rgba(var(--logo-glow), 0.4));
+}
+
+[data-bs-theme="dark"] .metric-logo--mqtt {
+  --logo-glow: 200, 120, 214;
+}
+
+.metric-card--logo > .metric-label:first-of-type {
+  padding-right: 5rem;
+}
+
 .metric-value--status .status-dot {
   width: 11px;
   height: 11px;
