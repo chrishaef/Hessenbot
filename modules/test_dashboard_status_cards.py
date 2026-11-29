@@ -86,18 +86,60 @@ class DashboardStatusCardTests(unittest.TestCase):
         self.assertIn("MQTT am Node aktiv<br>12 MQTT-Pakete seit Start", html)
         self.assertNotIn("Bot-Start", html)
 
-    def test_kpi_payload_contains_all_tiles(self):
+    def test_live_payload_covers_all_views(self):
+        import tempfile
+
+        web_dashboard._live_cache.clear()
+        with tempfile.TemporaryDirectory() as td:
+            stats = web_dashboard.collect_live_payload(td, "stats")
+            bbs = web_dashboard.collect_live_payload(td, "bbs")
+            nodedb = web_dashboard.collect_live_payload(td, "nodedb")
+            fallback = web_dashboard.collect_live_payload(td, "bogus")
+        self.assertEqual(
+            set(stats["tiles"]),
+            {"messages", "commands", "users", "bbs_public", "bbs_dm", "nodes", "hardware", "mqtt"},
+        )
+        for key, html in stats["tiles"].items():
+            self.assertIn(f'data-kpi="{key}"', html)
+        self.assertEqual(
+            set(stats["sections"]),
+            {"motd", "activity", "cmd_chart", "dm_delivery", "messages", "leaderboard", "recent_cmds", "recent_msgs"},
+        )
+        self.assertIn("cmdLabels", stats["charts"])
+        self.assertEqual(set(bbs["sections"]), {"bbs_public", "bbs_dm"})
+        self.assertEqual(set(nodedb["sections"]), {"nodedb"})
+        self.assertNotIn("<script", nodedb["sections"]["nodedb"])
+        self.assertEqual(fallback["view"], "stats")
+
+    def test_page_has_live_sections_and_no_refresh_button_or_stand(self):
         import tempfile
 
         with tempfile.TemporaryDirectory() as td:
-            payload = web_dashboard.collect_kpi_tiles_payload(td)
-        self.assertEqual(
-            set(payload["tiles"]),
-            {"messages", "commands", "users", "bbs_public", "bbs_dm", "nodes", "hardware", "mqtt"},
-        )
-        for key, html in payload["tiles"].items():
-            self.assertIn(f'data-kpi="{key}"', html)
-        self.assertRegex(payload["stand"], r"^\d\d:\d\d$")
+            page = web_dashboard.render_dashboard_page(web_dashboard.collect_dashboard(td))
+        self.assertNotIn("dash-refresh-btn", page)
+        self.assertNotIn("Aktualisieren", page)
+        self.assertNotIn("dash-stand-time", page)
+        self.assertIn('data-api="/api/public/dashboard-live"', page)
+        for key in (
+            "motd", "activity", "cmd_chart", "dm_delivery", "messages", "leaderboard",
+            "recent_cmds", "recent_msgs", "bbs_public", "bbs_dm", "nodedb",
+        ):
+            self.assertIn(f'data-live-section="{key}"', page)
+
+
+class CommandsHelpIntroTests(unittest.TestCase):
+    def test_knoten_position_intro_renders_html_not_escaped(self):
+        import modules.settings as st
+        from modules.web_commands_help import render_commands_page_body
+
+        with mock.patch.object(st, "location_enabled", True, create=True):
+            body = render_commands_page_body()
+        self.assertNotIn("&lt;code&gt;", body)
+        self.assertNotIn("&lt;em&gt;", body)
+        self.assertIn("<em>Standort angefragt – kurz warten…</em>", body)
+        self.assertIn("wx Fulda</code>", body)
+        self.assertIn("map save public &lt;Name&gt;</code>", body)
+        self.assertGreaterEqual(body.count('<p class="mb-2">'), 5)
 
 
 if __name__ == "__main__":
