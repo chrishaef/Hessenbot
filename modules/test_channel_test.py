@@ -2,7 +2,6 @@
 import os
 import sys
 import unittest
-from unittest import mock
 
 parent_path = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, parent_path)
@@ -79,14 +78,11 @@ class TestChannelTestModes(_ConfigTemplateCase):
         self.assertEqual(self.st.channel_test_emoji_for("", "", False), "📡")
 
 
-class TestFormatTestReply(_ConfigTemplateCase):
+class TestFormatTestReply(unittest.TestCase):
     def _fmt(self, hop, snr=0, rssi=0):
-        import modules.system as sysmod
+        from modules.channel_test_reply import build_test_reply
 
-        with mock.patch.object(sysmod, "get_name_from_number", return_value="Chris"), mock.patch.object(
-            sysmod, "bot_place_name", return_value="Wiesbaden"
-        ), mock.patch.object(sysmod, "bot_maidenhead", return_value="JO40FD"):
-            return sysmod.format_test_reply(1234, 1, hop, snr, rssi)
+        return build_test_reply("Chris", "Wiesbaden", "JO40FD", hop, snr, rssi)
 
     def test_mqtt_multi_hop_omits_signal_line(self):
         self.assertEqual(

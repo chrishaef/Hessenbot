@@ -18,6 +18,7 @@ import io # for suppressing output on watchdog
 # homebrew 'modules'
 from modules.settings import *
 from modules.log import logger, getPrettyTime, CustomFormatter
+from modules.channel_test_reply import build_test_reply, hop_count_label as _hop_count_label, parse_hop_info as _parse_hop_info
 from modules.paths import ensure_parent_dir, path_in_repo
 import modules.nodedb as _ndb
 
@@ -1043,31 +1044,6 @@ def mesh_hops_for_mqtt_sender(
     return hop_count
 
 
-def _hop_count_label(hop_n: int | None) -> str:
-    if hop_n is None:
-        return "? Hops"
-    if hop_n == 1:
-        return "1 Hop"
-    return f"{hop_n} Hops"
-
-
-def _parse_hop_info(hop: str) -> tuple[int | None, str]:
-    """Hop-Anzahl und Verbindungstyp (LoRa / MQTT) aus der Paket-Hop-Zeichenkette."""
-    hop_s = (hop or "").strip()
-    m = re.search(r"(\d+)\s*Hop", hop_s, re.I)
-    hop_n = int(m.group(1)) if m else None
-    upper = hop_s.upper()
-    if "MQTT" in upper:
-        return (hop_n if hop_n is not None else 0), "MQTT"
-    if "GATEWAY" in upper or hop_s.startswith("Gateway"):
-        return (hop_n if hop_n is not None else 0), "MQTT"
-    if hop_s == "Direct" or hop_s.startswith("Direct"):
-        return 0, "LoRa"
-    if hop_n is not None:
-        return hop_n, "LoRa"
-    return None, "LoRa"
-
-
 def bot_place_name() -> str:
     if location_enabled:
         try:
@@ -1118,50 +1094,12 @@ def _fmt_rf_signal(snr, rssi) -> str:
     return " · ".join(parts)
 
 
-def _fmt_test_signal_line(snr, rssi) -> str:
-    """``📶 SNR x dB · RSSI y dBm`` or empty when neither value is usable."""
-    parts: list[str] = []
-    try:
-        sv = float(snr)
-        if sv not in (0.0, -128.0):
-            parts.append(f"SNR {sv:.1f}".rstrip("0").rstrip(".") + " dB")
-    except (TypeError, ValueError):
-        pass
-    try:
-        rv = float(rssi)
-        if rv != 0.0:
-            parts.append(f"RSSI {int(round(rv))} dBm")
-    except (TypeError, ValueError):
-        pass
-    return f"📶 {' · '.join(parts)}" if parts else ""
-
-
 def format_test_reply(message_from_id, deviceID, hop: str, snr=None, rssi=None) -> str:
     """`test` reply: sender, bot place + Maidenhead, MQTT/Funk + hops, optional SNR/RSSI."""
     long_name = get_name_from_number(message_from_id, "long", deviceID)
     if not long_name or str(long_name).startswith("!"):
         long_name = get_name_from_number(message_from_id, "short", deviceID)
-    place = bot_place_name()
-    grid = bot_maidenhead()
-    loc = f"{place} · {grid}" if grid else place
-
-    hop_n, link = _parse_hop_info(hop)
-    if link == "MQTT":
-        transport = "☁️ MQTT"
-        hop_txt = _hop_count_label(hop_n) if hop_n else ""
-    else:
-        transport = "📡 Funk"
-        hop_txt = "direkt" if hop_n == 0 else (_hop_count_label(hop_n) if hop_n else "")
-    lines = [
-        f"🎙 Test von {long_name}",
-        f"📍 {loc}",
-        f"{transport} · {hop_txt}" if hop_txt else transport,
-    ]
-    if link != "MQTT":
-        sig = _fmt_test_signal_line(snr, rssi)
-        if sig:
-            lines.append(sig)
-    return "\n".join(lines)
+    return build_test_reply(long_name, bot_place_name(), bot_maidenhead(), hop, snr, rssi)
 
 
 def _ping_signal_line(hop: str, snr=None, rssi=None) -> str:
