@@ -63,7 +63,7 @@ def _sections() -> List[CommandSection]:
                 ),
                 _cmd(
                     f"{p}test",
-                    "Testantwort: Absender, Standort des Bots, MQTT/Funk mit Hops, SNR/RSSI (nur bei Funk).",
+                    "Antwort: QSL CFM - Absendername (ohne Emoji).",
                     enabled=lambda: getattr(st, "ping_enabled", True),
                 ),
                 _cmd(
