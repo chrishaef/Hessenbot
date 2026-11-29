@@ -4,8 +4,14 @@ Notable changes for Hessenbot (Meshhessen). Format inspired by [Keep a Changelog
 
 ## [Unreleased]
 
+### Fixed
+
+- **Web-Portal Statistik**: Funk-Hardware-/MQTT-Kacheln sind gegen Fehler abgesichert (Link-Status wird nur aus der bereits geladenen Radio-Laufzeit gelesen, Kachel-Rendering mit Fallback „—“); ein Fehler dort kann das Portal nicht mehr beeinträchtigen
+
 ### Changed
 
+- **Befehlsübersicht (Web)**: Infotext unter „Knoten & Position“ wird korrekt als HTML dargestellt (keine sichtbaren `<code>`/`<em>`-Tags mehr), ist in kurze Absätze gegliedert und klarer formuliert; Abschnitts-Intros werden allgemein absatzweise gerendert
+- **Web-Portal Statistik**: alles aktualisiert sich live ohne Seiten-Reload — KPI-Kacheln, Message of the Day, Charts (Aktivität, Top-Befehle, DM-Zustellung), Messages, Leaderboard, Letzte Befehle/Nachrichten sowie die BBS- und NodeDB-Ansicht (NodeDB-Suche bleibt erhalten). Abfrage alle 15 s nur für die sichtbare Ansicht und nur bei sichtbarem Tab über den öffentlichen JSON-Endpoint `/api/public/dashboard-live?view=stats|bbs|nodedb` (nur gerenderte Fragmente, keine Secrets, 30/min pro IP, 5 s Server-Cache); Button „Aktualisieren“ und „Stand“-Anzeige entfernt; „Funk-Hardware“ heißt jetzt **LoRa Transceiver** (Untertitel „TCP (meshtasticd)“ wird nicht mehr angezeigt); MQTT-Kachel zeigt „MQTT am Node aktiv“ und „x MQTT-Pakete seit Start“ in getrennten Zeilen
 - **Web-Portal Statistik**: MeshHessen-Look (Anthrazit `#0f1419`/`#161d24`, Smaragd, Glas-Karten mit Blur, stärkere KPI-Zahlen, Monospace für Zeitstempel/Befehle) und zwei neue KPI-Kacheln **Funk-Hardware** und **MQTT-Status** (Live aus `link_status`, Platzhalter „—“ ohne Daten); Texte, Charts und Navigation unverändert
 - **Channel-Test / `!test`**: neue Antwort in vier Zeilen (`🎙 QSL - Absender`, `📍 Ort · Maidenhead`, `📡 Funk`/`☁️ MQTT` · `direkt`/`N Hops`, `📶 SNR … · RSSI …`); Signalzeile entfällt, wenn keine Werte vorliegen (typisch MQTT). `!ping`/`!ack`/`!cq` unverändert. Reaction-Modus: eigenes Emoji für Funk (📡) und MQTT (☁️), je Kanal im Web-Admin wählbar (Whitelist erweitert; Config `modes`: `2=react:📡:mqtt=☁️[:hops]`, alte Einträge wie `react:👍` bleiben gültig, Funk behält 👍, MQTT/Gateway sendet dann ☁️; ein nacktes `react` ohne Emoji sendet jetzt 📡 statt 👍); lange Absendernamen werden gekürzt (Antwort bleibt ein Paket); Admin-Texte vereinfacht
 - **Admin Übersicht**: aufgeräumt — Erklärtexte unter „Verbindung“, `!sysinfo`/sysEnv.sh- und thermal-zone/vcgencmd-Hinweise bei CPU-Last/-Temperatur sowie der Tab-Hinweis am Seitenende entfernt (Statusanzeigen und Messwerte bleiben); engere Abstände

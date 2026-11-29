@@ -118,19 +118,19 @@ def _sections() -> List[CommandSection]:
             "Knoten & Position",
             "bi-geo-alt",
             (
-                "Standortdaten kommen aus der Meshtastic-NodeDB (GPS am Gerät) oder der regionalen Mesh-Karte. "
-                "Viele Wetter-/Standort-Befehle akzeptieren auch Ort, Koordinaten oder Maidenhead-Grid "
-                f"(z. B. <code>{p}wx Fulda</code>, <code>{p}wx 50.34 8.76</code>, <code>{p}wx JO40AA</code>).\n\n"
-                "Fehlt die Position und du gibst keinen Ort an, fragt der Bot deine Node kurz per Mesh "
-                "nach GPS (<em>Standort angefragt – kurz warten…</em>) und führt den Befehl danach "
-                "automatisch aus. Kommt keine Position: Hinweis, Ort oder Koordinaten mitzuschicken "
-                "(kein stiller Bot-Standort).\n\n"
-                f"Entfernungen: Mit GPS <code>{p}map &lt;Name&gt;</code> — Richtung und Distanz zu einem "
-                f"gespeicherten Ort. <code>{p}howfar</code> summiert die Strecke seit dem letzten Aufruf "
-                f"(<code>{p}howfar reset</code> setzt zurück).\n\n"
-                f"Orte speichern: <code>{p}map save &lt;Name&gt;</code> (privat) oder "
-                f"<code>{p}map save public &lt;Name&gt;</code>; <code>{p}map list</code> / "
-                f"<code>{p}map delete &lt;Name&gt;</code>."
+                "Die Position kommt aus der Meshtastic-NodeDB (GPS deiner Node) oder der regionalen Mesh-Karte.\n\n"
+                "Wetter- und Standort-Befehle nehmen auch einen Ort, Koordinaten oder ein Maidenhead-Grid: "
+                f"<code>{p}wx Fulda</code>, <code>{p}wx 50.34 8.76</code>, <code>{p}wx JO40AA</code>.\n\n"
+                "Ist deine Position unbekannt und du gibst keinen Ort an, fragt der Bot deine Node per Mesh nach GPS "
+                "(<em>Standort angefragt – kurz warten…</em>) und führt den Befehl danach automatisch aus. "
+                "Kommt keine Position an, bittet er dich, einen Ort oder Koordinaten mitzuschicken – "
+                "einen Bot-Standort nutzt er nicht stillschweigend.\n\n"
+                f"Entfernungen: <code>{p}map &lt;Name&gt;</code> zeigt mit GPS Richtung und Distanz zu einem "
+                f"gespeicherten Ort. <code>{p}howfar</code> summiert die Strecke seit dem letzten Aufruf, "
+                f"<code>{p}howfar reset</code> setzt sie zurück.\n\n"
+                f"Orte speichern: <code>{p}map save &lt;Name&gt;</code> (privat), "
+                f"<code>{p}map save public &lt;Name&gt;</code> (öffentlich), "
+                f"<code>{p}map list</code> und <code>{p}map delete &lt;Name&gt;</code>."
             ),
             (
                 _cmd(
@@ -207,6 +207,7 @@ def _sections() -> List[CommandSection]:
             ),
             section_enabled=lambda: getattr(st, "location_enabled", False)
             or getattr(st, "whoami_enabled", True),
+            intro_html=True,
         ),
         CommandSection(
             "Wetter & Warnungen (DE/EU)",
@@ -827,10 +828,15 @@ def render_commands_page_body() -> str:
         icon = html_escape(section.icon)
         sec_intro = ""
         if section.intro:
-            intro_body = (
-                section.intro if section.intro_html else html_escape(section.intro)
+            paragraphs = [x.strip() for x in section.intro.split("\n\n") if x.strip()]
+            sec_intro = (
+                '<div class="cmd-help-section-intro text-muted small mb-3">'
+                + "".join(
+                    f'<p class="mb-2">{x if section.intro_html else html_escape(x)}</p>'
+                    for x in paragraphs
+                )
+                + "</div>"
             )
-            sec_intro = f'<p class="text-muted small mb-3">{intro_body}</p>'
         btn_cls = "" if expanded else " collapsed"
         show_cls = " show" if expanded else ""
         parts.append(

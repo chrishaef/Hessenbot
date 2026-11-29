@@ -411,6 +411,25 @@ def create_app(
             + portal_shell_end()
         )
 
+    @app.route("/api/public/dashboard-live")
+    @limiter.limit("30 per minute")
+    def api_public_dashboard_live():
+        from modules.web_dashboard import collect_live_payload
+
+        view = request.args.get("view", "stats")
+        try:
+            payload = collect_live_payload(log_dir, view)
+        except Exception:
+            from modules.log import logger
+
+            logger.exception("System: dashboard live payload failed")
+            resp = jsonify({"error": "unavailable"})
+            resp.status_code = 503
+        else:
+            resp = jsonify(payload)
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+
     @app.route("/login")
     @app.route("/admin/login")
     def login_legacy_redirect():
