@@ -70,29 +70,29 @@ def build_test_reply(
     rssi=None,
     max_bytes: int = MAX_REPLY_BYTES,
 ) -> str:
-    """Sender, bot place + Maidenhead, MQTT/Funk + hops, optional SNR/RSSI (Funk only).
+    """QSL reply: sender, bot place + Maidenhead, MQTT/Funk + hops, optional SNR/RSSI.
 
     The sender name is shortened so the reply stays within ``max_bytes`` (one packet,
     below MESSAGE_CHUNK_SIZE, with headroom for the optional ``" @NODE"`` suffix).
     """
     loc = f"{place} · {grid}" if grid else place
     hop_n, link = parse_hop_info(hop)
-    if link == "MQTT":
-        transport = "☁️ MQTT"
-        hop_txt = hop_count_label(hop_n) if hop_n else ""
+    transport = "☁️ MQTT" if link == "MQTT" else "📡 Funk"
+    if hop_n is None:
+        hop_txt = ""
+    elif hop_n == 0:
+        hop_txt = "direkt"
     else:
-        transport = "📡 Funk"
-        hop_txt = "direkt" if hop_n == 0 else (hop_count_label(hop_n) if hop_n else "")
+        hop_txt = hop_count_label(hop_n)
     tail = [
         f"📍 {loc}",
         f"{transport} · {hop_txt}" if hop_txt else transport,
     ]
-    if link != "MQTT":
-        sig = fmt_signal_line(snr, rssi)
-        if sig:
-            tail.append(sig)
+    sig = fmt_signal_line(snr, rssi)
+    if sig:
+        tail.append(sig)
     tail_text = "\n" + "\n".join(tail)
-    head_prefix = "🎙 Test von "
+    head_prefix = "🎙 QSL - "
     room = max_bytes - len((head_prefix + tail_text).encode("utf-8"))
     name = _truncate_sender(sender, max(room, 0))
     return head_prefix + name + tail_text

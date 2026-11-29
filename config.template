@@ -325,7 +325,7 @@ enabled = False
 # comma separated channel numbers, e.g. 0,2
 channels =
 # optional modes per channel (default = long):
-#   1=long                          long test message (sender, place, MQTT/Funk + hops, SNR/RSSI)
+#   1=long                          long test message (sender, place, MQTT/Funk + hops, SNR/RSSI if available)
 #   2=react:📡:mqtt=☁️             reaction: 📡 for Funk (LoRa), ☁️ for MQTT/Gateway
 #   3=react:📡:mqtt=☁️:hops        same + second reaction with hop-count digit (0-9)
 # allowed emoji: 📡 ☁️ 👍 ✅ 🌐 🛜 📶 (legacy "react:👍" keeps 👍 for Funk, MQTT uses ☁️)

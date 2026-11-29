@@ -87,14 +87,21 @@ class TestFormatTestReply(unittest.TestCase):
 
         return build_test_reply("Chris", "Wiesbaden", "JO40FD", hop, snr, rssi)
 
-    def test_mqtt_multi_hop_omits_signal_line(self):
+    def test_mqtt_multi_hop_without_signal(self):
         self.assertEqual(
             self._fmt("3 Hops MQTT"),
-            "🎙 Test von Chris\n📍 Wiesbaden · JO40FD\n☁️ MQTT · 3 Hops",
+            "🎙 QSL - Chris\n📍 Wiesbaden · JO40FD\n☁️ MQTT · 3 Hops",
         )
 
-    def test_mqtt_ignores_signal_values(self):
-        self.assertNotIn("📶", self._fmt("1 Hop MQTT", snr=7.5, rssi=-90))
+    def test_mqtt_direct_without_signal(self):
+        self.assertEqual(
+            self._fmt("MQTT"),
+            "🎙 QSL - Chris\n📍 Wiesbaden · JO40FD\n☁️ MQTT · direkt",
+        )
+
+    def test_mqtt_with_signal_values_shows_line(self):
+        out = self._fmt("1 Hop MQTT", snr=7.5, rssi=-90)
+        self.assertTrue(out.endswith("☁️ MQTT · 1 Hop\n📶 SNR 7.5 dB · RSSI -90 dBm"))
 
     def test_gateway_counts_as_mqtt(self):
         self.assertIn("☁️ MQTT · 2 Hops", self._fmt("2 Hops Gateway"))
@@ -102,7 +109,7 @@ class TestFormatTestReply(unittest.TestCase):
     def test_direct_lora(self):
         self.assertEqual(
             self._fmt("Direct", snr=9.5, rssi=-78),
-            "🎙 Test von Chris\n📍 Wiesbaden · JO40FD\n📡 Funk · direkt\n📶 SNR 9.5 dB · RSSI -78 dBm",
+            "🎙 QSL - Chris\n📍 Wiesbaden · JO40FD\n📡 Funk · direkt\n📶 SNR 9.5 dB · RSSI -78 dBm",
         )
 
     def test_lora_with_hops_and_relay_suffix(self):
@@ -116,7 +123,7 @@ class TestFormatTestReply(unittest.TestCase):
 
     def test_lora_signal_missing_omits_line(self):
         out = self._fmt("1 Hop")
-        self.assertEqual(out, "🎙 Test von Chris\n📍 Wiesbaden · JO40FD\n📡 Funk · 1 Hop")
+        self.assertEqual(out, "🎙 QSL - Chris\n📍 Wiesbaden · JO40FD\n📡 Funk · 1 Hop")
 
     def test_lora_unknown_hops(self):
         self.assertIn("\n📡 Funk\n", self._fmt("", snr=5, rssi=-80))
@@ -129,12 +136,12 @@ class TestFormatTestReply(unittest.TestCase):
             self.assertLessEqual(len(out.encode("utf-8")), MAX_REPLY_BYTES, name)
             self.assertLess(len(out), 160)
             first = out.split("\n")[0]
-            self.assertTrue(first.startswith("🎙 Test von "))
+            self.assertTrue(first.startswith("🎙 QSL - "))
             self.assertTrue(first.endswith("…"))
             self.assertIn("\n📍 Bad Homburg vor der Höhe im Hochtaunuskreis · JO40FD\n📡 Funk · 2 Hops\n📶 SNR -3.2 dB", out)
 
     def test_short_sender_not_truncated(self):
-        self.assertTrue(self._fmt("Direct", 9.5, -78).startswith("🎙 Test von Chris\n"))
+        self.assertTrue(self._fmt("Direct", 9.5, -78).startswith("🎙 QSL - Chris\n"))
 
     def test_fits_single_packet(self):
         out = self._fmt("Direct", snr=9.5, rssi=-78)
