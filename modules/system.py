@@ -1118,6 +1118,52 @@ def _fmt_rf_signal(snr, rssi) -> str:
     return " · ".join(parts)
 
 
+def _fmt_test_signal_line(snr, rssi) -> str:
+    """``📶 SNR x dB · RSSI y dBm`` or empty when neither value is usable."""
+    parts: list[str] = []
+    try:
+        sv = float(snr)
+        if sv not in (0.0, -128.0):
+            parts.append(f"SNR {sv:.1f}".rstrip("0").rstrip(".") + " dB")
+    except (TypeError, ValueError):
+        pass
+    try:
+        rv = float(rssi)
+        if rv != 0.0:
+            parts.append(f"RSSI {int(round(rv))} dBm")
+    except (TypeError, ValueError):
+        pass
+    return f"📶 {' · '.join(parts)}" if parts else ""
+
+
+def format_test_reply(message_from_id, deviceID, hop: str, snr=None, rssi=None) -> str:
+    """`test` reply: sender, bot place + Maidenhead, MQTT/Funk + hops, optional SNR/RSSI."""
+    long_name = get_name_from_number(message_from_id, "long", deviceID)
+    if not long_name or str(long_name).startswith("!"):
+        long_name = get_name_from_number(message_from_id, "short", deviceID)
+    place = bot_place_name()
+    grid = bot_maidenhead()
+    loc = f"{place} · {grid}" if grid else place
+
+    hop_n, link = _parse_hop_info(hop)
+    if link == "MQTT":
+        transport = "☁️ MQTT"
+        hop_txt = _hop_count_label(hop_n) if hop_n else ""
+    else:
+        transport = "📡 Funk"
+        hop_txt = "direkt" if hop_n == 0 else (_hop_count_label(hop_n) if hop_n else "")
+    lines = [
+        f"🎙 Test von {long_name}",
+        f"📍 {loc}",
+        f"{transport} · {hop_txt}" if hop_txt else transport,
+    ]
+    if link != "MQTT":
+        sig = _fmt_test_signal_line(snr, rssi)
+        if sig:
+            lines.append(sig)
+    return "\n".join(lines)
+
+
 def _ping_signal_line(hop: str, snr=None, rssi=None) -> str:
     hop_n, _link = _parse_hop_info(hop)
     hop_s = (hop or "").strip()
@@ -2101,9 +2147,9 @@ def send_emoji_reaction(emoji: str, channel: int, reply_to_id, nodeInt: int = 1)
     except (TypeError, ValueError):
         logger.warning(f"System: send_emoji_reaction — invalid reply_to_id={reply_to_id!r}")
         return False
-    text = (emoji or getattr(st, "CHANNEL_TEST_DEFAULT_EMOJI", "👍") or "👍").strip()
+    text = (emoji or getattr(st, "CHANNEL_TEST_DEFAULT_EMOJI", "📡") or "📡").strip()
     if not text:
-        text = "👍"
+        text = "📡"
     try:
         from meshtastic import mesh_pb2
         from meshtastic import portnums_pb2

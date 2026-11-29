@@ -1069,13 +1069,15 @@ def save_channel_test_to_config(
     mode_clean = {}
     for ch in clean:
         if ch in modes:
-            entry = modes[ch]
-            if len(entry) >= 3:
-                mode_clean[ch] = (entry[0], entry[1], bool(entry[2]))
-            else:
-                mode_clean[ch] = (entry[0], entry[1], False)
+            entry = tuple(modes[ch])
+            mode_clean[ch] = (
+                entry[0],
+                entry[1] if len(entry) > 1 else "",
+                bool(entry[2]) if len(entry) > 2 else False,
+                entry[3] if len(entry) > 3 else "",
+            )
         else:
-            mode_clean[ch] = ("long", "", False)
+            mode_clean[ch] = ("long", "", False, "")
     modes_s = st.serialize_channel_test_modes(mode_clean)
 
     if "channelTest" not in st.config:
@@ -1253,6 +1255,7 @@ def build_channel_test_html(
     avail = available_channels_for_test()
     emoji_choices = list(st.CHANNEL_TEST_EMOJI_CHOICES)
     default_emoji = st.CHANNEL_TEST_DEFAULT_EMOJI
+    default_mqtt_emoji = st.CHANNEL_TEST_DEFAULT_MQTT_EMOJI
 
     rows_meta: List[Dict[str, Any]] = []
     seen_nums: set = set()
@@ -1270,34 +1273,38 @@ def build_channel_test_html(
     for ch in rows_meta:
         num = ch["number"]
         active = num in selected_set
-        entry = parsed_modes.get(num, ("long", "", False))
+        entry = parsed_modes.get(num, ("long", "", False, ""))
         mode = entry[0] if entry else "long"
         emoji = entry[1] if len(entry) > 1 else ""
         hops_on = bool(entry[2]) if len(entry) > 2 else False
+        mqtt_emoji = entry[3] if len(entry) > 3 else ""
         if mode != "react":
             mode = "long"
-            emoji = ""
-            hops_on = False
-        if mode == "react" and not emoji:
             emoji = default_emoji
+            mqtt_emoji = default_mqtt_emoji
+            hops_on = False
+        emoji = emoji or default_emoji
+        mqtt_emoji = mqtt_emoji or default_mqtt_emoji
         active_chk = " checked" if active else ""
         long_sel = " selected" if mode == "long" else ""
         react_sel = " selected" if mode == "react" else ""
         react_hidden = "" if mode == "react" else " is-hidden"
         hops_chk = " checked" if hops_on else ""
-        emoji_btns = []
-        for em in emoji_choices:
-            is_sel = (mode == "react" and em == emoji) or (
-                mode == "long" and em == default_emoji
-            )
-            active_em = " is-active" if (mode == "react" and em == emoji) else ""
-            checked = " checked" if is_sel else ""
-            emoji_btns.append(
-                f'<label class="ct-emoji-btn{active_em}">'
-                f'<input type="radio" name="emoji_{html.escape(num, quote=True)}" '
-                f'value="{html.escape(em, quote=True)}"{checked}>'
-                f"<span>{html.escape(em)}</span></label>"
-            )
+
+        def _emoji_buttons(field: str, current: str) -> str:
+            btns = []
+            for em in emoji_choices:
+                is_sel = em == current
+                btns.append(
+                    f'<label class="ct-emoji-btn{" is-active" if is_sel else ""}">'
+                    f'<input type="radio" name="{field}_{html.escape(num, quote=True)}" '
+                    f'value="{html.escape(em, quote=True)}"{" checked" if is_sel else ""}>'
+                    f"<span>{html.escape(em)}</span></label>"
+                )
+            return "".join(btns)
+
+        funk_btns = _emoji_buttons("emoji", emoji)
+        mqtt_btns = _emoji_buttons("emojimqtt", mqtt_emoji)
         channel_rows.append(
             f"""
 <div class="ct-channel-row" data-channel="{html.escape(num, quote=True)}">
@@ -1322,8 +1329,12 @@ def build_channel_test_html(
   </div>
   <div class="ct-react-opts{react_hidden}" data-picker-for="{html.escape(num, quote=True)}">
     <div class="ct-emoji-picker">
-      <span class="small text-muted me-2">Emoji</span>
-      <div class="ct-emoji-group">{"".join(emoji_btns)}</div>
+      <span class="small text-muted me-2 ct-emoji-label">Funk</span>
+      <div class="ct-emoji-group">{funk_btns}</div>
+    </div>
+    <div class="ct-emoji-picker mt-2">
+      <span class="small text-muted me-2 ct-emoji-label">MQTT</span>
+      <div class="ct-emoji-group">{mqtt_btns}</div>
     </div>
     <div class="form-check form-switch ct-hops-switch mt-2 mb-0">
       <input class="form-check-input" type="checkbox" name="hops_{html.escape(num, quote=True)}"
@@ -1357,11 +1368,8 @@ def build_channel_test_html(
 <div class="section-card mb-3">
   <h2 class="h5 mb-1">Channel-Test</h2>
   <p class="small text-muted mb-0">
-    Auf <code>test</code> / <code>Test</code> (ohne <code>!</code>) im gewählten Kanal antworten.
-    <strong>Lange Testnachricht</strong> = wie <code>!test</code>.
-    <strong>Reaction</strong> = Emoji (👍 oder ✅) auf die Originalnachricht;
-    optional zusätzlich die Hop-Anzahl als Ziffern-Emoji.
-    Andere Befehle bleiben unverändert (DM / <code>!</code>).
+    Antwort auf <code>test</code> / <code>Test</code> (ohne <code>!</code>): lange Testnachricht
+    oder Emoji-Reaction — mit eigenem Emoji für Funk und MQTT.
   </p>
 </div>
 <form method="post" id="ctForm" class="section-card">
@@ -1374,10 +1382,6 @@ def build_channel_test_html(
   {manual_block}
   <button type="submit" class="btn btn-success">Speichern</button>
 </form>
-<p class="small text-muted mt-3 mb-0">
-  Gespeichert in <code>config.ini</code> → <code>[channelTest]</code>
-  (<code>channels</code>, <code>modes</code>).
-</p>
 <script>
 (function () {{
   function syncRow(row) {{
@@ -1393,7 +1397,7 @@ def build_channel_test_html(
     if (sel) sel.addEventListener("change", function () {{ syncRow(row); }});
     row.querySelectorAll(".ct-emoji-btn input").forEach(function (inp) {{
       inp.addEventListener("change", function () {{
-        row.querySelectorAll(".ct-emoji-btn").forEach(function (b) {{
+        inp.closest(".ct-emoji-group").querySelectorAll(".ct-emoji-btn").forEach(function (b) {{
           b.classList.toggle("is-active", b.querySelector("input") === inp);
         }});
       }});

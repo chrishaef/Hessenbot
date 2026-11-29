@@ -1,0 +1,131 @@
+# Unit tests for Channel-Test modes (parse/serialize) and the `test` reply formatter.
+import os
+import sys
+import unittest
+from unittest import mock
+
+parent_path = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+sys.path.insert(0, parent_path)
+
+
+class _ConfigTemplateCase(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls._cfg = os.path.join(parent_path, "config.ini")
+        cls._had_cfg = None
+        if os.path.isfile(cls._cfg):
+            with open(cls._cfg, "rb") as f:
+                cls._had_cfg = f.read()
+        with open(os.path.join(parent_path, "config.template"), "rb") as src, open(cls._cfg, "wb") as dst:
+            dst.write(src.read())
+
+    @classmethod
+    def tearDownClass(cls):
+        if cls._had_cfg is None:
+            try:
+                os.remove(cls._cfg)
+            except OSError:
+                pass
+        else:
+            with open(cls._cfg, "wb") as f:
+                f.write(cls._had_cfg)
+
+
+class TestChannelTestModes(_ConfigTemplateCase):
+    def setUp(self):
+        import modules.settings as st
+
+        self.st = st
+
+    def test_parse_new_format(self):
+        m = self.st.parse_channel_test_modes("1=long,2=react:📡:mqtt=☁️,3=react:✅:mqtt=🌐:hops")
+        self.assertEqual(m["1"], ("long", "", False, ""))
+        self.assertEqual(m["2"], ("react", "📡", False, "☁️"))
+        self.assertEqual(m["3"], ("react", "✅", True, "🌐"))
+
+    def test_parse_legacy_keeps_funk_emoji_and_defaults_mqtt(self):
+        m = self.st.parse_channel_test_modes("2=react:👍,3=react:✅:hops,4=react")
+        self.assertEqual(m["2"], ("react", "👍", False, "☁️"))
+        self.assertEqual(m["3"], ("react", "✅", True, "☁️"))
+        self.assertEqual(m["4"], ("react", "📡", False, "☁️"))
+
+    def test_parse_rejects_unknown_emoji(self):
+        m = self.st.parse_channel_test_modes("2=react:🍕:mqtt=🍔")
+        self.assertEqual(m["2"], ("react", "📡", False, "☁️"))
+
+    def test_serialize_roundtrip(self):
+        modes = {
+            "1": ("long", "", False, ""),
+            "2": ("react", "📡", False, "☁️"),
+            "10": ("react", "👍", True, "🛜"),
+        }
+        raw = self.st.serialize_channel_test_modes(modes)
+        self.assertEqual(raw, "1=long,2=react:📡:mqtt=☁️,10=react:👍:mqtt=🛜:hops")
+        self.assertEqual(self.st.parse_channel_test_modes(raw), modes)
+
+    def test_serialize_accepts_short_tuples(self):
+        raw = self.st.serialize_channel_test_modes({"2": ("react", "👍", True)})
+        self.assertEqual(raw, "2=react:👍:mqtt=☁️:hops")
+
+    def test_channel_test_mode_lookup(self):
+        self.st.channel_test_modes = "2=react:📡:mqtt=☁️"
+        self.assertEqual(self.st.channel_test_mode(2), ("react", "📡", False, "☁️"))
+        self.assertEqual(self.st.channel_test_mode(5), ("long", "", False, ""))
+
+    def test_emoji_for_transport(self):
+        self.assertEqual(self.st.channel_test_emoji_for("📡", "☁️", False), "📡")
+        self.assertEqual(self.st.channel_test_emoji_for("📡", "☁️", True), "☁️")
+        self.assertEqual(self.st.channel_test_emoji_for("", "", True), "☁️")
+        self.assertEqual(self.st.channel_test_emoji_for("", "", False), "📡")
+
+
+class TestFormatTestReply(_ConfigTemplateCase):
+    def _fmt(self, hop, snr=0, rssi=0):
+        import modules.system as sysmod
+
+        with mock.patch.object(sysmod, "get_name_from_number", return_value="Chris"), mock.patch.object(
+            sysmod, "bot_place_name", return_value="Wiesbaden"
+        ), mock.patch.object(sysmod, "bot_maidenhead", return_value="JO40FD"):
+            return sysmod.format_test_reply(1234, 1, hop, snr, rssi)
+
+    def test_mqtt_multi_hop_omits_signal_line(self):
+        self.assertEqual(
+            self._fmt("3 Hops MQTT"),
+            "🎙 Test von Chris\n📍 Wiesbaden · JO40FD\n☁️ MQTT · 3 Hops",
+        )
+
+    def test_mqtt_ignores_signal_values(self):
+        self.assertNotIn("📶", self._fmt("1 Hop MQTT", snr=7.5, rssi=-90))
+
+    def test_gateway_counts_as_mqtt(self):
+        self.assertIn("☁️ MQTT · 2 Hops", self._fmt("2 Hops Gateway"))
+
+    def test_direct_lora(self):
+        self.assertEqual(
+            self._fmt("Direct", snr=9.5, rssi=-78),
+            "🎙 Test von Chris\n📍 Wiesbaden · JO40FD\n📡 Funk · direkt\n📶 SNR 9.5 dB · RSSI -78 dBm",
+        )
+
+    def test_lora_with_hops_and_relay_suffix(self):
+        out = self._fmt("2 Hops Relay:1A", snr=-3.25, rssi=-104)
+        self.assertIn("📡 Funk · 2 Hops", out)
+        self.assertIn("📶 SNR -3.2 dB · RSSI -104 dBm", out)
+
+    def test_lora_snr_missing_keeps_rssi(self):
+        out = self._fmt("2 Hops", snr=0, rssi=-104)
+        self.assertTrue(out.endswith("📶 RSSI -104 dBm"))
+
+    def test_lora_signal_missing_omits_line(self):
+        out = self._fmt("1 Hop")
+        self.assertEqual(out, "🎙 Test von Chris\n📍 Wiesbaden · JO40FD\n📡 Funk · 1 Hop")
+
+    def test_lora_unknown_hops(self):
+        self.assertIn("\n📡 Funk\n", self._fmt("", snr=5, rssi=-80))
+
+    def test_fits_single_packet(self):
+        out = self._fmt("Direct", snr=9.5, rssi=-78)
+        self.assertLess(len(out.encode("utf-8")), 160)
+
+
+if __name__ == "__main__":
+    unittest.main()
