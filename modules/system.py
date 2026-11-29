@@ -1067,7 +1067,6 @@ def bot_maidenhead() -> str:
 
 
 _PING_TITLE = {
-    "test": ("🎙", "Test"),
     "ping": ("🏓", "Ping"),
     "ack": ("✋", "ACK"),
     "cq": ("📡", "CQ"),
@@ -1132,7 +1131,7 @@ def format_ping_qsl_response(
     message_from_id,
     deviceID,
     hop: str,
-    keyword: str = "test",
+    keyword: str = "ping",
     snr=None,
     rssi=None,
 ) -> str:
@@ -1140,8 +1139,8 @@ def format_ping_qsl_response(
     long_name = get_name_from_number(message_from_id, "long", deviceID)
     if not long_name or str(long_name).startswith("!"):
         long_name = get_name_from_number(message_from_id, "short", deviceID)
-    key = (keyword or "test").strip().lower()
-    emoji, title = _PING_TITLE.get(key, ("🎙", (keyword or "Test").strip() or "Test"))
+    key = (keyword or "ping").strip().lower()
+    emoji, title = _PING_TITLE.get(key, ("🏓", (keyword or "Ping").strip() or "Ping"))
     place = bot_place_name()
     grid = bot_maidenhead()
     loc = f"{place} {grid}".strip() if grid else place

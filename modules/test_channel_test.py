@@ -2,6 +2,7 @@
 import os
 import sys
 import unittest
+from unittest import mock
 
 parent_path = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, parent_path)
@@ -67,7 +68,9 @@ class TestChannelTestModes(_ConfigTemplateCase):
         self.assertEqual(raw, "2=react:👍:mqtt=☁️:hops")
 
     def test_channel_test_mode_lookup(self):
-        self.st.channel_test_modes = "2=react:📡:mqtt=☁️"
+        patcher = mock.patch.object(self.st, "channel_test_modes", "2=react:📡:mqtt=☁️", create=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.assertEqual(self.st.channel_test_mode(2), ("react", "📡", False, "☁️"))
         self.assertEqual(self.st.channel_test_mode(5), ("long", "", False, ""))
 
@@ -117,6 +120,21 @@ class TestFormatTestReply(unittest.TestCase):
 
     def test_lora_unknown_hops(self):
         self.assertIn("\n📡 Funk\n", self._fmt("", snr=5, rssi=-80))
+
+    def test_long_sender_truncated_to_one_packet(self):
+        from modules.channel_test_reply import MAX_REPLY_BYTES, build_test_reply
+
+        for name in ("A" * 39, "Ünïcødé 🛰️ " * 4, "😀" * 20):
+            out = build_test_reply(name, "Bad Homburg vor der Höhe im Hochtaunuskreis", "JO40FD", "2 Hops Relay:1A", -3.25, -104)
+            self.assertLessEqual(len(out.encode("utf-8")), MAX_REPLY_BYTES, name)
+            self.assertLess(len(out), 160)
+            first = out.split("\n")[0]
+            self.assertTrue(first.startswith("🎙 Test von "))
+            self.assertTrue(first.endswith("…"))
+            self.assertIn("\n📍 Bad Homburg vor der Höhe im Hochtaunuskreis · JO40FD\n📡 Funk · 2 Hops\n📶 SNR -3.2 dB", out)
+
+    def test_short_sender_not_truncated(self):
+        self.assertTrue(self._fmt("Direct", 9.5, -78).startswith("🎙 Test von Chris\n"))
 
     def test_fits_single_packet(self):
         out = self._fmt("Direct", snr=9.5, rssi=-78)

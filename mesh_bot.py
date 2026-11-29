@@ -182,7 +182,8 @@ def handle_ping(message_from_id, deviceID,  message, hop, snr, rssi, isDM, chann
     if  "?" in message and isDM:
         pingHelp = (
             "🤖 Hessenbot · Ping-Hilfe:\n"
-            "🏓 ping / test — gehört-Bestätigung mit Ort, Hops, SNR/RSSI oder MQTT\n"
+            "🏓 ping — gehört-Bestätigung mit Ort, Hops, SNR/RSSI oder MQTT\n"
+            "🎙 test — Absender, Bot-Standort, Funk/MQTT + Hops, SNR/RSSI (nur Funk)\n"
             "🏓 ping <Zahl> — mehrere Pings per DM.\n"
             "🏓 ping @Knoten — Ping als BBS-DM."
         )

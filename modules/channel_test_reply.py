@@ -47,8 +47,34 @@ def fmt_signal_line(snr, rssi) -> str:
     return f"📶 {' · '.join(parts)}" if parts else ""
 
 
-def build_test_reply(sender: str, place: str, grid: str, hop: str, snr=None, rssi=None) -> str:
-    """Sender, bot place + Maidenhead, MQTT/Funk + hops, optional SNR/RSSI (Funk only)."""
+MAX_REPLY_BYTES = 150
+_MIN_SENDER_CHARS = 1
+
+
+def _truncate_sender(sender: str, room_bytes: int) -> str:
+    """Shorten ``sender`` (with ``…``) so it fits ``room_bytes`` UTF-8 bytes."""
+    if len(sender.encode("utf-8")) <= room_bytes:
+        return sender
+    text = sender
+    while len(text) > _MIN_SENDER_CHARS and len((text + "…").encode("utf-8")) > room_bytes:
+        text = text[:-1]
+    return text.rstrip() + "…"
+
+
+def build_test_reply(
+    sender: str,
+    place: str,
+    grid: str,
+    hop: str,
+    snr=None,
+    rssi=None,
+    max_bytes: int = MAX_REPLY_BYTES,
+) -> str:
+    """Sender, bot place + Maidenhead, MQTT/Funk + hops, optional SNR/RSSI (Funk only).
+
+    The sender name is shortened so the reply stays within ``max_bytes`` (one packet,
+    below MESSAGE_CHUNK_SIZE, with headroom for the optional ``" @NODE"`` suffix).
+    """
     loc = f"{place} · {grid}" if grid else place
     hop_n, link = parse_hop_info(hop)
     if link == "MQTT":
@@ -57,13 +83,16 @@ def build_test_reply(sender: str, place: str, grid: str, hop: str, snr=None, rss
     else:
         transport = "📡 Funk"
         hop_txt = "direkt" if hop_n == 0 else (hop_count_label(hop_n) if hop_n else "")
-    lines = [
-        f"🎙 Test von {sender}",
+    tail = [
         f"📍 {loc}",
         f"{transport} · {hop_txt}" if hop_txt else transport,
     ]
     if link != "MQTT":
         sig = fmt_signal_line(snr, rssi)
         if sig:
-            lines.append(sig)
-    return "\n".join(lines)
+            tail.append(sig)
+    tail_text = "\n" + "\n".join(tail)
+    head_prefix = "🎙 Test von "
+    room = max_bytes - len((head_prefix + tail_text).encode("utf-8"))
+    name = _truncate_sender(sender, max(room, 0))
+    return head_prefix + name + tail_text

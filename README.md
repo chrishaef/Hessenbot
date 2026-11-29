@@ -109,7 +109,8 @@ cp config.template config.ini
 
 ### Ping, Trace & DM-Zustellung
 
-- **`!ping` / `!test` / `!ack` / `!cq`**: QSL-Antwort in mehreren Zeilen mit Ort, optional Maidenhead-Grid, Hops und SNR bzw. MQTT
+- **`!ping` / `!ack` / `!cq`**: QSL-Antwort in mehreren Zeilen mit Ort, optional Maidenhead-Grid, Hops und SNR bzw. MQTT
+- **`test` / `!test`**: vier Zeilen — `🎙 Test von {Absender}`, `📍 {Ort} · {Maidenhead}`, `📡 Funk` / `☁️ MQTT` mit Hops, `📶 SNR … dB · RSSI … dBm` (Signalzeile nur bei Funk mit Messwerten). Lange Absendernamen werden gekürzt, damit die Antwort ein Paket bleibt.
 - **Hop-Anzeige bei MQTT-Gateways:** Für über MQTT getunnelte Pakete werden Hops aus NodeDB, Trace-Cache und Paket-Metadaten aufgelöst — nicht mehr pauschal „0 Hops MQTT“.
 - **`!trace` / `!trace MHH` / `!trace !604f8594`**: Meshtastic-Traceroute zum Bot bzw. Ziel; Ergebnis (Hin- und Rückweg) per **DM**. Globale Warteschlange (ein Trace gleichzeitig), ~65 s Abstand pro Funk-Interface.
 - **Channel-Test** (optional): Auf konfigurierten Kanälen antwortet der Bot auf ein nacktes **`test`** / **`Test`** (ohne `!`) **direkt im Kanal** — gleiche Antwort wie `!test` (Absender, Bot-Standort + Maidenhead, MQTT/Funk + Hops, SNR/RSSI nur bei Funk). Pro Kanal alternativ eine Emoji-Reaction: 📡 bei Funk, ☁️ bei MQTT (im Web-Admin je Kanal wählbar). Ein-/Aus-Schaltung und Kanalauswahl im Web-Admin (Tab **Channel-Test**). Alle anderen Befehle bleiben unverändert (DM und/oder `!`).

@@ -101,7 +101,7 @@ def _sections() -> List[FaqSection]:
                     "Channel-Test: nacktes „test“",
                     (
                         "Auf manchen Kanälen antwortet der Bot auf <code>test</code> / <code>Test</code> "
-                        "<strong>ohne</strong> <code>!</code> direkt im Kanal (lange Antwort oder Emoji-Reaction). "
+                        "<strong>ohne</strong> <code>!</code> direkt im Kanal (lange Antwort oder Emoji-Reaction: 📡 bei Funk, ☁️ bei MQTT). "
                         "Alle anderen Befehle brauchen im Kanal weiterhin <code>!</code>."
                     ),
                 ),
