@@ -1838,11 +1838,12 @@ def collect_dashboard(log_dir: str) -> Dict[str, Any]:
     }
 
 
-def _metric_card(title: str, value: str, sub: str = "", accent: str = "") -> str:
+def _metric_card(title: str, value: str, sub: str = "", accent: str = "", *, key: str = "") -> str:
     val_cls = f" metric-value {accent}" if accent else "metric-value"
     sub_text = html_escape(sub) if sub else "&nbsp;"
+    key_attr = f' data-kpi="{html_escape(key)}"' if key else ""
     return f"""
-    <div class="metric-card h-100">
+    <div class="metric-card h-100"{key_attr}>
       <div class="metric-label">{html_escape(title)}</div>
       <div class="{val_cls.strip()}">{html_escape(value)}</div>
       <div class="metric-label metric-sub">{sub_text}</div>
@@ -1859,15 +1860,16 @@ _LINK_DOT_CLASS = {
 def _status_card(
     title: str,
     value: str,
-    sub: str = "",
+    sub: Any = "",
     state: str = "unknown",
     *,
     kind: str = "",
 ) -> str:
-    """KPI tile with a status dot (state: ok | warn | down | unknown)."""
+    """KPI tile with a status dot (state: ok | warn | down | unknown); ``sub`` may hold several lines."""
     dot_cls = _LINK_DOT_CLASS.get(state, "")
-    sub_text = html_escape(sub) if sub else "&nbsp;"
-    kind_attr = f' data-status-kind="{html_escape(kind)}"' if kind else ""
+    sub_lines = [sub] if isinstance(sub, str) else list(sub)
+    sub_text = "<br>".join(html_escape(x) for x in sub_lines if x) or "&nbsp;"
+    kind_attr = f' data-status-kind="{html_escape(kind)}" data-kpi="{html_escape(kind)}"' if kind else ""
     return f"""
     <div class="metric-card metric-card--status h-100" data-link-state="{html_escape(state)}"{kind_attr}>
       <div class="metric-label">{html_escape(title)}</div>
@@ -1879,26 +1881,36 @@ def _status_card(
     </div>"""
 
 
+def _is_tcp_daemon(entry: Dict[str, Any]) -> bool:
+    label = str(entry.get("type_label") or "").lower()
+    return str(entry.get("type") or "").lower() == "tcp" or "meshtasticd" in label
+
+
 def _hardware_status_card(link: Optional[Dict[str, Any]]) -> str:
-    """Funk-Hardware tile from link_status.collect_link_status()['hardware']."""
-    title = "Funk-Hardware"
+    """LoRa Transceiver tile from link_status.collect_link_status()['hardware'].
+
+    The "TCP (meshtasticd)" interface label is never shown as subtitle.
+    """
+    title = "LoRa Transceiver"
     hw = (link or {}).get("hardware")
     if not isinstance(hw, list) or not hw:
         return _status_card(title, "—", "", "unknown", kind="hardware")
     connected = [h for h in hw if h.get("connected")]
     if connected:
-        labels = [str(h.get("type_label") or "") for h in connected]
-        sub = " · ".join(dict.fromkeys(l for l in labels if l))
+        labels = [str(h.get("type_label") or "") for h in connected if not _is_tcp_daemon(h)]
+        sub = " · ".join(dict.fromkeys(x for x in labels if x))
         return _status_card(title, "Verbunden", sub, "ok", kind="hardware")
     first = hw[0]
     state = "warn" if first.get("state") == "warn" else "down"
-    return _status_card(
-        title,
-        "Getrennt",
-        str(first.get("detail") or first.get("type_label") or ""),
-        state,
-        kind="hardware",
-    )
+    sub = str(first.get("detail") or "")
+    if not sub and not _is_tcp_daemon(first):
+        sub = str(first.get("type_label") or "")
+    return _status_card(title, "Getrennt", sub, state, kind="hardware")
+
+
+def _mqtt_detail_lines(detail: str) -> List[str]:
+    """Split link_status detail ("A · B") into separate tile lines; wording "seit Bot-Start" -> "seit Start"."""
+    return [p.strip().replace("seit Bot-Start", "seit Start") for p in detail.split(" · ") if p.strip()]
 
 
 def _mqtt_status_card(link: Optional[Dict[str, Any]]) -> str:
@@ -1908,14 +1920,16 @@ def _mqtt_status_card(link: Optional[Dict[str, Any]]) -> str:
     if not isinstance(mqtt, dict):
         return _status_card(title, "—", "", "unknown", kind="mqtt")
     state = str(mqtt.get("state") or "unknown")
+    text = str(mqtt.get("text") or "")
+    detail_lines = _mqtt_detail_lines(str(mqtt.get("detail") or ""))
     if state == "ok":
-        value, sub = "Verbunden", str(mqtt.get("detail") or mqtt.get("text") or "")
+        value, sub = "Verbunden", detail_lines or [text]
     elif state == "warn":
-        value, sub = "Keine Daten", str(mqtt.get("text") or "")
+        value, sub = "Keine Daten", [text, *detail_lines]
     elif state == "down":
-        value, sub = "Getrennt", str(mqtt.get("text") or "")
+        value, sub = "Getrennt", [text, *detail_lines]
     else:
-        value, sub = "Unbekannt", str(mqtt.get("text") or "")
+        value, sub = "Unbekannt", [text, *detail_lines]
     return _status_card(title, value, sub, state, kind="mqtt")
 
 
@@ -2016,6 +2030,59 @@ def _message_list_items(entries: List[Dict[str, Any]], empty: str = "Keine Nachr
     return "".join(f"<li>{html_escape(line)}</li>" for line in lines)
 
 
+def _kpi_cards(log: Dict[str, Any], rt: Dict[str, Any], cmd: Any) -> List[Any]:
+    """KPI tiles as (key, html); shared by the page render and the live-refresh endpoint."""
+    link = rt.get("link_status")
+    return [
+        ("messages", _metric_card("Nachrichten", str(log["total_messages"]), "meshbot.log", key="messages")),
+        (
+            "commands",
+            _metric_card("Befehle", str(len(cmd)), f"{sum(cmd.values())} Aufrufe", "text-success", key="commands"),
+        ),
+        ("users", _metric_card("Nutzer", str(len(log["unique_users"])), "eindeutig", "text-info", key="users")),
+        (
+            "bbs_public",
+            _metric_card(
+                "BBS öffentlich",
+                str(rt["bbs_public_count"]),
+                "live" if rt["bbs_enabled"] else "deaktiviert",
+                key="bbs_public",
+            ),
+        ),
+        ("bbs_dm", _metric_card("BBS DMs", str(rt["bbs_dm_count"]), key="bbs_dm")),
+        (
+            "nodes",
+            _metric_card(
+                "Mesh-Knoten",
+                str(rt["mesh_nodes_total"]),
+                f"{rt['interfaces_active']} Radio(s)",
+                "text-success",
+                key="nodes",
+            ),
+        ),
+        ("hardware", _safe_status_card(_hardware_status_card, link, "LoRa Transceiver", "hardware")),
+        ("mqtt", _safe_status_card(_mqtt_status_card, link, "MQTT-Status", "mqtt")),
+    ]
+
+
+def collect_kpi_tiles_payload(log_dir: str) -> Dict[str, Any]:
+    """Public JSON for live KPI refresh: rendered tile fragments only (no secrets, no node data)."""
+    base = log_dir if os.path.isabs(log_dir) else path_in_repo(log_dir)
+    log_path = os.path.join(base, "meshbot.log")
+    if not os.path.isfile(log_path):
+        log_path = path_in_repo("logs/meshbot.log")
+    log = parse_meshbot_log(log_path)
+    rt = collect_runtime_stats()
+    raw_cmd = log.get("command_counts") or {}
+    cmd = raw_cmd if isinstance(raw_cmd, Counter) else Counter(raw_cmd)
+    now = datetime.now()
+    return {
+        "ts": now.timestamp(),
+        "stand": now.strftime("%H:%M"),
+        "tiles": {key: html.strip() for key, html in _kpi_cards(log, rt, cmd)},
+    }
+
+
 def render_dashboard_page(data: Dict[str, Any]) -> str:
     log = data["log"]
     rt = data["runtime"]
@@ -2051,25 +2118,7 @@ def render_dashboard_page(data: Dict[str, Any]) -> str:
         if top_cmds
         else '<p class="text-muted small mb-0">Noch keine Befehle im Log.</p>'
     )
-    cards = [
-        _metric_card("Nachrichten", str(log["total_messages"]), "meshbot.log"),
-        _metric_card("Befehle", str(len(cmd)), f"{sum(cmd.values())} Aufrufe", "text-success"),
-        _metric_card("Nutzer", str(len(log["unique_users"])), "eindeutig", "text-info"),
-        _metric_card(
-            "BBS öffentlich",
-            str(rt["bbs_public_count"]),
-            "live" if rt["bbs_enabled"] else "deaktiviert",
-        ),
-        _metric_card("BBS DMs", str(rt["bbs_dm_count"])),
-        _metric_card(
-            "Mesh-Knoten",
-            str(rt["mesh_nodes_total"]),
-            f"{rt['interfaces_active']} Radio(s)",
-            "text-success",
-        ),
-        _safe_status_card(_hardware_status_card, rt.get("link_status"), "Funk-Hardware", "hardware"),
-        _safe_status_card(_mqtt_status_card, rt.get("link_status"), "MQTT-Status", "mqtt"),
-    ]
+    cards = [html for _key, html in _kpi_cards(log, rt, cmd)]
 
     recent_cmds_html = _command_list_items(log["command_timestamps"][-12:])
     recent_msgs_html = _message_list_items(log.get("recent_messages") or [])
@@ -2157,7 +2206,7 @@ def render_dashboard_page(data: Dict[str, Any]) -> str:
       <button type="button" id="dash-refresh-btn" class="btn btn-success">
         <i class="bi bi-arrow-clockwise me-2"></i>Aktualisieren
       </button>
-      <p class="small text-muted mt-2 mb-0">Stand {html_escape(stand_time)}</p>
+      <p class="small text-muted mt-2 mb-0">Stand <span id="dash-stand-time">{html_escape(stand_time)}</span></p>
     </div>
   </div>
 </div>
@@ -2165,7 +2214,7 @@ def render_dashboard_page(data: Dict[str, Any]) -> str:
 
 <div class="dash-panels">
 <div data-dash-panel="stats">
-<div class="stat-grid">{"".join(cards)}</div>
+<div class="stat-grid" id="dash-kpi-grid" data-api="/api/public/kpi-tiles">{"".join(cards)}</div>
 
 <div class="section-card mb-4">
   <h2 class="section-title h5"><i class="bi bi-chat-quote me-2 text-success"></i>Message of the Day</h2>
@@ -2243,6 +2292,7 @@ def render_dashboard_page(data: Dict[str, Any]) -> str:
 <script type="application/json" id="dash-chart-data">{chart_data_json}</script>
 <script src="/static/portal/chart.umd.min.js"></script>
 <script src="/static/portal/dashboard-charts.js"></script>
-<script src="/static/portal/dashboard-views.js?v=2"></script>
+<script src="/static/portal/dashboard-live.js?v=1"></script>
+<script src="/static/portal/dashboard-views.js?v=3"></script>
 """
 

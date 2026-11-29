@@ -53,6 +53,10 @@
 
   function refreshDashboard() {
     var target = normalizeView(currentView());
+    if (target === "stats" && typeof window.hessenbotRefreshKpis === "function") {
+      window.hessenbotRefreshKpis();
+      return;
+    }
     var path = window.location.pathname || "/";
     var nextHash = target === "stats" ? "" : "#" + target;
     var nextUrl = path + nextHash;

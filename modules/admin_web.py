@@ -411,6 +411,24 @@ def create_app(
             + portal_shell_end()
         )
 
+    @app.route("/api/public/kpi-tiles")
+    @limiter.limit("30 per minute")
+    def api_public_kpi_tiles():
+        from modules.web_dashboard import collect_kpi_tiles_payload
+
+        try:
+            payload = collect_kpi_tiles_payload(log_dir)
+        except Exception:
+            from modules.log import logger
+
+            logger.exception("System: KPI tiles payload failed")
+            resp = jsonify({"error": "unavailable"})
+            resp.status_code = 503
+        else:
+            resp = jsonify(payload)
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+
     @app.route("/login")
     @app.route("/admin/login")
     def login_legacy_redirect():

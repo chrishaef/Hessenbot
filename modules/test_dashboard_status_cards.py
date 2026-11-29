@@ -66,6 +66,39 @@ class DashboardStatusCardTests(unittest.TestCase):
         with mock.patch.object(web_dashboard, "_safe_link_status", return_value=None):
             self.assertIsNone(web_dashboard.collect_runtime_stats()["link_status"])
 
+    def test_hardware_tile_title_and_tcp_subtitle_hidden(self):
+        link = _link(True)
+        link["hardware"][0].update(type="tcp", type_label="TCP (meshtasticd)")
+        html = _hardware_status_card(link)
+        self.assertIn("LoRa Transceiver", html)
+        self.assertNotIn("Funk-Hardware", html)
+        self.assertNotIn("meshtasticd", html)
+        self.assertNotIn("TCP", html)
+        link["hardware"][0].update(connected=False, state="down", detail="")
+        self.assertNotIn("meshtasticd", _hardware_status_card(link))
+        serial = _hardware_status_card(_link(True))
+        self.assertIn("Serial (USB)", serial)
+
+    def test_mqtt_tile_splits_active_and_packet_count(self):
+        link = _link(mqtt_state="ok")
+        link["mqtt"]["detail"] = "MQTT am Node aktiv · 12 MQTT-Pakete seit Bot-Start"
+        html = _mqtt_status_card(link)
+        self.assertIn("MQTT am Node aktiv<br>12 MQTT-Pakete seit Start", html)
+        self.assertNotIn("Bot-Start", html)
+
+    def test_kpi_payload_contains_all_tiles(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as td:
+            payload = web_dashboard.collect_kpi_tiles_payload(td)
+        self.assertEqual(
+            set(payload["tiles"]),
+            {"messages", "commands", "users", "bbs_public", "bbs_dm", "nodes", "hardware", "mqtt"},
+        )
+        for key, html in payload["tiles"].items():
+            self.assertIn(f'data-kpi="{key}"', html)
+        self.assertRegex(payload["stand"], r"^\d\d:\d\d$")
+
 
 if __name__ == "__main__":
     unittest.main()
