@@ -12,17 +12,26 @@
   --text-primary: #212529;
   --text-secondary: #495057;
   --intro-color: #444;
+  --mono-font: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace;
+  --card-glass: rgba(255, 255, 255, 0.78);
+  --card-shadow: 0 2px 16px rgba(15, 20, 25, 0.06);
+  --card-shadow-hover: 0 6px 24px rgba(15, 20, 25, 0.1), 0 0 0 1px rgba(16, 185, 129, 0.2);
 }
 
 [data-bs-theme="dark"] {
-  --sidebar-bg: #1e2226;
-  --card-border: #2e3338;
-  --body-bg: #212529;
-  --card-bg: #2b3035;
-  --card-bg-muted: #1e2226;
+  --sidebar-bg: #161d24;
+  --card-border: rgba(255, 255, 255, 0.1);
+  --body-bg: #0f1419;
+  --card-bg: #161d24;
+  --card-bg-muted: #0f1419;
   --text-primary: #f0f2f4;
   --text-secondary: #adb5bd;
   --intro-color: #ced4da;
+  --green: #10b981;
+  --green-dark: #059669;
+  --card-glass: rgba(22, 29, 36, 0.72);
+  --card-shadow: 0 4px 24px rgba(0, 0, 0, 0.28);
+  --card-shadow-hover: 0 8px 32px rgba(0, 0, 0, 0.38), 0 0 0 1px rgba(16, 185, 129, 0.18);
 }
 
 /* ─── Particle background ────────────────────────────────── */
@@ -1930,3 +1939,150 @@ pre.admin-pre {
   color: #dee2e6;
 }
 
+/* ─── MeshHessen look (cards, KPI, lists) ────────────────── */
+.metric-card,
+.section-card,
+.dash-panel {
+  background: var(--card-glass);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  border: 1px solid var(--card-border);
+  border-radius: 0.75rem;
+  box-shadow: var(--card-shadow);
+  transition: background-color 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease,
+    transform 0.2s ease;
+}
+
+.metric-card:hover,
+.section-card:hover,
+.dash-panel:hover {
+  border-color: rgba(16, 185, 129, 0.35);
+  box-shadow: var(--card-shadow-hover);
+}
+
+.metric-card:hover {
+  transform: translateY(-1px);
+}
+
+.stat-grid {
+  gap: 0.85rem;
+}
+
+.stat-grid .metric-card {
+  padding: 0.95rem 1.1rem;
+}
+
+.section-card,
+.dash-panel {
+  padding: 1.25rem 1.4rem;
+}
+
+.metric-label {
+  font-size: 0.72rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-secondary);
+}
+
+.metric-label.metric-sub {
+  text-transform: none;
+  letter-spacing: 0;
+  font-size: 0.74rem;
+  opacity: 0.85;
+}
+
+.stat-grid .metric-value {
+  font-size: 2.1rem;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  margin: 0.2rem 0 0.15rem;
+}
+
+.stat-grid .metric-value.text-success {
+  color: #22c55e !important;
+}
+
+.metric-value--status {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  font-size: 1.45rem !important;
+  line-height: 1.25;
+}
+
+.metric-status-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.metric-card--status .metric-sub {
+  overflow-wrap: anywhere;
+}
+
+.metric-value--status .status-dot {
+  width: 11px;
+  height: 11px;
+}
+
+.status-up { background: #22c55e; box-shadow: 0 0 8px rgba(34, 197, 94, 0.6); }
+
+.status-dot--pulse {
+  animation: status-pulse 2s ease-out infinite;
+}
+
+.status-dot--pulse.status-down {
+  --pulse-rgb: 220, 53, 69;
+}
+
+.status-dot--pulse.status-up {
+  --pulse-rgb: 34, 197, 94;
+}
+
+@keyframes status-pulse {
+  0% { box-shadow: 0 0 0 0 rgba(var(--pulse-rgb, 34, 197, 94), 0.55); }
+  70% { box-shadow: 0 0 0 9px rgba(var(--pulse-rgb, 34, 197, 94), 0); }
+  100% { box-shadow: 0 0 0 0 rgba(var(--pulse-rgb, 34, 197, 94), 0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .status-dot--pulse { animation: none; }
+  .metric-card:hover { transform: none; }
+}
+
+.section-card h2,
+.dash-panel h2 {
+  letter-spacing: -0.01em;
+}
+
+.dash-list li {
+  padding: 0.6rem 0;
+  border-bottom-color: var(--card-border);
+  line-height: 1.45;
+}
+
+.dash-list--mono li,
+.dash-toplist-msg__meta,
+.dash-bbs-meta,
+.dash-dm-time-v {
+  font-family: var(--mono-font);
+  font-size: 0.82rem;
+}
+
+.dash-toplist-msg {
+  padding: 0.75rem 0;
+}
+
+.font-monospace,
+code,
+.admin-log-view {
+  font-family: var(--mono-font);
+}
+
+[data-bs-theme="dark"] .portal-sidebar,
+[data-bs-theme="dark"] .limits-settings-block,
+[data-bs-theme="dark"] .ct-channel-row {
+  background: var(--card-bg);
+  border-color: var(--card-border);
+}
