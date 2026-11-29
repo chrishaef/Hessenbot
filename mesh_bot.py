@@ -182,7 +182,8 @@ def handle_ping(message_from_id, deviceID,  message, hop, snr, rssi, isDM, chann
     if  "?" in message and isDM:
         pingHelp = (
             "🤖 Hessenbot · Ping-Hilfe:\n"
-            "🏓 ping / test — gehört-Bestätigung mit Ort, Hops, SNR/RSSI oder MQTT\n"
+            "🏓 ping — gehört-Bestätigung mit Ort, Hops, SNR/RSSI oder MQTT\n"
+            "🎙 test — Absender, Bot-Standort, Funk/MQTT + Hops, SNR/RSSI (nur Funk)\n"
             "🏓 ping <Zahl> — mehrere Pings per DM.\n"
             "🏓 ping @Knoten — Ping als BBS-DM."
         )
@@ -198,7 +199,7 @@ def handle_ping(message_from_id, deviceID,  message, hop, snr, rssi, isDM, chann
         first = first[:-1]
 
     if first == "test":
-        msg = format_ping_qsl_response(message_from_id, deviceID, hop, "test", snr, rssi)
+        msg = format_test_reply(message_from_id, deviceID, hop, snr, rssi)
         type = "🎙TEST"
     elif first == "ping":
         msg = format_ping_qsl_response(message_from_id, deviceID, hop, "ping", snr, rssi)
@@ -1805,12 +1806,14 @@ def onReceive(packet, interface):
                             f"{get_name_from_number(message_from_id, 'short', rxNode)}"
                         )
                     else:
-                        from modules.settings import channel_test_mode
+                        from modules.settings import channel_test_emoji_for, channel_test_mode
 
-                        _ct_mode, _ct_emoji, _ct_hops = channel_test_mode(channel_number)
+                        _ct_mode, _ct_emoji, _ct_hops, _ct_mqtt_emoji = channel_test_mode(channel_number)
                         if _ct_mode == "react":
                             send_emoji_reaction(
-                                _ct_emoji or "👍",
+                                channel_test_emoji_for(
+                                    _ct_emoji, _ct_mqtt_emoji, transport_label is not None
+                                ),
                                 channel_number,
                                 packet_id,
                                 rxNode,

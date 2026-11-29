@@ -2848,7 +2848,8 @@ def create_app(
                 if c.isdigit() and c not in seen:
                     seen.append(c)
             modes = {}
-            default_em = getattr(st, "CHANNEL_TEST_DEFAULT_EMOJI", "👍")
+            default_em = getattr(st, "CHANNEL_TEST_DEFAULT_EMOJI", "📡")
+            default_mqtt_em = getattr(st, "CHANNEL_TEST_DEFAULT_MQTT_EMOJI", "☁️")
             choices = set(getattr(st, "CHANNEL_TEST_EMOJI_CHOICES", (default_em,)))
             for ch in seen:
                 mode = (request.form.get(f"mode_{ch}") or "long").strip().lower()
@@ -2856,10 +2857,13 @@ def create_app(
                     emoji = (request.form.get(f"emoji_{ch}") or default_em).strip()
                     if emoji not in choices:
                         emoji = default_em
+                    mqtt_emoji = (request.form.get(f"emojimqtt_{ch}") or default_mqtt_em).strip()
+                    if mqtt_emoji not in choices:
+                        mqtt_emoji = default_mqtt_em
                     hops = request.form.get(f"hops_{ch}") in ("1", "on", "true", "True")
-                    modes[ch] = ("react", emoji, hops)
+                    modes[ch] = ("react", emoji, hops, mqtt_emoji)
                 else:
-                    modes[ch] = ("long", "", False)
+                    modes[ch] = ("long", "", False, "")
             # Modes for newly typed manual channels not yet in form selects → long
             try:
                 ops.save_channel_test_to_config(enabled, seen, modes)

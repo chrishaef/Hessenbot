@@ -736,6 +736,10 @@ body.page-login {
   gap: 0.35rem;
 }
 
+.ct-emoji-label {
+  min-width: 3rem;
+}
+
 .ct-react-opts {
   margin-top: 0.75rem;
   padding-top: 0.65rem;

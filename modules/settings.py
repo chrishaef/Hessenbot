@@ -685,14 +685,22 @@ except Exception as e:
     exit(1)
 
 
-CHANNEL_TEST_DEFAULT_EMOJI = "👍"
-CHANNEL_TEST_EMOJI_CHOICES = ("👍", "✅")
+CHANNEL_TEST_DEFAULT_EMOJI = "📡"
+CHANNEL_TEST_DEFAULT_MQTT_EMOJI = "☁️"
+CHANNEL_TEST_EMOJI_CHOICES = ("📡", "☁️", "👍", "✅", "🌐", "🛜", "📶")
+CHANNEL_TEST_MQTT_TOKEN = "mqtt="
+
+
+def _channel_test_pick(emoji: str, default: str) -> str:
+    return emoji if emoji in CHANNEL_TEST_EMOJI_CHOICES else default
 
 
 def parse_channel_test_modes(raw: str) -> dict:
-    """Parse modes string → {channel: (mode, emoji, hops)}.
+    """Parse modes string → {channel: (mode, emoji, hops, mqtt_emoji)}.
 
-    Examples: ``1=long``, ``2=react:👍``, ``3=react:✅:hops``.
+    ``emoji`` is used for Funk (LoRa), ``mqtt_emoji`` for MQTT/Gateway.
+    Examples: ``1=long``, ``2=react:📡``, ``3=react:📡:mqtt=☁️:hops``.
+    Legacy ``2=react:👍`` keeps 👍 for Funk; MQTT falls back to the default ☁️.
     """
     out = {}
     for part in str(raw or "").split(","):
@@ -707,63 +715,69 @@ def parse_channel_test_modes(raw: str) -> dict:
         if not rest:
             continue
         hops = False
+        emoji = CHANNEL_TEST_DEFAULT_EMOJI
+        mqtt_emoji = CHANNEL_TEST_DEFAULT_MQTT_EMOJI
         if ":" in rest:
             mode, rem = rest.split(":", 1)
             mode = mode.strip().lower()
-            bits = [b.strip() for b in rem.split(":") if b.strip()]
-            emoji = CHANNEL_TEST_DEFAULT_EMOJI
-            for bit in bits:
+            for bit in (b.strip() for b in rem.split(":")):
+                if not bit:
+                    continue
                 if bit.lower() == "hops":
                     hops = True
-                elif bit in CHANNEL_TEST_EMOJI_CHOICES:
-                    emoji = bit
-                elif bit:  # unknown token — treat as emoji if plausible
+                elif bit.lower().startswith(CHANNEL_TEST_MQTT_TOKEN):
+                    mqtt_emoji = bit[len(CHANNEL_TEST_MQTT_TOKEN):].strip()
+                else:
                     emoji = bit
         else:
             mode = rest.lower()
-            emoji = CHANNEL_TEST_DEFAULT_EMOJI
         if mode not in ("long", "react"):
             mode = "long"
         if mode == "long":
-            emoji = ""
-            hops = False
-        elif emoji not in CHANNEL_TEST_EMOJI_CHOICES:
-            emoji = CHANNEL_TEST_DEFAULT_EMOJI
-        out[ch] = (mode, emoji, hops)
+            out[ch] = ("long", "", False, "")
+            continue
+        out[ch] = (
+            "react",
+            _channel_test_pick(emoji, CHANNEL_TEST_DEFAULT_EMOJI),
+            hops,
+            _channel_test_pick(mqtt_emoji, CHANNEL_TEST_DEFAULT_MQTT_EMOJI),
+        )
     return out
 
 
 def serialize_channel_test_modes(modes: dict) -> str:
-    """Serialize {ch: (mode, emoji[, hops])} → config string."""
+    """Serialize {ch: (mode, emoji[, hops[, mqtt_emoji]])} → config string."""
     parts = []
     for ch in sorted(modes.keys(), key=lambda x: (len(str(x)), str(x))):
-        entry = modes[ch]
-        if len(entry) >= 3:
-            mode, emoji, hops = entry[0], entry[1], bool(entry[2])
-        else:
-            mode, emoji, hops = entry[0], entry[1], False
-        mode = str(mode or "long").lower()
-        if mode == "react":
-            em = emoji or CHANNEL_TEST_DEFAULT_EMOJI
-            s = f"{ch}=react:{em}"
-            if hops:
-                s += ":hops"
-            parts.append(s)
-        else:
+        entry = tuple(modes[ch])
+        mode = str(entry[0] or "long").lower()
+        if mode != "react":
             parts.append(f"{ch}=long")
+            continue
+        emoji = _channel_test_pick(entry[1] if len(entry) > 1 else "", CHANNEL_TEST_DEFAULT_EMOJI)
+        hops = bool(entry[2]) if len(entry) > 2 else False
+        mqtt_emoji = _channel_test_pick(
+            entry[3] if len(entry) > 3 else "", CHANNEL_TEST_DEFAULT_MQTT_EMOJI
+        )
+        s = f"{ch}=react:{emoji}:{CHANNEL_TEST_MQTT_TOKEN}{mqtt_emoji}"
+        if hops:
+            s += ":hops"
+        parts.append(s)
     return ",".join(parts)
 
 
 def channel_test_mode(channel_number) -> tuple:
-    """Return (mode, emoji, hops_enabled). Default (\"long\", \"\", False)."""
+    """Return (mode, emoji, hops_enabled, mqtt_emoji). Default (\"long\", \"\", False, \"\")."""
     try:
         ch = str(int(channel_number))
     except (TypeError, ValueError):
         ch = str(channel_number).strip()
     modes = parse_channel_test_modes(globals().get("channel_test_modes", ""))
-    if ch not in modes:
-        return "long", "", False
-    entry = modes[ch]
-    if len(entry) >= 3:
-        return entry[0], entry[1], bool(entry[2])
-    return entry[0], entry[1], False
+    return modes.get(ch, ("long", "", False, ""))
+
+
+def channel_test_emoji_for(emoji: str, mqtt_emoji: str, via_tunnel: bool) -> str:
+    """Reaction emoji: MQTT/Gateway packets use ``mqtt_emoji``, LoRa uses ``emoji``."""
+    if via_tunnel:
+        return mqtt_emoji or CHANNEL_TEST_DEFAULT_MQTT_EMOJI
+    return emoji or CHANNEL_TEST_DEFAULT_EMOJI

@@ -18,6 +18,7 @@ import io # for suppressing output on watchdog
 # homebrew 'modules'
 from modules.settings import *
 from modules.log import logger, getPrettyTime, CustomFormatter
+from modules.channel_test_reply import build_test_reply, hop_count_label as _hop_count_label, parse_hop_info as _parse_hop_info
 from modules.paths import ensure_parent_dir, path_in_repo
 import modules.nodedb as _ndb
 
@@ -1043,31 +1044,6 @@ def mesh_hops_for_mqtt_sender(
     return hop_count
 
 
-def _hop_count_label(hop_n: int | None) -> str:
-    if hop_n is None:
-        return "? Hops"
-    if hop_n == 1:
-        return "1 Hop"
-    return f"{hop_n} Hops"
-
-
-def _parse_hop_info(hop: str) -> tuple[int | None, str]:
-    """Hop-Anzahl und Verbindungstyp (LoRa / MQTT) aus der Paket-Hop-Zeichenkette."""
-    hop_s = (hop or "").strip()
-    m = re.search(r"(\d+)\s*Hop", hop_s, re.I)
-    hop_n = int(m.group(1)) if m else None
-    upper = hop_s.upper()
-    if "MQTT" in upper:
-        return (hop_n if hop_n is not None else 0), "MQTT"
-    if "GATEWAY" in upper or hop_s.startswith("Gateway"):
-        return (hop_n if hop_n is not None else 0), "MQTT"
-    if hop_s == "Direct" or hop_s.startswith("Direct"):
-        return 0, "LoRa"
-    if hop_n is not None:
-        return hop_n, "LoRa"
-    return None, "LoRa"
-
-
 def bot_place_name() -> str:
     if location_enabled:
         try:
@@ -1091,7 +1067,6 @@ def bot_maidenhead() -> str:
 
 
 _PING_TITLE = {
-    "test": ("🎙", "Test"),
     "ping": ("🏓", "Ping"),
     "ack": ("✋", "ACK"),
     "cq": ("📡", "CQ"),
@@ -1116,6 +1091,14 @@ def _fmt_rf_signal(snr, rssi) -> str:
     except (TypeError, ValueError):
         pass
     return " · ".join(parts)
+
+
+def format_test_reply(message_from_id, deviceID, hop: str, snr=None, rssi=None) -> str:
+    """`test` reply: sender, bot place + Maidenhead, MQTT/Funk + hops, optional SNR/RSSI."""
+    long_name = get_name_from_number(message_from_id, "long", deviceID)
+    if not long_name or str(long_name).startswith("!"):
+        long_name = get_name_from_number(message_from_id, "short", deviceID)
+    return build_test_reply(long_name, bot_place_name(), bot_maidenhead(), hop, snr, rssi)
 
 
 def _ping_signal_line(hop: str, snr=None, rssi=None) -> str:
@@ -1148,7 +1131,7 @@ def format_ping_qsl_response(
     message_from_id,
     deviceID,
     hop: str,
-    keyword: str = "test",
+    keyword: str = "ping",
     snr=None,
     rssi=None,
 ) -> str:
@@ -1156,8 +1139,8 @@ def format_ping_qsl_response(
     long_name = get_name_from_number(message_from_id, "long", deviceID)
     if not long_name or str(long_name).startswith("!"):
         long_name = get_name_from_number(message_from_id, "short", deviceID)
-    key = (keyword or "test").strip().lower()
-    emoji, title = _PING_TITLE.get(key, ("🎙", (keyword or "Test").strip() or "Test"))
+    key = (keyword or "ping").strip().lower()
+    emoji, title = _PING_TITLE.get(key, ("🏓", (keyword or "Ping").strip() or "Ping"))
     place = bot_place_name()
     grid = bot_maidenhead()
     loc = f"{place} {grid}".strip() if grid else place
@@ -2101,9 +2084,9 @@ def send_emoji_reaction(emoji: str, channel: int, reply_to_id, nodeInt: int = 1)
     except (TypeError, ValueError):
         logger.warning(f"System: send_emoji_reaction — invalid reply_to_id={reply_to_id!r}")
         return False
-    text = (emoji or getattr(st, "CHANNEL_TEST_DEFAULT_EMOJI", "👍") or "👍").strip()
+    text = (emoji or getattr(st, "CHANNEL_TEST_DEFAULT_EMOJI", "📡") or "📡").strip()
     if not text:
-        text = "👍"
+        text = "📡"
     try:
         from meshtastic import mesh_pb2
         from meshtastic import portnums_pb2

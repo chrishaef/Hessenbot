@@ -6,6 +6,7 @@ Notable changes for Hessenbot (Meshhessen). Format inspired by [Keep a Changelog
 
 ### Changed
 
+- **Channel-Test / `!test`**: neue Antwort in vier Zeilen (`🎙 Test von …`, `📍 Ort · Maidenhead`, `📡 Funk`/`☁️ MQTT` + Hops, `📶 SNR … · RSSI …`); Signalzeile entfällt, wenn keine Werte vorliegen (typisch MQTT). `!ping`/`!ack`/`!cq` unverändert. Reaction-Modus: eigenes Emoji für Funk (📡) und MQTT (☁️), je Kanal im Web-Admin wählbar (Whitelist erweitert; Config `modes`: `2=react:📡:mqtt=☁️[:hops]`, alte Einträge wie `react:👍` bleiben gültig, Funk behält 👍, MQTT/Gateway sendet dann ☁️; ein nacktes `react` ohne Emoji sendet jetzt 📡 statt 👍); lange Absendernamen werden gekürzt (Antwort bleibt ein Paket); Admin-Texte vereinfacht
 - **Admin Übersicht**: aufgeräumt — Erklärtexte unter „Verbindung“, `!sysinfo`/sysEnv.sh- und thermal-zone/vcgencmd-Hinweise bei CPU-Last/-Temperatur sowie der Tab-Hinweis am Seitenende entfernt (Statusanzeigen und Messwerte bleiben); engere Abstände
 
 ### Added
