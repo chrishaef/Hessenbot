@@ -142,7 +142,7 @@ install_radio_config() {
     write_file "$avail" 644 root:root <"$src"
     if [[ "${FULL_POWER:-0}" == "1" ]]; then
         if [[ "$DRY_RUN" == "1" ]]; then
-            _emit INFO "[dry-run] fullpower.sh on (Volllast-PA-Kurve + systemd-Drop-in)"
+            _emit INFO "[dry-run] fullpower.sh on (Full gain: PA-Kurve aus + systemd-Drop-in)"
         else
             MESHTASTICD_ETC="$MESHTASTICD_ETC" RADIO_PRESET_FILE="$RADIO_PRESET_FILE" HB_STATE_DIR="$HB_STATE_DIR" HB_DIR="${HB_DIR:-/opt/Hessenbot}" \
                 bash "$INSTALL_LIB_DIR/../fullpower.sh" on --accept-high-power --no-restart

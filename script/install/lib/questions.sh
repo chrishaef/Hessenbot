@@ -192,22 +192,31 @@ ask_antenna() {
     ask_tx_power
 }
 
-# normalize_tx_power RAW -> integer dBm on stdout (0..RADIO_TX_POWER_MAX; 0 = firmware picks the region maximum); "max"/"full" = RADIO_TX_POWER_MAX, ""/"auto" = default
+# normalize_tx_power RAW -> integer dBm on stdout. Official curve: 0..RADIO_TX_POWER_MAX (0 = firmware picks the region maximum);
+# Full gain (FULL_POWER=1): RADIO_TX_POWER_FULLGAIN_MIN..MAX (chip dBm). "max"/"full" = upper bound, ""/"auto" = default
 normalize_tx_power() {
-    local raw="${1,,}"
+    local raw="${1,,}" min=0 max="$RADIO_TX_POWER_MAX"
+    if [[ "${FULL_POWER:-}" == "1" ]]; then
+        min="${RADIO_TX_POWER_FULLGAIN_MIN:-1}"
+        max="${RADIO_TX_POWER_FULLGAIN_MAX:-22}"
+    fi
     case "$raw" in
         "" | auto) echo "$RADIO_TX_POWER_DEFAULT" ;;
-        max | full | voll) echo "$RADIO_TX_POWER_MAX" ;;
+        max | full | voll) echo "$max" ;;
         *)
             [[ "$raw" =~ ^[0-9]+$ ]] || return 1
-            ((10#$raw <= RADIO_TX_POWER_MAX)) || return 1
+            ((10#$raw >= min && 10#$raw <= max)) || return 1
             echo "$((10#$raw))"
             ;;
     esac
 }
 
-# 0 is not "off": the firmware then uses the region maximum (EU_868: 27 dBm), so it needs the same confirmation as high values
-tx_power_needs_ack() { (($1 == 0 || $1 > RADIO_TX_POWER_EU_SAFE)); }
+# 0 is not "off": the firmware then uses the region maximum, so it needs the same confirmation as high values.
+# With Full gain the --accept-high-power confirmation already covers the power range.
+tx_power_needs_ack() {
+    [[ "${FULL_POWER:-}" != "1" ]] || return 1
+    (($1 == 0 || $1 > RADIO_TX_POWER_EU_SAFE))
+}
 
 warn_tx_power_high() {
     local power="$1" eirp
@@ -226,27 +235,27 @@ warn_tx_power_high() {
     warn "Du bist selbst fuer die Einhaltung der Vorschriften verantwortlich."
 }
 
-# ask_full_power: --full-power switches the RAK13302 PA curve (script/install/fullpower.sh) to 22 dBm at the chip (~30 dBm at the connector).
+# ask_full_power: --full-power switches the RAK13302 to Full gain (script/install/fullpower.sh): the PA curve is disabled,
+# lora.tx_power is the SX1262 output (1-22 dBm) and the PA adds about 11 dB (up to ~33 dBm at the connector).
 # High power is the operator's responsibility: needs --accept-high-power (unattended) or an explicit interactive confirmation; the answer is kept in the state file.
 ask_full_power() {
     [[ "$FULL_POWER_REQ" == "1" ]] || return 0
     if [[ "$FULL_POWER" != "1" ]]; then
-        warn "Volllast-Profil: SX1262 mit 22 dBm, ca. 30 dBm am Antennenanschluss der RAK13302 (plus Antennengewinn ${ANTENNA_GAIN:-0} dBi)."
-        warn "Gesetzlich zaehlt die tatsaechlich abgestrahlte Leistung (ERP/EIRP): Antennengewinn erhoeht sie, Kabel- und Filterverluste (z. B. Bandpass) senken sie. Zur Orientierung (keine Rechtsberatung): 869,4-869,65 MHz bis 27 dBm ERP (10 % Duty Cycle), 868,0-868,6 MHz bis 14 dBm ERP (1 %). Hohe Chip-/Anschlussleistung nur auf eigene Verantwortung, nur mit Antenne oder 50-Ohm-Last."
+        warn "WARNUNG! Der Full Gain Modus lässt Sendeleistung bis ~33dBm zu! Antennengewinn, Leitungs- und Filterverluste beachten um zulässigen EIRP nicht zu überschreiten!"
         if [[ "$FULL_POWER_ACCEPT" == "1" ]]; then
-            log "Volllast-Profil mit --accept-high-power bestaetigt."
+            log "Full gain mit --accept-high-power bestaetigt."
         elif [[ "$ASSUME_YES" == "1" || "${RESUME:-0}" == "1" ]]; then
-            die "Volllast-Profil braucht --accept-high-power."
-        elif ! confirm "Volllast-Profil trotz Warnung aktivieren?" n; then
+            die "Full gain braucht --accept-high-power."
+        elif ! confirm "Full gain trotz Warnung aktivieren?" n; then
             FULL_POWER_REQ=0
             return 0
         fi
         FULL_POWER=1
     fi
-    log "Volllast-Profil aktiv: lora.tx_power 27 (oder 0/max) = ca. 30 dBm am Anschluss. Bleibt nach meshtasticd-Updates erhalten (systemd-Drop-in)."
+    log "Full gain aktiv: lora.tx_power 1-22 = Chip-dBm, am Anschluss ca. +11 dB. Bleibt nach meshtasticd-Updates erhalten (systemd-Drop-in)."
 }
 
-# ask_tx_power: choose lora.tx_power (0..RADIO_TX_POWER_MAX, "max" = full power, 0 = region maximum); values above the EU-safe level need a confirmation
+# ask_tx_power: choose lora.tx_power (0..RADIO_TX_POWER_MAX, with Full gain 1..22 chip dBm; "max" = upper bound, 0 = region maximum); values above the EU-safe level need a confirmation
 ask_tx_power() {
     local power interactive=1
     ask_full_power
@@ -255,12 +264,17 @@ ask_tx_power() {
     while true; do
         if [[ -z "$TX_POWER" && "$interactive" == "1" && "$ANTENNA_OK" == "1" ]]; then
             tty_print ""
-            tty_print "Sendeleistung (lora.tx_power, ${RADIO_TX_POWER_EU_SAFE} dBm = Empfehlung; 'max' = Volllast ${RADIO_TX_POWER_MAX} dBm, 0 = Regions-Maximum der Firmware; der Installer kuerzt nichts, die Firmware begrenzt ohne HAM-Modus auf das Regionslimit)"
-            ask "tx_power in dBm (0-${RADIO_TX_POWER_MAX} oder max)" "$RADIO_TX_POWER_DEFAULT"
+            if [[ "$FULL_POWER" == "1" ]]; then
+                tty_print "Sendeleistung (lora.tx_power, Full gain: Chip-dBm 1-22, am Anschluss ca. +11 dB; ${RADIO_TX_POWER_DEFAULT} = Default)"
+                ask "tx_power in dBm (1-22 oder max)" "$RADIO_TX_POWER_DEFAULT"
+            else
+                tty_print "Sendeleistung (lora.tx_power, ${RADIO_TX_POWER_EU_SAFE} dBm = Empfehlung; 0-${RADIO_TX_POWER_MAX} dBm am Anschluss, 0 = Regions-Maximum der Firmware)"
+                ask "tx_power in dBm (0-${RADIO_TX_POWER_MAX} oder max)" "$RADIO_TX_POWER_DEFAULT"
+            fi
             TX_POWER="$REPLY_VALUE"
         fi
         power="$(normalize_tx_power "$TX_POWER")" || {
-            [[ "$interactive" == "1" && -z "$TX_POWER_REQ" ]] || die "Ungueltige tx_power '$TX_POWER' (0-${RADIO_TX_POWER_MAX} dBm oder max)."
+            [[ "$interactive" == "1" && -z "$TX_POWER_REQ" ]] || die "Ungueltige tx_power '$TX_POWER' (ohne Full gain 0-${RADIO_TX_POWER_MAX}, mit Full gain 1-22 dBm, oder max)."
             warn "Ungueltige Eingabe: $TX_POWER"
             TX_POWER=""
             continue

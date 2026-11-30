@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-# RAK13302 PA curve (TX_GAIN_LORA) as meshtasticd uses it: what a lora.tx_power setting really means at the chip,
-# and whether the Hessenbot full-power profile (script/install/fullpower.sh) is active in the LoRa YAML.
+# RAK13302 PA curve (TX_GAIN_LORA) as meshtasticd uses it, and the Hessenbot "Full gain" mode (script/install/fullpower.sh):
+# Full gain replaces the curve by a single zero gain, so the firmware no longer subtracts PA gain and lora.tx_power is the
+# SX1262 output in dBm (1..22); the SKY66122 PA adds about 11 dB at the connector.
 # Mirrors RadioInterface::applyModemConfig/limitPower from meshtastic/firmware (Portduino, region EU_868).
 # Run: python -m pytest modules/test_lora_fullpower.py -q
 
@@ -15,11 +16,16 @@ from dataclasses import dataclass
 from typing import List, Optional, Sequence, Tuple
 
 OFFICIAL_TX_GAIN_LORA: Tuple[int, ...] = (9, 9, 10, 11, 9, 8, 9, 10, 10, 10, 11, 12, 12, 12, 12, 12, 12, 12, 12, 10, 9, 8)
-FULLPOWER_TX_GAIN_LORA: Tuple[int, ...] = (9, 9, 10, 11, 9, 8, 9, 10, 10, 10, 11, 12, 12, 12, 12, 12, 11, 10, 9, 8, 7, 5)
+FULLGAIN_TX_GAIN_LORA: Tuple[int, ...] = (0,)
+# Earlier Hessenbot revision (only setting 27 reached 22 dBm at the chip); still recognised as "Full gain" and migrated.
+LEGACY_FULLPOWER_TX_GAIN_LORA: Tuple[int, ...] = (9, 9, 10, 11, 9, 8, 9, 10, 10, 10, 11, 12, 12, 12, 12, 12, 11, 10, 9, 8, 7, 5)
 
 REGION_POWER_LIMIT_DBM = 27  # EU_868 powerLimit; applies unless the node is in HAM mode (is_licensed)
 SX126X_MAX_POWER_DBM = 22  # meshtasticd default for SX126x (YAML SX126X_MAX_POWER must stay unset on the RAK13302)
-PA_TYPICAL_GAIN_AT_MAX_DB = 8  # SKY66122 gain at 22 dBm drive (last official curve point): about 30 dBm at the connector
+OFFICIAL_MAX_DBM = 27  # official curve: setting 0..27 = power at the connector
+FULLGAIN_MIN_DBM = 1  # 0 would mean "region maximum" to the firmware (= 22 dBm at the chip), never "off"
+FULLGAIN_MAX_DBM = SX126X_MAX_POWER_DBM
+FULLGAIN_PA_GAIN_DB = 11  # SKY66122 gain assumed by the Full gain display (estimate, not measured)
 
 LORA_YAML_NAME = "lora-hat-rak-6421-pi-hat.yaml"
 _TX_GAIN_RE = re.compile(r"^\s*TX_GAIN_LORA:\s*(.*?)\s*(?:#.*)?$")
@@ -48,10 +54,9 @@ def chip_power(tx_power: int, table: Sequence[int], licensed: bool = False) -> i
     return min(power, SX126X_MAX_POWER_DBM)
 
 
-def connector_estimate(chip_dbm: int) -> int:
-    """Rough power at the RAK13302 antenna connector (chip dBm + official PA gain); not measured, antenna gain excluded."""
-    index = max(0, min(chip_dbm, len(OFFICIAL_TX_GAIN_LORA) - 1))
-    return chip_dbm + OFFICIAL_TX_GAIN_LORA[index]
+def connector_estimate(setting: int) -> int:
+    """Full gain: estimated power at the RAK13302 antenna connector (chip dBm + PA gain); antenna gain excluded."""
+    return int(setting) + FULLGAIN_PA_GAIN_DB
 
 
 def read_tx_gain_table(path: str) -> Optional[Tuple[int, ...]]:
@@ -69,7 +74,7 @@ def read_tx_gain_table(path: str) -> Optional[Tuple[int, ...]]:
 
 @dataclass(frozen=True)
 class FullPowerStatus:
-    profile: str  # "fullpower" | "standard" | "custom" | "unknown"
+    profile: str  # "fullgain" | "standard" | "custom" | "unknown"
     table: Optional[Tuple[int, ...]]
     path: str
 
@@ -81,24 +86,17 @@ def detect_profile(meshtasticd_etc: Optional[str] = None) -> FullPowerStatus:
         table = read_tx_gain_table(path)
         if table is None:
             continue
-        if table == FULLPOWER_TX_GAIN_LORA:
-            return FullPowerStatus("fullpower", table, path)
+        if table in (FULLGAIN_TX_GAIN_LORA, LEGACY_FULLPOWER_TX_GAIN_LORA):
+            return FullPowerStatus("fullgain", table, path)
         if table == OFFICIAL_TX_GAIN_LORA:
             return FullPowerStatus("standard", table, path)
         return FullPowerStatus("custom", table, path)
     return FullPowerStatus("unknown", None, "")
 
 
-def describe_setting(tx_power: int, licensed: bool, status: FullPowerStatus) -> str:
-    """One German line: what the current setting does at the chip (empty when the curve is unknown)."""
-    if status.table is None:
-        return ""
-    setting = firmware_setting(tx_power, licensed)
-    chip = chip_power(tx_power, status.table, licensed)
-    note = f"Firmware-Setting {setting} dBm → SX1262 {chip} dBm"
-    if status.profile in ("fullpower", "standard"):
-        note += f" → ca. {connector_estimate(chip)} dBm am Antennenanschluss (Schätzung, ohne Antennengewinn)"
-    return note
+def power_range(full_gain: bool) -> Tuple[int, int]:
+    """Allowed lora.tx_power range (min, max) for the mode."""
+    return (FULLGAIN_MIN_DBM, FULLGAIN_MAX_DBM) if full_gain else (0, OFFICIAL_MAX_DBM)
 
 
 # --- Web admin switch: request file for the root helper (script/install/fullpower.sh install-helper) -----------------
@@ -131,9 +129,9 @@ def _read_result() -> Optional[dict]:
 
 
 def request_profile(enable: bool, timeout: float = 20.0, poll: float = 0.25) -> Tuple[bool, str]:
-    """Ask the root helper to switch the full-power profile and wait for its result (it restarts meshtasticd)."""
+    """Ask the root helper to switch the Full gain mode and wait for its result (it restarts meshtasticd)."""
     if not helper_available():
-        return False, "Root-Helper nicht installiert (einmalig: sudo bash script/install/fullpower.sh install-helper)."
+        return False, "Root-Helper nicht installiert (Installer bzw. update.sh ausführen)."
     action = "on" if enable else "off"
     nonce = secrets.token_hex(8)
     request_path = os.path.join(_request_dir(), "request")
@@ -150,4 +148,4 @@ def request_profile(enable: bool, timeout: float = 20.0, poll: float = 0.25) -> 
         if result and result.get("nonce") == nonce:
             return bool(result.get("ok")), str(result.get("message") or "")
         time.sleep(poll)
-    return False, "Keine Rückmeldung des Root-Helpers (Anfrage abgelegt; Status unten prüfen, ggf. journalctl -u hessenbot-fullpower)."
+    return False, "Keine Rückmeldung des Root-Helpers (Anfrage abgelegt; Status nach dem Neustart prüfen)."

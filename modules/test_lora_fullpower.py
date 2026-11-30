@@ -14,59 +14,61 @@ REPO = Path(__file__).resolve().parent.parent
 
 
 @pytest.mark.parametrize(
-    "setting,licensed,official,full",
+    "setting,official,full",
     [
-        (14, False, None, None),
-        (26, False, 14, 14),
-        (27, False, 15, 22),
-        (28, False, 15, 22),
-        (30, False, 15, 22),
-        (0, False, 15, 22),
-        (30, True, 22, 22),
+        (1, -8, 1),
+        (14, 5, 14),
+        (20, 9, 20),
+        (22, 10, 22),
+        (26, 14, 22),
+        (27, 15, 22),
+        (0, 15, 22),
     ],
 )
-def test_chip_power_matches_firmware_logic(setting, licensed, official, full):
-    if official is None:
-        assert fp.chip_power(setting, fp.OFFICIAL_TX_GAIN_LORA) == fp.chip_power(setting, fp.FULLPOWER_TX_GAIN_LORA)
-        return
-    assert fp.chip_power(setting, fp.OFFICIAL_TX_GAIN_LORA, licensed) == official
-    assert fp.chip_power(setting, fp.FULLPOWER_TX_GAIN_LORA, licensed) == full
+def test_chip_power_official_curve_vs_full_gain(setting, official, full):
+    assert fp.chip_power(setting, fp.OFFICIAL_TX_GAIN_LORA) == official
+    assert fp.chip_power(setting, fp.FULLGAIN_TX_GAIN_LORA) == full
 
 
-def test_fullpower_curve_only_differs_at_the_region_maximum():
-    for setting in range(0, 27):
-        if setting == 0:
-            continue
-        assert fp.chip_power(setting, fp.FULLPOWER_TX_GAIN_LORA) == fp.chip_power(setting, fp.OFFICIAL_TX_GAIN_LORA)
+def test_full_gain_chip_power_equals_setting_up_to_22():
+    for setting in range(1, 23):
+        assert fp.chip_power(setting, fp.FULLGAIN_TX_GAIN_LORA) == setting
+
+
+def test_connector_estimate_adds_11_db_in_full_gain():
+    assert fp.connector_estimate(20) == 31
+    assert fp.connector_estimate(22) == 33
+
+
+@pytest.mark.parametrize("full_gain,expected", [(False, (0, 27)), (True, (1, 22))])
+def test_power_range(full_gain, expected):
+    assert fp.power_range(full_gain) == expected
 
 
 def test_curves_fit_the_firmware_limit_of_22_points():
-    assert len(fp.OFFICIAL_TX_GAIN_LORA) == len(fp.FULLPOWER_TX_GAIN_LORA) == 22
-
-
-def test_connector_estimate_reaches_about_30_dbm_only_in_full_power():
-    assert fp.connector_estimate(fp.chip_power(27, fp.OFFICIAL_TX_GAIN_LORA)) == 27
-    assert fp.connector_estimate(fp.chip_power(27, fp.FULLPOWER_TX_GAIN_LORA)) == 30
+    assert len(fp.OFFICIAL_TX_GAIN_LORA) == len(fp.LEGACY_FULLPOWER_TX_GAIN_LORA) == 22
+    assert len(fp.FULLGAIN_TX_GAIN_LORA) == 1
 
 
 def test_python_and_shell_tables_match():
     sh = (REPO / "script" / "install" / "fullpower.sh").read_text(encoding="utf-8")
-    full = re.search(r'^FULL_TABLE="\[(.*?)\]"', sh, re.M).group(1)
-    official = re.search(r'^OFFICIAL_TABLE="\[(.*?)\]"', sh, re.M).group(1)
-    assert tuple(int(v) for v in full.split(",")) == fp.FULLPOWER_TX_GAIN_LORA
-    assert tuple(int(v) for v in official.split(",")) == fp.OFFICIAL_TX_GAIN_LORA
-    yaml = (REPO / "script" / "install" / "radios.d" / "lora-hat-rak-6421-pi-hat.yaml").read_text(encoding="utf-8")
-    assert fp.read_tx_gain_table(str(REPO / "script" / "install" / "radios.d" / "lora-hat-rak-6421-pi-hat.yaml")) == (
-        fp.OFFICIAL_TX_GAIN_LORA
-    )
-    assert "TX_GAIN_LORA" in yaml
+
+    def table(name: str):
+        return tuple(int(v) for v in re.search(rf'^{name}="\[(.*?)\]"', sh, re.M).group(1).split(","))
+
+    assert table("FULLGAIN_TABLE") == fp.FULLGAIN_TX_GAIN_LORA
+    assert table("OFFICIAL_TABLE") == fp.OFFICIAL_TX_GAIN_LORA
+    assert table("LEGACY_TABLE") == fp.LEGACY_FULLPOWER_TX_GAIN_LORA
+    yaml_path = REPO / "script" / "install" / "radios.d" / "lora-hat-rak-6421-pi-hat.yaml"
+    assert fp.read_tx_gain_table(str(yaml_path)) == fp.OFFICIAL_TX_GAIN_LORA
 
 
 @pytest.mark.parametrize(
     "table,profile",
     [
         (fp.OFFICIAL_TX_GAIN_LORA, "standard"),
-        (fp.FULLPOWER_TX_GAIN_LORA, "fullpower"),
+        (fp.FULLGAIN_TX_GAIN_LORA, "fullgain"),
+        (fp.LEGACY_FULLPOWER_TX_GAIN_LORA, "fullgain"),
         ((5,), "custom"),
     ],
 )
@@ -82,13 +84,6 @@ def test_detect_profile_reads_yaml(tmp_path: Path, table, profile):
 
 def test_detect_profile_unknown_without_yaml(tmp_path: Path):
     assert fp.detect_profile(str(tmp_path)).profile == "unknown"
-    assert fp.describe_setting(27, False, fp.detect_profile(str(tmp_path))) == ""
-
-
-def test_describe_setting_mentions_chip_and_connector():
-    status = fp.FullPowerStatus("fullpower", fp.FULLPOWER_TX_GAIN_LORA, "x")
-    text = fp.describe_setting(30, False, status)
-    assert "27 dBm" in text and "SX1262 22 dBm" in text and "30 dBm am Antennenanschluss" in text
 
 
 def _helper_dirs(tmp_path, monkeypatch):
@@ -113,7 +108,7 @@ def test_helper_available_needs_unit_and_writable_request_dir(tmp_path, monkeypa
 def test_request_profile_without_helper_fails_fast(tmp_path, monkeypatch):
     _helper_dirs(tmp_path, monkeypatch)
     ok, msg = fp.request_profile(True, timeout=0.2)
-    assert not ok and "install-helper" in msg
+    assert not ok and "Root-Helper" in msg
 
 
 def test_request_profile_writes_request_and_reads_matching_result(tmp_path, monkeypatch):

@@ -70,12 +70,12 @@ Optionen:
   --confirm-hardware      RAK6421 + RAK13302 (Slot 1) ohne HAT-EEPROM-Treffer bestaetigen (fuer --yes)
   --antenna yes|no        Antenne bestaetigt (Default: no -> TX aus)
   --antenna-gain DBI      Antennengewinn (Default 3; nur fuer die Leistungswarnung)
-  --tx-power DBM|max      lora.tx_power 0-30 dBm (Default 14); max = Volllast; 0 = Regions-Maximum der Firmware (nicht aus!).
-                          Kein eigener Cap des Installers; die Firmware begrenzt ohne HAM-Modus auf das Regionslimit.
+  --tx-power DBM|max      lora.tx_power 0-27 dBm (Default 14; offizielle Kurve = Leistung am Anschluss); mit --full-power 1-22 (Chip-dBm).
+                          max = Obergrenze des Modus; 0 = Regions-Maximum der Firmware (nicht aus!).
   --accept-tx-power       Werte ueber 14 dBm und 0 (= Regions-Maximum; moegliche Ueberschreitung der EU-868-Grenzwerte) bestaetigen (fuer --yes)
-  --full-power            RAK13302-Volllast-Profil (SX1262 22 dBm, ca. 30 dBm am Anschluss; script/install/fullpower.sh).
-                          Hohe Leistung auf eigene Verantwortung: gesetzlich zaehlt die abgestrahlte Leistung (ERP/EIRP).
-  --accept-high-power     Warnung zum Volllast-Profil bestaetigen (fuer --yes); Alias: --accept-illegal-power
+  --full-power            Full gain (RAK13302): PA-Kurve deaktiviert, tx_power = Chip-dBm (1-22), am Anschluss ca. +11 dB (bis ~33 dBm).
+                          Alias: --full-gain. Auf eigene Verantwortung: zulaessiger EIRP gilt (script/install/fullpower.sh).
+  --accept-high-power     Warnung zu Full gain bestaetigen (fuer --yes); Alias: --accept-illegal-power
   -h, --help
 EOF
 }
@@ -109,7 +109,7 @@ parse_args() {
             --antenna-gain) need_value "$@"; ANTENNA_GAIN="$2"; shift ;;
             --tx-power) need_value "$@"; TX_POWER_REQ="$2"; shift ;;
             --accept-tx-power) TX_POWER_ACCEPT=1 ;;
-            --full-power) FULL_POWER_REQ=1 ;;
+            --full-power | --full-gain) FULL_POWER_REQ=1 ;;
             --accept-high-power | --accept-illegal-power) FULL_POWER_ACCEPT=1 ;;
             --install-dir) need_value "$@"; HB_DIR="$2"; HB_VENV="$2/venv"; shift ;;
             -h | --help) usage; exit 0 ;;

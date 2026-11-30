@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Hessenbot: RAK13302 full-power profile for meshtasticd (SX1262 at 22 dBm -> about 30 dBm at the antenna connector).
+# Hessenbot: RAK13302 "Full gain" mode for meshtasticd (curve disabled: lora.tx_power = SX1262 dBm 1..22, about +11 dB at the
+# antenna connector, so up to ~33 dBm).
 #
 #   sudo bash script/install/fullpower.sh on  --accept-high-power [--no-restart]
 #   sudo bash script/install/fullpower.sh off [--no-restart]
@@ -9,10 +10,11 @@
 #
 # Internal (called by systemd as root): ensure (before every meshtasticd start), apply-request (web admin request).
 #
-# How it works: EU_868 limits lora.tx_power to 27 dBm in the firmware (outside HAM mode). The firmware then subtracts the
-# PA gain from TX_GAIN_LORA (index = SX1262 dBm). The official curve maps a setting of 27 to 15 dBm at the chip. The
-# full-power curve is identical up to a setting of 26 and maps 27 (= region maximum, also 0/28..30) to 22 dBm at the chip
-# (SX126x maximum), which the SKY66122 raises to about 30 dBm. No HAM mode (channel encryption stays on), no firmware build.
+# How it works: the firmware subtracts the PA gain from the TX_GAIN_LORA curve of the LoRa YAML (index = SX1262 dBm). The
+# official curve therefore turns a setting of 27 into only 15 dBm at the chip. Full gain replaces the curve by "[0]"
+# (gain 0 dB): the firmware no longer reduces the chip power, lora.tx_power is the chip output (SX126x maximum 22 dBm),
+# and the SKY66122 PA adds about 11 dB. No HAM mode (channel encryption stays on), no firmware build.
+# Off restores the official curve (setting 0..27 = power at the connector).
 #
 # Persistence: the marker file in the Hessenbot state dir is not owned by any package. A systemd drop-in re-applies the
 # curve to the LoRa YAML before every meshtasticd start, so a package update that rewrites the YAML cannot undo it.
@@ -22,7 +24,7 @@
 # (/usr/local/sbin/hessenbot-fullpower, never the bot-writable repo script), validates the request and reports the result
 # in /run/hessenbot-fullpower/result (root-owned).
 #
-# High chip/connector power is your own responsibility: what counts legally is the power actually radiated (ERP/EIRP).
+# High chip/connector power is your own responsibility: what counts legally is the power actually radiated (EIRP).
 set -Eeuo pipefail
 
 MESHTASTICD_ETC="${MESHTASTICD_ETC:-/etc/meshtasticd}"
@@ -39,17 +41,14 @@ PATH_UNIT="$SYSTEMD_DIR/hessenbot-fullpower.path"
 SERVICE_UNIT="$SYSTEMD_DIR/hessenbot-fullpower.service"
 
 OFFICIAL_TABLE="[9, 9, 10, 11, 9, 8, 9, 10, 10, 10, 11, 12, 12, 12, 12, 12, 12, 12, 12, 10, 9, 8]"
-FULL_TABLE="[9, 9, 10, 11, 9, 8, 9, 10, 10, 10, 11, 12, 12, 12, 12, 12, 11, 10, 9, 8, 7, 5]"
+FULLGAIN_TABLE="[0]"
+LEGACY_TABLE="[9, 9, 10, 11, 9, 8, 9, 10, 10, 10, 11, 12, 12, 12, 12, 12, 11, 10, 9, 8, 7, 5]"
 
 say() { printf '%s\n' "$*" >&2; }
 die() { say "FEHLER: $*"; exit 1; }
 
-WARNING="HINWEIS - hohe Sendeleistung (Verantwortung liegt bei dir):
-  Das Volllast-Profil treibt den SX1262 mit 22 dBm; die PA der RAK13302 liefert damit ca. 30 dBm am Antennenanschluss
-  (Schaetzung, ohne Antennengewinn). Gesetzlich zaehlt die tatsaechlich abgestrahlte Leistung (ERP/EIRP) an der Antenne,
-  nicht die Chip- oder Anschlussleistung: Antennengewinn erhoeht sie, Kabel-, Stecker- und Filterverluste (z. B. Bandpass)
-  senken sie. Zur Orientierung (keine Rechtsberatung): 869,4-869,65 MHz bis 27 dBm ERP bei 10 % Duty Cycle,
-  868,0-868,6 MHz bis 14 dBm ERP bei 1 %. Pruefe Antenne, Filter und Duty Cycle selbst. Nur mit Antenne oder 50-Ohm-Last senden."
+WARNING="WARNUNG! Der Full Gain Modus lässt Sendeleistung bis ~33dBm zu! Antennengewinn, Leitungs- und Filterverluste beachten um zulässigen EIRP nicht zu überschreiten!
+  (lora.tx_power ist dann die Chip-Leistung 1-22 dBm; die PA der RAK13302 addiert ca. 11 dB. Nur mit Antenne oder 50-Ohm-Last senden.)"
 
 target_files() {
     local f
@@ -110,7 +109,7 @@ install_dropin() {
     install_helper_copy
     mkdir -p "$(dirname "$DROPIN")"
     cat >"$DROPIN" <<EOF
-# Hessenbot: setzt das RAK13302-Volllast-Profil vor jedem meshtasticd-Start erneut (ueberlebt Paket-Updates).
+# Hessenbot: setzt den RAK13302-Full-gain-Modus vor jedem meshtasticd-Start erneut (ueberlebt Paket-Updates).
 # Entfernen: sudo bash $HELPER off
 [Service]
 ExecStartPre=-/usr/bin/env bash $HELPER ensure
@@ -150,14 +149,14 @@ cmd_on() {
     fi
     [[ -n "$(target_files)" ]] || die "Keine LoRa-Konfiguration $RADIO_PRESET_FILE unter $MESHTASTICD_ETC gefunden (Installer zuerst ausfuehren)."
     mkdir -p "$HB_STATE_DIR"
-    printf 'profile=fullpower\ntable=%s\n' "$FULL_TABLE" >"$MARKER"
+    printf 'profile=fullgain\ntable=%s\n' "$FULLGAIN_TABLE" >"$MARKER"
     chmod 600 "$MARKER"
     local changed=0
-    apply_all "$FULL_TABLE" && changed=1
+    apply_all "$FULLGAIN_TABLE" && changed=1
     install_dropin
-    say "Volllast-Profil aktiv (bleibt nach meshtasticd-Updates erhalten). lora.tx_power 27 (oder 0/max) = ca. 30 dBm am Anschluss."
+    say "Full gain aktiv (bleibt nach meshtasticd-Updates erhalten). lora.tx_power 1-22 = Chip-dBm, am Anschluss ca. +11 dB."
     if ((restart == 1)) && ((changed == 1)); then restart_daemon; fi
-    if ((restart == 1)) && ((changed == 0)); then say "Profil war bereits geschrieben; kein Neustart noetig."; fi
+    if ((restart == 1)) && ((changed == 0)); then say "Full gain war bereits geschrieben; kein Neustart noetig."; fi
 }
 
 cmd_off() {
@@ -172,26 +171,26 @@ cmd_off() {
     remove_dropin
     local changed=0
     apply_all "$OFFICIAL_TABLE" && changed=1
-    say "Volllast-Profil aus (offizielle PA-Kurve, 27 dBm Einstellung = 15 dBm am Chip)."
+    say "Full gain aus (offizielle PA-Kurve, lora.tx_power 0-27 = Leistung am Anschluss)."
     if ((restart == 1)) && ((changed == 1)); then restart_daemon; fi
 }
 
 cmd_ensure() {
     [[ -f "$MARKER" ]] || exit 0
-    apply_all "$FULL_TABLE" || true
+    apply_all "$FULLGAIN_TABLE" || true
 }
 
 cmd_status() {
     local f t state="aus (offizielle PA-Kurve)"
     [[ -f "$MARKER" ]] && state="AN (Marker $MARKER)"
-    say "Volllast-Profil: $state"
+    say "Full gain: $state"
     say "Drop-in: $([[ -f "$DROPIN" ]] && echo "$DROPIN" || echo "fehlt")"
     say "Web-Admin-Schalter: $([[ -f "$PATH_UNIT" && -x "$HELPER" ]] && echo "installiert ($HELPER)" || echo "nicht installiert (install-helper)")"
     while IFS= read -r f; do
         [[ -n "$f" ]] || continue
         t="$(current_table "$f")"
         say "$f: TX_GAIN_LORA: ${t:-<fehlt>}"
-        if [[ "$t" == "$FULL_TABLE" ]]; then say "  -> Volllast-Kurve"; elif [[ "$t" == "$OFFICIAL_TABLE" ]]; then say "  -> offizielle Kurve"; else say "  -> eigene Kurve"; fi
+        if [[ "$t" == "$FULLGAIN_TABLE" || "$t" == "$LEGACY_TABLE" ]]; then say "  -> Full gain"; elif [[ "$t" == "$OFFICIAL_TABLE" ]]; then say "  -> offizielle Kurve"; else say "  -> eigene Kurve"; fi
     done < <(target_files)
 }
 
@@ -214,7 +213,7 @@ cmd_install_helper() {
     mkdir -p "$SYSTEMD_DIR"
     cat >"$PATH_UNIT" <<EOF
 [Unit]
-Description=Hessenbot: Volllast-Profil Anfrage aus dem Web-Admin
+Description=Hessenbot: Full-gain-Anfrage aus dem Web-Admin
 
 [Path]
 PathExists=$REQUEST_DIR/request
@@ -224,7 +223,7 @@ WantedBy=multi-user.target
 EOF
     cat >"$SERVICE_UNIT" <<EOF
 [Unit]
-Description=Hessenbot: Volllast-Profil schalten (Root-Helper)
+Description=Hessenbot: Full gain schalten (Root-Helper)
 
 [Service]
 Type=oneshot
@@ -237,7 +236,12 @@ EOF
         systemctl daemon-reload
         systemctl enable --now hessenbot-fullpower.path
     fi
-    say "Web-Admin-Schalter fuer das Volllast-Profil installiert (Benutzer $user, Helper $HELPER)."
+    say "Web-Admin-Schalter fuer Full gain installiert (Benutzer $user, Helper $HELPER)."
+    if [[ -f "$MARKER" ]]; then
+        apply_all "$FULLGAIN_TABLE" || true
+        install_dropin
+        say "Full gain war aktiv: Kurve auf das aktuelle Modell migriert (wirkt beim naechsten meshtasticd-Start)."
+    fi
 }
 
 cmd_uninstall_helper() {
@@ -279,12 +283,12 @@ cmd_apply_request() {
     fi
     if [[ "$action" == "on" ]]; then
         if (cmd_on --accept-high-power); then
-            write_result on "$nonce" true "Volllast-Profil aktiviert, meshtasticd neu gestartet"
+            write_result on "$nonce" true "Full gain aktiviert, meshtasticd neu gestartet"
         else
             write_result on "$nonce" false "Aktivieren fehlgeschlagen (journalctl -u hessenbot-fullpower)"
         fi
     elif (cmd_off); then
-        write_result off "$nonce" true "Volllast-Profil deaktiviert, meshtasticd neu gestartet"
+        write_result off "$nonce" true "Full gain deaktiviert, meshtasticd neu gestartet"
     else
         write_result off "$nonce" false "Deaktivieren fehlgeschlagen (journalctl -u hessenbot-fullpower)"
     fi

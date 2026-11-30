@@ -137,7 +137,7 @@ def test_state_roundtrip_keeps_special_characters(tmp_path: Path):
 
 @pytest.mark.parametrize(
     "raw,expected",
-    [("", "14"), ("auto", "14"), ("0", "0"), ("1", "1"), ("14", "14"), ("22", "22"), ("30", "30"), ("max", "30"), ("FULL", "30"), ("07", "7")],
+    [("", "14"), ("auto", "14"), ("0", "0"), ("1", "1"), ("14", "14"), ("22", "22"), ("27", "27"), ("max", "27"), ("FULL", "27"), ("07", "7")],
 )
 def test_normalize_tx_power_accepts_full_power(tmp_path: Path, raw: str, expected: str):
     r = run_wizard_lib(f"normalize_tx_power '{raw}'", tmp_path)
@@ -145,7 +145,15 @@ def test_normalize_tx_power_accepts_full_power(tmp_path: Path, raw: str, expecte
     assert r.stdout.strip() == expected
 
 
-@pytest.mark.parametrize("raw", ["31", "-3", "abc", "14.5"])
+def test_normalize_tx_power_full_gain_range_is_chip_dbm(tmp_path: Path):
+    ok = run_wizard_lib("FULL_POWER=1\nnormalize_tx_power 22\nnormalize_tx_power max\nnormalize_tx_power 1", tmp_path)
+    assert ok.returncode == 0, ok.stderr
+    assert ok.stdout.split() == ["22", "22", "1"]
+    for raw in ("0", "23", "27"):
+        assert run_wizard_lib(f"FULL_POWER=1\nnormalize_tx_power {raw}", tmp_path).returncode != 0
+
+
+@pytest.mark.parametrize("raw", ["28", "30", "-3", "abc", "14.5"])
 def test_normalize_tx_power_rejects_out_of_range(tmp_path: Path, raw: str):
     assert run_wizard_lib(f"normalize_tx_power '{raw}'", tmp_path).returncode != 0
 
@@ -180,7 +188,7 @@ def test_high_tx_power_requires_confirmation_and_is_not_clamped(tmp_path: Path):
         tmp_path,
     )
     assert accepted.returncode == 0, accepted.stderr
-    assert "TX=30 ACK=30" in accepted.stdout
+    assert "TX=27 ACK=27" in accepted.stdout
 
 
 def test_tx_power_zero_means_region_max_and_needs_confirmation(tmp_path: Path):
@@ -223,7 +231,7 @@ def test_tx_power_zero_interactive_declined_asks_again(tmp_path: Path):
 
 
 def test_high_tx_power_warning_mentions_firmware_cap_without_ham(tmp_path: Path):
-    r = run_wizard_lib("DRY_RUN=0 ASSUME_YES=1 ANTENNA_OK=1 TX_POWER_REQ=30\nask_tx_power", tmp_path)
+    r = run_wizard_lib("DRY_RUN=0 ASSUME_YES=1 ANTENNA_OK=1 TX_POWER_REQ=27\nask_tx_power", tmp_path)
     assert r.returncode != 0
     assert "HAM" in r.stderr and "Regionslimit" in r.stderr
 
@@ -246,7 +254,7 @@ def test_high_tx_power_interactive_confirm_yes_and_no(tmp_path: Path):
         """
         DRY_RUN=0 ANTENNA_OK=1 ANTENNA_GAIN=3
         n=0
-        ask() { n=$((n + 1)); if [[ $n -eq 1 ]]; then REPLY_VALUE=30; else REPLY_VALUE=14; fi; }
+        ask() { n=$((n + 1)); if [[ $n -eq 1 ]]; then REPLY_VALUE=27; else REPLY_VALUE=14; fi; }
         confirm() { return 1; }
         ask_tx_power
         echo "TX=$TX_POWER ACK=[$TX_POWER_ACK] asked=$n"
@@ -263,7 +271,7 @@ def test_tx_power_ack_is_bound_to_the_confirmed_value(tmp_path: Path):
     )
     assert ok.returncode == 0, ok.stderr
     assert "TX=22" in ok.stdout
-    stale = run_wizard_lib("DRY_RUN=0 ASSUME_YES=1 ANTENNA_OK=1 TX_POWER=30 TX_POWER_ACK=22\nask_tx_power", tmp_path)
+    stale = run_wizard_lib("DRY_RUN=0 ASSUME_YES=1 ANTENNA_OK=1 TX_POWER=27 TX_POWER_ACK=22\nask_tx_power", tmp_path)
     assert stale.returncode != 0 and "--accept-tx-power" in stale.stderr
 
 
@@ -961,7 +969,8 @@ def test_check_fem_enable_reads_gpio13_and_version(tmp_path: Path, pinctrl: str,
 
 FULLPOWER_SH = HERE / "fullpower.sh"
 OFFICIAL_TABLE = "[9, 9, 10, 11, 9, 8, 9, 10, 10, 10, 11, 12, 12, 12, 12, 12, 12, 12, 12, 10, 9, 8]"
-FULL_TABLE = "[9, 9, 10, 11, 9, 8, 9, 10, 10, 10, 11, 12, 12, 12, 12, 12, 11, 10, 9, 8, 7, 5]"
+FULL_TABLE = "[0]"
+LEGACY_TABLE = "[9, 9, 10, 11, 9, 8, 9, 10, 10, 10, 11, 12, 12, 12, 12, 12, 11, 10, 9, 8, 7, 5]"
 
 
 def _fullpower_env(tmp_path: Path) -> dict[str, str]:
@@ -1002,7 +1011,7 @@ def test_fullpower_on_needs_acknowledgement_and_changes_nothing_without_it(tmp_p
         ["bash", str(FULLPOWER_SH), "on", "--no-restart"], capture_output=True, text=True, env=env, stdin=subprocess.DEVNULL
     )
     assert r.returncode != 0
-    assert "--accept-high-power" in r.stderr and "ERP/EIRP" in r.stderr
+    assert "--accept-high-power" in r.stderr and "WARNUNG! Der Full Gain Modus lässt Sendeleistung bis ~33dBm zu!" in r.stderr
     assert "illegal" not in r.stderr.lower() and "NICHT LEGAL" not in r.stderr
     assert _avail_table(env) == OFFICIAL_TABLE
     assert not (tmp_path / "state" / "fullpower").exists()
@@ -1016,7 +1025,7 @@ def test_fullpower_on_off_roundtrip_with_dropin_and_marker(tmp_path: Path):
     dropin = tmp_path / "systemd" / "meshtasticd.service.d" / "hessenbot-fullpower.conf"
     assert "ExecStartPre=-" in dropin.read_text() and "hessenbot-fullpower ensure" in dropin.read_text()
     assert (tmp_path / "state" / "fullpower").is_file()
-    assert "Volllast-Kurve" in _fullpower(["status"], env).stderr
+    assert "Full gain: AN" in _fullpower(["status"], env).stderr
 
     r = _fullpower(["off", "--no-restart"], env)
     assert r.returncode == 0, r.stderr
@@ -1054,7 +1063,7 @@ def test_full_power_flag_requires_high_power_acknowledgement_unattended(tmp_path
         tmp_path,
     )
     assert r.returncode == 0, r.stderr
-    assert "FP=1" in r.stdout and "ERP/EIRP" in r.stderr and "NICHT LEGAL" not in r.stderr
+    assert "FP=1" in r.stdout and "Full Gain Modus" in r.stderr and "NICHT LEGAL" not in r.stderr
 
 
 def test_full_power_flags_parse(tmp_path: Path):
@@ -1173,3 +1182,20 @@ def test_uninstall_helper_removes_units_and_copy(tmp_path: Path):
     assert r.returncode == 0, r.stderr
     assert not (tmp_path / "sbin" / "hessenbot-fullpower").exists()
     assert not (tmp_path / "systemd" / "hessenbot-fullpower.path").exists()
+
+
+def test_install_helper_migrates_legacy_curve_when_full_gain_marker_exists(tmp_path: Path):
+    env = _helper_env(tmp_path)
+    assert _fullpower(["on", "--accept-high-power", "--no-restart"], env).returncode == 0
+    avail = Path(env["MESHTASTICD_ETC"]) / "available.d" / "lora-hat-rak-6421-pi-hat.yaml"
+    text = avail.read_text(encoding="utf-8").replace(f"TX_GAIN_LORA: {FULL_TABLE}", f"TX_GAIN_LORA: {LEGACY_TABLE}")
+    avail.write_text(text, encoding="utf-8")
+    assert _avail_table(env) == LEGACY_TABLE
+    assert _fullpower(["install-helper"], env).returncode == 0
+    assert _avail_table(env) == FULL_TABLE
+
+
+def test_full_gain_flag_alias_parses(tmp_path: Path):
+    r = run_wizard_lib('parse_args --full-gain --accept-high-power\necho "$FULL_POWER_REQ $FULL_POWER_ACCEPT"', tmp_path)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.strip() == "1 1"
