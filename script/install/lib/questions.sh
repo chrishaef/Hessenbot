@@ -19,12 +19,15 @@ TX_POWER=""
 TX_POWER_REQ="${TX_POWER_REQ:-}"
 TX_POWER_ACK=""
 TX_POWER_ACCEPT="${TX_POWER_ACCEPT:-0}"
+FULL_POWER="${FULL_POWER:-0}"
+FULL_POWER_REQ="${FULL_POWER_REQ:-0}"
+FULL_POWER_ACCEPT="${FULL_POWER_ACCEPT:-0}"
 EXISTING_NODE_ACK="${EXISTING_NODE_ACK:-}"
 TX_WINDOW_ACK="${TX_WINDOW_ACK:-}"
 NODE_GATE_VERIFIED="${NODE_GATE_VERIFIED:-}"
 HW_ACK="${HW_ACK:-0}"
 
-STATE_VARS=(MODEM_PRESET LONG_NAME SHORT_NAME HESSENTEST BOT_CHANNELS LAT LON HAS_GPS WEB_ADMIN WEB_BIND ANTENNA_OK ANTENNA_GAIN TX_POWER TX_POWER_ACK EXISTING_NODE_ACK TX_WINDOW_ACK NODE_GATE_VERIFIED MESHTASTICD_CHANNEL PHASE_A_DONE)
+STATE_VARS=(MODEM_PRESET LONG_NAME SHORT_NAME HESSENTEST BOT_CHANNELS LAT LON HAS_GPS WEB_ADMIN WEB_BIND ANTENNA_OK ANTENNA_GAIN TX_POWER TX_POWER_ACK FULL_POWER EXISTING_NODE_ACK TX_WINDOW_ACK NODE_GATE_VERIFIED MESHTASTICD_CHANNEL PHASE_A_DONE)
 
 PRESET_KEYS=(SHORT_SLOW SHORT_FAST MEDIUM_SLOW MEDIUM_FAST LONG_MODERATE LONG_FAST LONG_SLOW)
 PRESET_LABELS=("Europe Short Slow (Standard, Meshhessen)" "Short Fast" "Medium Slow" "Medium Fast" "Long Moderate" "Long Fast" "Long Slow")
@@ -223,9 +226,30 @@ warn_tx_power_high() {
     warn "Du bist selbst fuer die Einhaltung der Vorschriften verantwortlich."
 }
 
+# ask_full_power: --full-power switches the RAK13302 PA curve (script/install/fullpower.sh) to 22 dBm at the chip (~30 dBm at the connector).
+# Not legal in DE/EU: needs --accept-illegal-power (unattended) or an explicit interactive confirmation; the answer is kept in the state file.
+ask_full_power() {
+    [[ "$FULL_POWER_REQ" == "1" ]] || return 0
+    if [[ "$FULL_POWER" != "1" ]]; then
+        warn "Volllast-Profil: SX1262 mit 22 dBm, ca. 30 dBm am Antennenanschluss der RAK13302 (plus Antennengewinn ${ANTENNA_GAIN:-0} dBi)."
+        warn "NICHT LEGAL in Deutschland/EU: 868 MHz erlaubt max. 27 dBm ERP (869,4-869,65 MHz) bzw. 14 dBm ERP (868,0-868,6 MHz). Kann Funkdienste stoeren, Ordnungswidrigkeit moeglich. Nur auf eigene Verantwortung, nur mit Antenne oder 50-Ohm-Last."
+        if [[ "$FULL_POWER_ACCEPT" == "1" ]]; then
+            log "Volllast-Profil mit --accept-illegal-power bestaetigt."
+        elif [[ "$ASSUME_YES" == "1" || "${RESUME:-0}" == "1" ]]; then
+            die "Volllast-Profil braucht --accept-illegal-power."
+        elif ! confirm "Volllast-Profil trotz Warnung aktivieren?" n; then
+            FULL_POWER_REQ=0
+            return 0
+        fi
+        FULL_POWER=1
+    fi
+    log "Volllast-Profil aktiv: lora.tx_power 27 (oder 0/max) = ca. 30 dBm am Anschluss. Bleibt nach meshtasticd-Updates erhalten (systemd-Drop-in)."
+}
+
 # ask_tx_power: choose lora.tx_power (0..RADIO_TX_POWER_MAX, "max" = full power, 0 = region maximum); values above the EU-safe level need a confirmation
 ask_tx_power() {
     local power interactive=1
+    ask_full_power
     [[ -z "$TX_POWER_REQ" ]] || TX_POWER="$TX_POWER_REQ"
     if [[ "$ASSUME_YES" == "1" || "${RESUME:-0}" == "1" ]]; then interactive=0; fi
     while true; do

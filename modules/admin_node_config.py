@@ -28,12 +28,15 @@ TX_POWER_MAX_DBM = 30
 TX_POWER_WARNING_TEXT = (
     f"Werte über {TX_POWER_EU_SAFE_DBM} dBm sowie 0 (= die Firmware nimmt das Regions-Maximum, EU_868: 27 dBm; "
     "0 bedeutet nicht „aus“) können die EU-868-Grenzwerte überschreiten "
-    "(je nach Teilband 14 bzw. 27 dBm ERP, 1–10 % Duty Cycle). Bei einem PA-Modul (z. B. RAK13302, "
-    "SKY66122) gilt der Wert nur mit PA-Kurve (TX_GAIN_LORA) an der Antennenbuchse, ohne sie liegt die Leistung "
-    "deutlich darüber; der Antennengewinn kommt jeweils dazu. "
-    "Die Firmware begrenzt den Wert ohne HAM-Modus selbst auf das Regionslimit (EU_868: ca. 27 dBm); Hessenbot setzt "
-    "keinen eigenen Cap und kürzt deinen Wert nicht. Du bist selbst für die Einhaltung der Vorschriften verantwortlich."
+    "(Deutschland, Allgemeinzuteilung der Bundesnetzagentur: 869,4–869,65 MHz max. 27 dBm ERP bei 10 % Duty Cycle, "
+    "868,0–868,6 MHz max. 14 dBm ERP bei 1 %). Mit einem PA-Modul (z. B. RAK13302, SKY66122) liegt die Leistung an der "
+    "Antenne deutlich über dem Einstellwert; im Volllast-Profil (siehe unten) sind es ca. 30 dBm am Anschluss plus "
+    "Antennengewinn. Das ist in Deutschland/EU NICHT legal, kann Funkdienste stören und als Ordnungswidrigkeit verfolgt "
+    "werden. Die Firmware begrenzt den Wert ohne HAM-Modus selbst auf das Regionslimit (EU_868: 27 dBm); Hessenbot "
+    "setzt keinen eigenen Cap und kürzt deinen Wert nicht. Du bist selbst für die Einhaltung der Vorschriften verantwortlich."
 )
+FULLPOWER_COMMAND = "sudo bash /opt/Hessenbot/script/install/fullpower.sh on --accept-illegal-power"
+FULLPOWER_OFF_COMMAND = "sudo bash /opt/Hessenbot/script/install/fullpower.sh off"
 
 
 def tx_power_needs_confirm(old: Any, new: Any) -> bool:
@@ -348,7 +351,8 @@ FIELD_META: Dict[str, FieldMeta] = {
     "lora.tx_power": FieldMeta(
         "Sendeleistung",
         f"0 = Regionsmaximum (EU_868: 27 dBm), {TX_POWER_MAX_DBM} = Volllast. Hessenbot begrenzt nicht; "
-        "die Firmware begrenzt auf das Regionslimit, außer im Amateurfunk-Modus.",
+        "die Firmware begrenzt auf das Regionslimit (27 dBm), außer im Amateurfunk-Modus (der die Kanalverschlüsselung "
+        "abschaltet). Mehr Leistung am Anschluss: Volllast-Profil (script/install/fullpower.sh, nicht legal).",
         "dBm", min=0, max=TX_POWER_MAX_DBM, danger=TX_POWER_WARNING_TEXT,
         danger_when=tx_power_needs_confirm),
     "lora.channel_num": FieldMeta("Frequenz-Slot", "0 = aus Kanalname berechnet", min=0, max=_UINT32_MAX,

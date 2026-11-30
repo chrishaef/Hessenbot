@@ -955,3 +955,121 @@ def test_check_fem_enable_reads_gpio13_and_version(tmp_path: Path, pinctrl: str,
     assert r.returncode == 0, r.stderr
     assert f"fails={fails}" in r.stdout
     assert needle in r.stderr
+
+
+# --- RAK13302 full-power profile (fullpower.sh, --full-power) ---------------------------------------------------------
+
+FULLPOWER_SH = HERE / "fullpower.sh"
+OFFICIAL_TABLE = "[9, 9, 10, 11, 9, 8, 9, 10, 10, 10, 11, 12, 12, 12, 12, 12, 12, 12, 12, 10, 9, 8]"
+FULL_TABLE = "[9, 9, 10, 11, 9, 8, 9, 10, 10, 10, 11, 12, 12, 12, 12, 12, 11, 10, 9, 8, 7, 5]"
+
+
+def _fullpower_env(tmp_path: Path) -> dict[str, str]:
+    etc = tmp_path / "etc"
+    (etc / "available.d").mkdir(parents=True, exist_ok=True)
+    (etc / "config.d").mkdir(exist_ok=True)
+    avail = etc / "available.d" / "lora-hat-rak-6421-pi-hat.yaml"
+    avail.write_text(RADIO_YAML.read_text(encoding="utf-8"), encoding="utf-8")
+    link = etc / "config.d" / avail.name
+    if not link.exists():
+        link.symlink_to(avail)
+    return {
+        **os.environ,
+        "MESHTASTICD_ETC": str(etc),
+        "HB_STATE_DIR": str(tmp_path / "state"),
+        "SYSTEMD_DIR": str(tmp_path / "systemd"),
+        "HB_DIR": str(HERE.parent.parent),
+        "HB_ALLOW_NONROOT": "1",
+    }
+
+
+def _fullpower(args: list[str], env: dict[str, str]) -> subprocess.CompletedProcess:
+    return subprocess.run(["bash", str(FULLPOWER_SH), *args], capture_output=True, text=True, env=env, check=False)
+
+
+def _avail_table(env: dict[str, str]) -> str:
+    text = (Path(env["MESHTASTICD_ETC"]) / "available.d" / "lora-hat-rak-6421-pi-hat.yaml").read_text(encoding="utf-8")
+    return next(line.split(":", 1)[1].strip() for line in text.splitlines() if line.strip().startswith("TX_GAIN_LORA:"))
+
+
+def test_fullpower_on_needs_acknowledgement_and_changes_nothing_without_it(tmp_path: Path):
+    env = _fullpower_env(tmp_path)
+    r = subprocess.run(
+        ["bash", str(FULLPOWER_SH), "on", "--no-restart"], capture_output=True, text=True, env=env, stdin=subprocess.DEVNULL
+    )
+    assert r.returncode != 0
+    assert "NICHT LEGAL" in r.stderr
+    assert _avail_table(env) == OFFICIAL_TABLE
+    assert not (tmp_path / "state" / "fullpower").exists()
+
+
+def test_fullpower_on_off_roundtrip_with_dropin_and_marker(tmp_path: Path):
+    env = _fullpower_env(tmp_path)
+    r = _fullpower(["on", "--accept-illegal-power", "--no-restart"], env)
+    assert r.returncode == 0, r.stderr
+    assert _avail_table(env) == FULL_TABLE
+    dropin = tmp_path / "systemd" / "meshtasticd.service.d" / "hessenbot-fullpower.conf"
+    assert "ExecStartPre=-" in dropin.read_text() and "fullpower.sh ensure" in dropin.read_text()
+    assert (tmp_path / "state" / "fullpower").is_file()
+    assert "Volllast-Kurve" in _fullpower(["status"], env).stderr
+
+    r = _fullpower(["off", "--no-restart"], env)
+    assert r.returncode == 0, r.stderr
+    assert _avail_table(env) == OFFICIAL_TABLE
+    assert not dropin.exists() and not (tmp_path / "state" / "fullpower").exists()
+
+
+def test_fullpower_survives_package_update_rewriting_the_yaml(tmp_path: Path):
+    env = _fullpower_env(tmp_path)
+    assert _fullpower(["on", "--accept-illegal-power", "--no-restart"], env).returncode == 0
+    avail = Path(env["MESHTASTICD_ETC"]) / "available.d" / "lora-hat-rak-6421-pi-hat.yaml"
+    avail.write_text("Lora:\n  Module: sx1262\n  TX_GAIN_LORA: [9, 9]\n", encoding="utf-8")
+    assert _fullpower(["ensure"], env).returncode == 0
+    assert _avail_table(env) == FULL_TABLE
+    avail.write_text("Lora:\n  Module: sx1262\n", encoding="utf-8")
+    assert _fullpower(["ensure"], env).returncode == 0
+    assert _avail_table(env) == FULL_TABLE
+
+
+def test_fullpower_ensure_is_a_noop_without_marker(tmp_path: Path):
+    env = _fullpower_env(tmp_path)
+    assert _fullpower(["ensure"], env).returncode == 0
+    assert _avail_table(env) == OFFICIAL_TABLE
+
+
+def test_full_power_flag_requires_illegal_power_acknowledgement_unattended(tmp_path: Path):
+    r = run_wizard_lib(
+        "DRY_RUN=0 ASSUME_YES=1 ANTENNA_OK=1 FULL_POWER_REQ=1\nask_tx_power\necho FP=$FULL_POWER",
+        tmp_path,
+    )
+    assert r.returncode != 0
+    assert "--accept-illegal-power" in r.stderr
+    r = run_wizard_lib(
+        "DRY_RUN=0 ASSUME_YES=1 ANTENNA_OK=1 FULL_POWER_REQ=1 FULL_POWER_ACCEPT=1\nask_tx_power\necho FP=$FULL_POWER",
+        tmp_path,
+    )
+    assert r.returncode == 0, r.stderr
+    assert "FP=1" in r.stdout and "NICHT LEGAL" in r.stderr
+
+
+def test_full_power_flags_parse(tmp_path: Path):
+    r = run_wizard_lib(
+        'parse_args --full-power --accept-illegal-power\necho "$FULL_POWER_REQ $FULL_POWER_ACCEPT"', tmp_path
+    )
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.strip() == "1 1"
+
+
+def test_install_radio_config_applies_full_power_profile_when_enabled(tmp_path: Path):
+    etc = tmp_path / "etc"
+    etc.mkdir()
+    r = run_wizard_lib(
+        "DRY_RUN=0 FULL_POWER=1\ninstall_radio_config",
+        tmp_path,
+        MESHTASTICD_ETC=str(etc),
+        HB_ALLOW_NONROOT="1",
+        SYSTEMD_DIR=str(tmp_path / "systemd"),
+    )
+    assert r.returncode == 0, r.stderr
+    text = (etc / "available.d" / "lora-hat-rak-6421-pi-hat.yaml").read_text()
+    assert FULL_TABLE in text and OFFICIAL_TABLE not in text

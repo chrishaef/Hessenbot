@@ -11,7 +11,10 @@ import re
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
+from modules import lora_fullpower
 from modules.admin_node_config import (
+    FULLPOWER_COMMAND,
+    FULLPOWER_OFF_COMMAND,
     ROLE_WARNING,
     TX_POWER_EU_SAFE_DBM,
     TX_POWER_MAX_DBM,
@@ -2440,6 +2443,35 @@ def node_settings_rebroadcast_options(selected: int) -> str:
     return "".join(opts)
 
 
+def _fullpower_status_html(settings: Dict[str, Any]) -> str:
+    """Status of the RAK13302 full-power profile (meshtasticd YAML) and what the current setting means at the chip."""
+    status = lora_fullpower.detect_profile()
+    effective = lora_fullpower.describe_setting(
+        int(settings["lora_tx_power"]), bool(settings.get("is_licensed")), status
+    )
+    effective_html = f'<div class="mt-1">{html.escape(effective)}</div>' if effective else ""
+    if status.profile == "fullpower":
+        return (
+            '<div class="alert alert-danger small mt-2 mb-0"><strong>Volllast-Profil aktiv (nicht legal in DE/EU).</strong> '
+            "Einstellung 27 dBm (oder 0 / 28–30) treibt den SX1262 mit 22 dBm; mit der PA der RAK13302 sind das ca. 30 dBm "
+            "am Antennenanschluss, der Antennengewinn kommt dazu. Das Profil bleibt nach meshtasticd-Updates erhalten "
+            "(systemd-Drop-in schreibt die PA-Kurve vor jedem Start neu). Ausschalten: "
+            f"<code>{html.escape(FULLPOWER_OFF_COMMAND)}</code>{effective_html}</div>"
+        )
+    if status.profile == "standard":
+        return (
+            '<div class="alert alert-warning small mt-2 mb-0"><strong>Mehr als ~27 dBm am Anschluss?</strong> '
+            "Mit der offiziellen PA-Kurve ist die Einstellung 27 dBm = 15 dBm am Chip = ca. 27 dBm am Anschluss. "
+            "Volllast (SX1262 22 dBm, ca. 30 dBm am Anschluss) schaltet nur das Volllast-Profil frei; die Wert-Einstellung "
+            "allein reicht nicht, weil die Firmware bei 27 dBm deckelt. Das Profil ist <strong>nicht legal in DE/EU</strong> "
+            "(868 MHz: max. 27 dBm ERP bzw. 14 dBm ERP je Teilband) und wird auf dem Pi als root aktiviert, nach Warnung und "
+            f"Bestätigung: <code>{html.escape(FULLPOWER_COMMAND)}</code>{effective_html}</div>"
+        )
+    if effective:
+        return f'<div class="form-text mt-1">{html.escape(effective)}</div>'
+    return ""
+
+
 def build_node_settings_html(
     settings: Dict[str, Any],
     *,
@@ -2585,7 +2617,9 @@ def build_node_settings_html(
              min="0" max="{TX_POWER_MAX_DBM}" step="1" required value="{settings["lora_tx_power"]}"
              data-eu-safe="{TX_POWER_EU_SAFE_DBM}">
       <div class="form-text">Aktuell {settings["lora_tx_power"]} dBm. {TX_POWER_MAX_DBM} = Volllast, <strong>0 = Regions-Maximum der Firmware (nicht „aus“)</strong>.
-        Kein eigener Cap; die Firmware begrenzt ohne HAM-Modus auf das Regionslimit.</div>
+        Frei von 0 bis {TX_POWER_MAX_DBM} dBm einstellbar, kein Hessenbot-Cap. Die Firmware begrenzt ohne HAM-Modus auf das Regionslimit (27 dBm);
+        28–{TX_POWER_MAX_DBM} wirken wie 27.</div>
+      {_fullpower_status_html(settings)}
     </div>
     <div class="col-md-9">
       <div class="alert alert-danger small mb-2">

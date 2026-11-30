@@ -10,6 +10,7 @@ from typing import Any, Dict, List
 import pytest
 
 from modules import admin_web_ops as ops
+from modules import lora_fullpower
 
 
 @pytest.mark.parametrize(
@@ -170,3 +171,25 @@ def test_node_settings_form_shows_tx_power_field_and_warning():
     assert 'name="tx_power_confirm"' in out
     assert "EU-868" in out and "RAK13302" in out
     assert "Regions-Maximum" in out and "HAM-Modus" in out
+
+
+@pytest.mark.parametrize(
+    "profile,table,needle",
+    [
+        ("fullpower", lora_fullpower.FULLPOWER_TX_GAIN_LORA, "Volllast-Profil aktiv"),
+        ("standard", lora_fullpower.OFFICIAL_TX_GAIN_LORA, "fullpower.sh on --accept-illegal-power"),
+    ],
+)
+def test_overview_shows_fullpower_status_and_legal_warning(monkeypatch, profile, table, needle):
+    monkeypatch.setattr(
+        lora_fullpower, "detect_profile", lambda *_a, **_k: lora_fullpower.FullPowerStatus(profile, table, "x")
+    )
+    out = ops._fullpower_status_html({"lora_tx_power": 30, "is_licensed": False})
+    assert needle in out and "nicht legal" in out.lower() and "SX1262" in out
+
+
+def test_overview_hides_fullpower_block_without_yaml(monkeypatch):
+    monkeypatch.setattr(
+        lora_fullpower, "detect_profile", lambda *_a, **_k: lora_fullpower.FullPowerStatus("unknown", None, "")
+    )
+    assert ops._fullpower_status_html({"lora_tx_power": 14, "is_licensed": False}) == ""
