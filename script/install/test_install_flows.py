@@ -818,7 +818,7 @@ def _yaml_keys(text: str) -> dict[str, str]:
     return out
 
 
-def test_shipped_radio_config_matches_smlunchen_pins_and_omits_breaking_keys():
+def test_shipped_radio_config_enables_sky66122_and_omits_breaking_keys():
     keys = _yaml_keys(RADIO_YAML.read_text(encoding="utf-8"))
     assert keys == {
         "Module": "sx1262",
@@ -829,9 +829,12 @@ def test_shipped_radio_config_matches_smlunchen_pins_and_omits_breaking_keys():
         "DIO3_TCXO_VOLTAGE": "true",
         "DIO2_AS_RF_SWITCH": "true",
         "spidev": "spidev0.0",
+        # GPIO13 = RAK13302 IO3 -> SKY66122 CSD/CPS; low keeps the front end (LNA + PA) in shutdown
+        "Enable_Pins": "[12, 13]",
+        # meshtastic/firmware bin/config.d/lora-RAK6421-13302-slot1.yaml
+        "TX_GAIN_LORA": "[9, 9, 10, 11, 9, 8, 9, 10, 10, 10, 11, 12, 12, 12, 12, 12, 12, 12, 12, 10, 9, 8]",
     }
-    for forbidden in ("Enable_Pins", "SX126X_ANT_SW", "SX126X_MAX_POWER"):
-        assert forbidden not in keys
+    assert "SX126X_MAX_POWER" not in keys
 
 
 def test_radio_profile_uses_hat_autoconf_name_not_stock_slot1_preset(tmp_path: Path):
@@ -889,6 +892,29 @@ def test_check_lora_init_reads_init_result(tmp_path: Path, journal: str, ok: boo
         f"""
         RADIO_PRESET_FILE=lora-hat-rak-6421-pi-hat.yaml
         check_lora_init $'{journal}'
+        echo "fails=$VERIFY_FAILS"
+        """,
+        tmp_path,
+    )
+    assert r.returncode == 0, r.stderr
+    assert f"fails={fails}" in r.stdout
+    assert needle in r.stderr
+
+
+@pytest.mark.parametrize(
+    "pinctrl, version, fails, needle",
+    [
+        ("13: op dh pd | hi // GPIO13 = output", "2.7.26.61~obs54e0d8d~beta", 0, "GPIO13 HIGH"),
+        ("13: ip    pd | lo // GPIO13 = input", "2.7.26.61~obs54e0d8d~beta", 1, "SKY66122 im Shutdown"),
+        ("13: op dh pd | lo // GPIO13 = output", "2.7.26.61~obs54e0d8d~beta", 1, "nicht HIGH"),
+        ("13: ip    pd | lo // GPIO13 = input", "2.7.15.567b8ea", 2, "kennt Enable_Pins nicht"),
+    ],
+)
+def test_check_fem_enable_reads_gpio13_and_version(tmp_path: Path, pinctrl: str, version: str, fails: int, needle: str):
+    r = run_wizard_lib(
+        f"""
+        RADIO_PRESET_FILE=lora-hat-rak-6421-pi-hat.yaml
+        check_fem_enable '{pinctrl}' '{version}'
         echo "fails=$VERIFY_FAILS"
         """,
         tmp_path,

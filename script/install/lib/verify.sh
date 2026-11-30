@@ -44,17 +44,39 @@ check_lora_init() {
     case "$result" in
         0) _ok "SX1262 initialisiert (init result 0)" ;;
         -2) _bad "SX126x init result -2: SPI-Kommunikation fehlgeschlagen (CS: 8 in available.d/$RADIO_PRESET_FILE? spi0-0cs aktiv? Neustart?)" ;;
-        -13) _bad "SX126x init result -13: SPI-Timeout (SX126X_ANT_SW / SX126X_MAX_POWER aus der LoRa-Konfiguration entfernen)" ;;
+        -13) _bad "SX126x init result -13: SPI-Timeout (SX126X_MAX_POWER aus der LoRa-Konfiguration entfernen)" ;;
         "") _note "Kein 'SX126x init result' im Journal gefunden (journalctl -u meshtasticd -n 100)" ;;
         *) _bad "SX126x init result $result (journalctl -u meshtasticd -n 100)" ;;
     esac
+}
+
+# check_fem_enable [PINCTRL_TEXT] [MESHTASTICD_VERSION]: GPIO13 drives SKY66122 CSD/CPS; low = front end in shutdown
+# (no LNA, no PA). Enable_Pins needs meshtasticd >= 2.7.20, older versions ignore the key.
+check_fem_enable() {
+    local text="${1:-}" ver="${2:-}"
+    [[ -n "$ver" ]] || ver="$(dpkg-query -W -f='${Version}' meshtasticd 2>/dev/null || true)"
+    if [[ -n "$ver" ]] && command -v dpkg >/dev/null 2>&1 && dpkg --compare-versions "$ver" lt 2.7.20; then
+        _bad "meshtasticd $ver kennt Enable_Pins nicht (ab 2.7.20): SKY66122 bleibt aus (kein LNA/PA). meshtasticd aktualisieren."
+    fi
+    if [[ -z "$text" ]]; then
+        if ! command -v pinctrl >/dev/null 2>&1; then
+            _note "pinctrl fehlt: GPIO13 (SKY66122-Enable) nicht geprueft"
+            return 0
+        fi
+        text="$(pinctrl get 13 2>/dev/null || true)"
+    fi
+    if grep -qE '^ *13: op .*\| hi' <<<"$text"; then
+        _ok "GPIO13 HIGH (SKY66122 LNA/PA aktiv)"
+    else
+        _bad "GPIO13 nicht HIGH: SKY66122 im Shutdown, kein LNA/PA (Enable_Pins in available.d/$RADIO_PRESET_FILE? pinctrl get 13)"
+    fi
 }
 
 selftest() {
     CURRENT_PHASE="verify"
     step "Selbsttest"
     if [[ "$DRY_RUN" == "1" ]]; then
-        log "[dry-run] Selbsttest: spidev, meshtasticd, Port 4403, Node-ID, mesh_bot.service, Web-Admin, Unterspannung"
+        log "[dry-run] Selbsttest: spidev, meshtasticd, GPIO13 (SKY66122), Port 4403, Node-ID, mesh_bot.service, Web-Admin, Unterspannung"
         return 0
     fi
 
@@ -67,6 +89,7 @@ selftest() {
     fi
 
     check_lora_init
+    check_fem_enable
 
     if wait_for_port localhost 4403 20; then
         _ok "Port 4403 erreichbar"
