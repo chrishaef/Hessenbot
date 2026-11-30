@@ -1,6 +1,7 @@
 Lora:
   ### RAK6421 Pi HAT mit RAK13300/RAK13302 (SX1262) in Slot 1
-  ### Quelle: https://github.com/SMLunchen/rak6421_rpi_hat_meshtastic_1W (meshtasticd-installation-rak6421.md)
+  ### Pins: https://github.com/SMLunchen/rak6421_rpi_hat_meshtastic_1W, Enable_Pins/TX_GAIN_LORA wie
+  ### meshtastic/firmware bin/config.d/lora-RAK6421-13302-slot1.yaml (Enable_Pins braucht meshtasticd >= 2.7.20)
   Module: sx1262
   CS: 8
   IRQ: 22
@@ -9,7 +10,9 @@ Lora:
   DIO3_TCXO_VOLTAGE: true
   DIO2_AS_RF_SWITCH: true
   spidev: spidev0.0
-  ### WARNUNG: SX126X_ANT_SW und SX126X_MAX_POWER NICHT setzen!
-  ### SX126X_ANT_SW: 13 blockiert den TX-Pfad (kein RF-Output).
-  ### SX126X_MAX_POWER: 30 verursacht SPI timeout (init result -13).
-  ### Der SKY66122 PA verstaerkt automatisch via DIO2_AS_RF_SWITCH.
+  ### GPIO13 (IO3, RAK13302 "ANT_SW") steuert CSD+CPS des SKY66122. LOW = Frontend im Shutdown:
+  ### kein LNA und kein PA (RX/TX nur ueber Leckpfad). Muss HIGH sein; DIO2 schaltet nur TX/RX (CTX).
+  Enable_Pins: [12, 13]
+  ### PA-Kurve (Index = SX1262-dBm): lora.tx_power gilt damit am Antennenanschluss.
+  TX_GAIN_LORA: [9, 9, 10, 11, 9, 8, 9, 10, 10, 10, 11, 12, 12, 12, 12, 12, 12, 12, 12, 10, 9, 8]
+  ### SX126X_MAX_POWER NICHT setzen (30 -> init result -13, SX1262 kann max. 22 dBm).

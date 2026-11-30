@@ -216,9 +216,9 @@ warn_tx_power_high() {
         warn "Die Firmware begrenzt den Wert ohne HAM-Modus selbst auf das Regionslimit (EU_868: ca. 27 dBm); der Installer setzt keinen eigenen Cap und kuerzt deinen Wert nicht."
     fi
     if ((power == 0)); then
-        warn "Die RAK13302 verstaerkt zusaetzlich (SKY66122, ca. +13 dB, ueber DIO2): an der Antenne liegt deutlich mehr an als das Regions-Maximum der Firmware."
+        warn "Die RAK13302 (SKY66122-PA, PA-Kurve TX_GAIN_LORA) liefert dann das Regions-Maximum an der Antennenbuchse; der Antennengewinn (${ANTENNA_GAIN:-0} dBi) kommt noch dazu."
     else
-        warn "Die RAK13302 verstaerkt zusaetzlich (SKY66122, ca. +13 dB, ueber DIO2): die Leistung an der Antenne liegt deutlich ueber dem Einstellwert. Bereits ${power} dBm + ${ANTENNA_GAIN:-0} dBi Antenne = ${eirp} dBm EIRP vor der PA-Verstaerkung."
+        warn "tx_power gilt mit der PA-Kurve (TX_GAIN_LORA) an der Antennenbuchse der RAK13302 (SKY66122-PA): ${power} dBm + ${ANTENNA_GAIN:-0} dBi Antenne = ${eirp} dBm EIRP."
     fi
     warn "Du bist selbst fuer die Einhaltung der Vorschriften verantwortlich."
 }

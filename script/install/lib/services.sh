@@ -99,4 +99,5 @@ install_hessenbot_services() {
 
 start_hessenbot() {
     run systemctl restart mesh_bot.service
+    BOT_PAUSED=0
 }

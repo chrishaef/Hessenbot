@@ -134,8 +134,8 @@ General:
 EOF
 }
 
-# install_radio_config: write the shipped pin config to available.d (HAT autoconf name); no Enable_Pins, SX126X_ANT_SW
-# or SX126X_MAX_POWER (they break TX / cause init result -2 or -13).
+# install_radio_config: write the shipped pin config to available.d (HAT autoconf name). It must keep Enable_Pins 12/13
+# (GPIO13 low leaves the SKY66122 in shutdown: no LNA, no PA) and must not set SX126X_MAX_POWER (init result -13).
 install_radio_config() {
     local src="$INSTALL_LIB_DIR/../radios.d/$RADIO_PRESET_FILE" avail="$MESHTASTICD_ETC/available.d/$RADIO_PRESET_FILE"
     [[ -f "$src" ]] || die "LoRa-Konfiguration $src fehlt im Installer."

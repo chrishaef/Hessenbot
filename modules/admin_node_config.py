@@ -28,8 +28,9 @@ TX_POWER_MAX_DBM = 30
 TX_POWER_WARNING_TEXT = (
     f"Werte über {TX_POWER_EU_SAFE_DBM} dBm sowie 0 (= die Firmware nimmt das Regions-Maximum, EU_868: 27 dBm; "
     "0 bedeutet nicht „aus“) können die EU-868-Grenzwerte überschreiten "
-    "(je nach Teilband 14 bzw. 27 dBm ERP, 1–10 % Duty Cycle). Mit einem PA-Modul (z. B. RAK13302, "
-    "SKY66122, ca. +13 dB) liegt die Leistung an der Antenne deutlich über dem Einstellwert. "
+    "(je nach Teilband 14 bzw. 27 dBm ERP, 1–10 % Duty Cycle). Bei einem PA-Modul (z. B. RAK13302, "
+    "SKY66122) gilt der Wert nur mit PA-Kurve (TX_GAIN_LORA) an der Antennenbuchse, ohne sie liegt die Leistung "
+    "deutlich darüber; der Antennengewinn kommt jeweils dazu. "
     "Die Firmware begrenzt den Wert ohne HAM-Modus selbst auf das Regionslimit (EU_868: ca. 27 dBm); Hessenbot setzt "
     "keinen eigenen Cap und kürzt deinen Wert nicht. Du bist selbst für die Einhaltung der Vorschriften verantwortlich."
 )
