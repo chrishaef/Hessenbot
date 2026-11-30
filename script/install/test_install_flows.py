@@ -432,6 +432,39 @@ def test_configure_node_reapplies_when_firmware_forces_tx_on(tmp_path: Path):
     assert "zweiter Durchlauf" in r.stderr
 
 
+@pytest.mark.parametrize("active, stopped", [(0, True), (3, False)])
+def test_configure_node_pauses_running_bot_and_cleanup_restarts_it(tmp_path: Path, active: int, stopped: bool):
+    r = run_wizard_lib(
+        f"""
+        DRY_RUN=0 SKIP_NODE_CONFIG=0 VERIFY_SLEEP=0 ANTENNA_OK=1
+        systemctl() {{
+            echo "systemctl $*" >> "$T/calls"
+            [[ "$1" == "is-active" ]] && return {active}
+            return 0
+        }}
+        mktemp() {{ command mktemp "$T/spec.XXXXXX"; }}
+        write_node_spec() {{ echo '{{}}' > "$1"; }}
+        cleanup_register() {{ :; }}
+        wait_for_port_cycle() {{ return 0; }}
+        node_cfg() {{ return 0; }}
+        state_save() {{ :; }}
+        configure_node
+        echo "paused=${{BOT_PAUSED:-0}}"
+        cleanup_exit
+        """,
+        tmp_path,
+    )
+    assert r.returncode == 0, r.stderr
+    calls = (tmp_path / "calls").read_text().splitlines()
+    if stopped:
+        assert "paused=1" in r.stdout
+        assert "systemctl stop mesh_bot.service" in calls
+        assert calls[-1] == "systemctl start mesh_bot.service"
+    else:
+        assert "paused=0" in r.stdout
+        assert not any("stop" in c or "start" in c for c in calls)
+
+
 def test_selftest_info_check_fails_on_open_tx_gate(tmp_path: Path):
     bad = run_wizard_lib(
         """

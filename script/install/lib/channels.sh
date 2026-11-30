@@ -121,6 +121,7 @@ configure_node() {
     spec="$(mktemp /run/hessenbot-spec.XXXXXX)"
     cleanup_register "$spec"
     write_node_spec "$spec"
+    pause_bot_for_node_config
 
     log "Aktuelle Kanaele der Node:"
     node_cfg inspect "$spec" || rc=$?
@@ -148,6 +149,15 @@ configure_node() {
     NODE_GATE_VERIFIED=1
     state_save "${STATE_VARS[@]}"
     log "Node-Konfiguration verifiziert (Kanaele, Region, Preset, TX-Leistung, TX-Gate)."
+}
+
+# pause_bot_for_node_config: meshtasticd serves one TCP API client and drops the older one when another connects, so a
+# running mesh_bot (re-install) cuts node_config.py off mid-write (BrokenPipeError). start_hessenbot / cleanup restart it.
+pause_bot_for_node_config() {
+    systemctl is-active --quiet mesh_bot.service 2>/dev/null || return 0
+    log "Stoppe mesh_bot.service waehrend der Node-Konfiguration (meshtasticd erlaubt nur eine TCP-API-Verbindung)."
+    BOT_PAUSED=1
+    systemctl stop mesh_bot.service || warn "mesh_bot.service konnte nicht gestoppt werden; Verbindungsabbrueche (BrokenPipe) moeglich."
 }
 
 # apply_node_spec SPEC: write the spec to the node, then wait for the meshtasticd restart that follows the commit

@@ -308,6 +308,10 @@ cleanup_exit() {
     for f in "${CLEANUP_FILES[@]+"${CLEANUP_FILES[@]}"}"; do
         [[ -e "$f" ]] && { shred -u "$f" 2>/dev/null || rm -f "$f"; }
     done
+    # an aborted run must not leave the bot stopped by pause_bot_for_node_config
+    if [[ "${BOT_PAUSED:-0}" == "1" ]]; then
+        systemctl start mesh_bot.service 2>/dev/null || true
+    fi
     return 0
 }
 
