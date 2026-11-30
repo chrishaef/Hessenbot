@@ -6,8 +6,11 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
+import secrets
+import time
 from dataclasses import dataclass
 from typing import List, Optional, Sequence, Tuple
 
@@ -96,3 +99,55 @@ def describe_setting(tx_power: int, licensed: bool, status: FullPowerStatus) -> 
     if status.profile in ("fullpower", "standard"):
         note += f" → ca. {connector_estimate(chip)} dBm am Antennenanschluss (Schätzung, ohne Antennengewinn)"
     return note
+
+
+# --- Web admin switch: request file for the root helper (script/install/fullpower.sh install-helper) -----------------
+
+def _request_dir() -> str:
+    return os.environ.get("HB_FULLPOWER_REQUEST_DIR", "/var/lib/hessenbot-fullpower")
+
+
+def _result_path() -> str:
+    return os.path.join(os.environ.get("HB_FULLPOWER_RESULT_DIR", "/run/hessenbot-fullpower"), "result")
+
+
+def _path_unit() -> str:
+    return os.path.join(os.environ.get("SYSTEMD_DIR", "/etc/systemd/system"), "hessenbot-fullpower.path")
+
+
+def helper_available() -> bool:
+    """True when the root helper is installed and the bot may drop a request into its directory."""
+    request_dir = _request_dir()
+    return os.path.isfile(_path_unit()) and os.path.isdir(request_dir) and os.access(request_dir, os.W_OK | os.X_OK)
+
+
+def _read_result() -> Optional[dict]:
+    try:
+        with open(_result_path(), "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def request_profile(enable: bool, timeout: float = 20.0, poll: float = 0.25) -> Tuple[bool, str]:
+    """Ask the root helper to switch the full-power profile and wait for its result (it restarts meshtasticd)."""
+    if not helper_available():
+        return False, "Root-Helper nicht installiert (einmalig: sudo bash script/install/fullpower.sh install-helper)."
+    action = "on" if enable else "off"
+    nonce = secrets.token_hex(8)
+    request_path = os.path.join(_request_dir(), "request")
+    tmp_path = os.path.join(_request_dir(), f".request.{nonce}")
+    try:
+        with open(tmp_path, "w", encoding="utf-8") as fh:
+            fh.write(f"{action} {nonce}\n")
+        os.replace(tmp_path, request_path)
+    except OSError as e:
+        return False, f"Anfrage konnte nicht geschrieben werden: {e!s}"
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        result = _read_result()
+        if result and result.get("nonce") == nonce:
+            return bool(result.get("ok")), str(result.get("message") or "")
+        time.sleep(poll)
+    return False, "Keine Rückmeldung des Root-Helpers (Anfrage abgelegt; Status unten prüfen, ggf. journalctl -u hessenbot-fullpower)."

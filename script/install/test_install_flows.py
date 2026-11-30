@@ -980,6 +980,10 @@ def _fullpower_env(tmp_path: Path) -> dict[str, str]:
         "SYSTEMD_DIR": str(tmp_path / "systemd"),
         "HB_DIR": str(HERE.parent.parent),
         "HB_ALLOW_NONROOT": "1",
+        "HB_SKIP_USER_CHECK": "1",
+        "HB_FULLPOWER_HELPER": str(tmp_path / "sbin" / "hessenbot-fullpower"),
+        "HB_FULLPOWER_REQUEST_DIR": str(tmp_path / "request"),
+        "HB_FULLPOWER_RESULT_DIR": str(tmp_path / "run"),
     }
 
 
@@ -998,18 +1002,19 @@ def test_fullpower_on_needs_acknowledgement_and_changes_nothing_without_it(tmp_p
         ["bash", str(FULLPOWER_SH), "on", "--no-restart"], capture_output=True, text=True, env=env, stdin=subprocess.DEVNULL
     )
     assert r.returncode != 0
-    assert "NICHT LEGAL" in r.stderr
+    assert "--accept-high-power" in r.stderr and "ERP/EIRP" in r.stderr
+    assert "illegal" not in r.stderr.lower() and "NICHT LEGAL" not in r.stderr
     assert _avail_table(env) == OFFICIAL_TABLE
     assert not (tmp_path / "state" / "fullpower").exists()
 
 
 def test_fullpower_on_off_roundtrip_with_dropin_and_marker(tmp_path: Path):
     env = _fullpower_env(tmp_path)
-    r = _fullpower(["on", "--accept-illegal-power", "--no-restart"], env)
+    r = _fullpower(["on", "--accept-high-power", "--no-restart"], env)
     assert r.returncode == 0, r.stderr
     assert _avail_table(env) == FULL_TABLE
     dropin = tmp_path / "systemd" / "meshtasticd.service.d" / "hessenbot-fullpower.conf"
-    assert "ExecStartPre=-" in dropin.read_text() and "fullpower.sh ensure" in dropin.read_text()
+    assert "ExecStartPre=-" in dropin.read_text() and "hessenbot-fullpower ensure" in dropin.read_text()
     assert (tmp_path / "state" / "fullpower").is_file()
     assert "Volllast-Kurve" in _fullpower(["status"], env).stderr
 
@@ -1021,7 +1026,7 @@ def test_fullpower_on_off_roundtrip_with_dropin_and_marker(tmp_path: Path):
 
 def test_fullpower_survives_package_update_rewriting_the_yaml(tmp_path: Path):
     env = _fullpower_env(tmp_path)
-    assert _fullpower(["on", "--accept-illegal-power", "--no-restart"], env).returncode == 0
+    assert _fullpower(["on", "--accept-high-power", "--no-restart"], env).returncode == 0
     avail = Path(env["MESHTASTICD_ETC"]) / "available.d" / "lora-hat-rak-6421-pi-hat.yaml"
     avail.write_text("Lora:\n  Module: sx1262\n  TX_GAIN_LORA: [9, 9]\n", encoding="utf-8")
     assert _fullpower(["ensure"], env).returncode == 0
@@ -1037,22 +1042,27 @@ def test_fullpower_ensure_is_a_noop_without_marker(tmp_path: Path):
     assert _avail_table(env) == OFFICIAL_TABLE
 
 
-def test_full_power_flag_requires_illegal_power_acknowledgement_unattended(tmp_path: Path):
+def test_full_power_flag_requires_high_power_acknowledgement_unattended(tmp_path: Path):
     r = run_wizard_lib(
         "DRY_RUN=0 ASSUME_YES=1 ANTENNA_OK=1 FULL_POWER_REQ=1\nask_tx_power\necho FP=$FULL_POWER",
         tmp_path,
     )
     assert r.returncode != 0
-    assert "--accept-illegal-power" in r.stderr
+    assert "--accept-high-power" in r.stderr
     r = run_wizard_lib(
         "DRY_RUN=0 ASSUME_YES=1 ANTENNA_OK=1 FULL_POWER_REQ=1 FULL_POWER_ACCEPT=1\nask_tx_power\necho FP=$FULL_POWER",
         tmp_path,
     )
     assert r.returncode == 0, r.stderr
-    assert "FP=1" in r.stdout and "NICHT LEGAL" in r.stderr
+    assert "FP=1" in r.stdout and "ERP/EIRP" in r.stderr and "NICHT LEGAL" not in r.stderr
 
 
 def test_full_power_flags_parse(tmp_path: Path):
+    r = run_wizard_lib(
+        'parse_args --full-power --accept-high-power\necho "$FULL_POWER_REQ $FULL_POWER_ACCEPT"', tmp_path
+    )
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.strip() == "1 1"
     r = run_wizard_lib(
         'parse_args --full-power --accept-illegal-power\necho "$FULL_POWER_REQ $FULL_POWER_ACCEPT"', tmp_path
     )
@@ -1069,7 +1079,97 @@ def test_install_radio_config_applies_full_power_profile_when_enabled(tmp_path: 
         MESHTASTICD_ETC=str(etc),
         HB_ALLOW_NONROOT="1",
         SYSTEMD_DIR=str(tmp_path / "systemd"),
+        HB_FULLPOWER_HELPER=str(tmp_path / "sbin" / "hessenbot-fullpower"),
     )
     assert r.returncode == 0, r.stderr
     text = (etc / "available.d" / "lora-hat-rak-6421-pi-hat.yaml").read_text()
     assert FULL_TABLE in text and OFFICIAL_TABLE not in text
+
+
+def _helper_env(tmp_path: Path) -> dict[str, str]:
+    env = _fullpower_env(tmp_path)
+    env["HB_SKIP_SYSTEMCTL"] = "1"
+    return env
+
+
+def test_install_helper_writes_units_request_dir_and_root_copy(tmp_path: Path):
+    env = _helper_env(tmp_path)
+    r = _fullpower(["install-helper", "--user", "meshbot"], env)
+    assert r.returncode == 0, r.stderr
+    helper = tmp_path / "sbin" / "hessenbot-fullpower"
+    assert helper.is_file()
+    unit_dir = tmp_path / "systemd"
+    path_unit = (unit_dir / "hessenbot-fullpower.path").read_text()
+    service_unit = (unit_dir / "hessenbot-fullpower.service").read_text()
+    assert f"PathExists={tmp_path / 'request' / 'request'}" in path_unit
+    assert "Type=oneshot" in service_unit and "apply-request" in service_unit and str(helper) in service_unit
+    assert (tmp_path / "request").is_dir()
+    dropin = unit_dir / "meshtasticd.service.d" / "hessenbot-fullpower.conf"
+    assert not dropin.exists()
+
+
+def _request(env: dict[str, str], text: str) -> None:
+    req = Path(env["HB_FULLPOWER_REQUEST_DIR"])
+    req.mkdir(parents=True, exist_ok=True)
+    (req / "request").write_text(text, encoding="utf-8")
+
+
+def _result(env: dict[str, str]) -> dict:
+    import json
+
+    return json.loads((Path(env["HB_FULLPOWER_RESULT_DIR"]) / "result").read_text(encoding="utf-8"))
+
+
+def test_apply_request_switches_profile_and_reports_result(tmp_path: Path):
+    env = _helper_env(tmp_path)
+    assert _fullpower(["install-helper"], env).returncode == 0
+    _request(env, "on abc123\n")
+    r = _fullpower(["apply-request", "--no-restart"], env)
+    assert r.returncode == 0, r.stderr
+    assert _avail_table(env) == FULL_TABLE
+    res = _result(env)
+    assert res["ok"] is True and res["nonce"] == "abc123" and res["action"] == "on"
+    assert not (Path(env["HB_FULLPOWER_REQUEST_DIR"]) / "request").exists()
+
+    _request(env, "off def456\n")
+    assert _fullpower(["apply-request", "--no-restart"], env).returncode == 0
+    assert _avail_table(env) == OFFICIAL_TABLE
+    assert _result(env)["action"] == "off"
+
+
+@pytest.mark.parametrize("payload", ["rm abc\n", "on ../../etc\n", "on\n", "on abc; id\n", "on a b c\n"])
+def test_apply_request_rejects_invalid_requests(tmp_path: Path, payload: str):
+    env = _helper_env(tmp_path)
+    _request(env, payload)
+    _fullpower(["apply-request", "--no-restart"], env)
+    assert _avail_table(env) == OFFICIAL_TABLE
+    assert _result(env)["ok"] is False
+    assert not (Path(env["HB_FULLPOWER_REQUEST_DIR"]) / "request").exists()
+
+
+def test_apply_request_rejects_symlink(tmp_path: Path):
+    env = _helper_env(tmp_path)
+    req = Path(env["HB_FULLPOWER_REQUEST_DIR"])
+    req.mkdir(parents=True)
+    target = tmp_path / "elsewhere"
+    target.write_text("on abc\n", encoding="utf-8")
+    (req / "request").symlink_to(target)
+    _fullpower(["apply-request", "--no-restart"], env)
+    assert _avail_table(env) == OFFICIAL_TABLE
+    assert target.exists()
+    assert _result(env)["ok"] is False
+
+
+def test_apply_request_without_request_is_a_noop(tmp_path: Path):
+    env = _helper_env(tmp_path)
+    assert _fullpower(["apply-request", "--no-restart"], env).returncode == 0
+    assert _avail_table(env) == OFFICIAL_TABLE
+
+
+def test_uninstall_helper_removes_units_and_copy(tmp_path: Path):
+    env = _helper_env(tmp_path)
+    assert _fullpower(["install-helper"], env).returncode == 0
+    r = _fullpower(["uninstall-helper"], env)
+    assert r.returncode == 0, r.stderr
+    assert not (tmp_path / "sbin" / "hessenbot-fullpower").exists()
+    assert not (tmp_path / "systemd" / "hessenbot-fullpower.path").exists()

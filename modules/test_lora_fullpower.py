@@ -89,3 +89,62 @@ def test_describe_setting_mentions_chip_and_connector():
     status = fp.FullPowerStatus("fullpower", fp.FULLPOWER_TX_GAIN_LORA, "x")
     text = fp.describe_setting(30, False, status)
     assert "27 dBm" in text and "SX1262 22 dBm" in text and "30 dBm am Antennenanschluss" in text
+
+
+def _helper_dirs(tmp_path, monkeypatch):
+    req = tmp_path / "request"
+    run = tmp_path / "run"
+    sysd = tmp_path / "systemd"
+    for d in (req, run, sysd):
+        d.mkdir()
+    monkeypatch.setenv("HB_FULLPOWER_REQUEST_DIR", str(req))
+    monkeypatch.setenv("HB_FULLPOWER_RESULT_DIR", str(run))
+    monkeypatch.setenv("SYSTEMD_DIR", str(sysd))
+    return req, run, sysd
+
+
+def test_helper_available_needs_unit_and_writable_request_dir(tmp_path, monkeypatch):
+    req, _run, sysd = _helper_dirs(tmp_path, monkeypatch)
+    assert not fp.helper_available()
+    (sysd / "hessenbot-fullpower.path").write_text("x")
+    assert fp.helper_available()
+
+
+def test_request_profile_without_helper_fails_fast(tmp_path, monkeypatch):
+    _helper_dirs(tmp_path, monkeypatch)
+    ok, msg = fp.request_profile(True, timeout=0.2)
+    assert not ok and "install-helper" in msg
+
+
+def test_request_profile_writes_request_and_reads_matching_result(tmp_path, monkeypatch):
+    import json
+    import threading
+    import time
+
+    req, run, sysd = _helper_dirs(tmp_path, monkeypatch)
+    (sysd / "hessenbot-fullpower.path").write_text("x")
+
+    def fake_root_helper():
+        for _ in range(100):
+            path = req / "request"
+            if path.exists():
+                action, nonce = path.read_text().split()
+                path.unlink()
+                (run / "result").write_text(json.dumps({"action": "old", "nonce": "stale", "ok": False, "message": "stale"}))
+                time.sleep(0.1)
+                (run / "result").write_text(json.dumps({"action": action, "nonce": nonce, "ok": True, "message": "done " + action}))
+                return
+            time.sleep(0.05)
+
+    t = threading.Thread(target=fake_root_helper)
+    t.start()
+    ok, msg = fp.request_profile(True, timeout=5, poll=0.05)
+    t.join()
+    assert ok and msg == "done on"
+
+
+def test_request_profile_times_out_without_result(tmp_path, monkeypatch):
+    _req, _run, sysd = _helper_dirs(tmp_path, monkeypatch)
+    (sysd / "hessenbot-fullpower.path").write_text("x")
+    ok, msg = fp.request_profile(False, timeout=0.3, poll=0.05)
+    assert not ok and "Rückmeldung" in msg

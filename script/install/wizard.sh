@@ -73,8 +73,9 @@ Optionen:
   --tx-power DBM|max      lora.tx_power 0-30 dBm (Default 14); max = Volllast; 0 = Regions-Maximum der Firmware (nicht aus!).
                           Kein eigener Cap des Installers; die Firmware begrenzt ohne HAM-Modus auf das Regionslimit.
   --accept-tx-power       Werte ueber 14 dBm und 0 (= Regions-Maximum; moegliche Ueberschreitung der EU-868-Grenzwerte) bestaetigen (fuer --yes)
-  --full-power            RAK13302-Volllast-Profil (SX1262 22 dBm, ca. 30 dBm am Anschluss; script/install/fullpower.sh). NICHT LEGAL in DE/EU.
-  --accept-illegal-power  Warnung zum Volllast-Profil bestaetigen (fuer --yes)
+  --full-power            RAK13302-Volllast-Profil (SX1262 22 dBm, ca. 30 dBm am Anschluss; script/install/fullpower.sh).
+                          Hohe Leistung auf eigene Verantwortung: gesetzlich zaehlt die abgestrahlte Leistung (ERP/EIRP).
+  --accept-high-power     Warnung zum Volllast-Profil bestaetigen (fuer --yes); Alias: --accept-illegal-power
   -h, --help
 EOF
 }
@@ -109,7 +110,7 @@ parse_args() {
             --tx-power) need_value "$@"; TX_POWER_REQ="$2"; shift ;;
             --accept-tx-power) TX_POWER_ACCEPT=1 ;;
             --full-power) FULL_POWER_REQ=1 ;;
-            --accept-illegal-power) FULL_POWER_ACCEPT=1 ;;
+            --accept-high-power | --accept-illegal-power) FULL_POWER_ACCEPT=1 ;;
             --install-dir) need_value "$@"; HB_DIR="$2"; HB_VENV="$2/venv"; shift ;;
             -h | --help) usage; exit 0 ;;
             *) die "Unbekannte Option: $1 (siehe --help)" ;;
@@ -174,6 +175,7 @@ phase_b() {
         configure_meshtasticd
     fi
     setup_hessenbot
+    install_fullpower_helper
     configure_node
     apply_bot_channels
     fix_permissions

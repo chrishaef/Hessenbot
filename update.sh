@@ -91,6 +91,12 @@ if ! git pull --ff-only; then
     }
 fi
 
+if [[ -f /usr/local/sbin/hessenbot-fullpower && -f script/install/fullpower.sh ]]; then
+    echo
+    echo ">> Refreshing root helper for the full-power profile (/usr/local/sbin/hessenbot-fullpower)"
+    $SUDO bash script/install/fullpower.sh install-helper --user "$(stat -c %U "$REPO_ROOT")" || echo "WARN: fullpower.sh install-helper failed (non-fatal)."
+fi
+
 echo
 echo "----------------------------------------------"
 echo "Python dependencies (venv)"

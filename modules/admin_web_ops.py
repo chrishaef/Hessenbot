@@ -13,11 +13,12 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from modules import lora_fullpower
 from modules.admin_node_config import (
-    FULLPOWER_COMMAND,
-    FULLPOWER_OFF_COMMAND,
+    FULLPOWER_INSTALL_HELPER_COMMAND,
     ROLE_WARNING,
     TX_POWER_EU_SAFE_DBM,
+    TX_POWER_HIGH_WARNING_TEXT,
     TX_POWER_MAX_DBM,
+    TX_POWER_REGION_MAX_DBM,
     TX_POWER_WARNING_TEXT,
     plan_tx_power_change,
     role_change_needs_confirm,
@@ -1884,6 +1885,10 @@ def _coords_changed(current: Dict[str, Any], lat: float, lon: float, alt_m: Opti
     return int(cur_alt) != int(alt_m)
 
 
+def _form_checked(form, name: str) -> bool:
+    return (form.get(name) or "").strip().lower() in ("1", "on", "yes", "true")
+
+
 def apply_local_node_settings(iface_id: int, form) -> Tuple[bool, str]:
     """Apply form values to the connected local Meshtastic node."""
     node, err = _local_node_for_iface(iface_id)
@@ -1941,10 +1946,23 @@ def apply_local_node_settings(iface_id: int, form) -> Tuple[bool, str]:
     tx_power_new, err = plan_tx_power_change(
         current["lora_tx_power"],
         form.get("tx_power"),
-        (form.get("tx_power_confirm") or "").strip().lower() in ("1", "on", "yes", "true"),
+        _form_checked(form, "tx_power_confirm"),
+        _form_checked(form, "tx_power_high_confirm"),
     )
     if err:
         return False, err
+
+    fullpower_request: Optional[bool] = None
+    if _form_checked(form, "fullpower_present"):
+        profile = lora_fullpower.detect_profile()
+        desired = _form_checked(form, "fullpower_enable")
+        if profile.profile in ("fullpower", "standard") and desired != (profile.profile == "fullpower"):
+            if desired and not _form_checked(form, "tx_power_high_confirm"):
+                return False, (
+                    "Volllast-Profil nicht aktiviert: Bitte die zusätzliche Bestätigung für Werte über "
+                    f"{TX_POWER_REGION_MAX_DBM} dBm setzen. {TX_POWER_HIGH_WARNING_TEXT}"
+                )
+            fullpower_request = desired
 
     changes: List[str] = []
 
@@ -2011,6 +2029,14 @@ def apply_local_node_settings(iface_id: int, form) -> Tuple[bool, str]:
         except Exception as e:
             return False, f"LoRa-Config (tx_power) konnte nicht geschrieben werden: {e!s}"
         changes.append(f"Sendeleistung {tx_power_new} dBm")
+
+    if fullpower_request is not None:
+        ok, note = lora_fullpower.request_profile(fullpower_request)
+        label = "Volllast-Profil an" if fullpower_request else "Volllast-Profil aus"
+        if not ok:
+            saved = f" Gespeichert auf dem Gerät: {', '.join(changes)}." if changes else ""
+            return False, f"{label} nicht umgeschaltet: {note}{saved}"
+        changes.append(label)
 
     if not changes:
         return True, "Keine Änderungen."
@@ -2444,32 +2470,41 @@ def node_settings_rebroadcast_options(selected: int) -> str:
 
 
 def _fullpower_status_html(settings: Dict[str, Any]) -> str:
-    """Status of the RAK13302 full-power profile (meshtasticd YAML) and what the current setting means at the chip."""
+    """Full-power profile (RAK13302 PA curve in the meshtasticd YAML): status, what the setting means, on/off switch."""
     status = lora_fullpower.detect_profile()
     effective = lora_fullpower.describe_setting(
         int(settings["lora_tx_power"]), bool(settings.get("is_licensed")), status
     )
-    effective_html = f'<div class="mt-1">{html.escape(effective)}</div>' if effective else ""
-    if status.profile == "fullpower":
-        return (
-            '<div class="alert alert-danger small mt-2 mb-0"><strong>Volllast-Profil aktiv (nicht legal in DE/EU).</strong> '
-            "Einstellung 27 dBm (oder 0 / 28–30) treibt den SX1262 mit 22 dBm; mit der PA der RAK13302 sind das ca. 30 dBm "
-            "am Antennenanschluss, der Antennengewinn kommt dazu. Das Profil bleibt nach meshtasticd-Updates erhalten "
-            "(systemd-Drop-in schreibt die PA-Kurve vor jedem Start neu). Ausschalten: "
-            f"<code>{html.escape(FULLPOWER_OFF_COMMAND)}</code>{effective_html}</div>"
+    effective_html = f'<div class="form-text mt-1">{html.escape(effective)}</div>' if effective else ""
+    if status.profile not in ("fullpower", "standard"):
+        return effective_html
+    active = status.profile == "fullpower"
+    head = (
+        '<strong>Volllast-Profil ist aktiv.</strong> Einstellung 27 dBm (auch 0 und 28–30) treibt den SX1262 mit 22 dBm; '
+        "mit der PA der RAK13302 sind das ca. 30 dBm am Antennenanschluss (Antennengewinn kommt dazu)."
+        if active
+        else "<strong>Volllast-Profil ist aus.</strong> Mit der offiziellen PA-Kurve ergibt die Einstellung 27 dBm nur 15 dBm "
+        "am Chip (ca. 27 dBm am Anschluss). Werte über 27 dBm wirken ohne Profil wie 27: die Firmware deckelt dort."
+    )
+    if lora_fullpower.helper_available():
+        checked = " checked" if active else ""
+        switch = (
+            '<input type="hidden" name="fullpower_present" value="1">'
+            '<div class="form-check form-switch mt-2">'
+            f'<input class="form-check-input" type="checkbox" role="switch" id="ns-fullpower" name="fullpower_enable" value="1"{checked}>'
+            '<label class="form-check-label" for="ns-fullpower">Volllast-Profil (SX1262 22 dBm, ca. 30 dBm am Anschluss) aktiv</label>'
+            "</div>"
+            '<div class="form-text">Wird mit „Auf Gerät speichern“ umgeschaltet; meshtasticd startet dafür neu (Bot verbindet sich '
+            "danach automatisch wieder). Das Profil bleibt nach meshtasticd-Updates erhalten. Zum Einschalten ist die "
+            "Bestätigung für Werte über 27 dBm nötig.</div>"
         )
-    if status.profile == "standard":
-        return (
-            '<div class="alert alert-warning small mt-2 mb-0"><strong>Mehr als ~27 dBm am Anschluss?</strong> '
-            "Mit der offiziellen PA-Kurve ist die Einstellung 27 dBm = 15 dBm am Chip = ca. 27 dBm am Anschluss. "
-            "Volllast (SX1262 22 dBm, ca. 30 dBm am Anschluss) schaltet nur das Volllast-Profil frei; die Wert-Einstellung "
-            "allein reicht nicht, weil die Firmware bei 27 dBm deckelt. Das Profil ist <strong>nicht legal in DE/EU</strong> "
-            "(868 MHz: max. 27 dBm ERP bzw. 14 dBm ERP je Teilband) und wird auf dem Pi als root aktiviert, nach Warnung und "
-            f"Bestätigung: <code>{html.escape(FULLPOWER_COMMAND)}</code>{effective_html}</div>"
+    else:
+        switch = (
+            '<div class="form-text mt-2">Schalter nicht verfügbar: der Root-Helper ist nicht installiert. Einmalig auf dem Pi: '
+            f"<code>{html.escape(FULLPOWER_INSTALL_HELPER_COMMAND)}</code> (der Installer richtet ihn ein).</div>"
         )
-    if effective:
-        return f'<div class="form-text mt-1">{html.escape(effective)}</div>'
-    return ""
+    css = "alert-danger" if active else "alert-warning"
+    return f'<div class="alert {css} small mt-2 mb-0">{head}{effective_html}{switch}</div>'
 
 
 def build_node_settings_html(
@@ -2612,14 +2647,13 @@ def build_node_settings_html(
   <h5 class="mb-3">Sendeleistung (LoRa)</h5>
   <div class="row g-3 mb-2">
     <div class="col-md-3">
-      <label class="form-label" for="ns-txpower">tx_power (dBm, 0–{TX_POWER_MAX_DBM})</label>
+      <label class="form-label" for="ns-txpower">Gewünschte Ausgangsleistung (dBm, 0–{TX_POWER_MAX_DBM})</label>
       <input class="form-control" type="number" id="ns-txpower" name="tx_power"
              min="0" max="{TX_POWER_MAX_DBM}" step="1" required value="{settings["lora_tx_power"]}"
              data-eu-safe="{TX_POWER_EU_SAFE_DBM}">
       <div class="form-text">Aktuell {settings["lora_tx_power"]} dBm. {TX_POWER_MAX_DBM} = Volllast, <strong>0 = Regions-Maximum der Firmware (nicht „aus“)</strong>.
         Frei von 0 bis {TX_POWER_MAX_DBM} dBm einstellbar, kein Hessenbot-Cap. Die Firmware begrenzt ohne HAM-Modus auf das Regionslimit (27 dBm);
         28–{TX_POWER_MAX_DBM} wirken wie 27.</div>
-      {_fullpower_status_html(settings)}
     </div>
     <div class="col-md-9">
       <div class="alert alert-danger small mb-2">
@@ -2631,6 +2665,17 @@ def build_node_settings_html(
           Ich habe die Warnung gelesen und setze eine Sendeleistung über {TX_POWER_EU_SAFE_DBM} dBm bzw. 0 (Regions-Maximum) bewusst
           (nötig bei jedem geänderten Wert über {TX_POWER_EU_SAFE_DBM} dBm und bei 0).</label>
       </div>
+      <div class="alert alert-danger small mt-2 mb-2">
+        <strong>Über {TX_POWER_REGION_MAX_DBM} dBm / Volllast:</strong> {html.escape(TX_POWER_HIGH_WARNING_TEXT)}
+      </div>
+      <div class="form-check">
+        <input class="form-check-input" type="checkbox" id="ns-txpower-high-confirm" name="tx_power_high_confirm" value="1">
+        <label class="form-check-label" for="ns-txpower-high-confirm">
+          Ich bestätige: Werte über {TX_POWER_REGION_MAX_DBM} dBm und das Volllast-Profil setze ich in eigener Verantwortung ein
+          (Abstrahlleistung ERP/EIRP, Filterverluste, Duty Cycle geprüft). Nötig bei jedem geänderten Wert über
+          {TX_POWER_REGION_MAX_DBM} dBm und zum Einschalten des Volllast-Profils.</label>
+      </div>
+      {_fullpower_status_html(settings)}
     </div>
   </div>
 

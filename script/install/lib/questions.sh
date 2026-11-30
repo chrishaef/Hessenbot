@@ -227,16 +227,16 @@ warn_tx_power_high() {
 }
 
 # ask_full_power: --full-power switches the RAK13302 PA curve (script/install/fullpower.sh) to 22 dBm at the chip (~30 dBm at the connector).
-# Not legal in DE/EU: needs --accept-illegal-power (unattended) or an explicit interactive confirmation; the answer is kept in the state file.
+# High power is the operator's responsibility: needs --accept-high-power (unattended) or an explicit interactive confirmation; the answer is kept in the state file.
 ask_full_power() {
     [[ "$FULL_POWER_REQ" == "1" ]] || return 0
     if [[ "$FULL_POWER" != "1" ]]; then
         warn "Volllast-Profil: SX1262 mit 22 dBm, ca. 30 dBm am Antennenanschluss der RAK13302 (plus Antennengewinn ${ANTENNA_GAIN:-0} dBi)."
-        warn "NICHT LEGAL in Deutschland/EU: 868 MHz erlaubt max. 27 dBm ERP (869,4-869,65 MHz) bzw. 14 dBm ERP (868,0-868,6 MHz). Kann Funkdienste stoeren, Ordnungswidrigkeit moeglich. Nur auf eigene Verantwortung, nur mit Antenne oder 50-Ohm-Last."
+        warn "Gesetzlich zaehlt die tatsaechlich abgestrahlte Leistung (ERP/EIRP): Antennengewinn erhoeht sie, Kabel- und Filterverluste (z. B. Bandpass) senken sie. Zur Orientierung (keine Rechtsberatung): 869,4-869,65 MHz bis 27 dBm ERP (10 % Duty Cycle), 868,0-868,6 MHz bis 14 dBm ERP (1 %). Hohe Chip-/Anschlussleistung nur auf eigene Verantwortung, nur mit Antenne oder 50-Ohm-Last."
         if [[ "$FULL_POWER_ACCEPT" == "1" ]]; then
-            log "Volllast-Profil mit --accept-illegal-power bestaetigt."
+            log "Volllast-Profil mit --accept-high-power bestaetigt."
         elif [[ "$ASSUME_YES" == "1" || "${RESUME:-0}" == "1" ]]; then
-            die "Volllast-Profil braucht --accept-illegal-power."
+            die "Volllast-Profil braucht --accept-high-power."
         elif ! confirm "Volllast-Profil trotz Warnung aktivieren?" n; then
             FULL_POWER_REQ=0
             return 0

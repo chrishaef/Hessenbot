@@ -20,31 +20,44 @@ from google.protobuf.descriptor import Descriptor, FieldDescriptor
 from google.protobuf.message import Message
 
 # lora.tx_power: Hessenbot adds no cap of its own (the firmware limits to the region maximum unless HAM mode is on).
-# Values above the EU-safe level and 0 (= firmware uses the region maximum, not "off") need an explicit confirmation.
+# Values above the EU-safe level and 0 (= firmware uses the region maximum, not "off") need an explicit confirmation;
+# values above the region maximum (27 dBm) and enabling the full-power profile need a second, separate confirmation.
 # Shared by the LoRa tab here and the Overview form in admin_web_ops.
 TX_POWER_EU_SAFE_DBM = 14
+TX_POWER_REGION_MAX_DBM = 27
 TX_POWER_MAX_DBM = 30
 
 TX_POWER_WARNING_TEXT = (
-    f"Werte über {TX_POWER_EU_SAFE_DBM} dBm sowie 0 (= die Firmware nimmt das Regions-Maximum, EU_868: 27 dBm; "
-    "0 bedeutet nicht „aus“) können die EU-868-Grenzwerte überschreiten "
-    "(Deutschland, Allgemeinzuteilung der Bundesnetzagentur: 869,4–869,65 MHz max. 27 dBm ERP bei 10 % Duty Cycle, "
-    "868,0–868,6 MHz max. 14 dBm ERP bei 1 %). Mit einem PA-Modul (z. B. RAK13302, SKY66122) liegt die Leistung an der "
-    "Antenne deutlich über dem Einstellwert; im Volllast-Profil (siehe unten) sind es ca. 30 dBm am Anschluss plus "
-    "Antennengewinn. Das ist in Deutschland/EU NICHT legal, kann Funkdienste stören und als Ordnungswidrigkeit verfolgt "
-    "werden. Die Firmware begrenzt den Wert ohne HAM-Modus selbst auf das Regionslimit (EU_868: 27 dBm); Hessenbot "
-    "setzt keinen eigenen Cap und kürzt deinen Wert nicht. Du bist selbst für die Einhaltung der Vorschriften verantwortlich."
+    f"Hohe Chip- bzw. Anschlussleistung betreibst du in eigener Verantwortung. Gesetzlich zählt die tatsächlich "
+    "abgestrahlte Leistung (ERP/EIRP) an der Antenne, nicht der Einstellwert: Antennengewinn erhöht sie, Kabel-, "
+    "Stecker- und Filterverluste (z. B. Bandpass) senken sie. Zur Orientierung, keine Rechtsberatung: auf 868 MHz gelten "
+    "in Deutschland u. a. bis 27 dBm ERP bei 10 % Duty Cycle (869,4–869,65 MHz) bzw. bis 14 dBm ERP bei 1 % "
+    f"(868,0–868,6 MHz). Werte über {TX_POWER_EU_SAFE_DBM} dBm sowie 0 (= die Firmware nimmt das Regions-Maximum, "
+    f"EU_868: {TX_POWER_REGION_MAX_DBM} dBm; 0 bedeutet nicht „aus“) brauchen deine Bestätigung. Mit einem PA-Modul "
+    "(z. B. RAK13302, SKY66122) liegt die Leistung am Anschluss deutlich über dem Einstellwert. Hessenbot setzt keinen "
+    "eigenen Cap; die Firmware begrenzt den Wert ohne HAM-Modus auf das Regionslimit."
 )
-FULLPOWER_COMMAND = "sudo bash /opt/Hessenbot/script/install/fullpower.sh on --accept-illegal-power"
+TX_POWER_HIGH_WARNING_TEXT = (
+    f"Über {TX_POWER_REGION_MAX_DBM} dBm bzw. mit Volllast-Profil: SX1262 mit 22 dBm, mit der PA der RAK13302 ca. 30 dBm "
+    "am Antennenanschluss (Schätzung, ohne Antennengewinn). Das ist deine Verantwortung: Entscheidend ist die "
+    "tatsächliche Abstrahlleistung (ERP/EIRP) nach Kabel-, Stecker- und Filterverlusten plus Antennengewinn sowie der "
+    "Duty Cycle. Prüfe Antenne und Filter; nur mit Antenne oder 50-Ohm-Last senden. Keine Rechtsberatung."
+)
+FULLPOWER_COMMAND = "sudo bash /opt/Hessenbot/script/install/fullpower.sh on --accept-high-power"
 FULLPOWER_OFF_COMMAND = "sudo bash /opt/Hessenbot/script/install/fullpower.sh off"
+FULLPOWER_INSTALL_HELPER_COMMAND = "sudo bash /opt/Hessenbot/script/install/fullpower.sh install-helper"
 
 
 def tx_power_needs_confirm(old: Any, new: Any) -> bool:
     return int(new) != int(old) and (int(new) > TX_POWER_EU_SAFE_DBM or int(new) == 0)
 
 
+def tx_power_needs_high_confirm(old: Any, new: Any) -> bool:
+    return int(new) != int(old) and int(new) > TX_POWER_REGION_MAX_DBM
+
+
 def plan_tx_power_change(
-    current: int, raw: Optional[str], confirmed: bool
+    current: int, raw: Optional[str], confirmed: bool, high_confirmed: bool = False
 ) -> Tuple[Optional[int], Optional[str]]:
     """Validate a requested lora.tx_power. Returns (new value or None if unchanged/not submitted, error)."""
     text = (raw or "").strip().lower()
@@ -59,13 +72,20 @@ def plan_tx_power_change(
             return None, "Sendeleistung: bitte eine ganze Zahl (dBm) oder „max“ eingeben."
     if not 0 <= value <= TX_POWER_MAX_DBM:
         return None, f"Sendeleistung: Wert zwischen 0 und {TX_POWER_MAX_DBM} dBm (0 = Regions-Maximum der Firmware)."
-    if tx_power_needs_confirm(current, value) and not confirmed:
+    if tx_power_needs_high_confirm(current, value):
+        if not high_confirmed:
+            return None, (
+                f"Sendeleistung {value} dBm nicht gespeichert: Werte über {TX_POWER_REGION_MAX_DBM} dBm brauchen die "
+                f"zusätzliche Bestätigung. {TX_POWER_HIGH_WARNING_TEXT}"
+            )
+    elif tx_power_needs_confirm(current, value) and not confirmed:
         return None, (
             f"Sendeleistung {value} dBm nicht gespeichert: Bitte die Warnung bestätigen. {TX_POWER_WARNING_TEXT}"
         )
     if value == int(current):
         return None, None
     return value, None
+
 
 MESH_PARAMS_WARNING = (
     "Region, Preset, Frequenz-Slot und Modem-Parameter müssen im ganzen Mesh gleich sein — "
@@ -352,7 +372,7 @@ FIELD_META: Dict[str, FieldMeta] = {
         "Sendeleistung",
         f"0 = Regionsmaximum (EU_868: 27 dBm), {TX_POWER_MAX_DBM} = Volllast. Hessenbot begrenzt nicht; "
         "die Firmware begrenzt auf das Regionslimit (27 dBm), außer im Amateurfunk-Modus (der die Kanalverschlüsselung "
-        "abschaltet). Mehr Leistung am Anschluss: Volllast-Profil (script/install/fullpower.sh, nicht legal).",
+        "abschaltet). Mehr Leistung am Anschluss: Volllast-Profil (Admin → Übersicht → Sendeleistung).",
         "dBm", min=0, max=TX_POWER_MAX_DBM, danger=TX_POWER_WARNING_TEXT,
         danger_when=tx_power_needs_confirm),
     "lora.channel_num": FieldMeta("Frequenz-Slot", "0 = aus Kanalname berechnet", min=0, max=_UINT32_MAX,

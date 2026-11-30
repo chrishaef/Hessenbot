@@ -131,3 +131,14 @@ setup_hessenbot() {
     setup_runtime_files
     setup_config_ini
 }
+
+# install_fullpower_helper: root helper + systemd path unit so the web admin can switch the RAK13302 full-power profile
+# without sudo (the bot unit runs with NoNewPrivileges). Re-run safe; the profile itself stays off until it is enabled.
+install_fullpower_helper() {
+    CURRENT_PHASE="fullpower-helper"
+    if [[ "$DRY_RUN" == "1" ]]; then
+        _emit INFO "[dry-run] fullpower.sh install-helper --user $HB_USER"
+        return 0
+    fi
+    bash "$INSTALL_LIB_DIR/../fullpower.sh" install-helper --user "$HB_USER" || warn "Root-Helper fuer das Volllast-Profil konnte nicht installiert werden (Web-Admin-Schalter nicht verfuegbar)."
+}
