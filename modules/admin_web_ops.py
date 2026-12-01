@@ -722,6 +722,7 @@ def broadcast_schedule_form_html(
     interval: str,
     sched_time: str,
     config_section: str,
+    show_intro: bool = True,
 ) -> str:
     chk = " checked" if enabled else ""
     cur = (mode or "day").strip().lower()
@@ -767,12 +768,17 @@ def broadcast_schedule_form_html(
     ch_sel = channel_select_html(
         "bc_channel", channel, iface_id=int(iface), element_id="bc_channel"
     )
+    intro = ""
+    if show_intro:
+        intro = (
+            f'<p class="text-muted small mb-3">Einstellungen in <code>config.ini</code> → '
+            f"<code>[{sec}]</code>.\n"
+            "Unabhängig vom allgemeinen Scheduler. Kanäle kommen von der Meshtastic-Instanz.</p>\n"
+        )
     return f"""
 <hr class="my-4">
 <h2 class="h5 mb-3">Automatischer Versand</h2>
-<p class="text-muted small mb-3">Einstellungen in <code>config.ini</code> → <code>[{sec}]</code>.
-Unabhängig vom allgemeinen Scheduler. Kanäle kommen von der Meshtastic-Instanz.</p>
-<div class="form-check mb-3">
+{intro}<div class="form-check mb-3">
   <input class="form-check-input" type="checkbox" name="bc_enabled" id="bc_en"{chk}>
   <label class="form-check-label" for="bc_en">Automatisch senden</label>
 </div>

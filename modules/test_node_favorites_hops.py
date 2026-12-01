@@ -237,6 +237,10 @@ class FavoriteRouteTests(unittest.TestCase):
         _, page = self._token()
         self.assertLess(page.index('id="node-200"'), page.index('id="node-100"'))
         self.assertIn("Hops", page)
+        self.assertIn("★ = Favorit setzen", page)
+        self.assertNotIn("remove-node", page)
+        self.assertNotIn("Schnittstelle:", page)
+        self.assertNotIn("Favorit in der Node (Admin-Nachricht", page)
 
         self.client.post(
             "/nodes/favorite",

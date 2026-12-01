@@ -676,17 +676,13 @@ def create_app(
             interval=st.news_broadcast_interval,
             sched_time=st.news_broadcast_time,
             config_section="newsBroadcast",
-        )
-        path_line = (
-            f'<p class="text-muted small mb-3">Datei: <code>{html_escape(pfad)}</code></p>'
+            show_intro=False,
         )
         return _render_admin_template(
-            f"""
-{path_line}
-<p class="text-muted small mb-3">News-Text für <code>!readnews</code> und automatischen Versand.</p>
+            """
 <form method="post">
   <h2 class="h5 mb-3">News-Text</h2>
-  <textarea name="text" rows="22" class="form-control font-monospace mb-3">{{{{ inhalt }}}}</textarea>
+  <textarea name="text" rows="22" class="form-control font-monospace mb-3">{{ inhalt }}</textarea>
 """
             + bc_form
             + """
@@ -822,11 +818,6 @@ def create_app(
                 + channel_opts
             )
 
-        if kind == "channel":
-            subtitle = f"Kanäle vom Radio · aktuell #{channel} · {ch_label}"
-        else:
-            subtitle = "Direktnachrichten · empfangen & senden"
-
         channel_field = ""
         if kind == "channel":
             channel_field = f"""
@@ -886,14 +877,6 @@ def create_app(
                 "Live-Feed benötigt <code>SyslogToFile = True</code> in config.ini."
                 "</div>"
             )
-        elif not st.log_messages_to_file:
-            log_hint = (
-                '<details class="mesh-chat-hint">'
-                '<summary class="small text-muted">Optional: vollständigere Texte</summary>'
-                '<p class="small text-muted mb-0">'
-                "<code>LogMessagesToFile = True</code> unter [general] ergänzt."
-                "</p></details>"
-            )
 
         cfg_json = {
             "kind": kind,
@@ -914,7 +897,6 @@ def create_app(
         if kind == "dm":
             inner = f"""
 <div class="mesh-chat-shell mesh-chat-shell--dm">
-  <p class="mesh-chat-subtitle" id="mesh-chat-subtitle">{html_escape(subtitle)}</p>
   {log_hint}
   <div class="mesh-dm-layout">
     <aside class="mesh-dm-sidebar">
@@ -945,17 +927,11 @@ def create_app(
 </div>
 <script type="application/json" id="mesh-chat-config">{json.dumps(cfg_json)}</script>
 <script>window.__MESH_CHAT__ = JSON.parse(document.getElementById('mesh-chat-config').textContent);</script>
-<script src="/static/portal/mesh-chat.js?v=15"></script>
+<script src="/static/portal/mesh-chat.js?v=16"></script>
 """
         else:
             inner = f"""
 <div class="mesh-chat-shell">
-  <p class="mesh-chat-subtitle" id="mesh-chat-subtitle">{html_escape(subtitle)}</p>
-  <p class="small text-muted mb-2">
-    Kanalliste kommt von der verbundenen Meshtastic-Instanz
-    (<code>get_channels_with_hash</code> beim Bot-Start / hier aktualisiert).
-    Standard-Feed: <code>messagesChannel</code> (= #{int(channel)}).
-  </p>
   {log_hint}
   <form id="mesh-chat-form" class="mesh-chat-compose">
     {compose_bar}
@@ -967,7 +943,7 @@ def create_app(
 </div>
 <script type="application/json" id="mesh-chat-config">{json.dumps(cfg_json)}</script>
 <script>window.__MESH_CHAT__ = JSON.parse(document.getElementById('mesh-chat-config').textContent);</script>
-<script src="/static/portal/mesh-chat.js?v=15"></script>
+<script src="/static/portal/mesh-chat.js?v=16"></script>
 """
         return _render_admin_template(
             inner,
@@ -1484,13 +1460,6 @@ def create_app(
                     else ""
                 )
                 csrf_token = html_escape(node_cfg.ensure_csrf_token(session), quote=True)
-                tab_parts = []
-                for i in ifaces:
-                    cls = "btn-light" if i == iface_id else "btn-outline-secondary"
-                    tab_parts.append(
-                        f'<a class="btn btn-sm {cls}" href="{url_for("nodes_list", iface=i)}">IF {i}</a>'
-                    )
-                tabs = " ".join(tab_parts)
                 rows_html = []
                 for r in rows:
                     del_btn = ""
@@ -1537,10 +1506,7 @@ def create_app(
                         "</tr>"
                     )
                 body = f"""
-<p class="small text-muted mb-2">Schnittstelle: {tabs}</p>
-{role_hint_html}<p class="small text-muted mb-1">★ = Favorit in der Node (Admin-Nachricht, wie in der Companion-App); Anzeige aus der Node-NodeDB, oben sortiert.
-  <strong>Weg</strong>: MQTT oder Funk laut letztem empfangenen Paket seit Botstart (sonst NodeInfo); „—“ = unbekannt.</p>
-<p class="small">Entfernen sendet einen Admin-Befehl an dein lokales Gerät (wie meshtastic --remove-node).</p>
+{role_hint_html}<p class="small text-muted mb-1">★ = Favorit setzen</p>
 <div class="nodedb-search-block">
 {ops.nodedb_search_toolbar_html()}
 <div class="table-scroll"><table class="nodes-table table-dark table-bordered">

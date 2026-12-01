@@ -14,7 +14,6 @@
   const statusEl = document.getElementById("mesh-chat-status");
   const ifaceSelect = document.getElementById("mesh-chat-iface");
   const channelSelect = document.getElementById("mesh-chat-channel");
-  const subtitleEl = document.getElementById("mesh-chat-subtitle");
   const sendBtn = document.getElementById("mesh-chat-send");
 
   const userListEl = document.getElementById("mesh-dm-user-list");
@@ -865,19 +864,12 @@
     return label + " (#" + ch.number + ")";
   }
 
-  function updateChannelSubtitle(num, label) {
-    if (!subtitleEl || isDm) return;
-    subtitleEl.textContent =
-      "Kanäle vom Radio · aktuell #" + num + " · " + (label || ("Kanal " + num));
-  }
-
   function switchChannel(num, label) {
     const n = parseInt(num, 10);
     if (isNaN(n)) return;
     cfg.filterChannel = n;
     cfg.sendChannel = n;
     cfg.channelLabel = label || ("Kanal " + n);
-    updateChannelSubtitle(n, cfg.channelLabel);
     // Reset feed for the new channel
     allChannelMessages = [];
     known.clear();
