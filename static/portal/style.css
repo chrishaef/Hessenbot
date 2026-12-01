@@ -1316,16 +1316,6 @@ pre.admin-pre {
   min-height: 0;
 }
 
-.mesh-chat-subtitle {
-  font-size: 0.875rem;
-  color: var(--text-muted, #6c757d);
-  margin: 0;
-}
-
-.mesh-chat-hint {
-  margin: 0;
-}
-
 .mesh-chat-compose {
   position: sticky;
   top: calc(var(--nav-h, 56px) + 0.25rem);
