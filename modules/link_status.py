@@ -16,12 +16,19 @@ from typing import Any, Dict, Optional, Tuple
 
 MQTT_FLOW_WINDOW_SEC = 600
 NODE_TRANSPORT_MAX = 4000
+RATE_BUCKET_SEC = 300
+RATE_BUCKET_COUNT = 12
+RATE_WINDOW_SEC = RATE_BUCKET_SEC * RATE_BUCKET_COUNT
+RATE_MIN_OBSERVED_SEC = RATE_BUCKET_SEC
 
 _lock = threading.Lock()
 _started_ts = time.time()
 _last_rx: Dict[int, float] = {}
 _last_mqtt_rx: Dict[int, float] = {}
 _mqtt_rx_count = 0
+_lora_rx_count = 0
+# kind ("lora" | "mqtt") -> {bucket id (ts // RATE_BUCKET_SEC): packets received in that bucket}
+_rate_buckets: Dict[str, Dict[int, int]] = {"lora": {}, "mqtt": {}}
 # (interface index, node num) -> (last packet arrived via MQTT, timestamp)
 _node_transport: Dict[Tuple[int, int], Tuple[bool, float]] = {}
 
@@ -50,8 +57,8 @@ def packet_via_mqtt_transport(packet: Any) -> bool:
 
 
 def record_rx(packet: Any, iface_idx: Optional[int], now: Optional[float] = None) -> None:
-    """Remember last packet time (any / via MQTT) per interface index."""
-    global _mqtt_rx_count
+    """Remember last packet time (any / via MQTT) per interface index and count it per rate bucket."""
+    global _mqtt_rx_count, _lora_rx_count
     if not isinstance(packet, dict):
         return
     ts = time.time() if now is None else now
@@ -72,6 +79,54 @@ def record_rx(packet: Any, iface_idx: Optional[int], now: Optional[float] = None
         if mqtt:
             _last_mqtt_rx[idx] = ts
             _mqtt_rx_count += 1
+        else:
+            _lora_rx_count += 1
+        buckets = _rate_buckets["mqtt" if mqtt else "lora"]
+        bid = int(ts // RATE_BUCKET_SEC)
+        buckets[bid] = buckets.get(bid, 0) + 1
+        _prune_buckets(buckets, bid)
+
+
+def _prune_buckets(buckets: Dict[int, int], current_bid: int) -> None:
+    """Drop buckets older than the window or from the future (clock jumps). Caller holds _lock."""
+    oldest = current_bid - RATE_BUCKET_COUNT + 1
+    for bid in [b for b in buckets if b < oldest or b > current_bid]:
+        del buckets[bid]
+
+
+def packet_rate_series(now: Optional[float] = None) -> Dict[str, Dict[str, Any]]:
+    """Received packets per kind ("lora" | "mqtt") over the last hour in 5-minute buckets.
+
+    ``series``: RATE_BUCKET_COUNT ints, oldest -> newest (last = running bucket).
+    ``per_hour``: packets in the window, extrapolated while observed < 1 h (``partial``).
+    ``building``: observed less than RATE_MIN_OBSERVED_SEC (no meaningful rate yet).
+    Counts every received packet (before dedup, like record_rx); own transmissions are not included.
+    """
+    ts = time.time() if now is None else now
+    bid_now = int(ts // RATE_BUCKET_SEC)
+    first = bid_now - RATE_BUCKET_COUNT + 1
+    out: Dict[str, Dict[str, Any]] = {}
+    with _lock:
+        observed = max(0.0, min(ts - _started_ts, float(RATE_WINDOW_SEC)))
+        totals = {"lora": _lora_rx_count, "mqtt": _mqtt_rx_count}
+        for kind, buckets in _rate_buckets.items():
+            _prune_buckets(buckets, bid_now)
+            series = [int(buckets.get(b, 0)) for b in range(first, bid_now + 1)]
+            count = sum(series)
+            partial = observed < RATE_WINDOW_SEC
+            if partial and observed > 0:
+                per_hour = int(round(count / observed * 3600))
+            else:
+                per_hour = count
+            out[kind] = {
+                "series": series,
+                "per_hour": per_hour,
+                "partial": partial,
+                "building": observed < RATE_MIN_OBSERVED_SEC,
+                "observed_sec": int(observed),
+                "total_since_start": totals[kind],
+            }
+    return out
 
 
 def last_node_transport(iface_idx: Optional[int], node_num: Any) -> Optional[Tuple[bool, float]]:
@@ -85,8 +140,11 @@ def last_node_transport(iface_idx: Optional[int], node_num: Any) -> Optional[Tup
 
 
 def reset_for_tests() -> None:
-    global _mqtt_rx_count, _started_ts
+    global _mqtt_rx_count, _lora_rx_count, _started_ts
     with _lock:
+        for buckets in _rate_buckets.values():
+            buckets.clear()
+        _lora_rx_count = 0
         _node_transport.clear()
         _last_rx.clear()
         _last_mqtt_rx.clear()
@@ -253,7 +311,13 @@ def collect_link_status(system_mod: Any = None, now: Optional[float] = None) -> 
         import modules.system as system_mod
     hw = _hardware_entries(system_mod, ts)
     mqtt = _mqtt_entry(hw, ts)
-    return {"ts": ts, "hardware": hw, "mqtt": mqtt, "html": render_link_status_rows(hw, mqtt)}
+    return {
+        "ts": ts,
+        "hardware": hw,
+        "mqtt": mqtt,
+        "rates": packet_rate_series(ts),
+        "html": render_link_status_rows(hw, mqtt),
+    }
 
 
 _STATE_CLASS = {

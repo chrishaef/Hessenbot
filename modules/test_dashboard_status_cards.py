@@ -28,6 +28,10 @@ def _link(hw_connected=True, mqtt_state="ok"):
     }
 
 
+def _rate(series, per_hour=0, partial=False, building=False):
+    return {"series": series, "per_hour": per_hour, "partial": partial, "building": building}
+
+
 class DashboardStatusCardTests(unittest.TestCase):
     def test_placeholder_without_link_status(self):
         for html in (_hardware_status_card(None), _mqtt_status_card(None)):
@@ -38,7 +42,7 @@ class DashboardStatusCardTests(unittest.TestCase):
         up = _hardware_status_card(_link(True))
         self.assertIn("Verbunden", up)
         self.assertIn("status-up status-dot--pulse", up)
-        self.assertIn("Serial (USB)", up)
+        self.assertNotIn("Serial (USB)", up)
         down = _hardware_status_card(_link(False))
         self.assertIn("Getrennt", down)
         self.assertIn("status-down", down)
@@ -66,25 +70,78 @@ class DashboardStatusCardTests(unittest.TestCase):
         with mock.patch.object(web_dashboard, "_safe_link_status", return_value=None):
             self.assertIsNone(web_dashboard.collect_runtime_stats()["link_status"])
 
-    def test_hardware_tile_title_and_tcp_subtitle_hidden(self):
+    def test_hardware_tile_title_and_no_connection_type(self):
         link = _link(True)
         link["hardware"][0].update(type="tcp", type_label="TCP (meshtasticd)")
-        html = _hardware_status_card(link)
-        self.assertIn("LoRa Transceiver", html)
-        self.assertNotIn("Funk-Hardware", html)
-        self.assertNotIn("meshtasticd", html)
-        self.assertNotIn("TCP", html)
-        link["hardware"][0].update(connected=False, state="down", detail="")
-        self.assertNotIn("meshtasticd", _hardware_status_card(link))
-        serial = _hardware_status_card(_link(True))
-        self.assertIn("Serial (USB)", serial)
+        for lnk in (link, _link(True), _link(False)):
+            html = _hardware_status_card(lnk)
+            self.assertIn("LoRa Transceiver", html)
+            self.assertNotIn("Funk-Hardware", html)
+            for word in ("meshtasticd", "TCP", "Serial", "USB"):
+                self.assertNotIn(word, html)
 
-    def test_mqtt_tile_splits_active_and_packet_count(self):
+    def test_lora_tile_rate_and_sparkline(self):
+        link = _link(True)
+        link["rates"] = {"lora": _rate([0, 2, 5, 3, 1, 0, 4, 6, 2, 1, 3, 9], per_hour=1234)}
+        html = _hardware_status_card(link)
+        self.assertIn("metric-card--spark", html)
+        self.assertIn('class="metric-spark-bg"', html)
+        self.assertIn("≈ <strong>1.234</strong> Pakete/h", html)
+        self.assertNotIn("Hochrechnung", html)
+        self.assertEqual(html.count("<svg"), 1)
+        self.assertEqual(html, _hardware_status_card(link))
+
+    def test_lora_tile_partial_building_and_missing_rate(self):
+        link = _link(True)
+        link["rates"] = {"lora": _rate([0] * 12, per_hour=0, partial=True)}
+        html = _hardware_status_card(link)
+        self.assertIn("≈ <strong>0</strong> Pakete/h (Hochrechnung)", html)
+        self.assertIn("metric-spark-bg", html)
+        link["rates"] = {"lora": _rate([0] * 12, building=True, partial=True)}
+        html = _hardware_status_card(link)
+        self.assertIn("Verlauf wird aufgebaut", html)
+        self.assertNotIn("metric-spark-bg", html)
+        link["rates"] = {}
+        html = _hardware_status_card(link)
+        self.assertNotIn("Pakete/h", html)
+        self.assertNotIn("<svg", html)
+
+    def test_lora_disconnected_has_no_rate(self):
+        link = _link(False)
+        link["rates"] = {"lora": _rate([1] * 12, per_hour=99)}
+        html = _hardware_status_card(link)
+        self.assertIn("Getrennt", html)
+        self.assertNotIn("Pakete/h", html)
+        self.assertNotIn("metric-spark-bg", html)
+
+    def test_mqtt_tile_shows_only_rate_no_total(self):
         link = _link(mqtt_state="ok")
         link["mqtt"]["detail"] = "MQTT am Node aktiv · 12 MQTT-Pakete seit Bot-Start"
+        link["rates"] = {"mqtt": _rate([4, 6, 5, 7, 3, 8, 9, 2, 6, 5, 4, 7], per_hour=66)}
         html = _mqtt_status_card(link)
-        self.assertIn("MQTT am Node aktiv<br>12 MQTT-Pakete seit Start", html)
-        self.assertNotIn("Bot-Start", html)
+        self.assertIn("≈ <strong>66</strong> Pakete/h", html)
+        self.assertIn("metric-spark-bg", html)
+        for word in ("seit Start", "seit Bot-Start", "MQTT-Pakete", "am Node aktiv"):
+            self.assertNotIn(word, html)
+
+    def test_mqtt_warn_keeps_text_and_zero_rate_only_when_not_disabled(self):
+        link = _link(mqtt_state="warn")
+        link["mqtt"]["text"] = "Keine MQTT-Pakete seit 10 min"
+        link["rates"] = {"mqtt": _rate([3, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], per_hour=4)}
+        html = _mqtt_status_card(link)
+        self.assertIn("Keine MQTT-Pakete seit 10 min", html)
+        self.assertIn("≈ <strong>4</strong> Pakete/h", html)
+        for state in ("unknown", "down"):
+            link["mqtt"]["state"] = state
+            html = _mqtt_status_card(link)
+            self.assertNotIn("Pakete/h", html)
+            self.assertNotIn("<svg", html)
+
+    def test_safe_link_status_passes_rates(self):
+        snap = {"hardware": [], "mqtt": None, "rates": {"lora": {"series": [1]}}}
+        with mock.patch.dict(sys.modules, {"modules.system": object()}):
+            with mock.patch("modules.link_status.collect_link_status", return_value=snap):
+                self.assertEqual(_safe_link_status()["rates"], snap["rates"])
 
     def test_lora_and_mqtt_tiles_carry_logos_and_other_tiles_do_not(self):
         import os

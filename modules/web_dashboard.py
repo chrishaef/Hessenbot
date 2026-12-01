@@ -1717,9 +1717,11 @@ def _safe_link_status() -> Optional[Dict[str, Any]]:
         snap = collect_link_status(system_mod)
         hw = snap.get("hardware")
         mqtt = snap.get("mqtt")
+        rates = snap.get("rates")
         return {
             "hardware": hw if isinstance(hw, list) else [],
             "mqtt": mqtt if isinstance(mqtt, dict) else None,
+            "rates": rates if isinstance(rates, dict) else {},
         }
     except Exception:
         return None
@@ -1887,6 +1889,58 @@ def _kpi_logo_html(kind: str) -> str:
     )
 
 
+def _fmt_int_de(n: int) -> str:
+    return f"{int(n):,}".replace(",", ".")
+
+
+def _sparkline_path(points: List[Tuple[float, float]]) -> str:
+    """Smooth (Catmull-Rom -> cubic Bezier) SVG path through the points."""
+    d = f"M{points[0][0]:.2f},{points[0][1]:.2f}"
+    last = len(points) - 1
+    for i in range(last):
+        p0 = points[i - 1] if i > 0 else points[i]
+        p1, p2 = points[i], points[i + 1]
+        p3 = points[i + 2] if i + 2 <= last else p2
+        c1 = (p1[0] + (p2[0] - p0[0]) / 6, p1[1] + (p2[1] - p0[1]) / 6)
+        c2 = (p2[0] - (p3[0] - p1[0]) / 6, p2[1] - (p3[1] - p1[1]) / 6)
+        d += f" C{c1[0]:.2f},{c1[1]:.2f} {c2[0]:.2f},{c2[1]:.2f} {p2[0]:.2f},{p2[1]:.2f}"
+    return d
+
+
+def _sparkline_bg_svg(series: Any, kind: str) -> str:
+    """Soft background sparkline (absolutely positioned inside the tile, text stays on top)."""
+    vals = [max(0, int(v)) for v in series] if isinstance(series, (list, tuple)) else []
+    if len(vals) < 2:
+        return ""
+    width, height = 120, 40
+    peak = max(vals + [1])
+    step = width / (len(vals) - 1)
+    pts = [(i * step, height - 2 - (v / peak) * (height - 8)) for i, v in enumerate(vals)]
+    line = _sparkline_path(pts)
+    grad = f"spark-grad-{html_escape(kind)}"
+    label = "Pakete pro 5 Minuten, letzte Stunde"
+    return (
+        f'<svg class="metric-spark-bg" viewBox="0 0 {width} {height}" preserveAspectRatio="none" '
+        f'role="img" aria-label="{label}"><title>{label}</title>'
+        f'<defs><linearGradient id="{grad}" x1="0" y1="0" x2="0" y2="1">'
+        '<stop offset="0" stop-color="currentColor" stop-opacity="0.34"/>'
+        '<stop offset="1" stop-color="currentColor" stop-opacity="0.05"/></linearGradient></defs>'
+        f'<path class="spark-area" d="{line} L{width},{height} L0,{height} Z" fill="url(#{grad})"/>'
+        f'<path class="spark-line" d="{line}"/></svg>'
+    )
+
+
+def _rate_line_html(rate: Any) -> str:
+    """Subtitle line "≈ N Pakete/h" (extrapolated while < 1 h observed; no number in the first 5 min)."""
+    if rate.get("building"):
+        return '<span class="metric-rate-text"><strong>—</strong> Pakete/h · Verlauf wird aufgebaut …</span>'
+    hint = " (Hochrechnung)" if rate.get("partial") else ""
+    return (
+        f'<span class="metric-rate-text">≈ <strong>{_fmt_int_de(rate.get("per_hour") or 0)}</strong>'
+        f" Pakete/h{hint}</span>"
+    )
+
+
 def _status_card(
     title: str,
     value: str,
@@ -1894,17 +1948,33 @@ def _status_card(
     state: str = "unknown",
     *,
     kind: str = "",
+    rate: Optional[Dict[str, Any]] = None,
 ) -> str:
-    """KPI tile with a status dot (state: ok | warn | down | unknown); ``sub`` may hold several lines."""
+    """KPI tile with a status dot (state: ok | warn | down | unknown); ``sub`` may hold several lines.
+
+    ``rate`` (link_status.packet_rate_series entry) appends a "Pakete/h" subtitle line and draws the
+    sparkline as tile background; the tile keeps its size (no extra row).
+    """
     dot_cls = _LINK_DOT_CLASS.get(state, "")
     sub_lines = [sub] if isinstance(sub, str) else list(sub)
-    sub_text = "<br>".join(html_escape(x) for x in sub_lines if x) or "&nbsp;"
+    lines = [html_escape(x) for x in sub_lines if x]
+    spark = ""
+    if isinstance(rate, dict):
+        try:
+            rate_html = _rate_line_html(rate)
+            if not rate.get("building"):
+                spark = _sparkline_bg_svg(rate.get("series"), kind or "tile")
+            lines.append(rate_html)
+        except Exception:
+            spark = ""
+    sub_text = "<br>".join(lines) or "&nbsp;"
     kind_attr = f' data-status-kind="{html_escape(kind)}" data-kpi="{html_escape(kind)}"' if kind else ""
     logo = _kpi_logo_html(kind)
     logo_cls = " metric-card--logo" if logo else ""
+    spark_cls = " metric-card--spark" if spark else ""
     return f"""
-    <div class="metric-card metric-card--status{logo_cls} h-100" data-link-state="{html_escape(state)}"{kind_attr}>
-      {logo}
+    <div class="metric-card metric-card--status{logo_cls}{spark_cls} h-100" data-link-state="{html_escape(state)}"{kind_attr}>
+      {spark}{logo}
       <div class="metric-label">{html_escape(title)}</div>
       <div class="metric-value metric-value--status">
         <span class="status-dot {dot_cls}" aria-hidden="true"></span>
@@ -1914,56 +1984,42 @@ def _status_card(
     </div>"""
 
 
-def _is_tcp_daemon(entry: Dict[str, Any]) -> bool:
-    label = str(entry.get("type_label") or "").lower()
-    return str(entry.get("type") or "").lower() == "tcp" or "meshtasticd" in label
+def _link_rate(link: Optional[Dict[str, Any]], kind: str) -> Optional[Dict[str, Any]]:
+    rates = (link or {}).get("rates")
+    rate = rates.get(kind) if isinstance(rates, dict) else None
+    return rate if isinstance(rate, dict) else None
 
 
 def _hardware_status_card(link: Optional[Dict[str, Any]]) -> str:
     """LoRa Transceiver tile from link_status.collect_link_status()['hardware'].
 
-    The "TCP (meshtasticd)" interface label is never shown as subtitle.
+    No connection type in the subtitle; connected tiles show the LoRa packet rate instead.
     """
     title = "LoRa Transceiver"
     hw = (link or {}).get("hardware")
     if not isinstance(hw, list) or not hw:
         return _status_card(title, "—", "", "unknown", kind="hardware")
-    connected = [h for h in hw if h.get("connected")]
-    if connected:
-        labels = [str(h.get("type_label") or "") for h in connected if not _is_tcp_daemon(h)]
-        sub = " · ".join(dict.fromkeys(x for x in labels if x))
-        return _status_card(title, "Verbunden", sub, "ok", kind="hardware")
+    if any(h.get("connected") for h in hw):
+        return _status_card(title, "Verbunden", "", "ok", kind="hardware", rate=_link_rate(link, "lora"))
     first = hw[0]
     state = "warn" if first.get("state") == "warn" else "down"
-    sub = str(first.get("detail") or "")
-    if not sub and not _is_tcp_daemon(first):
-        sub = str(first.get("type_label") or "")
-    return _status_card(title, "Getrennt", sub, state, kind="hardware")
-
-
-def _mqtt_detail_lines(detail: str) -> List[str]:
-    """Split link_status detail ("A · B") into separate tile lines; wording "seit Bot-Start" -> "seit Start"."""
-    return [p.strip().replace("seit Bot-Start", "seit Start") for p in detail.split(" · ") if p.strip()]
+    return _status_card(title, "Getrennt", str(first.get("detail") or ""), state, kind="hardware")
 
 
 def _mqtt_status_card(link: Optional[Dict[str, Any]]) -> str:
-    """MQTT tile from link_status.collect_link_status()['mqtt'] (node-side MQTT, no broker host known)."""
+    """MQTT tile from link_status.collect_link_status()['mqtt']: status plus packets/h only."""
     title = "MQTT-Status"
     mqtt = (link or {}).get("mqtt")
     if not isinstance(mqtt, dict):
         return _status_card(title, "—", "", "unknown", kind="mqtt")
     state = str(mqtt.get("state") or "unknown")
     text = str(mqtt.get("text") or "")
-    detail_lines = _mqtt_detail_lines(str(mqtt.get("detail") or ""))
     if state == "ok":
-        value, sub = "Verbunden", detail_lines or [text]
-    elif state == "warn":
-        value, sub = "Keine Daten", [text, *detail_lines]
-    elif state == "down":
-        value, sub = "Getrennt", [text, *detail_lines]
-    else:
-        value, sub = "Unbekannt", [text, *detail_lines]
-    return _status_card(title, value, sub, state, kind="mqtt")
+        return _status_card(title, "Verbunden", "", state, kind="mqtt", rate=_link_rate(link, "mqtt"))
+    if state == "warn":
+        return _status_card(title, "Keine Daten", text, state, kind="mqtt", rate=_link_rate(link, "mqtt"))
+    value = "Getrennt" if state == "down" else "Unbekannt"
+    return _status_card(title, value, text, state, kind="mqtt")
 
 
 def _safe_status_card(builder: Any, link: Any, title: str, kind: str) -> str:
