@@ -1842,8 +1842,11 @@ def _metric_card(title: str, value: str, sub: str = "", accent: str = "", *, key
     val_cls = f" metric-value {accent}" if accent else "metric-value"
     sub_text = html_escape(sub) if sub else "&nbsp;"
     key_attr = f' data-kpi="{html_escape(key)}"' if key else ""
+    logo = _kpi_logo_html(key)
+    logo_cls = " metric-card--logo" if logo else ""
     return f"""
-    <div class="metric-card h-100"{key_attr}>
+    <div class="metric-card{logo_cls} h-100"{key_attr}>
+      {logo}
       <div class="metric-label">{html_escape(title)}</div>
       <div class="{val_cls.strip()}">{html_escape(value)}</div>
       <div class="metric-label metric-sub">{sub_text}</div>
@@ -1860,11 +1863,15 @@ _LINK_DOT_CLASS = {
 _KPI_LOGOS: Dict[str, Tuple[str, str]] = {
     "hardware": ("lora", "1"),
     "mqtt": ("mqtt", "1"),
+    "users": ("users", "1"),
+    "nodes": ("mesh", "1"),
+    "bbs_dm": ("crypted", "1"),
+    "messages": ("messages", "1"),
 }
 
 
 def _kpi_logo_html(kind: str) -> str:
-    """Decorative brand logo (light + dark variant, switched via CSS) for status tiles."""
+    """Decorative tile icon (light + dark variant, switched via CSS) for KPI tiles."""
     entry = _KPI_LOGOS.get(kind)
     if not entry:
         return ""
