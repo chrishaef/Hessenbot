@@ -281,19 +281,34 @@ def _row(title: str, state: str, text: str, detail: str, last_ts: Optional[float
     )
 
 
+def _panel(kind: str, label: str, rows: str) -> str:
+    """One connection panel (LoRa / MQTT) with the portal KPI logo top-right."""
+    from modules.web_dashboard import _kpi_logo_html
+
+    return (
+        f'<div class="link-status-panel" data-link-panel="{kind}" aria-label="{html_escape(label)}">'
+        f"{_kpi_logo_html(kind)}{rows}</div>"
+    )
+
+
 def render_link_status_rows(hw: list[Dict[str, Any]], mqtt: Dict[str, Any]) -> str:
-    rows = []
+    hw_rows = []
     if not hw:
-        rows.append(_row("Hardware", "unknown", "Kein Interface aktiviert", "", None, None))
+        hw_rows.append(_row("Hardware", "unknown", "Kein Interface aktiviert", "", None, None))
     for h in hw:
         title = f"Hardware / meshtasticd · Interface {h['interface']} ({h['type_label']})"
-        rows.append(
+        hw_rows.append(
             _row(title, h["state"], h["text"], h["detail"], h["last_rx_ts"], h["last_rx_age_sec"])
         )
-    rows.append(
-        _row("MQTT", mqtt["state"], mqtt["text"], mqtt["detail"], mqtt["last_rx_ts"], mqtt["last_rx_age_sec"])
+    mqtt_row = _row(
+        "MQTT", mqtt["state"], mqtt["text"], mqtt["detail"], mqtt["last_rx_ts"], mqtt["last_rx_age_sec"]
     )
-    return "".join(rows)
+    return (
+        '<div class="link-status-grid">'
+        + _panel("hardware", "LoRa", "".join(hw_rows))
+        + _panel("mqtt", "MQTT", mqtt_row)
+        + "</div>"
+    )
 
 
 def render_link_status_html() -> str:
@@ -308,5 +323,5 @@ def render_link_status_html() -> str:
   <div data-link-rows>{rows}</div>
   <div class="form-text text-danger mb-0" data-link-error hidden></div>
 </div>
-<script src="/static/portal/link-status.js?v=2"></script>
+<script src="/static/portal/link-status.js?v=3"></script>
 """

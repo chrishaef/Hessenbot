@@ -13,6 +13,7 @@ Notable changes for Hessenbot (Meshhessen). Format inspired by [Keep a Changelog
 
 ### Changed
 
+- **Admin-CP Übersicht**: Abschnitt „Verbindung“ zeigt LoRa und MQTT nebeneinander (auf schmalen Displays untereinander) mit denselben Logos wie die Portal-Kacheln (Hell-/Dunkel-Variante mit Glow); Status-Logik unverändert.
 - **Web-Portal Statistik**: KPI-Kacheln Nutzer, Mesh-Knoten, BBS DMs, Nachrichten, Befehle und BBS öffentlich tragen Icons (rechts oben, Hell-/Dunkel-Variante mit dezentem Glow wie bei LoRa/MQTT).
 - **Befehlsübersicht (Web)**: Infotext unter „Knoten & Position“ wird korrekt als HTML dargestellt (keine sichtbaren `<code>`/`<em>`-Tags mehr), ist in kurze Absätze gegliedert und klarer formuliert; Abschnitts-Intros werden allgemein absatzweise gerendert
 - **Web-Portal Statistik**: alles aktualisiert sich live ohne Seiten-Reload — KPI-Kacheln, Message of the Day, Charts (Aktivität, Top-Befehle, DM-Zustellung), Messages, Leaderboard, Letzte Befehle/Nachrichten sowie die BBS- und NodeDB-Ansicht (NodeDB-Suche bleibt erhalten). Abfrage alle 15 s nur für die sichtbare Ansicht und nur bei sichtbarem Tab über den öffentlichen JSON-Endpoint `/api/public/dashboard-live?view=stats|bbs|nodedb` (nur gerenderte Fragmente, keine Secrets, 30/min pro IP, 5 s Server-Cache); Button „Aktualisieren“ und „Stand“-Anzeige entfernt; „Funk-Hardware“ heißt jetzt **LoRa Transceiver** (Untertitel „TCP (meshtasticd)“ wird nicht mehr angezeigt); MQTT-Kachel zeigt „MQTT am Node aktiv“ und „x MQTT-Pakete seit Start“ in getrennten Zeilen
