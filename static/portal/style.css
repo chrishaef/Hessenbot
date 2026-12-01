@@ -2021,7 +2021,7 @@ pre.admin-pre {
   overflow-wrap: anywhere;
 }
 
-/* Icons in KPI tiles: LoRa/MQTT brand logos plus Nutzer/Mesh-Knoten/BBS-DM/Nachrichten (decorative, top-right; light/dark PNG variants + CSS glow). */
+/* Icons in KPI tiles: LoRa/MQTT brand logos plus Nutzer/Mesh-Knoten/BBS-DM/Nachrichten/Befehle/BBS öffentlich (decorative, top-right; light/dark PNG variants + CSS glow). */
 .metric-card--logo {
   position: relative;
 }
@@ -2074,6 +2074,14 @@ pre.admin-pre {
   --logo-glow: 59, 110, 220;
 }
 
+.metric-logo--commands {
+  --logo-glow: 140, 80, 210;
+}
+
+.metric-logo--bbs-public {
+  --logo-glow: 215, 70, 130;
+}
+
 .metric-logo-img--light {
   filter: drop-shadow(0 0 5px rgba(var(--logo-glow), 0.4))
     drop-shadow(0 0 1px rgba(var(--logo-glow), 0.35));
@@ -2107,6 +2115,14 @@ pre.admin-pre {
 
 [data-bs-theme="dark"] .metric-logo--messages {
   --logo-glow: 110, 160, 255;
+}
+
+[data-bs-theme="dark"] .metric-logo--commands {
+  --logo-glow: 190, 140, 250;
+}
+
+[data-bs-theme="dark"] .metric-logo--bbs-public {
+  --logo-glow: 250, 130, 180;
 }
 
 .metric-card--logo > .metric-label:first-of-type {

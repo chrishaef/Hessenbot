@@ -1867,6 +1867,8 @@ _KPI_LOGOS: Dict[str, Tuple[str, str]] = {
     "nodes": ("mesh", "1"),
     "bbs_dm": ("crypted", "1"),
     "messages": ("messages", "1"),
+    "commands": ("commands", "1"),
+    "bbs_public": ("bbs-public", "1"),
 }
 
 
