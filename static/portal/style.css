@@ -2021,7 +2021,7 @@ pre.admin-pre {
   overflow-wrap: anywhere;
 }
 
-/* Brand logos in LoRa / MQTT status tiles (decorative, top-right; light/dark PNG variants + CSS glow). */
+/* Icons in KPI tiles: LoRa/MQTT brand logos plus Nutzer/Mesh-Knoten/BBS-DM/Nachrichten/Befehle/BBS öffentlich (decorative, top-right; light/dark PNG variants + CSS glow). */
 .metric-card--logo {
   position: relative;
 }
@@ -2058,6 +2058,30 @@ pre.admin-pre {
   --logo-glow: 160, 60, 170;
 }
 
+.metric-logo--users {
+  --logo-glow: 20, 150, 190;
+}
+
+.metric-logo--mesh {
+  --logo-glow: 16, 185, 129;
+}
+
+.metric-logo--crypted {
+  --logo-glow: 217, 150, 30;
+}
+
+.metric-logo--messages {
+  --logo-glow: 59, 110, 220;
+}
+
+.metric-logo--commands {
+  --logo-glow: 140, 80, 210;
+}
+
+.metric-logo--bbs-public {
+  --logo-glow: 215, 70, 130;
+}
+
 .metric-logo-img--light {
   filter: drop-shadow(0 0 5px rgba(var(--logo-glow), 0.4))
     drop-shadow(0 0 1px rgba(var(--logo-glow), 0.35));
@@ -2075,6 +2099,30 @@ pre.admin-pre {
 
 [data-bs-theme="dark"] .metric-logo--mqtt {
   --logo-glow: 200, 120, 214;
+}
+
+[data-bs-theme="dark"] .metric-logo--users {
+  --logo-glow: 90, 205, 240;
+}
+
+[data-bs-theme="dark"] .metric-logo--mesh {
+  --logo-glow: 52, 211, 153;
+}
+
+[data-bs-theme="dark"] .metric-logo--crypted {
+  --logo-glow: 251, 191, 80;
+}
+
+[data-bs-theme="dark"] .metric-logo--messages {
+  --logo-glow: 110, 160, 255;
+}
+
+[data-bs-theme="dark"] .metric-logo--commands {
+  --logo-glow: 190, 140, 250;
+}
+
+[data-bs-theme="dark"] .metric-logo--bbs-public {
+  --logo-glow: 250, 130, 180;
 }
 
 .metric-card--logo > .metric-label:first-of-type {

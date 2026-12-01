@@ -990,6 +990,7 @@ def _fullpower_env(tmp_path: Path) -> dict[str, str]:
         "HB_DIR": str(HERE.parent.parent),
         "HB_ALLOW_NONROOT": "1",
         "HB_SKIP_USER_CHECK": "1",
+        "HB_SKIP_SYSTEMCTL": "1",
         "HB_FULLPOWER_HELPER": str(tmp_path / "sbin" / "hessenbot-fullpower"),
         "HB_FULLPOWER_REQUEST_DIR": str(tmp_path / "request"),
         "HB_FULLPOWER_RESULT_DIR": str(tmp_path / "run"),
@@ -1087,6 +1088,7 @@ def test_install_radio_config_applies_full_power_profile_when_enabled(tmp_path: 
         tmp_path,
         MESHTASTICD_ETC=str(etc),
         HB_ALLOW_NONROOT="1",
+        HB_SKIP_SYSTEMCTL="1",
         SYSTEMD_DIR=str(tmp_path / "systemd"),
         HB_FULLPOWER_HELPER=str(tmp_path / "sbin" / "hessenbot-fullpower"),
     )
@@ -1096,9 +1098,7 @@ def test_install_radio_config_applies_full_power_profile_when_enabled(tmp_path: 
 
 
 def _helper_env(tmp_path: Path) -> dict[str, str]:
-    env = _fullpower_env(tmp_path)
-    env["HB_SKIP_SYSTEMCTL"] = "1"
-    return env
+    return _fullpower_env(tmp_path)
 
 
 def test_install_helper_writes_units_request_dir_and_root_copy(tmp_path: Path):

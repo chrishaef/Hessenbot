@@ -97,10 +97,20 @@ class DashboardStatusCardTests(unittest.TestCase):
         self.assertIn("metric-card--logo", mqtt)
         self.assertIn("/static/portal/mqtt-logo.png", mqtt)
         self.assertIn("/static/portal/mqtt-logo-dark.png", mqtt)
-        self.assertNotIn("metric-logo", web_dashboard._metric_card("Nachrichten", "1", key="messages"))
+        icons = {"messages": "messages", "users": "users", "nodes": "mesh", "bbs_dm": "crypted",
+                 "commands": "commands", "bbs_public": "bbs-public"}
+        for key, name in icons.items():
+            card = web_dashboard._metric_card("T", "1", key=key)
+            self.assertIn("metric-card--logo", card, key)
+            self.assertIn(f"/static/portal/{name}-logo.png", card, key)
+            self.assertIn(f"/static/portal/{name}-logo-dark.png", card, key)
+            self.assertIn(f'data-kpi="{key}"', card, key)
+        for key in ("",):
+            self.assertNotIn("metric-logo", web_dashboard._metric_card("T", "1", key=key), key)
         root = os.path.join(os.path.dirname(__file__), "..", "static", "portal")
-        for name in ("lora-logo", "lora-logo-dark", "mqtt-logo", "mqtt-logo-dark"):
-            self.assertTrue(os.path.isfile(os.path.join(root, name + ".png")), name)
+        for name in ("lora", "mqtt", "users", "mesh", "crypted", "messages", "commands", "bbs-public"):
+            for suffix in ("", "-dark"):
+                self.assertTrue(os.path.isfile(os.path.join(root, f"{name}-logo{suffix}.png")), name + suffix)
 
     def test_live_payload_covers_all_views(self):
         import tempfile
