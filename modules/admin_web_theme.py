@@ -59,6 +59,7 @@ ADMIN_TABS: List[Tuple[str, str, str]] = [
     ("banlist", "Banliste", "banlist_index"),
     ("limits", "Limits", "limits_index"),
     ("logs", "Logs", "logs"),
+    ("users", "Benutzer", "users_index"),
 ]
 
 

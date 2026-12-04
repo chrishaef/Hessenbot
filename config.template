@@ -554,6 +554,9 @@ username = admin
 # Passwort leer lassen und Env HESSENBOT_WEB_PASSWORD setzen, oder hier ein starkes Passwort eintragen.
 # Niemals ein öffentliches Default-Passwort verwenden — ohne Passwort startet der Admin-Login nicht.
 password =
+# SQLite for additional ACP users (roles administrator/manager/user). Bootstrap admin stays in username/password above.
+# Empty = data/web_admin_users.db under the repo. File is created on first use; do not commit it.
+users_db = data/web_admin_users.db
 # Optional path overrides (project-relative if not absolute). Empty = use [fileMon] file_path / news_file_path and logs/
 alert_file =
 news_file =

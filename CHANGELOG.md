@@ -4,6 +4,10 @@ Notable changes for Hessenbot (Meshhessen). Format inspired by [Keep a Changelog
 
 ## [Unreleased]
 
+### Added
+
+- **ACP-Benutzermanagement mit Rollen**: Zusätzliche Web-Admin-Logins in SQLite (`[webAdmin] users_db`, Default `data/web_admin_users.db`) mit Rollen Administrator / Manager / Benutzer; Tab **Benutzer** (CRUD, nur Administrator). Bootstrap-Admin aus Config/Env (`username`/`password` bzw. `HESSENBOT_WEB_PASSWORD`) bleibt unverändert. Tabs und Schreibaktionen serverseitig nach Rollenmatrix (z. B. Manager: Banliste/Limits/NodeDB nur lesen; User: Mesh-DM/Kanal/NodeDB-Lesen). Mesh-`bbs_admin_list` und öffentliche Portal-/Service-API-Auth unverändert.
+
 ### Fixed
 
 - **Pi-4-Installer RAK13302 Empfang/Sendeleistung**: die LoRa-Konfiguration (`lora-hat-rak-6421-pi-hat.yaml`) setzt jetzt `Enable_Pins: [12, 13]` und die offizielle PA-Kurve `TX_GAIN_LORA` (wie `lora-RAK6421-13302-slot1.yaml`). Ohne GPIO13 HIGH blieb das SKY66122-Frontend im Shutdown (kein LNA, kein PA): schwacher Empfang (SNR naher Stationen nur ~1–2 dB) und kaum Sendeleistung. `lora.tx_power` gilt damit an der Antennenbuchse; der Selbsttest prüft GPIO13 (`pinctrl get 13`) und meshtasticd ≥ 2.7.20 (ältere Versionen ignorieren `Enable_Pins`). Bestehende Installationen: Installer erneut ausführen oder die beiden Zeilen ergänzen und `meshtasticd` neu starten

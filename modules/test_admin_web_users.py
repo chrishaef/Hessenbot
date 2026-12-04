@@ -1,0 +1,202 @@
+#!/usr/bin/env python3
+# Flask-Testclient: ACP login, role guards, RO POST → 403, users CRUD.
+# Run: python -m pytest modules/test_admin_web_users.py -q
+
+from __future__ import annotations
+
+import os
+import re
+import tempfile
+import unittest
+
+from modules import admin_web_auth as awa
+from modules.admin_web import create_app
+
+
+def _make_app(tmp: str, *, users_db: str | None = None):
+    db = users_db or os.path.join(tmp, "web_users.db")
+    app = create_app(
+        alert_path=os.path.join(tmp, "alert.txt"),
+        news_path=os.path.join(tmp, "news.txt"),
+        log_dir=tmp,
+        admin_username="admin",
+        admin_password="boot-secret",
+        secret_key="test-secret-key",
+        users_db_path=db,
+    )
+    app.config["TESTING"] = True
+    app.config["WTF_CSRF_ENABLED"] = False
+    return app, db
+
+
+class AcpAuthzTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.app, self.db = _make_app(self.tmp.name)
+        self.store: awa.WebUserStore = self.app.config["ACP_USER_STORE"]
+        self.client = self.app.test_client()
+
+    def _login(self, username: str, password: str):
+        return self.client.post(
+            "/admin",
+            data={"username": username, "password": password},
+            follow_redirects=False,
+        )
+
+    def _login_as_db(self, username: str, password: str, role: str):
+        ok, msg, _ = self.store.create_user(
+            username=username, password=password, role=role
+        )
+        self.assertTrue(ok, msg)
+        resp = self._login(username, password)
+        self.assertEqual(resp.status_code, 302)
+        self.assertIn("/choose", resp.headers.get("Location", ""))
+
+    def test_bootstrap_login(self):
+        resp = self._login("admin", "boot-secret")
+        self.assertEqual(resp.status_code, 302)
+        home = self.client.get("/choose")
+        self.assertEqual(home.status_code, 200)
+        self.assertIn("Benutzer", home.get_data(as_text=True))
+
+    def test_manager_cannot_open_users_or_settings(self):
+        self._login_as_db("mgr", "secret123", awa.ROLE_MANAGER)
+        users = self.client.get("/admin/users")
+        self.assertEqual(users.status_code, 302)
+        settings = self.client.get("/einstellungen")
+        self.assertEqual(settings.status_code, 302)
+        home = self.client.get("/choose")
+        text = home.get_data(as_text=True)
+        self.assertNotIn(">Benutzer</a>", text)
+        self.assertIn("Banliste", text)
+
+    def test_manager_banlist_post_403(self):
+        self._login_as_db("mgr2", "secret123", awa.ROLE_MANAGER)
+        # before_request must 403 before the view imports radio/ops deps.
+        post = self.client.post(
+            "/banlist",
+            data={"action": "add", "node_id": "123"},
+        )
+        self.assertEqual(post.status_code, 403)
+
+    def test_manager_limits_reset_403(self):
+        self._login_as_db("mgr3", "secret123", awa.ROLE_MANAGER)
+        post = self.client.post(
+            "/api/admin/rate-limits/reset",
+            data={"node_id": "*"},
+            headers={"Accept": "application/json"},
+        )
+        self.assertEqual(post.status_code, 403)
+        payload = post.get_json()
+        self.assertFalse(payload.get("ok", True))
+
+    def test_user_nodes_favorite_403(self):
+        self._login_as_db("reader", "secret123", awa.ROLE_USER)
+        post = self.client.post(
+            "/nodes/favorite",
+            data={"iface_id": "1", "node_num": "100", "favorite": "1"},
+        )
+        self.assertEqual(post.status_code, 403)
+
+    def test_user_cannot_access_news(self):
+        self._login_as_db("u1", "secret123", awa.ROLE_USER)
+        resp = self.client.get("/news")
+        self.assertEqual(resp.status_code, 302)
+
+    def test_admin_users_crud(self):
+        self._login("admin", "boot-secret")
+        page = self.client.get("/admin/users")
+        self.assertEqual(page.status_code, 200)
+        html = page.get_data(as_text=True)
+        self.assertIn("Bootstrap", html)
+        m = re.search(r'name="csrf_token" value="([^"]+)"', html)
+        # List page has CSRF on delete forms only when DB users exist; open new form.
+        new_page = self.client.get("/admin/users/new")
+        self.assertEqual(new_page.status_code, 200)
+        m = re.search(r'name="csrf_token" value="([^"]+)"', new_page.get_data(as_text=True))
+        self.assertIsNotNone(m)
+        token = m.group(1)
+        create = self.client.post(
+            "/admin/users/new",
+            data={
+                "csrf_token": token,
+                "username": "ops",
+                "password": "secret123",
+                "password_confirm": "secret123",
+                "role": awa.ROLE_MANAGER,
+                "enabled": "1",
+            },
+            follow_redirects=False,
+        )
+        self.assertEqual(create.status_code, 302)
+        row = self.store.get_by_username("ops")
+        self.assertIsNotNone(row)
+        self.assertEqual(row["role"], awa.ROLE_MANAGER)
+
+        # Reserved bootstrap name blocked
+        blocked = self.client.post(
+            "/admin/users/new",
+            data={
+                "csrf_token": token,
+                "username": "admin",
+                "password": "secret123",
+                "password_confirm": "secret123",
+                "role": awa.ROLE_USER,
+                "enabled": "1",
+            },
+            follow_redirects=True,
+        )
+        self.assertEqual(blocked.status_code, 200)
+        self.assertIsNone(self.store.get_by_username("admin"))
+
+        edit_page = self.client.get(f"/admin/users/{row['id']}/edit")
+        m2 = re.search(r'name="csrf_token" value="([^"]+)"', edit_page.get_data(as_text=True))
+        self.assertIsNotNone(m2)
+        self.client.post(
+            f"/admin/users/{row['id']}/edit",
+            data={
+                "csrf_token": m2.group(1),
+                "role": awa.ROLE_USER,
+                "enabled": "1",
+                "password": "",
+                "password_confirm": "",
+            },
+        )
+        self.assertEqual(self.store.get_by_id(row["id"])["role"], awa.ROLE_USER)
+
+        list_page = self.client.get("/admin/users")
+        m3 = re.search(
+            rf'action="/admin/users/{row["id"]}/delete"[^>]*>.*?name="csrf_token" value="([^"]+)"',
+            list_page.get_data(as_text=True),
+            re.S,
+        )
+        if m3 is None:
+            m3 = re.search(r'name="csrf_token" value="([^"]+)"', list_page.get_data(as_text=True))
+        self.assertIsNotNone(m3)
+        deleted = self.client.post(
+            f"/admin/users/{row['id']}/delete",
+            data={"csrf_token": m3.group(1)},
+        )
+        self.assertEqual(deleted.status_code, 302)
+        self.assertIsNone(self.store.get_by_id(row["id"]))
+
+    def test_manager_cannot_create_users_via_post(self):
+        self._login_as_db("mgr4", "secret123", awa.ROLE_MANAGER)
+        resp = self.client.post(
+            "/admin/users/new",
+            data={
+                "csrf_token": "x",
+                "username": "evil",
+                "password": "secret123",
+                "password_confirm": "secret123",
+                "role": awa.ROLE_ADMINISTRATOR,
+                "enabled": "1",
+            },
+        )
+        self.assertEqual(resp.status_code, 403)
+        self.assertIsNone(self.store.get_by_username("evil"))
+
+
+if __name__ == "__main__":
+    unittest.main()

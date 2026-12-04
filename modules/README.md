@@ -33,13 +33,14 @@ Python-Module für `mesh_bot.py` und das Flask-Web-Portal. Konfiguration über `
 | `admin_web.py` | Flask-App: öffentlich + `/admin` |
 | `admin_web_ops.py` | Admin-Helfer (NodeDB, Kanäle, Blitzwatch-UI, …) |
 | `admin_web_theme.py` | Portal-Shell, Navbar, Footer |
+| `admin_web_auth.py` | ACP-Rollen, SQLite-Benutzerstore, Capability-Guards |
 | `web_dashboard.py` | Statistik-Dashboard |
 | `web_commands_help.py` | `/befehle`; Blitzwatch-Guide für `/mein-blitzwatch` |
 | `web_faq_help.py` | `/faq` |
 | `web_legal.py` | `/impressum`, `/datenschutz` |
 | `admin_config.py` / `admin_config_tooltips.py` | Einstellungsformular + Tooltips |
 
-Aktivierung: `[webAdmin] enabled = True` in `config.ini`. Logs liegen unter `logs/` (Anzeige im Admin-Tab **Logs**).
+Aktivierung: `[webAdmin] enabled = True` in `config.ini`. Logs liegen unter `logs/` (Anzeige im Admin-Tab **Logs**). Zusätzliche ACP-Benutzer: Tab **Benutzer**, DB unter `[webAdmin] users_db` (Default `data/web_admin_users.db`).
 
 ## Optionale Features
 

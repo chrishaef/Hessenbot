@@ -82,6 +82,7 @@ FIELD_LABELS = {
     ("general", "respond_by_dm_only"): "Antworten nur per DM",
     ("general", "spaceWeather"): "Weltraumwetter (sun, satpass, …)",
     ("webAdmin", "publicUrl"): "Öffentliche Portal-URL",
+    ("webAdmin", "users_db"): "ACP-Benutzer-Datenbank (SQLite)",
     ("webAdmin", "log_dir"): "Log-Ordner (Admin)",
     ("webAdmin", "alert_file"): "Alert-Datei (Pfad)",
     ("webAdmin", "news_file"): "News-Datei (Pfad)",
