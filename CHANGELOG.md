@@ -6,6 +6,7 @@ Notable changes for Hessenbot (Meshhessen). Format inspired by [Keep a Changelog
 
 ### Added
 
+- **NodeDB-Spalten sortierbar**: Im Admin-CP (NodeDB) und in der öffentlichen Statistik-Ansicht NodeDB lassen sich Tabellen per Klick auf den Spaltenkopf auf-/absteigend sortieren (Zahlen/Zeitstempel/Hops/SNR numerisch, Text case-insensitive; leere/unbekannte Werte zuletzt). Ohne aktive Spaltensortierung bleiben Favoriten im ACP oben; mit aktiver Sortierung gilt nur die gewählte Spalte. Die Sortierung bleibt bei Live-Aktualisierung der öffentlichen Ansicht (15 s) erhalten
 - **ACP-Benutzermanagement mit Rollen**: Zusätzliche Web-Admin-Logins in SQLite (`[webAdmin] users_db`, Default `data/web_admin_users.db`) mit Rollen Administrator / Manager / Benutzer; Tab **Benutzer** (CRUD, nur Administrator). Bootstrap-Admin aus Config/Env (`username`/`password` bzw. `HESSENBOT_WEB_PASSWORD`) bleibt unverändert. Tabs und Schreibaktionen serverseitig nach Rollenmatrix (z. B. Manager: Banliste/Limits/NodeDB nur lesen; User: Mesh-DM/Kanal/NodeDB-Lesen). Mesh-`bbs_admin_list` und öffentliche Portal-/Service-API-Auth unverändert.
 
 ### Fixed
