@@ -1544,6 +1544,7 @@ def create_app(
                 )
                 csrf_token = html_escape(node_cfg.ensure_csrf_token(session), quote=True)
                 can_write_nodes = current_user.can_write("nodes")
+                th = ops.nodedb_sortable_th
                 rows_html = []
                 for r in rows:
                     del_btn = ""
@@ -1582,7 +1583,7 @@ def create_app(
                     if r["is_self"]:
                         fav_btn = '<span class="text-muted" title="Eigene Node">—</span>'
                     rows_html.append(
-                        f'<tr id="node-{r["num"]}"{ops.nodedb_row_search_attr(r)}>'
+                        f'<tr id="node-{r["num"]}"{ops.nodedb_row_attrs(r)}>'
                         f"<td class=\"text-center\">{fav_btn}</td>"
                         f"<td><code>{r['num']}</code></td>"
                         f"<td><code>{r['node_id']}</code></td>"
@@ -1598,21 +1599,39 @@ def create_app(
                         "</tr>"
                     )
                 fav_hint = (
-                    '<p class="small text-muted mb-1">★ = Favorit setzen</p>'
+                    '<p class="small text-muted mb-1">★ = Favorit setzen · Spaltenkopf klicken zum Sortieren '
+                    "(ohne Sortierung: Favoriten oben)</p>"
                     if can_write_nodes
-                    else '<p class="small text-muted mb-1">Nur Lesen — Favoriten und Entfernen gesperrt.</p>'
+                    else '<p class="small text-muted mb-1">Nur Lesen — Favoriten und Entfernen gesperrt. '
+                    "Spaltenkopf klicken zum Sortieren.</p>"
+                )
+                head = (
+                    "<tr>"
+                    + th("★", "fav", sort_type="num", title="Favoriten stehen oben, solange keine Spalte sortiert ist")
+                    + th("Nr.", "num", sort_type="num")
+                    + th("Node ID", "id", sort_type="text")
+                    + th("Kurz", "short", sort_type="text")
+                    + th("Lang", "long", sort_type="text")
+                    + th("Standort", "loc", sort_type="text")
+                    + th("Blitzwatch", "bw", sort_type="num")
+                    + th("Zuletzt", "heard", sort_type="num")
+                    + th("Hops", "hops", sort_type="num", title="Hops bis zum Knoten (NodeInfo hopsAway)")
+                    + th("Weg", "transport", sort_type="text", title="Letzter Empfangsweg: MQTT oder Funk (LoRa)")
+                    + th("SNR", "snr", sort_type="num")
+                    + "<th></th></tr>"
                 )
                 body = f"""
 {role_hint_html}{fav_hint}
 <div class="nodedb-search-block">
 {ops.nodedb_search_toolbar_html()}
-<div class="table-scroll"><table class="nodes-table table-dark table-bordered">
-<thead><tr><th title="Favoriten stehen oben">★</th><th>Nr.</th><th>Node ID</th><th>Kurz</th><th>Lang</th><th>Standort</th><th>Blitzwatch</th><th>Zuletzt</th><th title="Hops bis zum Knoten (NodeInfo hopsAway)">Hops</th><th title="Letzter Empfangsweg: MQTT oder Funk (LoRa)">Weg</th><th>SNR</th><th></th></tr></thead>
+<div class="table-scroll"><table class="nodes-table table-dark table-bordered" data-nodedb-table="admin-nodes">
+<thead>{head}</thead>
 <tbody>{"".join(rows_html)}
 <tr class="nodedb-search-empty" hidden><td colspan="12" class="text-muted small">Keine Treffer für die Suche.</td></tr>
 </tbody></table></div>
 </div>
-<script src="/static/portal/nodedb-search.js"></script>"""
+<script src="/static/portal/nodedb-search.js"></script>
+<script src="/static/portal/nodedb-sort.js"></script>"""
 
         return _render_admin_template("""
   {{ body }}

@@ -2082,7 +2082,11 @@ def _list_items(items: List[str], empty: str = "Keine Einträge") -> str:
 
 
 def _render_public_nodedb(node_tables: List[Dict[str, Any]], *, with_script: bool = True) -> str:
-    from modules.admin_web_ops import nodedb_row_search_attr, nodedb_search_toolbar_html
+    from modules.admin_web_ops import (
+        nodedb_row_attrs,
+        nodedb_search_toolbar_html,
+        nodedb_sortable_th,
+    )
 
     if not node_tables:
         return '<p class="text-muted mb-0">Keine Meshtastic-Schnittstelle verbunden.</p>'
@@ -2112,7 +2116,7 @@ def _render_public_nodedb(node_tables: List[Dict[str, Any]], *, with_script: boo
                 else ""
             )
             trs.append(
-                f"<tr{nodedb_row_search_attr(r)}>"
+                f"<tr{nodedb_row_attrs(r)}>"
                 f"<td><code>{r['node_id']}</code></td>"
                 f"<td>{r['shortName']}{local}</td>"
                 f"<td>{r['longName']}</td>"
@@ -2125,6 +2129,16 @@ def _render_public_nodedb(node_tables: List[Dict[str, Any]], *, with_script: boo
             '<tr class="nodedb-search-empty" hidden>'
             '<td colspan="6" class="text-muted small">Keine Treffer für die Suche.</td></tr>'
         )
+        head = (
+            "<tr>"
+            + nodedb_sortable_th("Node ID", "id", sort_type="text")
+            + nodedb_sortable_th("Kurzname", "short", sort_type="text")
+            + nodedb_sortable_th("Name", "long", sort_type="text")
+            + nodedb_sortable_th("Standort", "loc", sort_type="text")
+            + nodedb_sortable_th("Blitzwatch", "bw", sort_type="num")
+            + nodedb_sortable_th("Zuletzt gehört", "heard", sort_type="num")
+            + "</tr>"
+        )
         parts.append(
             f"""
 <h3 class="h6 section-title mb-2">
@@ -2132,20 +2146,17 @@ def _render_public_nodedb(node_tables: List[Dict[str, Any]], *, with_script: boo
   <span class="text-muted fw-normal nodedb-iface-count">({len(rows)} Knoten)</span>
 </h3>
 <div class="table-scroll dash-nodedb-scroll mb-3">
-  <table class="nodes-table table table-sm table-hover mb-0">
-    <thead>
-      <tr>
-        <th>Node ID</th>
-        <th>Kurzname</th>
-        <th>Name</th>
-        <th>Standort</th>
-        <th>Blitzwatch</th>
-        <th>Zuletzt gehört</th>
-      </tr>
-    </thead>
+  <table class="nodes-table table table-sm table-hover mb-0" data-nodedb-table="public-{html_escape(str(iface))}">
+    <thead>{head}</thead>
     <tbody>{"".join(trs)}</tbody>
   </table>
 </div>"""
+        )
+    scripts = ""
+    if with_script:
+        scripts = (
+            '<script src="/static/portal/nodedb-search.js"></script>'
+            '<script src="/static/portal/nodedb-sort.js"></script>'
         )
     return (
         '<div class="nodedb-search-block">'
@@ -2153,7 +2164,7 @@ def _render_public_nodedb(node_tables: List[Dict[str, Any]], *, with_script: boo
         + '<div class="nodedb-search-scope">'
         + "".join(parts)
         + "</div></div>"
-        + ('<script src="/static/portal/nodedb-search.js"></script>' if with_script else "")
+        + scripts
     )
 
 
@@ -2464,11 +2475,12 @@ def render_dashboard_page(data: Dict[str, Any]) -> str:
 </div>
 </div>
 <script src="/static/portal/nodedb-search.js"></script>
+<script src="/static/portal/nodedb-sort.js"></script>
 
 <script type="application/json" id="dash-chart-data">{chart_data_json}</script>
 <script src="/static/portal/chart.umd.min.js"></script>
 <script src="/static/portal/dashboard-charts.js?v=2"></script>
-<script src="/static/portal/dashboard-live.js?v=2"></script>
+<script src="/static/portal/dashboard-live.js?v=3"></script>
 <script src="/static/portal/dashboard-views.js?v=4"></script>
 """
 

@@ -1266,6 +1266,56 @@ table.nodes-table thead th {
   border-color: var(--card-border);
 }
 
+table.nodes-table thead th.nodedb-sortable {
+  padding: 0;
+  white-space: nowrap;
+  user-select: none;
+}
+
+table.nodes-table thead th.nodedb-sortable .nodedb-sort-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  width: 100%;
+  margin: 0;
+  padding: 12px 11px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+
+table.nodes-table thead th.nodedb-sortable .nodedb-sort-btn:hover,
+table.nodes-table thead th.nodedb-sortable .nodedb-sort-btn:focus-visible {
+  color: var(--accent, #20c997);
+  outline: none;
+}
+
+table.nodes-table thead th.nodedb-sortable .nodedb-sort-ind::after {
+  content: "↕";
+  display: inline-block;
+  font-size: 0.7em;
+  opacity: 0.35;
+  line-height: 1;
+}
+
+table.nodes-table thead th.nodedb-sortable.is-sorted-asc .nodedb-sort-ind::after {
+  content: "▲";
+  opacity: 0.9;
+}
+
+table.nodes-table thead th.nodedb-sortable.is-sorted-desc .nodedb-sort-ind::after {
+  content: "▼";
+  opacity: 0.9;
+}
+
+table.nodes-table.table-sm thead th.nodedb-sortable .nodedb-sort-btn {
+  padding: 0.4rem 0.5rem;
+}
+
 table.nodes-table td {
   border-color: var(--card-border) !important;
   padding: 10px 11px;
