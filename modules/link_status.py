@@ -56,6 +56,16 @@ def packet_via_mqtt_transport(packet: Any) -> bool:
     return bool(packet.get("viaMqtt") or decoded.get("viaMqtt"))
 
 
+def packet_rx_via(packet: Any) -> str:
+    """Stable RX path for logs/UI: ``mqtt`` or ``radio`` (Funk / LoRa)."""
+    return "mqtt" if packet_via_mqtt_transport(packet) else "radio"
+
+
+def rx_via_log_token(packet: Any) -> str:
+    """Suffix for meshbot/messages.log lines, e.g. `` Via:MQTT`` / `` Via:Funk``."""
+    return " Via:MQTT" if packet_rx_via(packet) == "mqtt" else " Via:Funk"
+
+
 def record_rx(packet: Any, iface_idx: Optional[int], now: Optional[float] = None) -> None:
     """Remember last packet time (any / via MQTT) per interface index and count it per rate bucket."""
     global _mqtt_rx_count, _lora_rx_count

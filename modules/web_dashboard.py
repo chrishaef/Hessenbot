@@ -55,6 +55,8 @@ def _parse_ts_from_log_line(line: str) -> Optional[datetime]:
 
 
 _REALM_TEXT_PREFIX_RE = re.compile(r"^[\w.*-]+\s*\|\s*", re.IGNORECASE)
+# Persisted RX path on meshbot/messages.log lines (see link_status.rx_via_log_token).
+_RX_VIA_TOKEN_RE = re.compile(r"\s+Via:(MQTT|Funk)\b", re.IGNORECASE)
 
 
 def _strip_realm_text_prefix(text: str) -> str:
@@ -65,6 +67,31 @@ def _strip_realm_text_prefix(text: str) -> str:
         if stripped == out:
             return out
         out = stripped
+
+
+def split_rx_via_token(text: str) -> Tuple[str, Optional[str]]:
+    """Strip ``Via:MQTT`` / ``Via:Funk`` from a log line; return (cleaned, ``mqtt``|``radio``|None)."""
+    if not text:
+        return text, None
+    m = _RX_VIA_TOKEN_RE.search(text)
+    if not m:
+        return text, None
+    via = "mqtt" if m.group(1).upper() == "MQTT" else "radio"
+    cleaned = (text[: m.start()] + text[m.end() :]).rstrip()
+    return cleaned, via
+
+
+def format_message_transport_badge(transport: Optional[str]) -> str:
+    """NodeDB-style Weg badge for a message; empty when unknown (legacy logs)."""
+    if transport == "mqtt":
+        return (
+            '<span class="badge bg-info text-dark" title="Empfangen über MQTT">MQTT</span>'
+        )
+    if transport == "radio":
+        return (
+            '<span class="badge bg-secondary" title="Empfangen über Funk (LoRa)">Funk</span>'
+        )
+    return ""
 
 
 class _NodeDirectory:
@@ -178,6 +205,7 @@ def _extract_message_event(
     if not timestamp:
         return None
 
+    plain, transport = split_rx_via_token(plain)
     dev_m = re.search(r"Device:(\d+)", plain)
     device = int(dev_m.group(1)) if dev_m else None
     channel, channel_label = _parse_channel_from_log(plain, device)
@@ -188,6 +216,8 @@ def _extract_message_event(
         "channel": channel,
         "channel_label": channel_label,
     }
+    if transport:
+        base["transport"] = transport
 
     if "Sending DM:" in plain or "Sending Multi-Chunk DM:" in plain:
         to_m = re.search(r"\sTo:\s*(.+?)$", plain)
@@ -245,8 +275,16 @@ def _format_message_line(entry: Dict[str, Any]) -> str:
         label = entry.get("channel_label") or f"Kanal {entry['channel']}"
         suffix = f" · {label}"
 
-
     return f"{t} · {direction}: {peer}{suffix}"
+
+
+def _format_message_line_html(entry: Dict[str, Any]) -> str:
+    """Like ``_format_message_line`` but with an optional MQTT/Funk badge."""
+    line = html_escape(_format_message_line(entry))
+    badge = format_message_transport_badge(entry.get("transport"))
+    if not badge:
+        return line
+    return f'{line} <span class="ms-1">{badge}</span>'
 
 
 def _short_timestamp(ts_iso: str) -> str:
@@ -321,16 +359,18 @@ def _parse_messages_log_lines(
     """Parse messages.log lines (pipe format)."""
     events: List[Dict[str, Any]] = []
     for line in lines:
+        raw = line.strip()
+        raw, transport = split_rx_via_token(raw)
         m = re.match(
             r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}),(\d+) \| "
             r"Device:(\d+) (Channel:\d+(?:\|[^|]+)?) \| ([^|]+) \|(?: DM \|)?\s*(.*)$",
-            line.strip(),
+            raw,
         )
         if not m:
             m = re.match(
                 r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}),(\d+) \| "
                 r"Device:(\d+) Channel:(\d+) \| ([^|]+) \|(?: DM \|)?\s*(.*)$",
-                line.strip(),
+                raw,
             )
         if not m:
             continue
@@ -344,21 +384,25 @@ def _parse_messages_log_lines(
         else:
             channel, channel_label = int(ch_field), f"Kanal {ch_field}"
         peer = nodes.resolve(name.strip())
-        is_dm = " DM |" in line
+        is_dm = " DM |" in raw
         body = _strip_realm_text_prefix(_text.strip().replace("\n", " "))
-        events.append(
-            {
-                "time": ts.isoformat(),
-                "time_short": ts.strftime("%H:%M:%S"),
-                "dir": "in",
-                "kind": "dm" if is_dm else "channel",
-                "channel": channel,
-                "channel_label": channel_label,
-                "device": device,
-                "text": body,
-                **peer,
-            }
-        )
+        body, body_via = split_rx_via_token(body)
+        if body_via and not transport:
+            transport = body_via
+        event: Dict[str, Any] = {
+            "time": ts.isoformat(),
+            "time_short": ts.strftime("%H:%M:%S"),
+            "dir": "in",
+            "kind": "dm" if is_dm else "channel",
+            "channel": channel,
+            "channel_label": channel_label,
+            "device": device,
+            "text": body,
+            **peer,
+        }
+        if transport:
+            event["transport"] = transport
+        events.append(event)
     return events
 
 
@@ -1330,9 +1374,11 @@ def _channel_recent_messages(
 def _render_toplist_message_item(entry: Dict[str, Any]) -> str:
     """HH:MM Shortname | Longname, then message body on the next line."""
     short, long_name = _peer_display_names(entry)
+    badge = format_message_transport_badge(entry.get("transport"))
+    badge_html = f' <span class="dash-toplist-msg__via">{badge}</span>' if badge else ""
     meta = (
         f"{html_escape(_hhmm_from_event(entry))} "
-        f"{html_escape(short)} | {html_escape(long_name)}"
+        f"{html_escape(short)} | {html_escape(long_name)}{badge_html}"
     )
     text = (entry.get("text") or "").strip().replace("\r\n", "\n").replace("\r", "\n")
     if text:
@@ -2126,8 +2172,9 @@ def _message_list_items(entries: List[Dict[str, Any]], empty: str = "Keine Nachr
     if not entries:
         return f'<li class="text-muted">{html_escape(empty)}</li>'
     ordered = sorted(entries, key=lambda e: e.get("time") or "")
-    lines = [_format_message_line(e) for e in reversed(ordered[-12:])]
-    return "".join(f"<li>{html_escape(line)}</li>" for line in lines)
+    return "".join(
+        f"<li>{_format_message_line_html(e)}</li>" for e in reversed(ordered[-12:])
+    )
 
 
 def _kpi_cards(log: Dict[str, Any], rt: Dict[str, Any], cmd: Any) -> List[Any]:

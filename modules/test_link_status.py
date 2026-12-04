@@ -52,6 +52,12 @@ class TestLinkStatus(unittest.TestCase):
         self.assertFalse(ls.packet_via_mqtt_transport({"transport_mechanism": "TRANSPORT_LORA", "viaMqtt": True}))
         self.assertFalse(ls.packet_via_mqtt_transport("nope"))
 
+    def test_rx_via_log_token(self):
+        self.assertEqual(ls.packet_rx_via({"transport_mechanism": "TRANSPORT_MQTT"}), "mqtt")
+        self.assertEqual(ls.packet_rx_via({"transport_mechanism": "TRANSPORT_LORA"}), "radio")
+        self.assertEqual(ls.rx_via_log_token({"transport_mechanism": "TRANSPORT_MQTT"}), " Via:MQTT")
+        self.assertEqual(ls.rx_via_log_token({"transport_mechanism": "TRANSPORT_LORA"}), " Via:Funk")
+
     def test_hardware_down_when_interface_missing(self):
         d = ls.collect_link_status(_sm(None, retry=True), now=1000.0)
         hw = d["hardware"][0]

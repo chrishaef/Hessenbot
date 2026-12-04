@@ -1801,6 +1801,19 @@ pre.admin-pre {
   color: #a8d4ff;
 }
 
+.mesh-msg-via {
+  font-size: 0.62rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  padding: 0.18rem 0.45rem;
+  vertical-align: middle;
+}
+
+.dash-toplist-msg__via .badge,
+.mesh-msg-via.badge {
+  font-size: 0.62rem;
+}
+
 .mesh-msg-who {
   font-weight: 600;
   font-size: 0.9rem;
