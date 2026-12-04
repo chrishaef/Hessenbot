@@ -27,7 +27,7 @@
     return tpl;
   }
 
-  // Serialized DOM minus client-side state (Chart.js canvas sizing, NodeDB search "hidden" rows).
+  // Serialized DOM minus client-side state (Chart.js canvas sizing, NodeDB search/sort UI).
   function signature(node) {
     var clone = node.cloneNode(true);
     clone.querySelectorAll("canvas").forEach(function (c) {
@@ -43,6 +43,32 @@
     });
     clone.querySelectorAll(".nodedb-search-count").forEach(function (c) {
       c.textContent = "";
+    });
+    clone.querySelectorAll("th.nodedb-sortable").forEach(function (th) {
+      th.setAttribute("aria-sort", "none");
+      th.classList.remove("is-sorted", "is-sorted-asc", "is-sorted-desc");
+      th.removeAttribute("data-nodedb-sort-init");
+    });
+    clone.querySelectorAll("table.nodes-table").forEach(function (t) {
+      t.removeAttribute("data-nodedb-sort-init");
+    });
+    // Ignore client-side column reorder when comparing live fragments.
+    clone.querySelectorAll("table.nodes-table tbody").forEach(function (tbody) {
+      var rows = Array.prototype.slice.call(tbody.children);
+      var empty = [];
+      var data = [];
+      rows.forEach(function (tr) {
+        if (tr.classList.contains("nodedb-search-empty")) empty.push(tr);
+        else data.push(tr);
+      });
+      data.sort(function (a, b) {
+        var ka = a.id || a.getAttribute("data-search") || a.innerHTML;
+        var kb = b.id || b.getAttribute("data-search") || b.innerHTML;
+        return ka < kb ? -1 : ka > kb ? 1 : 0;
+      });
+      data.concat(empty).forEach(function (tr) {
+        tbody.appendChild(tr);
+      });
     });
     return clone.innerHTML;
   }
@@ -77,6 +103,9 @@
         fresh.dispatchEvent(new Event("input", { bubbles: true }));
       }
       if (fresh && hadFocus) fresh.focus();
+    }
+    if (window.hessenbotNodedbSortInit) {
+      window.hessenbotNodedbSortInit(el);
     }
   }
 

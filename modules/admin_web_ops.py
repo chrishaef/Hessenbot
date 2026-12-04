@@ -248,6 +248,8 @@ def list_node_rows(iface_id: int) -> Tuple[Optional[str], List[Dict[str, Any]]]:
                 "snr": snr,
                 "is_self": is_self,
                 "has_gps": has_gps,
+                "lat": lat if has_gps else None,
+                "lon": lon if has_gps else None,
                 "location_source": loc_source,
                 "location_html": format_node_location_html(
                     has_gps, lat, lon, source=loc_source
@@ -413,6 +415,84 @@ def nodedb_row_search_text(row: Dict[str, Any]) -> str:
 
 def nodedb_row_search_attr(row: Dict[str, Any]) -> str:
     return f' data-search="{html.escape(nodedb_row_search_text(row), quote=True)}"'
+
+
+def _nodedb_sort_text(value: Any) -> str:
+    text = html.unescape(str(value if value is not None else "")).strip()
+    if not text or text == "—":
+        return ""
+    return text.casefold()
+
+
+def nodedb_row_sort_values(row: Dict[str, Any]) -> Dict[str, str]:
+    """Plain sort keys for client-side NodeDB column sorting (empty = unknown/last)."""
+    values: Dict[str, str] = {
+        "fav": "1" if row.get("favorite") else "0",
+        "num": str(int(row["num"])) if row.get("num") is not None else "",
+        "id": _nodedb_sort_text(row.get("node_id")),
+        "short": _nodedb_sort_text(row.get("shortName")),
+        "long": _nodedb_sort_text(row.get("longName")),
+        "heard": str(int(row.get("lastHeard_raw") or 0) or ""),
+        "bw": "1" if row.get("blitzwatch_active") else "0",
+        "transport": _nodedb_sort_text(row.get("transport") or ""),
+    }
+    hops = row.get("hops")
+    if hops is None:
+        values["hops"] = ""
+    else:
+        try:
+            values["hops"] = str(int(hops))
+        except (TypeError, ValueError):
+            values["hops"] = ""
+    snr = row.get("snr")
+    if snr is None or snr == "":
+        values["snr"] = ""
+    else:
+        try:
+            values["snr"] = str(float(snr))
+        except (TypeError, ValueError):
+            values["snr"] = ""
+    if row.get("has_gps") and row.get("lat") is not None and row.get("lon") is not None:
+        try:
+            values["loc"] = f"{float(row['lat']):.5f},{float(row['lon']):.5f}"
+        except (TypeError, ValueError):
+            values["loc"] = ""
+    else:
+        values["loc"] = ""
+    return values
+
+
+def nodedb_row_sort_attrs(row: Dict[str, Any]) -> str:
+    parts = [
+        f' data-s-{key}="{html.escape(val, quote=True)}"'
+        for key, val in nodedb_row_sort_values(row).items()
+        if val != ""
+    ]
+    return "".join(parts)
+
+
+def nodedb_row_attrs(row: Dict[str, Any]) -> str:
+    """Combined search + sort attributes for a NodeDB <tr>."""
+    return nodedb_row_search_attr(row) + nodedb_row_sort_attrs(row)
+
+
+def nodedb_sortable_th(
+    label: str,
+    col: str,
+    *,
+    sort_type: str = "text",
+    title: str = "",
+) -> str:
+    """Clickable column header for client-side NodeDB sorting."""
+    tip = f' title="{html.escape(title)}"' if title else ""
+    return (
+        f'<th class="nodedb-sortable" scope="col" data-sort-col="{html.escape(col)}" '
+        f'data-sort-type="{html.escape(sort_type)}" aria-sort="none"{tip}>'
+        f'<button type="button" class="nodedb-sort-btn">'
+        f'<span class="nodedb-sort-label">{html.escape(label)}</span>'
+        f'<span class="nodedb-sort-ind" aria-hidden="true"></span>'
+        f"</button></th>"
+    )
 
 
 def nodedb_search_toolbar_html(*, placeholder: str = "Knoten suchen (ID, Name, …)") -> str:
