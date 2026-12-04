@@ -879,13 +879,6 @@ def create_app(
     <p>Noch keine Nachrichten — Feed aktualisiert sich alle 3&nbsp;s.</p>
   </div>"""
 
-        alert_link = (
-            f'<p class="mesh-chat-footnote mb-0">'
-            f'Alert-Text (File-Monitor): <a href="{url_for("edit_alert_text")}">bearbeiten</a></p>'
-            if kind == "dm"
-            else ""
-        )
-
         log_hint = ""
         if not st.syslog_to_file:
             log_hint = (
@@ -969,8 +962,7 @@ def create_app(
         {compose_bar}
         {bbs_opts}
         <div class="mesh-chat-compose-meta">
-          <span id="mesh-chat-status" class="mesh-chat-status">Lade …</span>
-          {alert_link}
+          <span id="mesh-chat-status" class="mesh-chat-status" hidden></span>
         </div>
       </form>
       {feed_block}
@@ -1053,6 +1045,9 @@ def create_app(
                 "source": m.get("source", "bot"),
                 "peer": chat.peer_label(m),
             }
+            transport = m.get("transport")
+            if transport in ("mqtt", "radio"):
+                row["transport"] = transport
             if m.get("kind") == "dm":
                 row["peer_id"] = chat.dm_peer_id(m)
                 row["peer_short"] = m.get("short") or ""

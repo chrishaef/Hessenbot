@@ -19,6 +19,7 @@ from modules.web_dashboard import (
     _strip_ansi,
     _strip_realm_text_prefix,
     _tail_lines,
+    split_rx_via_token,
 )
 
 _RING: deque = deque(maxlen=300)
@@ -336,6 +337,7 @@ def _parse_meshbot_line(
 ) -> Optional[Dict[str, Any]]:
     from modules.web_dashboard import _parse_channel_from_log
 
+    plain, transport = split_rx_via_token(plain)
     dev_m = re.search(r"Device:(\d+)", plain)
     device = int(dev_m.group(1)) if dev_m else 1
     channel, channel_label = _parse_channel_from_log(plain, device)
@@ -347,6 +349,8 @@ def _parse_meshbot_line(
         "channel_label": channel_label,
         "text": "",
     }
+    if transport:
+        base["transport"] = transport
 
     ns = re.search(r"NodeID:(\d+)\s+ShortName:(\S+)", plain)
     if ns:
@@ -442,6 +446,8 @@ def _merge_events(
             ):
                 # Repair older optimistic rows that stored sender as peer
                 existing[field] = ev_val
+        if ev.get("transport") and not existing.get("transport"):
+            existing["transport"] = ev["transport"]
         if _is_web_admin_send(ev):
             existing["source"] = "web"
             # DM short/long = remote peer; do not overwrite with sender "Web-Admin"

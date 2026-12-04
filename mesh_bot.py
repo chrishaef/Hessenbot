@@ -1660,6 +1660,9 @@ def onReceive(packet, interface):
             hop = ""
             hop_source = "packet"
             transport_label = transport_label_for_packet(packet, transport_mechanism)
+            from modules.link_status import rx_via_log_token
+
+            via_log = rx_via_log_token(packet)
 
             hop_count, hop_source = resolve_mesh_hop_count(
                 message_from_id, rxNode, hop_away, hop_start, hop_limit, packet, transport_mechanism
@@ -1735,7 +1738,7 @@ def onReceive(packet, interface):
                 if messageTrap(message_string, require_bang=False):
                     # log the message to stdout
                     logger.info(f"Device:{rxNode} {format_channel_log(channel_number, rxNode)} " + CustomFormatter.green + f"Received DM: " + CustomFormatter.white + f"{message_log_string} " + CustomFormatter.purple +\
-                                "From: " + CustomFormatter.white + f"{format_dm_peer_for_log(message_from_id, rxNode)}")
+                                "From: " + CustomFormatter.white + f"{format_dm_peer_for_log(message_from_id, rxNode)}{via_log}")
                     # rate limit check
                     _thr = check_command_throttle(
                         message_from_id,
@@ -1757,7 +1760,7 @@ def onReceive(packet, interface):
                         llm = handle_llm(message_from_id, channel_number, rxNode, message_string, publicChannel)
                         send_message(llm, channel_number, message_from_id, rxNode)
                     else:
-                        logger.warning(f"Device:{rxNode} Ignoring DM: {message_log_string} From: {format_dm_peer_for_log(message_from_id, rxNode)}")
+                        logger.warning(f"Device:{rxNode} Ignoring DM: {message_log_string} From: {format_dm_peer_for_log(message_from_id, rxNode)}{via_log}")
                         if not any(node['nodeID'] == message_from_id and node['welcome'] == True for node in seenNodes):
                             send_message(welcome_message, channel_number, message_from_id, rxNode)
                             for node in seenNodes:
@@ -1776,7 +1779,7 @@ def onReceive(packet, interface):
                         
                     # log the message to the message log
                     if log_messages_to_file:
-                        msgLogger.info(f"Device:{rxNode} {format_channel_log(channel_number, rxNode)} | {get_name_from_number(message_from_id, 'long', rxNode)} | DM | " + message_log_string)
+                        msgLogger.info(f"Device:{rxNode} {format_channel_log(channel_number, rxNode)} | {get_name_from_number(message_from_id, 'long', rxNode)} | DM | " + message_log_string + via_log)
             else:
                 # message is on a channel
                 # Channel "test" feature: bare "test"/"Test" (no "!") on a configured
@@ -1795,7 +1798,7 @@ def onReceive(packet, interface):
                     logger.debug(f"System: Ignoring channel test from banned node: {get_name_from_number(message_from_id, 'short', rxNode)}")
                 elif _bare_test:
                     logger.info(f"Device:{rxNode} {format_channel_log(channel_number, rxNode)} " + CustomFormatter.green + "ReceivedChannel: " + CustomFormatter.white + f"{message_log_string} " + CustomFormatter.purple +\
-                                "From: " + CustomFormatter.white + f"{get_name_from_number(message_from_id, 'long', rxNode)}")
+                                "From: " + CustomFormatter.white + f"{get_name_from_number(message_from_id, 'long', rxNode)}{via_log}")
                     _thr = check_command_throttle(message_from_id, command_token="test")
                     if _thr is not None:
                         if _thr:
@@ -1833,7 +1836,7 @@ def onReceive(packet, interface):
                                 _test_resp, channel_number, 0, rxNode, reply_id=packet_id
                             )
                         if my_settings.log_messages_to_file:
-                            msgLogger.info(f"Device:{rxNode} {format_channel_log(channel_number, rxNode)} | {get_name_from_number(message_from_id, 'long', rxNode)} | " + message_log_string)
+                            msgLogger.info(f"Device:{rxNode} {format_channel_log(channel_number, rxNode)} | {get_name_from_number(message_from_id, 'long', rxNode)} | " + message_log_string + via_log)
                 elif messageTrap(message_string, require_bang=True):
                     # message is for us to respond to, or is it...
                     if my_settings.ignoreDefaultChannel and channel_number == my_settings.publicChannel:
@@ -1848,7 +1851,7 @@ def onReceive(packet, interface):
                     else:
                         # message is for bot to respond to, seriously this time..
                         logger.info(f"Device:{rxNode} {format_channel_log(channel_number, rxNode)} " + CustomFormatter.green + "ReceivedChannel: " + CustomFormatter.white + f"{message_log_string} " + CustomFormatter.purple +\
-                                    "From: " + CustomFormatter.white + f"{get_name_from_number(message_from_id, 'long', rxNode)}")
+                                    "From: " + CustomFormatter.white + f"{get_name_from_number(message_from_id, 'long', rxNode)}{via_log}")
                         # rate limit check
                         _thr = check_command_throttle(
                             message_from_id,
@@ -1904,9 +1907,9 @@ def onReceive(packet, interface):
 
                     # print the message to the log and sdout
                     logger.info(f"Device:{rxNode} {format_channel_log(channel_number, rxNode)} " + CustomFormatter.green + "Ignoring Message:" + CustomFormatter.white +\
-                                f" {message_log_string} " + CustomFormatter.purple + "From:" + CustomFormatter.white + f" {get_name_from_number(message_from_id)}")
+                                f" {message_log_string} " + CustomFormatter.purple + "From:" + CustomFormatter.white + f" {get_name_from_number(message_from_id)}{via_log}")
                     if my_settings.log_messages_to_file:
-                        msgLogger.info(f"Device:{rxNode} {format_channel_log(channel_number, rxNode)} | {get_name_from_number(message_from_id, 'long', rxNode)} | " + message_log_string)
+                        msgLogger.info(f"Device:{rxNode} {format_channel_log(channel_number, rxNode)} | {get_name_from_number(message_from_id, 'long', rxNode)} | " + message_log_string + via_log)
 
                     # repeat the message on the other device
                     if my_settings.repeater_enabled and my_settings.multiple_interface:

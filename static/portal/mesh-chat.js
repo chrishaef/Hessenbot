@@ -58,8 +58,13 @@
 
   function setStatus(msg, isErr) {
     if (!statusEl) return;
-    statusEl.textContent = msg;
+    const text = msg || "";
+    statusEl.textContent = text;
     statusEl.classList.toggle("mesh-chat-status--err", !!isErr);
+    // Mesh-DM: no "Aktualisiert …" line — only show errors / send feedback.
+    if (isDm) {
+      statusEl.hidden = !text;
+    }
   }
 
   function updateCount(n) {
@@ -248,6 +253,18 @@
 
     head.appendChild(badgeEl);
     head.appendChild(whoEl);
+    if (!out && (m.transport === "mqtt" || m.transport === "radio")) {
+      const viaEl = document.createElement("span");
+      viaEl.className =
+        "badge mesh-msg-via " +
+        (m.transport === "mqtt" ? "bg-info text-dark" : "bg-secondary");
+      viaEl.title =
+        m.transport === "mqtt"
+          ? "Empfangen über MQTT"
+          : "Empfangen über Funk (LoRa)";
+      viaEl.textContent = m.transport === "mqtt" ? "MQTT" : "Funk";
+      head.appendChild(viaEl);
+    }
     if (out && kind === "dm" && m.source !== "web") {
       const toName = dmPartnerLabel(m);
       if (toName && toName !== "?") {
@@ -758,7 +775,12 @@
       })
       .then(function (data) {
         if (data.error) setStatus(data.error, true);
-        else setStatus("Aktualisiert " + new Date().toLocaleTimeString("de-DE"), false);
+        else if (isDm) {
+          // Clear prior poll/send errors only; keep "Gesendet" and never show Aktualisiert.
+          if (statusEl && statusEl.classList.contains("mesh-chat-status--err")) {
+            setStatus("", false);
+          }
+        } else setStatus("Aktualisiert " + new Date().toLocaleTimeString("de-DE"), false);
         if (isDm) {
           ingestDmMessages(data.messages || [], !!initial);
         } else {
