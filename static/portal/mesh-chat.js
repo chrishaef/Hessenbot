@@ -15,10 +15,26 @@
   const ifaceSelect = document.getElementById("mesh-chat-iface");
   const channelSelect = document.getElementById("mesh-chat-channel");
   const sendBtn = document.getElementById("mesh-chat-send");
+  const bbsDmEl = document.getElementById("mesh-chat-bbs-dm");
+  const bbsAckEl = document.getElementById("mesh-chat-bbs-ack");
+  const bbsAckWrapEl = document.getElementById("mesh-chat-bbs-ack-wrap");
+  const bbsAckHintEl = document.getElementById("mesh-chat-bbs-ack-hint");
 
   const userListEl = document.getElementById("mesh-dm-user-list");
   const userSearchEl = document.getElementById("mesh-dm-user-search");
   const activeLabelEl = document.getElementById("mesh-dm-active-label");
+
+  function syncBbsAckVisibility() {
+    const on = !!(bbsDmEl && bbsDmEl.checked);
+    if (bbsAckWrapEl) bbsAckWrapEl.hidden = !on;
+    if (bbsAckHintEl) bbsAckHintEl.hidden = !on;
+    if (!on && bbsAckEl) bbsAckEl.checked = false;
+  }
+
+  if (bbsDmEl) {
+    bbsDmEl.addEventListener("change", syncBbsAckVisibility);
+    syncBbsAckVisibility();
+  }
 
   let lastIso = "";
   let known = new Set();
@@ -802,6 +818,12 @@
           selectedPeerId = selectedPeerNodeNum;
         }
         body.set("dest_node", destNode);
+        if (bbsDmEl && bbsDmEl.checked && cfg.canBbsDm) {
+          body.set("bbs_dm", "1");
+          if (bbsAckEl && bbsAckEl.checked && cfg.bbsAckEnabled) {
+            body.set("require_user_ack", "1");
+          }
+        }
       }
       fetch(cfg.apiSend, {
         method: "POST",

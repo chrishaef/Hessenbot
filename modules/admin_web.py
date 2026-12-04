@@ -894,6 +894,39 @@ def create_app(
                 "</div>"
             )
 
+        role = getattr(current_user, "role", awa.ROLE_ADMINISTRATOR)
+        can_bbs_dm = bool(kind == "dm" and awa.can_write_tab(role, "bbs"))
+        bbs_ack_enabled = bool(
+            can_bbs_dm and getattr(st, "bbs_dm_user_ack_enabled", False)
+        )
+        bbs_opts = ""
+        if can_bbs_dm:
+            ack_box = ""
+            if bbs_ack_enabled:
+                ack_box = (
+                    '<label class="form-check form-check-inline mb-0 mesh-chat-bbs-ack-wrap" '
+                    'id="mesh-chat-bbs-ack-wrap" hidden>'
+                    '<input type="checkbox" class="form-check-input" id="mesh-chat-bbs-ack" value="1">'
+                    '<span class="form-check-label">Lesebestätigung (Ack)</span>'
+                    "</label>"
+                )
+            else:
+                ack_box = (
+                    '<span class="small text-muted mesh-chat-bbs-ack-hint" id="mesh-chat-bbs-ack-hint" hidden>'
+                    "Ack global aus (<code>bbsDmUserAckEnabled</code>)"
+                    "</span>"
+                )
+            bbs_opts = (
+                '<div class="mesh-chat-bbs-opts" id="mesh-chat-bbs-opts">'
+                '<label class="form-check form-check-inline mb-0">'
+                '<input type="checkbox" class="form-check-input" id="mesh-chat-bbs-dm" value="1">'
+                '<span class="form-check-label">als BBS-DM (<code>bbspost</code>)</span>'
+                "</label>"
+                f"{ack_box}"
+                f'<a class="small" href="{url_for("bbs_dm_index")}">BBS-DM-Warteschlange</a>'
+                "</div>"
+            )
+
         cfg_json = {
             "kind": kind,
             "filterChannel": channel if kind == "channel" else None,
@@ -907,6 +940,8 @@ def create_app(
             "apiNodes": url_for("api_mesh_nodes"),
             "apiChannels": url_for("api_mesh_channels"),
             "pollMs": 3000,
+            "canBbsDm": can_bbs_dm,
+            "bbsAckEnabled": bbs_ack_enabled,
         }
         import json
 
@@ -932,6 +967,7 @@ def create_app(
       </div>
       <form id="mesh-chat-form" class="mesh-chat-compose">
         {compose_bar}
+        {bbs_opts}
         <div class="mesh-chat-compose-meta">
           <span id="mesh-chat-status" class="mesh-chat-status">Lade …</span>
           {alert_link}
@@ -943,7 +979,7 @@ def create_app(
 </div>
 <script type="application/json" id="mesh-chat-config">{json.dumps(cfg_json)}</script>
 <script>window.__MESH_CHAT__ = JSON.parse(document.getElementById('mesh-chat-config').textContent);</script>
-<script src="/static/portal/mesh-chat.js?v=16"></script>
+<script src="/static/portal/mesh-chat.js?v=17"></script>
 """
         else:
             inner = f"""
@@ -959,7 +995,7 @@ def create_app(
 </div>
 <script type="application/json" id="mesh-chat-config">{json.dumps(cfg_json)}</script>
 <script>window.__MESH_CHAT__ = JSON.parse(document.getElementById('mesh-chat-config').textContent);</script>
-<script src="/static/portal/mesh-chat.js?v=16"></script>
+<script src="/static/portal/mesh-chat.js?v=17"></script>
 """
         return _render_admin_template(
             inner,
@@ -1038,8 +1074,20 @@ def create_app(
         interface = request.form.get("interface", chat.default_mesh_interface(), type=int)
         kind = (request.form.get("kind") or "").strip().lower()
         dest_raw = (request.form.get("dest_node") or "").strip()
+        as_bbs_dm = (request.form.get("bbs_dm") or "").strip().lower() in (
+            "1",
+            "true",
+            "yes",
+            "on",
+        )
+        require_user_ack = (request.form.get("require_user_ack") or "").strip().lower() in (
+            "1",
+            "true",
+            "yes",
+            "on",
+        )
 
-        if kind == "dm" or dest_raw:
+        if kind == "dm" or dest_raw or as_bbs_dm:
             dest_node, resolve_err = chat.resolve_dest_node(dest_raw, interface)
             if resolve_err or not dest_node:
                 return jsonify({
@@ -1048,6 +1096,30 @@ def create_app(
                 }), 400
         else:
             dest_node = 0
+
+        # BBS-DM (bbspost): same queue as /bbs/dm/new via bbstools.bbs_post_dm
+        if as_bbs_dm:
+            denied = awa.check_tab_access("bbs", write=True)
+            if denied is not None:
+                return denied
+            body = (text or "").strip()
+            if not body:
+                return jsonify({"ok": False, "message": "Nachricht darf nicht leer sein."}), 400
+            import modules.bbstools as bbs
+
+            try:
+                reply = bbs.bbs_post_dm(
+                    dest_node,
+                    body,
+                    0,
+                    require_user_ack=require_user_ack,
+                )
+            except Exception as e:
+                return jsonify({"ok": False, "message": f"Speichern fehlgeschlagen: {e!s}"}), 400
+            soft_fail = reply.startswith("Lesebestätigung ist deaktiviert") or reply.startswith(
+                "Nachricht zu lang"
+            )
+            return jsonify({"ok": not soft_fail, "message": reply}), (400 if soft_fail else 200)
 
         ok, msg = chat.send_mesh_message(
             text,
@@ -2692,7 +2764,10 @@ def create_app(
         body = (
             hint
             + f'<p><a class="btn btn-success mb-3" href="{url_for("bbs_dm_new")}">Neue DM</a> '
-            + f'<a class="btn btn-outline-secondary mb-3" href="{url_for("bbs_index")}">Öffentliches BBS</a></p>'
+            + f'<a class="btn btn-outline-secondary mb-3" href="{url_for("bbs_index")}">Öffentliches BBS</a> '
+            + f'<a class="btn btn-outline-secondary mb-3" href="{url_for("edit_dm")}">Mesh-DM-Tab</a></p>'
+            + '<p class="small text-muted">Im Mesh-DM-Tab kannst du beim Senden „als BBS-DM“ '
+            "(optional mit Ack) wählen — gleiche Warteschlange.</p>"
             + '<div class="table-scroll"><table class="nodes-table table-dark table-bordered table-bbs-dm">'
             + "<thead><tr><th>#</th><th>An</th><th>Von</th><th>Status</th><th>ACK?</th>"
             + "<th>ID</th><th>Versuche</th><th>Node-ACK</th><th>Nutzer-ACK</th>"
@@ -2814,7 +2889,8 @@ def create_app(
 
         return _render_admin_template(
             f"""
-  <p class="small text-muted">Wie <code>bbspost @Ziel #Text</code>: Ziel als Dezimal-Node-ID oder Meshtastic-<code>!hex</code>.</p>
+  <p class="small text-muted">Wie <code>bbspost @Ziel #Text</code>: Ziel als Dezimal-Node-ID oder Meshtastic-<code>!hex</code>.
+  Alternativ im <a href="{{{{ url_for('edit_dm') }}}}">Mesh-DM-Tab</a> Empfänger wählen und „als BBS-DM“ anhaken.</p>
   <form method="post">
     <label>Ziel-Node</label>
     <input type="text" name="to_node" class="form-control mb-2" placeholder="z.B. 2813308004 oder !a1b2c3d4" required>

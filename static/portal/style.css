@@ -1623,6 +1623,19 @@ pre.admin-pre {
   white-space: nowrap;
 }
 
+.mesh-chat-bbs-opts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.55rem 1rem;
+  margin-top: 0.55rem;
+  font-size: 0.85rem;
+}
+
+.mesh-chat-bbs-opts .form-check-label code {
+  font-size: 0.8em;
+}
+
 .mesh-chat-compose-meta {
   display: flex;
   flex-wrap: wrap;

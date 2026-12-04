@@ -197,6 +197,212 @@ class AcpAuthzTests(unittest.TestCase):
         self.assertEqual(resp.status_code, 403)
         self.assertIsNone(self.store.get_by_username("evil"))
 
+    def test_manager_mesh_dm_shows_bbs_checkbox(self):
+        from unittest import mock
+
+        self._login_as_db("mgr_bbs", "secret123", awa.ROLE_MANAGER)
+        with mock.patch("modules.admin_mesh_chat.default_mesh_interface", return_value=1), mock.patch(
+            "modules.admin_mesh_chat.default_mesh_channel", return_value=1
+        ), mock.patch(
+            "modules.admin_web_ops.iter_radio_interfaces", return_value=[1]
+        ), mock.patch(
+            "modules.admin_web_ops.list_radio_channels",
+            return_value=[{"number": 1, "label": "MeshHessen"}],
+        ):
+            page = self.client.get("/dm")
+        self.assertEqual(page.status_code, 200)
+        html = page.get_data(as_text=True)
+        self.assertIn('id="mesh-chat-bbs-dm"', html)
+        self.assertIn("BBS-DM-Warteschlange", html)
+        self.assertIn('"canBbsDm": true', html)
+
+    def test_user_mesh_dm_hides_bbs_checkbox(self):
+        from unittest import mock
+
+        self._login_as_db("user_dm", "secret123", awa.ROLE_USER)
+        with mock.patch("modules.admin_mesh_chat.default_mesh_interface", return_value=1), mock.patch(
+            "modules.admin_mesh_chat.default_mesh_channel", return_value=1
+        ), mock.patch(
+            "modules.admin_web_ops.iter_radio_interfaces", return_value=[1]
+        ), mock.patch(
+            "modules.admin_web_ops.list_radio_channels",
+            return_value=[{"number": 1, "label": "MeshHessen"}],
+        ):
+            page = self.client.get("/dm")
+        self.assertEqual(page.status_code, 200)
+        html = page.get_data(as_text=True)
+        self.assertNotIn('id="mesh-chat-bbs-dm"', html)
+        self.assertIn('"canBbsDm": false', html)
+
+    def test_user_bbs_dm_via_mesh_send_403(self):
+        from unittest import mock
+
+        self._login_as_db("user_bbs_block", "secret123", awa.ROLE_USER)
+        with mock.patch("modules.admin_mesh_chat.default_mesh_interface", return_value=1), mock.patch(
+            "modules.admin_mesh_chat.default_mesh_channel", return_value=1
+        ), mock.patch(
+            "modules.admin_mesh_chat.resolve_dest_node", return_value=(12345, None)
+        ):
+            resp = self.client.post(
+                "/api/admin/mesh/send",
+                data={
+                    "text": "hallo",
+                    "kind": "dm",
+                    "dest_node": "12345",
+                    "bbs_dm": "1",
+                    "interface": "1",
+                    "channel": "1",
+                },
+                headers={"Accept": "application/json"},
+            )
+        self.assertEqual(resp.status_code, 403)
+        payload = resp.get_json()
+        self.assertFalse(payload.get("ok", True))
+
+    def test_manager_bbs_dm_via_mesh_send_queues(self):
+        from unittest import mock
+
+        self._login_as_db("mgr_send_bbs", "secret123", awa.ROLE_MANAGER)
+        with mock.patch("modules.admin_mesh_chat.default_mesh_interface", return_value=1), mock.patch(
+            "modules.admin_mesh_chat.default_mesh_channel", return_value=1
+        ), mock.patch(
+            "modules.admin_mesh_chat.resolve_dest_node", return_value=(12345, None)
+        ), mock.patch(
+            "modules.bbstools.bbs_post_dm",
+            return_value="BBS-DM für Knoten 12345 gespeichert.",
+        ) as post_dm:
+            resp = self.client.post(
+                "/api/admin/mesh/send",
+                data={
+                    "text": "hallo bbs",
+                    "kind": "dm",
+                    "dest_node": "12345",
+                    "bbs_dm": "1",
+                    "require_user_ack": "0",
+                    "interface": "1",
+                    "channel": "1",
+                },
+                headers={"Accept": "application/json"},
+            )
+        self.assertEqual(resp.status_code, 200)
+        payload = resp.get_json()
+        self.assertTrue(payload.get("ok"))
+        self.assertIn("gespeichert", payload.get("message", ""))
+        post_dm.assert_called_once()
+        args, kwargs = post_dm.call_args
+        self.assertEqual(args[0], 12345)
+        self.assertEqual(args[1], "hallo bbs")
+        self.assertEqual(args[2], 0)
+        self.assertFalse(kwargs.get("require_user_ack"))
+
+    def test_manager_bbs_dm_ack_flag(self):
+        from unittest import mock
+
+        self._login_as_db("mgr_send_ack", "secret123", awa.ROLE_MANAGER)
+        with mock.patch("modules.admin_mesh_chat.default_mesh_interface", return_value=1), mock.patch(
+            "modules.admin_mesh_chat.default_mesh_channel", return_value=1
+        ), mock.patch(
+            "modules.admin_mesh_chat.resolve_dest_node", return_value=(99, None)
+        ), mock.patch(
+            "modules.bbstools.bbs_post_dm",
+            return_value="BBS-DM (ACK) für Knoten 99 gespeichert. ID ab12",
+        ) as post_dm:
+            resp = self.client.post(
+                "/api/admin/mesh/send",
+                data={
+                    "text": "wichtig",
+                    "kind": "dm",
+                    "dest_node": "99",
+                    "bbs_dm": "1",
+                    "require_user_ack": "1",
+                    "interface": "1",
+                    "channel": "1",
+                },
+                headers={"Accept": "application/json"},
+            )
+        self.assertEqual(resp.status_code, 200)
+        self.assertTrue(resp.get_json().get("ok"))
+        self.assertTrue(post_dm.call_args.kwargs.get("require_user_ack"))
+
+
+class PublicPortalAccessTests(unittest.TestCase):
+    """Logged-in ACP roles must still reach public portal pages (not only ACP)."""
+
+    PUBLIC_PATHS = (
+        "/",
+        "/befehle",
+        "/faq",
+        "/impressum",
+        "/datenschutz",
+        "/api/public/dashboard-live",
+    )
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.app, self.db = _make_app(self.tmp.name)
+        self.store: awa.WebUserStore = self.app.config["ACP_USER_STORE"]
+        self.client = self.app.test_client()
+
+    def _assert_public_ok(self, *, expect_acp_link: bool):
+        for path in self.PUBLIC_PATHS:
+            resp = self.client.get(path, follow_redirects=False)
+            self.assertEqual(
+                resp.status_code,
+                200,
+                f"{path} → {resp.status_code} loc={resp.headers.get('Location')}",
+            )
+            if path.startswith("/api/"):
+                continue
+            html = resp.get_data(as_text=True)
+            if expect_acp_link:
+                self.assertIn('href="/choose"', html, path)
+            else:
+                self.assertIn('href="/admin"', html, path)
+
+    def test_anonymous_public_pages(self):
+        self._assert_public_ok(expect_acp_link=False)
+
+    def test_administrator_public_pages(self):
+        resp = self.client.post(
+            "/admin",
+            data={"username": "admin", "password": "boot-secret"},
+            follow_redirects=False,
+        )
+        self.assertEqual(resp.status_code, 302)
+        self._assert_public_ok(expect_acp_link=True)
+
+    def test_manager_public_pages(self):
+        ok, msg, _ = self.store.create_user(
+            username="mgr_pub", password="secret123", role=awa.ROLE_MANAGER
+        )
+        self.assertTrue(ok, msg)
+        resp = self.client.post(
+            "/admin",
+            data={"username": "mgr_pub", "password": "secret123"},
+            follow_redirects=False,
+        )
+        self.assertEqual(resp.status_code, 302)
+        self._assert_public_ok(expect_acp_link=True)
+        # ACP still role-gated
+        blocked = self.client.get("/admin/users", follow_redirects=False)
+        self.assertEqual(blocked.status_code, 302)
+
+    def test_user_public_pages(self):
+        ok, msg, _ = self.store.create_user(
+            username="user_pub", password="secret123", role=awa.ROLE_USER
+        )
+        self.assertTrue(ok, msg)
+        resp = self.client.post(
+            "/admin",
+            data={"username": "user_pub", "password": "secret123"},
+            follow_redirects=False,
+        )
+        self.assertEqual(resp.status_code, 302)
+        self._assert_public_ok(expect_acp_link=True)
+        blocked = self.client.get("/news", follow_redirects=False)
+        self.assertEqual(blocked.status_code, 302)
+
 
 if __name__ == "__main__":
     unittest.main()

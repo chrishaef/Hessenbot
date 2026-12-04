@@ -595,7 +595,13 @@ def require_tab(tab_id: str, *, write: Optional[bool] = None) -> Callable:
 
 
 def enforce_endpoint_access(endpoint: Optional[str]) -> Optional[Any]:
-    """before_request helper using ENDPOINT_TAB. Unknown protected endpoints → admin-only."""
+    """before_request helper: role-gate only ACP endpoints listed in ENDPOINT_TAB.
+
+    Public portal routes (``/``, ``/befehle``, ``/faq``, …) and token APIs are
+    intentionally unmapped and stay open for everyone — including logged-in
+    Manager/User sessions. ACP views still use ``@login_required``; capability
+    checks apply only when the endpoint is registered in ``ENDPOINT_TAB``.
+    """
     if not endpoint or endpoint == "static":
         return None
     if endpoint in ("logout", "admin_login", "login_legacy_redirect"):
@@ -604,11 +610,7 @@ def enforce_endpoint_access(endpoint: Optional[str]) -> Optional[Any]:
         return None
     mapped = ENDPOINT_TAB.get(endpoint)
     if mapped is None:
-        # Default: administrator only for any other authenticated admin view.
-        # Public / token APIs are not authenticated via flask-login.
-        role = getattr(current_user, "role", None) or ROLE_USER
-        if role != ROLE_ADMINISTRATOR:
-            return deny_access(write=False)
+        # Not an ACP capability route (public pages, service APIs, …).
         return None
     tab_id, force_write = mapped
     need_write = True if force_write else (request.method in _WRITE_METHODS)
