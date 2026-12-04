@@ -198,5 +198,84 @@ class AcpAuthzTests(unittest.TestCase):
         self.assertIsNone(self.store.get_by_username("evil"))
 
 
+class PublicPortalAccessTests(unittest.TestCase):
+    """Logged-in ACP roles must still reach public portal pages (not only ACP)."""
+
+    PUBLIC_PATHS = (
+        "/",
+        "/befehle",
+        "/faq",
+        "/impressum",
+        "/datenschutz",
+        "/api/public/dashboard-live",
+    )
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.app, self.db = _make_app(self.tmp.name)
+        self.store: awa.WebUserStore = self.app.config["ACP_USER_STORE"]
+        self.client = self.app.test_client()
+
+    def _assert_public_ok(self, *, expect_acp_link: bool):
+        for path in self.PUBLIC_PATHS:
+            resp = self.client.get(path, follow_redirects=False)
+            self.assertEqual(
+                resp.status_code,
+                200,
+                f"{path} → {resp.status_code} loc={resp.headers.get('Location')}",
+            )
+            if path.startswith("/api/"):
+                continue
+            html = resp.get_data(as_text=True)
+            if expect_acp_link:
+                self.assertIn('href="/choose"', html, path)
+            else:
+                self.assertIn('href="/admin"', html, path)
+
+    def test_anonymous_public_pages(self):
+        self._assert_public_ok(expect_acp_link=False)
+
+    def test_administrator_public_pages(self):
+        resp = self.client.post(
+            "/admin",
+            data={"username": "admin", "password": "boot-secret"},
+            follow_redirects=False,
+        )
+        self.assertEqual(resp.status_code, 302)
+        self._assert_public_ok(expect_acp_link=True)
+
+    def test_manager_public_pages(self):
+        ok, msg, _ = self.store.create_user(
+            username="mgr_pub", password="secret123", role=awa.ROLE_MANAGER
+        )
+        self.assertTrue(ok, msg)
+        resp = self.client.post(
+            "/admin",
+            data={"username": "mgr_pub", "password": "secret123"},
+            follow_redirects=False,
+        )
+        self.assertEqual(resp.status_code, 302)
+        self._assert_public_ok(expect_acp_link=True)
+        # ACP still role-gated
+        blocked = self.client.get("/admin/users", follow_redirects=False)
+        self.assertEqual(blocked.status_code, 302)
+
+    def test_user_public_pages(self):
+        ok, msg, _ = self.store.create_user(
+            username="user_pub", password="secret123", role=awa.ROLE_USER
+        )
+        self.assertTrue(ok, msg)
+        resp = self.client.post(
+            "/admin",
+            data={"username": "user_pub", "password": "secret123"},
+            follow_redirects=False,
+        )
+        self.assertEqual(resp.status_code, 302)
+        self._assert_public_ok(expect_acp_link=True)
+        blocked = self.client.get("/news", follow_redirects=False)
+        self.assertEqual(blocked.status_code, 302)
+
+
 if __name__ == "__main__":
     unittest.main()
