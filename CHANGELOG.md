@@ -6,6 +6,7 @@ Notable changes for Hessenbot (Meshhessen). Format inspired by [Keep a Changelog
 
 ### Added
 
+- **Mesh-DM → BBS-DM**: Im Admin-Tab Mesh-DM können Manager/Administrator beim Senden „als BBS-DM (`bbspost`)“ wählen (optional Lesebestätigung/Ack, wenn `bbsDmUserAckEnabled`); nutzt dieselbe Warteschlange wie `/bbs/dm` (`bbs_post_dm`). Rolle Benutzer sieht die Option nicht und erhält bei API-Versuch 403.
 - **ACP-Benutzermanagement mit Rollen**: Zusätzliche Web-Admin-Logins in SQLite (`[webAdmin] users_db`, Default `data/web_admin_users.db`) mit Rollen Administrator / Manager / Benutzer; Tab **Benutzer** (CRUD, nur Administrator). Bootstrap-Admin aus Config/Env (`username`/`password` bzw. `HESSENBOT_WEB_PASSWORD`) bleibt unverändert. Tabs und Schreibaktionen serverseitig nach Rollenmatrix (z. B. Manager: Banliste/Limits/NodeDB nur lesen; User: Mesh-DM/Kanal/NodeDB-Lesen). Mesh-`bbs_admin_list` und öffentliche Portal-/Service-API-Auth unverändert.
 
 ### Fixed
