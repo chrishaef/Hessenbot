@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import hmac
+import json
 import secrets
 import sqlite3
 import threading
@@ -34,6 +35,7 @@ ROLE_LABELS_DE: Dict[str, str] = {
 
 ACCESS_RW = "rw"
 ACCESS_RO = "ro"
+ACCESS_NONE = "none"  # override storage only; effective access uses None
 
 DEFAULT_USERS_DB = "data/web_admin_users.db"
 
@@ -136,6 +138,31 @@ TAB_ACCESS: Dict[str, Dict[str, Optional[str]]] = {
     },
 }
 
+# Areas editable per user in ACP (Benutzer tab itself is never delegable).
+DELEGABLE_TABS: Tuple[str, ...] = tuple(t for t in TAB_ACCESS if t != "users")
+
+TAB_LABELS_DE: Dict[str, str] = {
+    "home": "Übersicht",
+    "dm": "Mesh-DM",
+    "news": "News",
+    "messages": "Kanal",
+    "nodes": "NodeDB",
+    "nodesettings": "Node Settings",
+    "meshadmin": "Admin (Mesh)",
+    "motd": "MOTD",
+    "scheduler": "Scheduler",
+    "channeltest": "Channel-Test",
+    "blitzwatch": "Blitzwatch",
+    "bbs": "BBS",
+    "polls": "Umfragen",
+    "settings": "Einstellungen",
+    "api": "API",
+    "banlist": "Banliste",
+    "limits": "Limits",
+    "logs": "Logs",
+    "users": "Benutzer",
+}
+
 # Flask endpoint → (tab_id, force_write). force_write=True always needs write;
 # force_write=False uses request method (POST/PUT/PATCH/DELETE → write).
 ENDPOINT_TAB: Dict[str, Tuple[str, bool]] = {
@@ -188,9 +215,11 @@ ENDPOINT_TAB: Dict[str, Tuple[str, bool]] = {
     "users_new": ("users", False),
     "users_edit": ("users", False),
     "users_delete": ("users", True),
+    "users_reset_permissions": ("users", True),
 }
 
 _WRITE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+_ACCESS_LEVELS = frozenset({ACCESS_NONE, ACCESS_RO, ACCESS_RW})
 
 _store_lock = threading.Lock()
 
@@ -204,8 +233,18 @@ def normalize_role(role: str) -> Optional[str]:
     return key if key in ROLES else None
 
 
+def normalize_access_level(value: Any) -> Optional[str]:
+    """Normalize stored/form access to none|ro|rw, or None if invalid."""
+    if value is None:
+        return None
+    key = str(value).strip().lower()
+    if key in ("", "null", "-"):
+        return ACCESS_NONE
+    return key if key in _ACCESS_LEVELS else None
+
+
 def tab_access_for(role: str, tab_id: str) -> Optional[str]:
-    """Return 'rw', 'ro', or None for the given role/tab."""
+    """Return 'rw', 'ro', or None for the role preset (no per-user overrides)."""
     role_key = normalize_role(role) or ""
     mapping = TAB_ACCESS.get(tab_id)
     if mapping is None:
@@ -213,20 +252,187 @@ def tab_access_for(role: str, tab_id: str) -> Optional[str]:
     return mapping.get(role_key)
 
 
-def can_access_tab(role: str, tab_id: str) -> bool:
-    return tab_access_for(role, tab_id) is not None
+def role_preset_matrix(role: str) -> Dict[str, Optional[str]]:
+    """Delegable-tab matrix for a role (preset defaults shown in the Benutzer UI)."""
+    return {tab_id: tab_access_for(role, tab_id) for tab_id in DELEGABLE_TABS}
 
 
-def can_write_tab(role: str, tab_id: str) -> bool:
-    return tab_access_for(role, tab_id) == ACCESS_RW
+def parse_permissions_json(raw: Any) -> Dict[str, str]:
+    """Parse overrides JSON → {tab_id: none|ro|rw}. Invalid/unknown keys dropped."""
+    if raw is None:
+        return {}
+    if isinstance(raw, dict):
+        data = raw
+    else:
+        text = str(raw).strip()
+        if not text:
+            return {}
+        try:
+            data = json.loads(text)
+        except (TypeError, ValueError, json.JSONDecodeError):
+            return {}
+        if not isinstance(data, dict):
+            return {}
+    out: Dict[str, str] = {}
+    for key, value in data.items():
+        tab_id = str(key).strip()
+        if tab_id not in DELEGABLE_TABS:
+            continue
+        level = normalize_access_level(value)
+        if level is None:
+            continue
+        out[tab_id] = level
+    return out
 
 
-def tabs_for_role(role: str, tabs: Iterable[Tuple[str, str, str]]) -> List[Tuple[str, str, str]]:
-    return [t for t in tabs if can_access_tab(role, t[0])]
+def serialize_permissions(overrides: Optional[Dict[str, str]]) -> Optional[str]:
+    """Serialize overrides dict to JSON text, or None when empty (role default)."""
+    clean = parse_permissions_json(overrides or {})
+    if not clean:
+        return None
+    # Stable key order for nicer diffs / tests.
+    ordered = {tab: clean[tab] for tab in DELEGABLE_TABS if tab in clean}
+    return json.dumps(ordered, separators=(",", ":"), ensure_ascii=False)
+
+
+def effective_matrix_for_display(
+    role: str,
+    overrides: Optional[Dict[str, str]] = None,
+    *,
+    is_bootstrap: bool = False,
+) -> Dict[str, Optional[str]]:
+    """Absolute access map for UI checkboxes (delegable tabs only)."""
+    return {
+        tab_id: effective_tab_access(
+            role, tab_id, overrides, is_bootstrap=is_bootstrap
+        )
+        for tab_id in DELEGABLE_TABS
+    }
+
+
+def role_presets_json_for_ui() -> str:
+    """Embed manager/user/admin presets for client-side role-change refill."""
+    payload = {
+        role: {
+            tab: (level if level is not None else ACCESS_NONE)
+            for tab, level in role_preset_matrix(role).items()
+        }
+        for role in ROLES
+    }
+    return json.dumps(payload, ensure_ascii=False)
+
+
+def permissions_deltas_from_absolute(
+    role: str, absolute: Dict[str, Optional[str]]
+) -> Dict[str, str]:
+    """Keep only tabs that differ from the role preset (absolute None → none)."""
+    preset = role_preset_matrix(role)
+    deltas: Dict[str, str] = {}
+    for tab_id in DELEGABLE_TABS:
+        if tab_id not in absolute:
+            continue
+        desired = absolute[tab_id]
+        desired_level = ACCESS_NONE if desired is None else normalize_access_level(desired)
+        if desired_level is None:
+            continue
+        preset_level = preset.get(tab_id)
+        preset_stored = ACCESS_NONE if preset_level is None else preset_level
+        if desired_level != preset_stored:
+            deltas[tab_id] = desired_level
+    return deltas
+
+
+def parse_permissions_from_form(form: Any) -> Dict[str, Optional[str]]:
+    """Read checkbox form fields into absolute access map (tab → rw|ro|None)."""
+    absolute: Dict[str, Optional[str]] = {}
+    for tab_id in DELEGABLE_TABS:
+        access_on = False
+        ro_on = False
+        try:
+            access_on = form.get(f"perm_access_{tab_id}") in ("1", "on", "true", "True")
+            ro_on = form.get(f"perm_ro_{tab_id}") in ("1", "on", "true", "True")
+        except Exception:
+            access_on = False
+            ro_on = False
+        if not access_on:
+            absolute[tab_id] = None
+        elif ro_on:
+            absolute[tab_id] = ACCESS_RO
+        else:
+            absolute[tab_id] = ACCESS_RW
+    return absolute
+
+
+def effective_tab_access(
+    role: str,
+    tab_id: str,
+    overrides: Optional[Dict[str, str]] = None,
+    *,
+    is_bootstrap: bool = False,
+) -> Optional[str]:
+    """Resolve effective access: bootstrap/admin full; users never via override; else preset+overrides."""
+    role_key = normalize_role(role) or ROLE_USER
+    # Config bootstrap and role administrator always have full ACP access.
+    if is_bootstrap or role_key == ROLE_ADMINISTRATOR:
+        if tab_id == "users" or tab_id in TAB_ACCESS:
+            return ACCESS_RW
+        return ACCESS_RW  # unknown ACP tabs stay admin-only full access
+    # Benutzer tab is administrator-only and not delegable.
+    if tab_id == "users":
+        return None
+    ov = overrides or {}
+    if tab_id in ov:
+        level = normalize_access_level(ov[tab_id])
+        if level is None or level == ACCESS_NONE:
+            return None
+        return level
+    return tab_access_for(role_key, tab_id)
+
+
+def can_access_tab(
+    role: str,
+    tab_id: str,
+    overrides: Optional[Dict[str, str]] = None,
+    *,
+    is_bootstrap: bool = False,
+) -> bool:
+    return effective_tab_access(role, tab_id, overrides, is_bootstrap=is_bootstrap) is not None
+
+
+def can_write_tab(
+    role: str,
+    tab_id: str,
+    overrides: Optional[Dict[str, str]] = None,
+    *,
+    is_bootstrap: bool = False,
+) -> bool:
+    return (
+        effective_tab_access(role, tab_id, overrides, is_bootstrap=is_bootstrap) == ACCESS_RW
+    )
+
+
+def tabs_for_role(
+    role: str,
+    tabs: Iterable[Tuple[str, str, str]],
+    overrides: Optional[Dict[str, str]] = None,
+    *,
+    is_bootstrap: bool = False,
+) -> List[Tuple[str, str, str]]:
+    return [
+        t
+        for t in tabs
+        if can_access_tab(role, t[0], overrides, is_bootstrap=is_bootstrap)
+    ]
+
+
+def tabs_for_user(
+    user: "AdminUser", tabs: Iterable[Tuple[str, str, str]]
+) -> List[Tuple[str, str, str]]:
+    return [t for t in tabs if user.can_access(t[0])]
 
 
 class AdminUser(UserMixin):
-    """Flask-Login user with ACP role."""
+    """Flask-Login user with ACP role and optional per-tab permission overrides."""
 
     def __init__(
         self,
@@ -237,6 +443,7 @@ class AdminUser(UserMixin):
         is_bootstrap: bool = False,
         enabled: bool = True,
         db_id: Optional[int] = None,
+        permissions: Optional[Dict[str, str]] = None,
     ) -> None:
         self.id = uid
         self.username = username
@@ -244,16 +451,26 @@ class AdminUser(UserMixin):
         self.is_bootstrap = bool(is_bootstrap)
         self.enabled = bool(enabled)
         self.db_id = db_id
+        # Overrides only (empty → pure role preset). Ignored for bootstrap/admin.
+        self.permissions: Dict[str, str] = parse_permissions_json(permissions or {})
 
     @property
     def role_label(self) -> str:
         return ROLE_LABELS_DE.get(self.role, self.role)
 
+    def tab_access(self, tab_id: str) -> Optional[str]:
+        return effective_tab_access(
+            self.role,
+            tab_id,
+            self.permissions,
+            is_bootstrap=self.is_bootstrap,
+        )
+
     def can_access(self, tab_id: str) -> bool:
-        return can_access_tab(self.role, tab_id)
+        return self.tab_access(tab_id) is not None
 
     def can_write(self, tab_id: str) -> bool:
-        return can_write_tab(self.role, tab_id)
+        return self.tab_access(tab_id) == ACCESS_RW
 
 
 def bootstrap_user_id(username: str) -> str:
@@ -303,22 +520,38 @@ class WebUserStore:
                         enabled INTEGER NOT NULL DEFAULT 1,
                         created_at TEXT NOT NULL,
                         updated_at TEXT NOT NULL,
+                        permissions_json TEXT,
                         UNIQUE(username)
                     )
                     """
                 )
+                # Compatible migration for DBs created before permissions_json existed.
+                cols = {
+                    str(r[1])
+                    for r in conn.execute("PRAGMA table_info(web_users)").fetchall()
+                }
+                if "permissions_json" not in cols:
+                    conn.execute(
+                        "ALTER TABLE web_users ADD COLUMN permissions_json TEXT"
+                    )
                 conn.commit()
             finally:
                 conn.close()
+
+    @staticmethod
+    def _row_to_dict(row: sqlite3.Row) -> Dict[str, Any]:
+        data = dict(row)
+        data["permissions"] = parse_permissions_json(data.get("permissions_json"))
+        return data
 
     def list_users(self) -> List[Dict[str, Any]]:
         conn = self._connect()
         try:
             rows = conn.execute(
-                "SELECT id, username, role, enabled, created_at, updated_at "
+                "SELECT id, username, role, enabled, created_at, updated_at, permissions_json "
                 "FROM web_users ORDER BY username COLLATE NOCASE"
             ).fetchall()
-            return [dict(r) for r in rows]
+            return [self._row_to_dict(r) for r in rows]
         finally:
             conn.close()
 
@@ -326,11 +559,11 @@ class WebUserStore:
         conn = self._connect()
         try:
             row = conn.execute(
-                "SELECT id, username, password_hash, role, enabled, created_at, updated_at "
-                "FROM web_users WHERE id = ?",
+                "SELECT id, username, password_hash, role, enabled, created_at, updated_at, "
+                "permissions_json FROM web_users WHERE id = ?",
                 (int(user_id),),
             ).fetchone()
-            return dict(row) if row else None
+            return self._row_to_dict(row) if row else None
         finally:
             conn.close()
 
@@ -341,11 +574,11 @@ class WebUserStore:
         conn = self._connect()
         try:
             row = conn.execute(
-                "SELECT id, username, password_hash, role, enabled, created_at, updated_at "
-                "FROM web_users WHERE username = ? COLLATE NOCASE",
+                "SELECT id, username, password_hash, role, enabled, created_at, updated_at, "
+                "permissions_json FROM web_users WHERE username = ? COLLATE NOCASE",
                 (name,),
             ).fetchone()
-            return dict(row) if row else None
+            return self._row_to_dict(row) if row else None
         finally:
             conn.close()
 
@@ -369,6 +602,7 @@ class WebUserStore:
         role: str,
         enabled: bool = True,
         reserved_usernames: Optional[Iterable[str]] = None,
+        permissions: Optional[Dict[str, str]] = None,
     ) -> Tuple[bool, str, Optional[int]]:
         name = (username or "").strip()
         if not name or len(name) > 64:
@@ -385,15 +619,21 @@ class WebUserStore:
             return False, "Dieser Benutzername ist für den Config-Admin reserviert.", None
         if self.get_by_username(name):
             return False, "Benutzername bereits vergeben.", None
+        # Administrators always use the full preset; no per-user overrides stored.
+        if role_key == ROLE_ADMINISTRATOR:
+            perms_json = None
+        else:
+            perms_json = serialize_permissions(permissions)
         now = utc_now_iso()
         pw_hash = generate_password_hash(password)
         with _store_lock:
             conn = self._connect()
             try:
                 cur = conn.execute(
-                    "INSERT INTO web_users (username, password_hash, role, enabled, created_at, updated_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?)",
-                    (name, pw_hash, role_key, 1 if enabled else 0, now, now),
+                    "INSERT INTO web_users (username, password_hash, role, enabled, "
+                    "created_at, updated_at, permissions_json) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (name, pw_hash, role_key, 1 if enabled else 0, now, now, perms_json),
                 )
                 conn.commit()
                 return True, "Benutzer angelegt.", int(cur.lastrowid)
@@ -409,6 +649,9 @@ class WebUserStore:
         role: Optional[str] = None,
         enabled: Optional[bool] = None,
         password: Optional[str] = None,
+        permissions: Optional[Dict[str, str]] = None,
+        clear_permissions: bool = False,
+        update_permissions: bool = False,
     ) -> Tuple[bool, str]:
         row = self.get_by_id(user_id)
         if not row:
@@ -437,19 +680,33 @@ class WebUserStore:
             if len(password) < 8:
                 return False, "Passwort muss mindestens 8 Zeichen haben."
             pw_hash = generate_password_hash(password)
+        # Permissions: administrator role always clears overrides; otherwise
+        # update only when explicitly requested (form save / reset).
+        if new_role == ROLE_ADMINISTRATOR or clear_permissions:
+            perms_json: Optional[str] = None
+        elif update_permissions:
+            perms_json = serialize_permissions(permissions)
+        else:
+            perms_json = row.get("permissions_json")
+            if isinstance(perms_json, str) and not perms_json.strip():
+                perms_json = None
         now = utc_now_iso()
         with _store_lock:
             conn = self._connect()
             try:
                 conn.execute(
-                    "UPDATE web_users SET role = ?, enabled = ?, password_hash = ?, updated_at = ? "
-                    "WHERE id = ?",
-                    (new_role, new_enabled, pw_hash, now, int(user_id)),
+                    "UPDATE web_users SET role = ?, enabled = ?, password_hash = ?, "
+                    "permissions_json = ?, updated_at = ? WHERE id = ?",
+                    (new_role, new_enabled, pw_hash, perms_json, now, int(user_id)),
                 )
                 conn.commit()
                 return True, "Benutzer gespeichert."
             finally:
                 conn.close()
+
+    def reset_permissions(self, user_id: int) -> Tuple[bool, str]:
+        """Clear per-user overrides so the role preset applies again."""
+        return self.update_user(user_id, clear_permissions=True)
 
     def delete_user(self, user_id: int) -> Tuple[bool, str]:
         row = self.get_by_id(user_id)
@@ -477,6 +734,7 @@ class WebUserStore:
             is_bootstrap=False,
             enabled=True,
             db_id=int(row["id"]),
+            permissions=row.get("permissions") or {},
         )
 
     def load_admin_user(self, user_id: str) -> Optional[AdminUser]:
@@ -496,6 +754,7 @@ class WebUserStore:
             is_bootstrap=False,
             enabled=True,
             db_id=int(row["id"]),
+            permissions=row.get("permissions") or {},
         )
 
 
@@ -564,11 +823,21 @@ def deny_access(*, write: bool = False):
 
 
 def check_tab_access(tab_id: str, *, write: bool = False) -> Optional[Any]:
-    """Return a Flask response if access is denied, else None."""
+    """Return a Flask response if access is denied, else None.
+
+    Uses the logged-in user's effective permission (role preset + overrides).
+    Bootstrap / role administrator always resolve to full access.
+    """
     if not current_user.is_authenticated:
         return None
-    role = getattr(current_user, "role", None) or ROLE_USER
-    access = tab_access_for(role, tab_id)
+    tab_fn = getattr(current_user, "tab_access", None)
+    if callable(tab_fn):
+        access = tab_fn(tab_id)
+    else:
+        role = getattr(current_user, "role", None) or ROLE_USER
+        overrides = getattr(current_user, "permissions", None) or {}
+        is_boot = bool(getattr(current_user, "is_bootstrap", False))
+        access = effective_tab_access(role, tab_id, overrides, is_bootstrap=is_boot)
     if access is None:
         # GET → redirect; mutating methods → hard 403.
         return deny_access(write=write)

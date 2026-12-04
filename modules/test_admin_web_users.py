@@ -324,6 +324,83 @@ class AcpAuthzTests(unittest.TestCase):
         self.assertTrue(resp.get_json().get("ok"))
         self.assertTrue(post_dm.call_args.kwargs.get("require_user_ack"))
 
+    def test_per_user_permission_override_and_reset(self):
+        self._login("admin", "boot-secret")
+        new_page = self.client.get("/admin/users/new")
+        html = new_page.get_data(as_text=True)
+        self.assertIn("Rechte pro Bereich", html)
+        self.assertIn("nur lesen", html)
+        m = re.search(r'name="csrf_token" value="([^"]+)"', html)
+        self.assertIsNotNone(m)
+        token = m.group(1)
+        # Create user with news RW override (user role normally has no news).
+        data = {
+            "csrf_token": token,
+            "username": "permuser",
+            "password": "secret123",
+            "password_confirm": "secret123",
+            "role": awa.ROLE_USER,
+            "enabled": "1",
+            "perm_access_home": "1",
+            "perm_access_dm": "1",
+            "perm_access_messages": "1",
+            "perm_access_nodes": "1",
+            "perm_ro_nodes": "1",
+            "perm_access_news": "1",
+            # no perm_ro_news → RW
+        }
+        create = self.client.post("/admin/users/new", data=data, follow_redirects=False)
+        self.assertEqual(create.status_code, 302)
+        row = self.store.get_by_username("permuser")
+        self.assertIsNotNone(row)
+        self.assertEqual(row["permissions"].get("news"), awa.ACCESS_RW)
+
+        # Login as that user: news GET ok, news POST 403 if we set RO instead.
+        self.client.get("/logout")
+        self._login("permuser", "secret123")
+        news = self.client.get("/news")
+        self.assertEqual(news.status_code, 200)
+        home = self.client.get("/choose")
+        self.assertIn("News", home.get_data(as_text=True))
+        self.assertNotIn(">Benutzer</a>", home.get_data(as_text=True))
+
+        # Admin resets permissions → news gone again.
+        self.client.get("/logout")
+        self._login("admin", "boot-secret")
+        edit = self.client.get(f"/admin/users/{row['id']}/edit")
+        m2 = re.search(r'name="csrf_token" value="([^"]+)"', edit.get_data(as_text=True))
+        self.assertIsNotNone(m2)
+        self.assertIn("Auf Rollen-Standard zurücksetzen", edit.get_data(as_text=True))
+        reset = self.client.post(
+            f"/admin/users/{row['id']}/reset-permissions",
+            data={"csrf_token": m2.group(1)},
+            follow_redirects=False,
+        )
+        self.assertEqual(reset.status_code, 302)
+        self.assertEqual(self.store.get_by_id(row["id"])["permissions"], {})
+
+        self.client.get("/logout")
+        self._login("permuser", "secret123")
+        blocked = self.client.get("/news", follow_redirects=False)
+        self.assertEqual(blocked.status_code, 302)
+
+    def test_override_ro_blocks_write(self):
+        ok, msg, uid = self.store.create_user(
+            username="roboost",
+            password="secret123",
+            role=awa.ROLE_USER,
+            permissions={"banlist": awa.ACCESS_RO},
+        )
+        self.assertTrue(ok, msg)
+        self._login("roboost", "secret123")
+        get_ok = self.client.get("/banlist")
+        self.assertEqual(get_ok.status_code, 200)
+        post = self.client.post(
+            "/banlist",
+            data={"action": "add", "node_id": "123"},
+        )
+        self.assertEqual(post.status_code, 403)
+
 
 class PublicPortalAccessTests(unittest.TestCase):
     """Logged-in ACP roles must still reach public portal pages (not only ACP)."""
