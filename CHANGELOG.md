@@ -10,6 +10,7 @@ Notable changes for Hessenbot (Meshhessen). Format inspired by [Keep a Changelog
 
 ### Fixed
 
+- **Web-Portal öffentlich auch nach ACP-Login**: Eingeloggte Manager/Benutzer (ACP-Rollen) werden auf öffentlichen Seiten (`/`, `/befehle`, `/faq`, Impressum/Datenschutz, öffentliches Blitzwatch, `/api/public/…`) nicht mehr zum Admin-CP umgeleitet bzw. mit 403 blockiert. Die Rollenprüfung gilt nur noch für ACP-Endpunkte in `ENDPOINT_TAB`; der Admin-Link in der Portal-Navigation bleibt für eingeloggte Nutzer (`/choose`).
 - **Pi-4-Installer RAK13302 Empfang/Sendeleistung**: die LoRa-Konfiguration (`lora-hat-rak-6421-pi-hat.yaml`) setzt jetzt `Enable_Pins: [12, 13]` und die offizielle PA-Kurve `TX_GAIN_LORA` (wie `lora-RAK6421-13302-slot1.yaml`). Ohne GPIO13 HIGH blieb das SKY66122-Frontend im Shutdown (kein LNA, kein PA): schwacher Empfang (SNR naher Stationen nur ~1–2 dB) und kaum Sendeleistung. `lora.tx_power` gilt damit an der Antennenbuchse; der Selbsttest prüft GPIO13 (`pinctrl get 13`) und meshtasticd ≥ 2.7.20 (ältere Versionen ignorieren `Enable_Pins`). Bestehende Installationen: Installer erneut ausführen oder die beiden Zeilen ergänzen und `meshtasticd` neu starten
 - **Pi-4-Installer erneut ausführen**: `mesh_bot.service` wird während der Node-Konfiguration gestoppt (meshtasticd erlaubt nur eine TCP-API-Verbindung; der laufende Bot trennte `node_config.py` mitten im Schreiben, `BrokenPipeError` und `ABWEICHUNG lora.tx_power`); bei Abbruch wird der Bot wieder gestartet
 

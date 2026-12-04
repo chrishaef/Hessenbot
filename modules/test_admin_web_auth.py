@@ -201,5 +201,58 @@ class AuthenticateOrderTests(unittest.TestCase):
         )
 
 
+class EnforceEndpointAccessTests(unittest.TestCase):
+    """Unit: unmapped (public) endpoints are not role-gated."""
+
+    def test_unmapped_public_endpoint_allowed_for_non_admin(self):
+        from flask import Flask
+        from flask_login import LoginManager, login_user
+
+        app = Flask(__name__)
+        app.secret_key = "test"
+        lm = LoginManager(app)
+        lm.user_loader(lambda uid: None)
+        user = awa.AdminUser(
+            uid="db:1",
+            username="u",
+            role=awa.ROLE_USER,
+            is_bootstrap=False,
+        )
+        with app.test_request_context("/befehle"):
+            login_user(user)
+            self.assertIsNone(awa.enforce_endpoint_access("commands_help"))
+            self.assertIsNone(awa.enforce_endpoint_access("index_dashboard"))
+            self.assertIsNone(awa.enforce_endpoint_access("faq_help"))
+            self.assertIsNone(awa.enforce_endpoint_access("api_public_dashboard_live"))
+
+    def test_mapped_acp_endpoint_still_denied(self):
+        from flask import Flask
+        from flask_login import LoginManager, login_user
+
+        app = Flask(__name__)
+        app.secret_key = "test"
+        LoginManager(app).user_loader(lambda uid: None)
+
+        @app.route("/choose")
+        def choose():
+            return "ok"
+
+        @app.route("/admin")
+        def admin_login():
+            return "login"
+
+        user = awa.AdminUser(
+            uid="db:2",
+            username="u",
+            role=awa.ROLE_USER,
+            is_bootstrap=False,
+        )
+        with app.test_request_context("/news"):
+            login_user(user)
+            denied = awa.enforce_endpoint_access("edit_news")
+            self.assertIsNotNone(denied)
+            self.assertEqual(denied.status_code, 302)
+
+
 if __name__ == "__main__":
     unittest.main()
