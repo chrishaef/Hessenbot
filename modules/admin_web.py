@@ -17,6 +17,7 @@ from modules.admin_web_theme import (
     portal_shell_end,
     portal_shell_start,
 )
+from modules import admin_web_auth as awa
 
 from flask import (
     Flask,
@@ -33,7 +34,6 @@ from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
 from flask_login import (
     LoginManager,
-    UserMixin,
     current_user,
     login_required,
     login_user,
@@ -109,6 +109,7 @@ def create_app(
     admin_username: str,
     admin_password: str,
     secret_key: str,
+    users_db_path: Optional[str] = None,
 ):
     app = Flask(
         __name__,
@@ -125,23 +126,34 @@ def create_app(
         "direktnachricht": alert_path,
         "news": news_path,
     }
+    user_store = awa.WebUserStore(
+        users_db_path or awa.resolve_users_db_path(awa.DEFAULT_USERS_DB)
+    )
+    app.config["ACP_USER_STORE"] = user_store
+    app.config["ACP_BOOTSTRAP_USERNAME"] = admin_username
+
     login_manager = LoginManager()
     login_manager.init_app(app)
     login_manager.login_view = "admin_login"
 
-    class User(UserMixin):
-        def __init__(self, uid):
-            self.id = uid
-
     @login_manager.user_loader
     def load_user(user_id):
-        return User(user_id)
+        return awa.resolve_user_loader(
+            user_id,
+            bootstrap_username=admin_username,
+            store=user_store,
+        )
 
     limiter = Limiter(get_remote_address, app=app, default_limits=[])
 
+    @app.before_request
+    def _enforce_acp_capabilities():
+        return awa.enforce_endpoint_access(request.endpoint)
+
     def _admin_tabs_html(active: str) -> str:
+        role = getattr(current_user, "role", awa.ROLE_ADMINISTRATOR)
         parts = ['<nav class="admin-tab-bar" aria-label="Admin-Navigation">']
-        for tab_id, label, endpoint in ADMIN_TABS:
+        for tab_id, label, endpoint in awa.tabs_for_role(role, ADMIN_TABS):
             cls = "admin-tab admin-tab--active" if active == tab_id else "admin-tab"
             parts.append(
                 f'<a href="{url_for(endpoint)}" class="{cls}">{html_escape(label)}</a>'
@@ -442,11 +454,15 @@ def create_app(
             return redirect(url_for("choose"))
         error = ""
         if request.method == "POST":
-            if (
-                request.form.get("username") == admin_username
-                and request.form.get("password") == admin_password
-            ):
-                login_user(User("admin"))
+            user = awa.authenticate(
+                username=request.form.get("username") or "",
+                password=request.form.get("password") or "",
+                bootstrap_username=admin_username,
+                bootstrap_password=admin_password,
+                store=user_store,
+            )
+            if user is not None:
+                login_user(user)
                 return redirect(url_for("choose"))
             error = "Falsche Anmeldedaten."
         err_html = (
@@ -1460,10 +1476,13 @@ def create_app(
                     else ""
                 )
                 csrf_token = html_escape(node_cfg.ensure_csrf_token(session), quote=True)
+                can_write_nodes = current_user.can_write("nodes")
                 rows_html = []
                 for r in rows:
                     del_btn = ""
-                    if not r["is_self"]:
+                    if not can_write_nodes:
+                        del_btn = ""
+                    elif not r["is_self"]:
                         del_btn = (
                             f'<form method="post" action="{url_for("nodes_remove")}" style="display:inline" '
                             f'onsubmit="return confirm(\'Knoten {r["num"]} wirklich aus der NodeDB entfernen?\');">'
@@ -1474,19 +1493,25 @@ def create_app(
                     else:
                         del_btn = '<span class="text-muted">(lokal)</span>'
                     is_fav = bool(r.get("favorite"))
-                    fav_btn = (
-                        f'<form method="post" action="{url_for("nodes_favorite")}" class="d-inline">'
-                        f'<input type="hidden" name="csrf_token" value="{csrf_token}">'
-                        f'<input type="hidden" name="iface_id" value="{iface_id}">'
-                        f'<input type="hidden" name="node_num" value="{r["num"]}">'
-                        f'<input type="hidden" name="favorite" value="{0 if is_fav else 1}">'
-                        f'<button type="submit" class="btn btn-sm btn-link p-0 '
-                        f'{"text-warning" if is_fav else "text-muted"}" '
-                        f'title="{"Favorit entfernen" if is_fav else "Als Favorit markieren"}" '
-                        f'aria-label="{"Favorit entfernen" if is_fav else "Als Favorit markieren"}" '
-                        f'aria-pressed="{"true" if is_fav else "false"}">'
-                        f'{"★" if is_fav else "☆"}</button></form>'
-                    )
+                    if not can_write_nodes:
+                        fav_btn = (
+                            f'<span class="{"text-warning" if is_fav else "text-muted"}" '
+                            f'title="Nur Lesen">{"★" if is_fav else "☆"}</span>'
+                        )
+                    else:
+                        fav_btn = (
+                            f'<form method="post" action="{url_for("nodes_favorite")}" class="d-inline">'
+                            f'<input type="hidden" name="csrf_token" value="{csrf_token}">'
+                            f'<input type="hidden" name="iface_id" value="{iface_id}">'
+                            f'<input type="hidden" name="node_num" value="{r["num"]}">'
+                            f'<input type="hidden" name="favorite" value="{0 if is_fav else 1}">'
+                            f'<button type="submit" class="btn btn-sm btn-link p-0 '
+                            f'{"text-warning" if is_fav else "text-muted"}" '
+                            f'title="{"Favorit entfernen" if is_fav else "Als Favorit markieren"}" '
+                            f'aria-label="{"Favorit entfernen" if is_fav else "Als Favorit markieren"}" '
+                            f'aria-pressed="{"true" if is_fav else "false"}">'
+                            f'{"★" if is_fav else "☆"}</button></form>'
+                        )
                     if r["is_self"]:
                         fav_btn = '<span class="text-muted" title="Eigene Node">—</span>'
                     rows_html.append(
@@ -1505,8 +1530,13 @@ def create_app(
                         f"<td>{del_btn}</td>"
                         "</tr>"
                     )
+                fav_hint = (
+                    '<p class="small text-muted mb-1">★ = Favorit setzen</p>'
+                    if can_write_nodes
+                    else '<p class="small text-muted mb-1">Nur Lesen — Favoriten und Entfernen gesperrt.</p>'
+                )
                 body = f"""
-{role_hint_html}<p class="small text-muted mb-1">★ = Favorit setzen</p>
+{role_hint_html}{fav_hint}
 <div class="nodedb-search-block">
 {ops.nodedb_search_toolbar_html()}
 <div class="table-scroll"><table class="nodes-table table-dark table-bordered">
@@ -2026,6 +2056,7 @@ def create_app(
         import modules.settings as st
 
         ban_path = ops.ban_list_file_path()
+        can_write_ban = current_user.can_write("banlist")
 
         if request.method == "POST":
             action = (request.form.get("action") or "").strip()
@@ -2094,17 +2125,22 @@ def create_app(
                 hex_h = html_escape(f"!{int(nid):08x}")
             except (TypeError, ValueError):
                 hex_h = html_escape(nid)
+            action_cell = "—"
+            if can_write_ban:
+                action_cell = (
+                    f'<form method="post" style="display:inline" '
+                    f'onsubmit="return confirm(\'Knoten {html_escape(nid)} von der Banliste entfernen?\');">'
+                    f'<input type="hidden" name="action" value="remove">'
+                    f'<input type="hidden" name="node_id" value="{html_escape(nid)}">'
+                    '<button type="submit" class="btn btn-sm btn-danger">Entfernen</button>'
+                    "</form>"
+                )
             rows_html.append(
                 "<tr>"
                 f"<td><code>{html_escape(nid)}</code></td>"
                 f"<td><code>{hex_h}</code></td>"
                 f"<td>{label}</td>"
-                f'<td><form method="post" style="display:inline" '
-                f'onsubmit="return confirm(\'Knoten {html_escape(nid)} von der Banliste entfernen?\');">'
-                f'<input type="hidden" name="action" value="remove">'
-                f'<input type="hidden" name="node_id" value="{html_escape(nid)}">'
-                '<button type="submit" class="btn btn-sm btn-danger">Entfernen</button>'
-                "</form></td>"
+                f"<td>{action_cell}</td>"
                 "</tr>"
             )
         table = (
@@ -2130,41 +2166,61 @@ def create_app(
             )
 
         list_text = "\n".join(banned)
+        ro_note = (
+            ""
+            if can_write_ban
+            else '<p class="alert alert-info small">Nur Lesen — Änderungen sind für Manager gesperrt.</p>'
+        )
+        write_forms = ""
+        if can_write_ban:
+            write_forms = (
+                '<form method="post" class="row g-2 align-items-end mb-3">'
+                '<input type="hidden" name="action" value="add">'
+                '<div class="col-md-8">'
+                '<label class="form-label small">Knoten sperren</label>'
+                '<input type="text" name="node_id" class="form-control" '
+                'placeholder="Dezimal-ID oder !a1b2c3d4" required>'
+                "</div>"
+                '<div class="col-md-4">'
+                '<button type="submit" class="btn btn-danger w-100">Hinzufügen</button>'
+                "</div></form>"
+            )
+        if can_write_ban:
+            edit_block = (
+                '<form method="post" class="mt-3">'
+                '<input type="hidden" name="action" value="save">'
+                '<label class="form-label small">Banliste bearbeiten (eine Node-ID pro Zeile)</label>'
+                f'<textarea name="ban_list_text" rows="8" class="form-control font-monospace mb-2">'
+                f"{html_escape(list_text)}</textarea>"
+                '<div class="d-flex flex-wrap gap-2">'
+                '<button type="submit" class="btn btn-success">Speichern</button>'
+                "</div></form>"
+                '<form method="post" class="d-inline ms-2">'
+                '<input type="hidden" name="action" value="reload">'
+                '<button type="submit" class="btn btn-outline-secondary">Von Datei neu laden</button>'
+                "</form>"
+            )
+        else:
+            edit_block = (
+                '<label class="form-label small mt-3">Banliste (nur Anzeige)</label>'
+                f'<textarea rows="8" class="form-control font-monospace mb-2" readonly>'
+                f"{html_escape(list_text)}</textarea>"
+            )
         body = (
+            f"{ro_note}"
             f'<p class="small text-muted">Datei: <code>{html_escape(ban_path)}</code> · '
             f"Config: <code>[bbs] bbs_ban_list</code> · "
             f"{len(banned)} Eintrag/Einträge</p>"
-            '<form method="post" class="row g-2 align-items-end mb-3">'
-            '<input type="hidden" name="action" value="add">'
-            '<div class="col-md-8">'
-            '<label class="form-label small">Knoten sperren</label>'
-            '<input type="text" name="node_id" class="form-control" '
-            'placeholder="Dezimal-ID oder !a1b2c3d4" required>'
-            "</div>"
-            '<div class="col-md-4">'
-            '<button type="submit" class="btn btn-danger w-100">Hinzufügen</button>'
-            "</div></form>"
+            f"{write_forms}"
             '<div class="table-scroll"><table class="nodes-table table-dark table-bordered">'
             "<thead><tr><th>Node-ID</th><th>Hex</th><th>Anzeige</th><th></th></tr></thead>"
             f"<tbody>{table}</tbody></table></div>"
-            '<form method="post" class="mt-3">'
-            '<input type="hidden" name="action" value="save">'
-            '<label class="form-label small">Banliste bearbeiten (eine Node-ID pro Zeile)</label>'
-            f'<textarea name="ban_list_text" rows="8" class="form-control font-monospace mb-2">'
-            f"{html_escape(list_text)}</textarea>"
-            '<div class="d-flex flex-wrap gap-2">'
-            '<button type="submit" class="btn btn-success">Speichern</button>'
-            "</div></form>"
-            '<form method="post" class="d-inline ms-2">'
-            '<input type="hidden" name="action" value="reload">'
-            '<button type="submit" class="btn btn-outline-secondary">Von Datei neu laden</button>'
-            "</form>"
+            f"{edit_block}"
             '<p class="small text-muted mt-2 mb-0">'
             "Gesperrte Knoten können keine BBS-Beiträge mehr posten. "
             "Im Mesh: <code>bannode add/remove/list</code> (nur per DM, Admin).</p>"
             f"{auto_html}"
         )
-
         return _render_admin_template(
             """
   {{ body|safe }}
@@ -2179,6 +2235,8 @@ def create_app(
     def limits_index():
         from modules import admin_web_ops as ops
         import modules.settings as st
+
+        can_write_limits = current_user.can_write("limits")
 
         if request.method == "POST" and (request.form.get("action") or "") == "save_limits":
             try:
@@ -2231,6 +2289,53 @@ def create_app(
             expensive_commands=list(cmds) if isinstance(cmds, (list, tuple)) else [],
             form_action=url_for("limits_index"),
         )
+        if not can_write_limits:
+            settings_html = (
+                '<p class="alert alert-info small">Nur Lesen — Limit-Einstellungen und Reset gesperrt.</p>'
+                + settings_html.replace("<form ", '<form onsubmit="return false;" ')
+                .replace('type="submit"', 'type="button" disabled')
+                .replace("<input ", "<input disabled ")
+                .replace("<textarea ", "<textarea disabled ")
+            )
+
+        if can_write_limits:
+            reset_all_btn = (
+                '<button type="button" id="limits-reset-all" class="btn btn-sm btn-outline-danger">'
+                "Alle Zähler zurücksetzen</button>"
+            )
+            reset_col_header = "<th></th>"
+            reset_handlers = """
+  function resetNode(nodeId) {
+    const body = new URLSearchParams();
+    body.set("node_id", nodeId || "*");
+    fetch(apiReset, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
+      body: body.toString(),
+    })
+      .then(function (r) { return r.json(); })
+      .then(function (data) {
+        if (statusEl) statusEl.textContent = data.message || "Zurückgesetzt";
+        load();
+      })
+      .catch(function (e) {
+        if (statusEl) statusEl.textContent = "Reset fehlgeschlagen: " + e.message;
+      });
+  }
+  document.getElementById("limits-reset-all").addEventListener("click", function () {
+    if (confirm("Alle Rate-Limit-Zähler zurücksetzen?")) resetNode("*");
+  });
+  tbody.addEventListener("click", function (ev) {
+    const btn = ev.target.closest(".limits-reset-one");
+    if (!btn) return;
+    resetNode(btn.getAttribute("data-node"));
+  });
+"""
+        else:
+            reset_all_btn = ""
+            reset_col_header = ""
+            reset_handlers = ""
 
         body = f"""
 {settings_html}
@@ -2242,7 +2347,7 @@ def create_app(
     </div>
     <div class="d-flex flex-wrap gap-2 align-items-center">
       <button type="button" id="limits-refresh" class="btn btn-sm btn-outline-secondary">Aktualisieren</button>
-      <button type="button" id="limits-reset-all" class="btn btn-sm btn-outline-danger">Alle Zähler zurücksetzen</button>
+      {reset_all_btn}
     </div>
   </div>
   <span id="limits-status" class="small text-muted d-block mb-2"></span>
@@ -2250,7 +2355,7 @@ def create_app(
     <table class="nodes-table table-dark table-bordered" id="limits-table">
       <thead>
         <tr>
-          <th>Node</th><th>Hex</th><th>Befehle</th><th>Status</th><th>Teure Cooldowns</th><th></th>
+          <th>Node</th><th>Hex</th><th>Befehle</th><th>Status</th><th>Teure Cooldowns</th>{reset_col_header}
         </tr>
       </thead>
       <tbody id="limits-tbody">
@@ -2265,6 +2370,7 @@ def create_app(
   const statusEl = document.getElementById("limits-status");
   const apiGet = {json.dumps(url_for("api_admin_rate_limits"))};
   const apiReset = {json.dumps(url_for("api_admin_rate_limits_reset"))};
+  const canWrite = {json.dumps(bool(can_write_limits))};
 
   function esc(s) {{
     const d = document.createElement("div");
@@ -2284,14 +2390,17 @@ def create_app(
       const exp = (r.expensive || []).map(function (e) {{
         return "!" + esc(e.cmd) + " (" + esc(e.remaining_sec) + "s)";
       }}).join(", ") || "—";
+      const resetTd = canWrite
+        ? ('<td><button type="button" class="btn btn-sm btn-outline-warning limits-reset-one" data-node="'
+           + esc(r.node_id) + '">Reset</button></td>')
+        : "";
       return "<tr>"
         + "<td>" + label + "<br><code class=\\"small\\">" + esc(r.node_id) + "</code></td>"
         + "<td><code>" + esc(r.hex) + "</code></td>"
         + "<td>" + esc(r.cmds_in_window) + " / " + esc(r.limit_max) + "</td>"
         + "<td>" + esc(r.status) + "</td>"
         + "<td class=\\"small\\">" + exp + "</td>"
-        + '<td><button type="button" class="btn btn-sm btn-outline-warning limits-reset-one" data-node="'
-        + esc(r.node_id) + '">Reset</button></td>'
+        + resetTd
         + "</tr>";
     }}).join("");
   }}
@@ -2308,34 +2417,8 @@ def create_app(
       }});
   }}
 
-  function resetNode(nodeId) {{
-    const body = new URLSearchParams();
-    body.set("node_id", nodeId || "*");
-    fetch(apiReset, {{
-      method: "POST",
-      credentials: "same-origin",
-      headers: {{ "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" }},
-      body: body.toString(),
-    }})
-      .then(function (r) {{ return r.json(); }})
-      .then(function (data) {{
-        if (statusEl) statusEl.textContent = data.message || "Zurückgesetzt";
-        load();
-      }})
-      .catch(function (e) {{
-        if (statusEl) statusEl.textContent = "Reset fehlgeschlagen: " + e.message;
-      }});
-  }}
-
+{reset_handlers}
   document.getElementById("limits-refresh").addEventListener("click", load);
-  document.getElementById("limits-reset-all").addEventListener("click", function () {{
-    if (confirm("Alle Rate-Limit-Zähler zurücksetzen?")) resetNode("*");
-  }});
-  tbody.addEventListener("click", function (ev) {{
-    const btn = ev.target.closest(".limits-reset-one");
-    if (!btn) return;
-    resetNode(btn.getAttribute("data-node"));
-  }});
   load();
   setInterval(load, 5000);
 }})();
@@ -3108,6 +3191,233 @@ def create_app(
         flash(txt, "success" if ok else "error")
         return redirect(url_for("polls_index"))
 
+    def _users_role_options(selected: str) -> str:
+        parts = []
+        for role in awa.ROLES:
+            sel = " selected" if role == selected else ""
+            parts.append(
+                f'<option value="{html_escape(role)}"{sel}>'
+                f"{html_escape(awa.ROLE_LABELS_DE[role])}</option>"
+            )
+        return "".join(parts)
+
+    @app.route("/admin/users")
+    @login_required
+    def users_index():
+        csrf = awa.ensure_csrf_token(session)
+        boot = awa.make_bootstrap_user(admin_username)
+        rows = [
+            "<tr>"
+            f"<td><code>{html_escape(boot.username)}</code> "
+            '<span class="badge text-bg-secondary">Bootstrap</span></td>'
+            f"<td>{html_escape(boot.role_label)}</td>"
+            "<td>aktiv</td>"
+            "<td class=\"small text-muted\">config.ini / Env</td>"
+            "<td class=\"small text-muted\">Passwort nur via Config/Env</td>"
+            "</tr>"
+        ]
+        for u in user_store.list_users():
+            uid = int(u["id"])
+            status = "aktiv" if int(u["enabled"]) else "gesperrt"
+            role_label = awa.ROLE_LABELS_DE.get(u["role"], u["role"])
+            rows.append(
+                "<tr>"
+                f"<td><code>{html_escape(str(u['username']))}</code></td>"
+                f"<td>{html_escape(role_label)}</td>"
+                f"<td>{html_escape(status)}</td>"
+                f"<td class=\"small text-muted\">{html_escape(str(u.get('created_at') or ''))}</td>"
+                "<td class=\"text-nowrap\">"
+                f'<a class="btn btn-sm btn-outline-secondary" href="{url_for("users_edit", user_id=uid)}">'
+                "Bearbeiten</a> "
+                f'<form method="post" action="{url_for("users_delete", user_id=uid)}" class="d-inline" '
+                f'onsubmit="return confirm(\'Benutzer {html_escape(str(u["username"]))} wirklich löschen?\');">'
+                f'<input type="hidden" name="csrf_token" value="{html_escape(csrf, quote=True)}">'
+                '<button type="submit" class="btn btn-sm btn-danger">Löschen</button>'
+                "</form></td>"
+                "</tr>"
+            )
+        body = f"""
+<p class="small text-muted mb-3">
+  Zusätzliche ACP-Logins (SQLite). Der Bootstrap-Admin aus
+  <code>[webAdmin]</code> / Env bleibt unverändert und ist nicht löschbar.
+  Mesh-<code>bbs_admin_list</code> ist davon getrennt.
+</p>
+<p><a class="btn btn-success" href="{url_for("users_new")}">Neuer Benutzer</a></p>
+<div class="table-scroll">
+<table class="nodes-table table-dark table-bordered">
+<thead><tr><th>Benutzername</th><th>Rolle</th><th>Status</th><th>Erstellt</th><th></th></tr></thead>
+<tbody>{"".join(rows)}</tbody>
+</table>
+</div>
+"""
+        return _render_admin_template(
+            "{{ body|safe }}",
+            title="Benutzer",
+            active_tab="users",
+            body=Markup(body),
+        )
+
+    @app.route("/admin/users/new", methods=["GET", "POST"])
+    @login_required
+    def users_new():
+        csrf = awa.ensure_csrf_token(session)
+        if request.method == "POST":
+            if not awa.csrf_ok(session, request.form):
+                flash("Sicherheits-Token fehlt oder ist abgelaufen — bitte die Seite neu laden.", "error")
+                return redirect(url_for("users_new"))
+            role = request.form.get("role") or awa.ROLE_USER
+            enabled = request.form.get("enabled") in ("1", "on", "true", "True")
+            pw = request.form.get("password") or ""
+            pw2 = request.form.get("password_confirm") or ""
+            if pw != pw2:
+                flash("Passwort-Bestätigung stimmt nicht überein.", "error")
+                return redirect(url_for("users_new"))
+            ok, msg, _uid = user_store.create_user(
+                username=request.form.get("username") or "",
+                password=pw,
+                role=role,
+                enabled=enabled,
+                reserved_usernames=[admin_username],
+            )
+            flash(msg, "success" if ok else "error")
+            if ok:
+                return redirect(url_for("users_index"))
+            return redirect(url_for("users_new"))
+
+        body = f"""
+<form method="post" class="vstack gap-3" style="max-width:480px">
+  <input type="hidden" name="csrf_token" value="{html_escape(csrf, quote=True)}">
+  <div>
+    <label class="form-label">Benutzername</label>
+    <input type="text" name="username" class="form-control" required maxlength="64"
+           autocomplete="off">
+  </div>
+  <div>
+    <label class="form-label">Passwort</label>
+    <input type="password" name="password" class="form-control" required minlength="8"
+           autocomplete="new-password">
+  </div>
+  <div>
+    <label class="form-label">Passwort bestätigen</label>
+    <input type="password" name="password_confirm" class="form-control" required minlength="8"
+           autocomplete="new-password">
+  </div>
+  <div>
+    <label class="form-label">Rolle</label>
+    <select name="role" class="form-select">{_users_role_options(awa.ROLE_USER)}</select>
+  </div>
+  <div class="form-check">
+    <input class="form-check-input" type="checkbox" name="enabled" value="1" id="usrEnabled" checked>
+    <label class="form-check-label" for="usrEnabled">Aktiv</label>
+  </div>
+  <div class="d-flex gap-2">
+    <button type="submit" class="btn btn-success">Anlegen</button>
+    <a href="{url_for("users_index")}" class="btn btn-outline-secondary">Abbrechen</a>
+  </div>
+</form>
+"""
+        return _render_admin_template(
+            "{{ body|safe }}",
+            title="Benutzer anlegen",
+            active_tab="users",
+            body=Markup(body),
+        )
+
+    @app.route("/admin/users/<int:user_id>/edit", methods=["GET", "POST"])
+    @login_required
+    def users_edit(user_id: int):
+        row = user_store.get_by_id(user_id)
+        if not row:
+            flash("Benutzer nicht gefunden.", "error")
+            return redirect(url_for("users_index"))
+        csrf = awa.ensure_csrf_token(session)
+        if request.method == "POST":
+            if not awa.csrf_ok(session, request.form):
+                flash("Sicherheits-Token fehlt oder ist abgelaufen — bitte die Seite neu laden.", "error")
+                return redirect(url_for("users_edit", user_id=user_id))
+            role = request.form.get("role") or row["role"]
+            enabled = request.form.get("enabled") in ("1", "on", "true", "True")
+            pw = request.form.get("password") or ""
+            pw2 = request.form.get("password_confirm") or ""
+            if pw or pw2:
+                if pw != pw2:
+                    flash("Passwort-Bestätigung stimmt nicht überein.", "error")
+                    return redirect(url_for("users_edit", user_id=user_id))
+            ok, msg = user_store.update_user(
+                user_id,
+                role=role,
+                enabled=enabled,
+                password=pw if pw else None,
+            )
+            flash(msg, "success" if ok else "error")
+            return redirect(url_for("users_index") if ok else url_for("users_edit", user_id=user_id))
+
+        en_chk = " checked" if int(row["enabled"]) else ""
+        body = f"""
+<form method="post" class="vstack gap-3" style="max-width:480px">
+  <input type="hidden" name="csrf_token" value="{html_escape(csrf, quote=True)}">
+  <div>
+    <label class="form-label">Benutzername</label>
+    <input type="text" class="form-control" value="{html_escape(str(row['username']))}" disabled>
+  </div>
+  <div>
+    <label class="form-label">Neues Passwort (leer = unverändert)</label>
+    <input type="password" name="password" class="form-control" minlength="8"
+           autocomplete="new-password">
+  </div>
+  <div>
+    <label class="form-label">Passwort bestätigen</label>
+    <input type="password" name="password_confirm" class="form-control" minlength="8"
+           autocomplete="new-password">
+  </div>
+  <div>
+    <label class="form-label">Rolle</label>
+    <select name="role" class="form-select">{_users_role_options(str(row["role"]))}</select>
+  </div>
+  <div class="form-check">
+    <input class="form-check-input" type="checkbox" name="enabled" value="1" id="usrEnabledEdit"{en_chk}>
+    <label class="form-check-label" for="usrEnabledEdit">Aktiv</label>
+  </div>
+  <div class="d-flex gap-2">
+    <button type="submit" class="btn btn-success">Speichern</button>
+    <a href="{url_for("users_index")}" class="btn btn-outline-secondary">Abbrechen</a>
+  </div>
+</form>
+"""
+        return _render_admin_template(
+            "{{ body|safe }}",
+            title="Benutzer bearbeiten",
+            active_tab="users",
+            body=Markup(body),
+        )
+
+    @app.route("/admin/users/<int:user_id>/delete", methods=["POST"])
+    @login_required
+    def users_delete(user_id: int):
+        if not awa.csrf_ok(session, request.form):
+            flash("Sicherheits-Token fehlt oder ist abgelaufen — bitte die Seite neu laden.", "error")
+            return redirect(url_for("users_index"))
+        row = user_store.get_by_id(user_id)
+        if not row:
+            flash("Benutzer nicht gefunden.", "error")
+            return redirect(url_for("users_index"))
+        # Prevent deleting the currently logged-in DB user.
+        if getattr(current_user, "db_id", None) == user_id:
+            flash("Eigenen Account nicht löschen — bitte einen anderen Admin nutzen.", "error")
+            return redirect(url_for("users_index"))
+        if (
+            row["role"] == awa.ROLE_ADMINISTRATOR
+            and int(row["enabled"]) == 1
+            and user_store.count_enabled_admins() <= 1
+        ):
+            flash(
+                "Hinweis: letzter DB-Administrator wird gelöscht; Config-/Env-Admin bleibt verfügbar.",
+                "info",
+            )
+        ok, msg = user_store.delete_user(user_id)
+        flash(msg, "success" if ok else "error")
+        return redirect(url_for("users_index"))
+
     @app.route("/logout")
     @login_required
     def logout():
@@ -3165,6 +3475,7 @@ def start_admin_web_background():
         log_dir=log_d,
     )
 
+    users_db = getattr(my_settings, "web_admin_users_db", "") or awa.DEFAULT_USERS_DB
     app = create_app(
         alert_path=alert_p,
         news_path=news_p,
@@ -3172,6 +3483,7 @@ def start_admin_web_background():
         admin_username=my_settings.web_admin_username,
         admin_password=pw,
         secret_key=sk,
+        users_db_path=awa.resolve_users_db_path(users_db),
     )
 
     host = my_settings.web_admin_host

@@ -275,6 +275,7 @@ BEHAVIOR: Dict[TooltipKey, str] = {
     ("webAdmin", "secret_key"): "Schlüssel für sichere Browser-Sessions (zufällig, geheim halten).",
     ("webAdmin", "username"): "Benutzername für Admin-Login.",
     ("webAdmin", "password"): "Passwort für Admin-Login.",
+    ("webAdmin", "users_db"): "SQLite-Datei für zusätzliche ACP-Benutzer (Rollen Administrator/Manager/Benutzer). Leer = data/web_admin_users.db. Bootstrap-Admin bleibt username/password bzw. Env.",
     ("webAdmin", "alert_file"): "Optional anderer Pfad für alert.txt im Admin-Editor.",
     ("webAdmin", "news_file"): "Optional anderer Pfad für news.txt im Admin-Editor.",
     ("webAdmin", "log_dir"): "Ordner für Log-Anzeige im Admin; leer = logs/ im Bot-Verzeichnis.",

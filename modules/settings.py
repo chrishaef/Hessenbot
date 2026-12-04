@@ -152,6 +152,7 @@ if 'webAdmin' not in config:
         'secret_key': '',
         'username': 'admin',
         'password': '',
+        'users_db': 'data/web_admin_users.db',
         'alert_file': '',
         'news_file': '',
         'log_dir': '',
@@ -167,10 +168,17 @@ if 'webAdmin' not in config:
         'api_token': '',
     }
     config.write(open(config_file, 'w'))
-elif 'publicUrl' not in config['webAdmin']:
-    # Bestehende Installationen: Feld für !blitzwatch set / Admin-Einstellungen nachziehen
-    config['webAdmin']['publicUrl'] = ''
-    config.write(open(config_file, 'w'))
+else:
+    _wa_wrote = False
+    if 'publicUrl' not in config['webAdmin']:
+        # Bestehende Installationen: Feld für !blitzwatch set / Admin-Einstellungen nachziehen
+        config['webAdmin']['publicUrl'] = ''
+        _wa_wrote = True
+    if 'users_db' not in config['webAdmin']:
+        config['webAdmin']['users_db'] = 'data/web_admin_users.db'
+        _wa_wrote = True
+    if _wa_wrote:
+        config.write(open(config_file, 'w'))
 
 _IMPRESSUM_KEYS = (
     'impressumOperator',
@@ -625,6 +633,7 @@ try:
     web_admin_secret_key = os.environ.get('HESSENBOT_WEB_SECRET', config['webAdmin'].get('secret_key', ''))
     web_admin_username = config['webAdmin'].get('username', 'admin')
     web_admin_password = os.environ.get('HESSENBOT_WEB_PASSWORD', config['webAdmin'].get('password', ''))
+    web_admin_users_db = config['webAdmin'].get('users_db', 'data/web_admin_users.db').strip() or 'data/web_admin_users.db'
     web_admin_alert_file = config['webAdmin'].get('alert_file', '').strip()
     web_admin_news_file = config['webAdmin'].get('news_file', '').strip()
     web_admin_log_dir = config['webAdmin'].get('log_dir', '').strip()
