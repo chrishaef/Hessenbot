@@ -157,13 +157,13 @@ cp config.template config.ini
 | `/datenschutz` | Datenschutzhinweise |
 | `/admin` | Login: BBS, DM, Logs, MOTD, Scheduler, News, NodeDB, Node Settings, Channel-Test, Blitzwatch, Einstellungen, **API**, **Benutzer**, … |
 | `/admin/api` | Service-API: einschalten, API-Key einmalig erzeugen, Doku, Request-Log |
-| `/admin/users` | ACP-Benutzer (Rollen Administrator/Manager/Benutzer; nur Administrator) |
+| `/admin/users` | ACP-Benutzer (Rollen + optionale Rechte pro Bereich; nur Administrator) |
 | `/api/v1/dm` | Service-API (Token): Text-DM an eine Node senden — für externe Dienste wie das MQTT-Webadmin (Watchcat) |
 | `/api/v1/whoami` | Service-API (Token): verbundene Bot-Radios / Node-IDs |
 
 **Öffentliches Dashboard:** Metriken, Aktivitätscharts, Leaderboard (24-Stunden-Ansicht), BBS, NodeDB — ohne interne Log-Warnungen/Fehler-Kacheln.
 
-**Admin-Bereich** (Tabs): Übersicht, DM, News, Kanal, NodeDB, **Node Settings**, Admin, MOTD, Scheduler, **Channel-Test**, **Blitzwatch**, BBS, Umfragen, Einstellungen, **API**, Banliste, Limits, Logs, **Benutzer**. Sichtbarkeit und Schreibrechte hängen von der ACP-Rolle ab (Administrator / Manager / Benutzer). Bootstrap-Login bleibt `[webAdmin] username`/`password` bzw. Env; zusätzliche Accounts in SQLite (`users_db`).
+**Admin-Bereich** (Tabs): Übersicht, DM, News, Kanal, NodeDB, **Node Settings**, Admin, MOTD, Scheduler, **Channel-Test**, **Blitzwatch**, BBS, Umfragen, Einstellungen, **API**, Banliste, Limits, Logs, **Benutzer**. Sichtbarkeit und Schreibrechte hängen von der ACP-Rolle ab (Administrator / Manager / Benutzer); optional können Administratoren im Tab **Benutzer** pro Account Bereichsrechte (Zugang / nur lesen) setzen, die die Rollen-Vorgabe überschreiben. Bootstrap-Login bleibt `[webAdmin] username`/`password` bzw. Env (immer voller Zugriff); zusätzliche Accounts in SQLite (`users_db`).
 
 - **MOTD** und **News**: Text bearbeiten plus automatischer Versand — Zeitplan mit klarer UI; Kanalwahl aus der Meshtastic-Instanz
 - **Scheduler**: geplante Nachrichten oder Aktionen (Wetter, News, Sysinfo, …) mit derselben Intervall-UI und Kanalwahl vom Radio

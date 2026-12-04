@@ -201,6 +201,135 @@ class AuthenticateOrderTests(unittest.TestCase):
         )
 
 
+class PermissionOverrideTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.db = os.path.join(self.tmp.name, "users.db")
+        self.store = awa.WebUserStore(self.db)
+
+    def test_effective_override_grant_and_revoke(self):
+        # User preset: no news; override grants RO news and revokes dm.
+        self.assertIsNone(awa.tab_access_for(awa.ROLE_USER, "news"))
+        self.assertEqual(awa.tab_access_for(awa.ROLE_USER, "dm"), awa.ACCESS_RW)
+        ov = {"news": awa.ACCESS_RO, "dm": awa.ACCESS_NONE}
+        self.assertEqual(
+            awa.effective_tab_access(awa.ROLE_USER, "news", ov), awa.ACCESS_RO
+        )
+        self.assertFalse(awa.can_write_tab(awa.ROLE_USER, "news", ov))
+        self.assertIsNone(awa.effective_tab_access(awa.ROLE_USER, "dm", ov))
+        self.assertEqual(
+            awa.effective_tab_access(awa.ROLE_USER, "messages", ov), awa.ACCESS_RW
+        )
+
+    def test_users_tab_never_delegable(self):
+        ov = {"users": awa.ACCESS_RW, "news": awa.ACCESS_RW}
+        self.assertIsNone(awa.effective_tab_access(awa.ROLE_MANAGER, "users", ov))
+        self.assertIsNone(awa.effective_tab_access(awa.ROLE_USER, "users", ov))
+        self.assertEqual(
+            awa.effective_tab_access(awa.ROLE_ADMINISTRATOR, "users", ov),
+            awa.ACCESS_RW,
+        )
+
+    def test_administrator_and_bootstrap_ignore_overrides(self):
+        ov = {"news": awa.ACCESS_NONE, "home": awa.ACCESS_RO}
+        self.assertEqual(
+            awa.effective_tab_access(awa.ROLE_ADMINISTRATOR, "news", ov),
+            awa.ACCESS_RW,
+        )
+        self.assertEqual(
+            awa.effective_tab_access(
+                awa.ROLE_USER, "news", ov, is_bootstrap=True
+            ),
+            awa.ACCESS_RW,
+        )
+        boot = awa.make_bootstrap_user("admin")
+        boot.permissions = ov
+        self.assertTrue(boot.can_write("news"))
+        self.assertTrue(boot.can_write("users"))
+
+    def test_deltas_and_serialize_roundtrip(self):
+        absolute = awa.role_preset_matrix(awa.ROLE_MANAGER)
+        absolute["banlist"] = awa.ACCESS_RW  # upgrade from RO
+        absolute["news"] = None  # revoke
+        deltas = awa.permissions_deltas_from_absolute(awa.ROLE_MANAGER, absolute)
+        self.assertEqual(deltas.get("banlist"), awa.ACCESS_RW)
+        self.assertEqual(deltas.get("news"), awa.ACCESS_NONE)
+        self.assertNotIn("nodes", deltas)  # still RO like preset
+        raw = awa.serialize_permissions(deltas)
+        self.assertIsNotNone(raw)
+        parsed = awa.parse_permissions_json(raw)
+        self.assertEqual(parsed["banlist"], awa.ACCESS_RW)
+        self.assertEqual(parsed["news"], awa.ACCESS_NONE)
+
+    def test_store_migration_and_permissions_persist(self):
+        # Simulate pre-migration DB without permissions_json (separate file).
+        import sqlite3
+
+        legacy_db = os.path.join(self.tmp.name, "legacy_users.db")
+        conn = sqlite3.connect(legacy_db)
+        conn.execute(
+            """
+            CREATE TABLE web_users (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                username TEXT NOT NULL COLLATE NOCASE,
+                password_hash TEXT NOT NULL,
+                role TEXT NOT NULL,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                UNIQUE(username)
+            )
+            """
+        )
+        conn.execute(
+            "INSERT INTO web_users (username, password_hash, role, enabled, created_at, updated_at) "
+            "VALUES ('legacy', 'x', 'user', 1, '2020-01-01T00:00:00Z', '2020-01-01T00:00:00Z')"
+        )
+        conn.commit()
+        conn.close()
+
+        store = awa.WebUserStore(legacy_db)
+        row = store.get_by_username("legacy")
+        self.assertIsNotNone(row)
+        self.assertEqual(row["permissions"], {})
+
+        ok, _, uid = store.create_user(
+            username="ops",
+            password="secret123",
+            role=awa.ROLE_USER,
+            permissions={"news": awa.ACCESS_RW, "dm": awa.ACCESS_NONE},
+        )
+        self.assertTrue(ok)
+        loaded = store.load_admin_user(awa.db_user_id(uid))
+        self.assertIsNotNone(loaded)
+        self.assertTrue(loaded.can_access("news"))
+        self.assertTrue(loaded.can_write("news"))
+        self.assertFalse(loaded.can_access("dm"))
+
+        store.reset_permissions(uid)
+        loaded2 = store.load_admin_user(awa.db_user_id(uid))
+        self.assertFalse(loaded2.can_access("news"))
+        self.assertTrue(loaded2.can_access("dm"))
+
+    def test_admin_role_clears_stored_overrides(self):
+        ok, _, uid = self.store.create_user(
+            username="temp",
+            password="secret123",
+            role=awa.ROLE_USER,
+            permissions={"news": awa.ACCESS_RW},
+        )
+        self.assertTrue(ok)
+        self.store.update_user(
+            uid, role=awa.ROLE_ADMINISTRATOR, update_permissions=True, permissions={"news": awa.ACCESS_NONE}
+        )
+        row = self.store.get_by_id(uid)
+        self.assertEqual(row["permissions"], {})
+        user = self.store.load_admin_user(awa.db_user_id(uid))
+        self.assertTrue(user.can_write("news"))
+        self.assertTrue(user.can_access("users"))
+
+
 class EnforceEndpointAccessTests(unittest.TestCase):
     """Unit: unmapped (public) endpoints are not role-gated."""
 
@@ -252,6 +381,37 @@ class EnforceEndpointAccessTests(unittest.TestCase):
             denied = awa.enforce_endpoint_access("edit_news")
             self.assertIsNotNone(denied)
             self.assertEqual(denied.status_code, 302)
+
+    def test_override_grants_mapped_endpoint(self):
+        from flask import Flask
+        from flask_login import LoginManager, login_user
+
+        app = Flask(__name__)
+        app.secret_key = "test"
+        LoginManager(app).user_loader(lambda uid: None)
+
+        @app.route("/news", methods=["GET", "POST"])
+        def edit_news():
+            return "ok"
+
+        user = awa.AdminUser(
+            uid="db:3",
+            username="u",
+            role=awa.ROLE_USER,
+            permissions={"news": awa.ACCESS_RO},
+        )
+        with app.test_request_context("/news"):
+            login_user(user)
+            self.assertIsNone(awa.enforce_endpoint_access("edit_news"))
+        with app.test_request_context("/news", method="POST"):
+            login_user(user)
+            denied = awa.enforce_endpoint_access("edit_news")
+            self.assertIsNotNone(denied)
+            # deny_access(write=True) returns (msg, 403) tuple outside jsonify path
+            if isinstance(denied, tuple):
+                self.assertEqual(denied[1], 403)
+            else:
+                self.assertEqual(denied.status_code, 403)
 
 
 if __name__ == "__main__":

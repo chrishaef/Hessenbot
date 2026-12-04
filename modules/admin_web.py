@@ -151,9 +151,14 @@ def create_app(
         return awa.enforce_endpoint_access(request.endpoint)
 
     def _admin_tabs_html(active: str) -> str:
-        role = getattr(current_user, "role", awa.ROLE_ADMINISTRATOR)
+        # Effective perms (role preset + per-user overrides); hide tabs without access.
+        if current_user.is_authenticated and hasattr(current_user, "can_access"):
+            visible = awa.tabs_for_user(current_user, ADMIN_TABS)
+        else:
+            role = getattr(current_user, "role", awa.ROLE_ADMINISTRATOR)
+            visible = awa.tabs_for_role(role, ADMIN_TABS)
         parts = ['<nav class="admin-tab-bar" aria-label="Admin-Navigation">']
-        for tab_id, label, endpoint in awa.tabs_for_role(role, ADMIN_TABS):
+        for tab_id, label, endpoint in visible:
             cls = "admin-tab admin-tab--active" if active == tab_id else "admin-tab"
             parts.append(
                 f'<a href="{url_for(endpoint)}" class="{cls}">{html_escape(label)}</a>'
@@ -887,8 +892,8 @@ def create_app(
                 "</div>"
             )
 
-        role = getattr(current_user, "role", awa.ROLE_ADMINISTRATOR)
-        can_bbs_dm = bool(kind == "dm" and awa.can_write_tab(role, "bbs"))
+        # Effective write on BBS (role preset + per-user overrides), not role alone.
+        can_bbs_dm = bool(kind == "dm" and current_user.can_write("bbs"))
         bbs_ack_enabled = bool(
             can_bbs_dm and getattr(st, "bbs_dm_user_ack_enabled", False)
         )
@@ -3291,6 +3296,96 @@ def create_app(
             )
         return "".join(parts)
 
+    def _users_permissions_fieldset(
+        *,
+        role: str,
+        overrides: Optional[dict] = None,
+        disabled: bool = False,
+    ) -> str:
+        """Checkbox matrix: Zugang + nur lesen per delegable tab."""
+        matrix = awa.effective_matrix_for_display(role, overrides or {})
+        admin_locked = disabled or role == awa.ROLE_ADMINISTRATOR
+        dis_attr = " disabled" if admin_locked else ""
+        rows_html = []
+        for tab_id in awa.DELEGABLE_TABS:
+            level = matrix.get(tab_id)
+            access_chk = " checked" if level is not None else ""
+            ro_chk = " checked" if level == awa.ACCESS_RO else ""
+            label = awa.TAB_LABELS_DE.get(tab_id, tab_id)
+            rows_html.append(
+                "<tr>"
+                f"<td>{html_escape(label)}</td>"
+                "<td class=\"text-center\">"
+                f'<input class="form-check-input perm-access" type="checkbox" '
+                f'name="perm_access_{html_escape(tab_id)}" value="1" '
+                f'id="perm_access_{html_escape(tab_id)}"{access_chk}{dis_attr}>'
+                "</td>"
+                "<td class=\"text-center\">"
+                f'<input class="form-check-input perm-ro" type="checkbox" '
+                f'name="perm_ro_{html_escape(tab_id)}" value="1" '
+                f'id="perm_ro_{html_escape(tab_id)}"{ro_chk}{dis_attr}>'
+                "</td>"
+                "</tr>"
+            )
+        hint = (
+            '<p class="small text-muted mb-2">Administratoren haben immer vollen Zugriff '
+            "(nicht änderbar). Tab <strong>Benutzer</strong> bleibt administrator-only und "
+            "ist nicht delegierbar. Rolle = Vorgabe; abweichende Häkchen werden als Override gespeichert.</p>"
+        )
+        if admin_locked:
+            hint += (
+                '<p class="small text-muted mb-2"><em>Rechte für diese Rolle sind fest '
+                "und nicht editierbar.</em></p>"
+            )
+        presets = html_escape(awa.role_presets_json_for_ui(), quote=True)
+        return f"""
+<div class="mt-2" id="permMatrix" data-role-presets="{presets}">
+  <h2 class="h6">Rechte pro Bereich</h2>
+  {hint}
+  <div class="table-scroll">
+  <table class="nodes-table table-dark table-bordered" style="max-width:640px">
+    <thead><tr><th>Bereich</th><th>Zugang</th><th>nur lesen</th></tr></thead>
+    <tbody>{"".join(rows_html)}</tbody>
+  </table>
+  </div>
+</div>
+<script>
+(function(){{
+  var box = document.getElementById('permMatrix');
+  if (!box) return;
+  var presets = {{}};
+  try {{ presets = JSON.parse(box.getAttribute('data-role-presets') || '{{}}'); }} catch (e) {{}}
+  var roleSel = document.querySelector('select[name="role"]');
+  function applyPreset(role) {{
+    var map = presets[role] || {{}};
+    var locked = role === 'administrator';
+    Object.keys(map).forEach(function(tab) {{
+      var level = map[tab];
+      var a = document.getElementById('perm_access_' + tab);
+      var r = document.getElementById('perm_ro_' + tab);
+      if (!a || !r) return;
+      a.checked = level !== 'none';
+      r.checked = level === 'ro';
+      a.disabled = locked;
+      r.disabled = locked;
+    }});
+  }}
+  if (roleSel) {{
+    roleSel.addEventListener('change', function() {{ applyPreset(roleSel.value); }});
+  }}
+  box.querySelectorAll('.perm-access').forEach(function(a) {{
+    a.addEventListener('change', function() {{
+      if (!a.checked) {{
+        var id = a.id.replace('perm_access_', 'perm_ro_');
+        var r = document.getElementById(id);
+        if (r) r.checked = false;
+      }}
+    }});
+  }});
+}})();
+</script>
+"""
+
     @app.route("/admin/users")
     @login_required
     def users_index():
@@ -3303,13 +3398,15 @@ def create_app(
             f"<td>{html_escape(boot.role_label)}</td>"
             "<td>aktiv</td>"
             "<td class=\"small text-muted\">config.ini / Env</td>"
-            "<td class=\"small text-muted\">Passwort nur via Config/Env</td>"
+            "<td class=\"small text-muted\">Passwort nur via Config/Env · immer voller Zugriff</td>"
             "</tr>"
         ]
         for u in user_store.list_users():
             uid = int(u["id"])
             status = "aktiv" if int(u["enabled"]) else "gesperrt"
             role_label = awa.ROLE_LABELS_DE.get(u["role"], u["role"])
+            ov = u.get("permissions") or {}
+            rights_hint = "Rollen-Standard" if not ov else f"{len(ov)} Override(s)"
             rows.append(
                 "<tr>"
                 f"<td><code>{html_escape(str(u['username']))}</code></td>"
@@ -3317,6 +3414,7 @@ def create_app(
                 f"<td>{html_escape(status)}</td>"
                 f"<td class=\"small text-muted\">{html_escape(str(u.get('created_at') or ''))}</td>"
                 "<td class=\"text-nowrap\">"
+                f'<span class="small text-muted me-2">{html_escape(rights_hint)}</span>'
                 f'<a class="btn btn-sm btn-outline-secondary" href="{url_for("users_edit", user_id=uid)}">'
                 "Bearbeiten</a> "
                 f'<form method="post" action="{url_for("users_delete", user_id=uid)}" class="d-inline" '
@@ -3329,7 +3427,8 @@ def create_app(
         body = f"""
 <p class="small text-muted mb-3">
   Zusätzliche ACP-Logins (SQLite). Der Bootstrap-Admin aus
-  <code>[webAdmin]</code> / Env bleibt unverändert und ist nicht löschbar.
+  <code>[webAdmin]</code> / Env bleibt unverändert, nicht löschbar und nie eingeschränkt.
+  Pro Benutzer können Bereichsrechte die Rollen-Vorgabe überschreiben.
   Mesh-<code>bbs_admin_list</code> ist davon getrennt.
 </p>
 <p><a class="btn btn-success" href="{url_for("users_new")}">Neuer Benutzer</a></p>
@@ -3362,44 +3461,49 @@ def create_app(
             if pw != pw2:
                 flash("Passwort-Bestätigung stimmt nicht überein.", "error")
                 return redirect(url_for("users_new"))
+            absolute = awa.parse_permissions_from_form(request.form)
+            deltas = awa.permissions_deltas_from_absolute(role, absolute)
             ok, msg, _uid = user_store.create_user(
                 username=request.form.get("username") or "",
                 password=pw,
                 role=role,
                 enabled=enabled,
                 reserved_usernames=[admin_username],
+                permissions=deltas,
             )
             flash(msg, "success" if ok else "error")
             if ok:
                 return redirect(url_for("users_index"))
             return redirect(url_for("users_new"))
 
+        perms = _users_permissions_fieldset(role=awa.ROLE_USER, overrides={})
         body = f"""
-<form method="post" class="vstack gap-3" style="max-width:480px">
+<form method="post" class="vstack gap-3" style="max-width:720px">
   <input type="hidden" name="csrf_token" value="{html_escape(csrf, quote=True)}">
-  <div>
+  <div style="max-width:480px">
     <label class="form-label">Benutzername</label>
     <input type="text" name="username" class="form-control" required maxlength="64"
            autocomplete="off">
   </div>
-  <div>
+  <div style="max-width:480px">
     <label class="form-label">Passwort</label>
     <input type="password" name="password" class="form-control" required minlength="8"
            autocomplete="new-password">
   </div>
-  <div>
+  <div style="max-width:480px">
     <label class="form-label">Passwort bestätigen</label>
     <input type="password" name="password_confirm" class="form-control" required minlength="8"
            autocomplete="new-password">
   </div>
-  <div>
+  <div style="max-width:480px">
     <label class="form-label">Rolle</label>
-    <select name="role" class="form-select">{_users_role_options(awa.ROLE_USER)}</select>
+    <select name="role" class="form-select" id="usrRoleNew">{_users_role_options(awa.ROLE_USER)}</select>
   </div>
   <div class="form-check">
     <input class="form-check-input" type="checkbox" name="enabled" value="1" id="usrEnabled" checked>
     <label class="form-check-label" for="usrEnabled">Aktiv</label>
   </div>
+  {perms}
   <div class="d-flex gap-2">
     <button type="submit" class="btn btn-success">Anlegen</button>
     <a href="{url_for("users_index")}" class="btn btn-outline-secondary">Abbrechen</a>
@@ -3433,46 +3537,64 @@ def create_app(
                 if pw != pw2:
                     flash("Passwort-Bestätigung stimmt nicht überein.", "error")
                     return redirect(url_for("users_edit", user_id=user_id))
+            absolute = awa.parse_permissions_from_form(request.form)
+            deltas = awa.permissions_deltas_from_absolute(role, absolute)
             ok, msg = user_store.update_user(
                 user_id,
                 role=role,
                 enabled=enabled,
                 password=pw if pw else None,
+                permissions=deltas,
+                update_permissions=True,
             )
             flash(msg, "success" if ok else "error")
             return redirect(url_for("users_index") if ok else url_for("users_edit", user_id=user_id))
 
         en_chk = " checked" if int(row["enabled"]) else ""
-        body = f"""
-<form method="post" class="vstack gap-3" style="max-width:480px">
+        role = str(row["role"])
+        overrides = row.get("permissions") or {}
+        perms = _users_permissions_fieldset(role=role, overrides=overrides)
+        reset_form = ""
+        if role != awa.ROLE_ADMINISTRATOR:
+            reset_form = f"""
+<form method="post" action="{url_for("users_reset_permissions", user_id=user_id)}" class="d-inline"
+      onsubmit="return confirm('Rechte auf Rollen-Standard zurücksetzen?');">
   <input type="hidden" name="csrf_token" value="{html_escape(csrf, quote=True)}">
-  <div>
+  <button type="submit" class="btn btn-outline-warning">Auf Rollen-Standard zurücksetzen</button>
+</form>
+"""
+        body = f"""
+<form method="post" class="vstack gap-3" style="max-width:720px">
+  <input type="hidden" name="csrf_token" value="{html_escape(csrf, quote=True)}">
+  <div style="max-width:480px">
     <label class="form-label">Benutzername</label>
     <input type="text" class="form-control" value="{html_escape(str(row['username']))}" disabled>
   </div>
-  <div>
+  <div style="max-width:480px">
     <label class="form-label">Neues Passwort (leer = unverändert)</label>
     <input type="password" name="password" class="form-control" minlength="8"
            autocomplete="new-password">
   </div>
-  <div>
+  <div style="max-width:480px">
     <label class="form-label">Passwort bestätigen</label>
     <input type="password" name="password_confirm" class="form-control" minlength="8"
            autocomplete="new-password">
   </div>
-  <div>
+  <div style="max-width:480px">
     <label class="form-label">Rolle</label>
-    <select name="role" class="form-select">{_users_role_options(str(row["role"]))}</select>
+    <select name="role" class="form-select" id="usrRoleEdit">{_users_role_options(role)}</select>
   </div>
   <div class="form-check">
     <input class="form-check-input" type="checkbox" name="enabled" value="1" id="usrEnabledEdit"{en_chk}>
     <label class="form-check-label" for="usrEnabledEdit">Aktiv</label>
   </div>
-  <div class="d-flex gap-2">
+  {perms}
+  <div class="d-flex flex-wrap gap-2">
     <button type="submit" class="btn btn-success">Speichern</button>
     <a href="{url_for("users_index")}" class="btn btn-outline-secondary">Abbrechen</a>
   </div>
 </form>
+<div class="mt-3">{reset_form}</div>
 """
         return _render_admin_template(
             "{{ body|safe }}",
@@ -3480,6 +3602,23 @@ def create_app(
             active_tab="users",
             body=Markup(body),
         )
+
+    @app.route("/admin/users/<int:user_id>/reset-permissions", methods=["POST"])
+    @login_required
+    def users_reset_permissions(user_id: int):
+        if not awa.csrf_ok(session, request.form):
+            flash("Sicherheits-Token fehlt oder ist abgelaufen — bitte die Seite neu laden.", "error")
+            return redirect(url_for("users_edit", user_id=user_id))
+        row = user_store.get_by_id(user_id)
+        if not row:
+            flash("Benutzer nicht gefunden.", "error")
+            return redirect(url_for("users_index"))
+        ok, _msg = user_store.reset_permissions(user_id)
+        flash(
+            "Rechte auf Rollen-Standard zurückgesetzt." if ok else "Zurücksetzen fehlgeschlagen.",
+            "success" if ok else "error",
+        )
+        return redirect(url_for("users_edit", user_id=user_id))
 
     @app.route("/admin/users/<int:user_id>/delete", methods=["POST"])
     @login_required
