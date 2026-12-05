@@ -26,12 +26,55 @@
     }
   }
 
-  function tickColor() {
+  function cssVar(name, fallback) {
     return (
-      getComputedStyle(document.documentElement)
-        .getPropertyValue("--text-secondary")
-        .trim() || "#6c757d"
+      getComputedStyle(document.documentElement).getPropertyValue(name).trim() ||
+      fallback
     );
+  }
+
+  function tickColor() {
+    return cssVar("--text-secondary", "#6c757d");
+  }
+
+  function cardSurfaceColor() {
+    return cssVar("--card-bg", "#161d24");
+  }
+
+  function cmdBarFill(context) {
+    var chart = context.chart;
+    var area = chart.chartArea;
+    var ctx = chart.ctx;
+    if (!area) return "rgba(16, 185, 129, 0.7)";
+    var g = ctx.createLinearGradient(0, area.bottom, 0, area.top);
+    g.addColorStop(0, "rgba(5, 150, 105, 0.22)");
+    g.addColorStop(0.45, "rgba(16, 185, 129, 0.7)");
+    g.addColorStop(1, "rgba(103, 234, 148, 0.98)");
+    return g;
+  }
+
+  function modernTooltip() {
+    var dark =
+      document.documentElement.getAttribute("data-bs-theme") !== "light";
+    return {
+      backgroundColor: dark ? "rgba(15, 20, 25, 0.94)" : "rgba(255, 255, 255, 0.96)",
+      titleColor: dark ? "#f0f2f4" : "#212529",
+      bodyColor: dark ? "#adb5bd" : "#495057",
+      borderColor: "rgba(16, 185, 129, 0.4)",
+      borderWidth: 1,
+      cornerRadius: 8,
+      padding: 10,
+      displayColors: true,
+      boxPadding: 4,
+      titleFont: { size: 12, weight: "600" },
+      bodyFont: { size: 12 },
+    };
+  }
+
+  function integerTick(value) {
+    if (typeof value === "number" && Number.isInteger(value)) return value;
+    if (typeof value === "string" && value.indexOf(".") === -1) return value;
+    return null;
   }
 
   function emptyData() {
@@ -59,6 +102,9 @@
     var gridColor = "rgba(128,128,128,0.15)";
     var ticks = tickColor();
     var legend = { labels: { color: ticks } };
+    var softGrid = "rgba(128,128,128,0.05)";
+    var axisFont = { size: 11 };
+    var pairAnim = { duration: 650, easing: "easeOutQuart" };
 
     function upsert(id, hasData, makeConfig, apply) {
       var el = document.getElementById(id);
@@ -88,17 +134,58 @@
               {
                 label: "Befehle",
                 data: data.cmdValues,
-                backgroundColor: "rgba(46, 125, 94, 0.65)",
+                backgroundColor: cmdBarFill,
+                borderRadius: { topLeft: 8, topRight: 8, bottomLeft: 2, bottomRight: 2 },
+                borderSkipped: false,
+                maxBarThickness: 22,
+                categoryPercentage: 0.58,
+                barPercentage: 0.72,
+                hoverBackgroundColor: "rgba(103, 234, 148, 0.98)",
               },
             ],
           },
           options: {
             responsive: true,
             maintainAspectRatio: false,
-            plugins: { legend: legend },
+            animation: pairAnim,
+            plugins: {
+              legend: {
+                labels: {
+                  color: ticks,
+                  boxWidth: 10,
+                  boxHeight: 10,
+                  font: { size: 11 },
+                  padding: 10,
+                },
+              },
+              tooltip: modernTooltip(),
+            },
             scales: {
-              x: { ticks: { color: ticks }, grid: { color: gridColor } },
-              y: { ticks: { color: ticks }, grid: { color: gridColor }, beginAtZero: true },
+              x: {
+                ticks: {
+                  color: ticks,
+                  font: axisFont,
+                  maxRotation: 45,
+                  minRotation: 0,
+                },
+                grid: { display: false, drawBorder: false },
+                border: { display: false },
+              },
+              y: {
+                beginAtZero: true,
+                ticks: {
+                  color: ticks,
+                  font: axisFont,
+                  precision: 0,
+                  callback: integerTick,
+                },
+                grid: {
+                  color: softGrid,
+                  drawTicks: false,
+                  lineWidth: 1,
+                },
+                border: { display: false },
+              },
             },
           },
         };
@@ -118,6 +205,7 @@
         })
       ),
       function () {
+        var surface = cardSurfaceColor();
         return {
           type: "doughnut",
           data: {
@@ -126,19 +214,34 @@
               {
                 data: data.dmDeliveryValues,
                 backgroundColor: [
-                  "rgba(25, 135, 84, 0.85)",
-                  "rgba(220, 53, 69, 0.85)",
-                  "rgba(255, 193, 7, 0.85)",
+                  "rgba(16, 185, 129, 0.88)",
+                  "rgba(239, 68, 68, 0.82)",
+                  "rgba(245, 158, 11, 0.85)",
                 ],
-                borderWidth: 0,
+                hoverBackgroundColor: [
+                  "rgba(103, 234, 148, 0.95)",
+                  "rgba(248, 113, 113, 0.92)",
+                  "rgba(251, 191, 36, 0.92)",
+                ],
+                borderWidth: 3,
+                borderColor: surface,
+                hoverBorderColor: surface,
+                borderRadius: 4,
+                spacing: 2,
+                hoverOffset: 5,
               },
             ],
           },
           options: {
             responsive: true,
             maintainAspectRatio: false,
-            layout: { padding: 4 },
-            plugins: { legend: { display: false } },
+            cutout: "68%",
+            animation: pairAnim,
+            layout: { padding: 6 },
+            plugins: {
+              legend: { display: false },
+              tooltip: modernTooltip(),
+            },
           },
         };
       },

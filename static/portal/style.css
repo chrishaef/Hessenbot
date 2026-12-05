@@ -1037,6 +1037,44 @@ body.page-login {
   height: 100%;
 }
 
+/* Top-Befehle + DM-Zustellung: dezenter Rand/Glow + Titel, nur diese zwei Karten */
+.dash-charts-pair .section-card {
+  border-color: rgba(16, 185, 129, 0.16);
+  box-shadow: var(--card-shadow), 0 0 0 1px rgba(16, 185, 129, 0.04);
+}
+
+.dash-charts-pair .section-card:hover {
+  border-color: rgba(16, 185, 129, 0.42);
+  box-shadow: var(--card-shadow-hover), 0 0 22px rgba(16, 185, 129, 0.08);
+}
+
+[data-bs-theme="light"] .dash-charts-pair .section-card {
+  border-color: rgba(16, 185, 129, 0.22);
+  box-shadow: var(--card-shadow), 0 0 0 1px rgba(16, 185, 129, 0.06);
+}
+
+[data-bs-theme="light"] .dash-charts-pair .section-card:hover {
+  border-color: rgba(16, 185, 129, 0.45);
+  box-shadow: var(--card-shadow-hover), 0 0 18px rgba(16, 185, 129, 0.1);
+}
+
+.dash-charts-pair .section-title {
+  display: flex;
+  align-items: center;
+  font-size: 1rem;
+  letter-spacing: -0.015em;
+  margin-bottom: 0.85rem;
+}
+
+.dash-charts-pair .section-title .bi {
+  font-size: 1.08em;
+  filter: drop-shadow(0 0 5px rgba(16, 185, 129, 0.35));
+}
+
+[data-bs-theme="light"] .dash-charts-pair .section-title .bi {
+  filter: drop-shadow(0 0 4px rgba(16, 185, 129, 0.28));
+}
+
 .dash-view-nav .dash-view-btn {
   color: rgba(255, 255, 255, 0.75);
   border: 1px solid rgba(255, 255, 255, 0.25);
