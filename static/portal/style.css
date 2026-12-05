@@ -265,9 +265,9 @@ body,
   color: #6c757d;
 }
 
-/* ─── Home + Transparenz (volle Breite im Hauptbereich) ─── */
+/* ─── Öffentliches Frontend: einheitliche Inhaltsbreite ─── */
 .home-content {
-  max-width: 980px;
+  max-width: min(100vw - 1.5rem, 1680px);
   width: 100%;
   margin-left: auto;
   margin-right: auto;
@@ -2204,10 +2204,6 @@ pre.admin-pre {
   box-shadow: 0 4px 20px rgba(0, 0, 0, 0.08);
 }
 
-.portal-wrapper--stats .portal-main .container:not(.portal-card .container) {
-  max-width: min(100vw - 1.25rem, 1760px);
-}
-
 .cfg-field-label {
   cursor: help;
   display: inline-flex;
@@ -2245,7 +2241,8 @@ pre.admin-pre {
 
 /* ─── Mesh command help (/befehle) ───────────────────────── */
 .cmd-help-page {
-  max-width: min(100vw - 1.5rem, 1080px);
+  max-width: 100%;
+  width: 100%;
   margin-left: auto;
   margin-right: auto;
 }
