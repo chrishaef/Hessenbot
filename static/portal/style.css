@@ -2239,9 +2239,10 @@ pre.admin-pre {
   .admin-tab { padding: 0.55rem 0.75rem; font-size: 0.82rem; }
 }
 
-/* ─── Mesh command help (/befehle) ───────────────────────── */
+/* ─── Mesh command help (/befehle, /faq) ─────────────────── */
+/* Kein eigenes max-width: Klasse sitzt auf .home-content und
+   würde sonst die gemeinsame Portal-Breite überschreiben. */
 .cmd-help-page {
-  max-width: 100%;
   width: 100%;
   margin-left: auto;
   margin-right: auto;
