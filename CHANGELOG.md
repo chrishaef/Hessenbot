@@ -6,6 +6,7 @@ Notable changes for Hessenbot (Meshhessen). Format inspired by [Keep a Changelog
 
 ### Changed
 
+- **Dependabot**: Labels entfernt (Repo hat kein `dependencies`-Label); Groups für Actions-/pip-Minor/Patch; Docker-Python Major/Minor ignoriert (meshtastic `<3.15`, Image `3.14-slim`); Schedule Montag Europe/Berlin, Commit-Prefix `deps`
 - **Node Settings – Geräte-Rolle**: Auswahl auf Client_base, CLIENT, Client mute, Router Late und ROUTER beschränkt (lesbare Labels); serverseitig validiert. Andere aktuelle Rollen bleiben sichtbar/speicherbar, sind aber nicht neu wählbar. Die Rollen-Warnung und Bestätigungs-Checkbox entfallen (Übersicht und Tab Gerät).
 
 ### Added
