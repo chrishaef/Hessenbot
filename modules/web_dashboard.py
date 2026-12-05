@@ -2291,7 +2291,6 @@ def _stats_sections(data: Dict[str, Any]) -> Dict[str, str]:
             "activity",
             "Aktivität über die Zeit",
             activity_chart_body,
-            intro=f'<p class="small text-muted mb-2">Log-Zeilen pro Stunde (letzte {len(activity_labels)} Stunden)</p>',
         ),
         "cmd_chart": _section_html(
             "bar-chart", "Top-Befehle", f'<div class="dash-card-body">{cmd_chart_body}</div>'
