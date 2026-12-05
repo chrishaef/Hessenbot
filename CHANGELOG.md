@@ -6,6 +6,7 @@ Notable changes for Hessenbot (Meshhessen). Format inspired by [Keep a Changelog
 
 ### Changed
 
+- **Web-Portal Statistik**: Top-Befehle-Diagramm beginnt direkt unter dem Titel (kein Leerraum durch `margin-top: auto`).
 - **Dependabot**: Labels entfernt (Repo hat kein `dependencies`-Label); Groups für Actions-/pip-Minor/Patch; Docker-Python Major/Minor ignoriert (meshtastic `<3.15`, Image `3.14-slim`); Schedule Montag Europe/Berlin, Commit-Prefix `deps`
 - **Node Settings – Geräte-Rolle**: Auswahl auf `CLIENT_BASE`, `CLIENT`, `CLIENT_MUTE`, `ROUTER_LATE`, `ROUTER` (Meshtastic-Enum-Namen); serverseitig validiert; Warnung/Checkbox und Hilfetext unter dem Dropdown entfernt.
 
