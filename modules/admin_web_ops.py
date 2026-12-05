@@ -2709,7 +2709,6 @@ def build_node_settings_html(
       <select class="form-select" id="ns-role" name="role">
         {node_settings_role_options(settings["role"], settings.get("role_name"))}
       </select>
-      <div class="form-text">Nur Client_base, CLIENT, Client mute, Router Late und ROUTER.</div>
     </div>
     <div class="col-md-4">
       <label class="form-label" for="ns-rebroadcast">Rebroadcast</label>

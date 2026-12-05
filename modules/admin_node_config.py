@@ -199,7 +199,7 @@ class FieldMeta:
     danger: str = ""
     danger_when: Optional[Callable[[Any, Any], bool]] = None
     readonly: bool = False
-    # Restricted enum choices as (value, readable label); current value outside the set stays selectable.
+    # Restricted enum choices as (value, label); current value outside the set stays selectable.
     enum_options: Optional[Tuple[Tuple[int, str], ...]] = None
 
 
@@ -215,20 +215,15 @@ def _turned_off(old: Any, new: Any) -> bool:
     return bool(old) and not bool(new)
 
 
-# Device roles offered in Node Settings (Übersicht + Gerät). Order is UI order.
+# Config.DeviceConfig.Role names for Node Settings (Übersicht + Gerät). Order is UI order.
 ALLOWED_DEVICE_ROLE_OPTIONS: Tuple[Tuple[int, str], ...] = (
-    (12, "Client_base"),
+    (12, "CLIENT_BASE"),
     (0, "CLIENT"),
-    (1, "Client mute"),
-    (11, "Router Late"),
+    (1, "CLIENT_MUTE"),
+    (11, "ROUTER_LATE"),
     (2, "ROUTER"),
 )
 ALLOWED_DEVICE_ROLES: frozenset[int] = frozenset(v for v, _ in ALLOWED_DEVICE_ROLE_OPTIONS)
-
-_DEVICE_ROLE_HELP = (
-    "Nur Client_base, CLIENT, Client mute, Router Late und ROUTER. "
-    "Eine andere aktuelle Rolle bleibt sichtbar, ist aber nicht neu wählbar."
-)
 
 
 def validate_device_role(new_role: int, current_role: int) -> Optional[str]:
@@ -237,7 +232,7 @@ def validate_device_role(new_role: int, current_role: int) -> Optional[str]:
         return None
     if int(new_role) not in ALLOWED_DEVICE_ROLES:
         return (
-            "Rolle: nur Client_base, CLIENT, Client mute, Router Late oder ROUTER sind erlaubt."
+            "Rolle: nur CLIENT_BASE, CLIENT, CLIENT_MUTE, ROUTER_LATE oder ROUTER sind erlaubt."
         )
     return None
 
@@ -267,8 +262,7 @@ MS = "ms"
 
 FIELD_META: Dict[str, FieldMeta] = {
     # Config.DeviceConfig
-    "device.role": FieldMeta(
-        "Rolle", _DEVICE_ROLE_HELP, enum_options=ALLOWED_DEVICE_ROLE_OPTIONS),
+    "device.role": FieldMeta("Rolle", enum_options=ALLOWED_DEVICE_ROLE_OPTIONS),
     "device.serial_enabled": FieldMeta("Serielle Konsole (veraltet, siehe Sicherheit)"),
     "device.button_gpio": FieldMeta("GPIO Taster", "0 = Board-Standard"),
     "device.buzzer_gpio": FieldMeta("GPIO Buzzer", "0 = Board-Standard"),
