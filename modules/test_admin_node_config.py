@@ -448,14 +448,28 @@ class OtherSectionTests(NodeConfigTestBase):
     def test_special_tab_not_accepted_as_section(self) -> None:
         self.assertFalse(anc.apply_section(1, "admin", MultiDict())[0])
 
-    def test_role_gate_covers_sleeping_and_hidden_roles(self) -> None:
+    def test_device_role_allow_list(self) -> None:
         role = config_pb2.Config.DeviceConfig.Role
-        for name in ("ROUTER", "ROUTER_LATE", "TRACKER", "SENSOR", "TAK_TRACKER", "CLIENT_HIDDEN", "LOST_AND_FOUND"):
-            self.assertTrue(anc.role_change_needs_confirm(0, role.Value(name)), name)
-        for name in ("CLIENT", "CLIENT_MUTE", "TAK", "CLIENT_BASE"):
-            self.assertFalse(anc.role_change_needs_confirm(2, role.Value(name)), name)
-        form = with_values(self.section_form("device"), f__role=role.Value("TRACKER"))
+        for name in ("CLIENT_BASE", "CLIENT", "CLIENT_MUTE", "ROUTER_LATE", "ROUTER"):
+            self.assertIsNone(anc.validate_device_role(role.Value(name), 0), name)
+        for name in ("TRACKER", "SENSOR", "TAK", "TAK_TRACKER", "CLIENT_HIDDEN", "LOST_AND_FOUND"):
+            self.assertIsNotNone(anc.validate_device_role(role.Value(name), 0), name)
+        # Unchanged foreign role stays valid (so other fields can still be saved).
+        tracker = role.Value("TRACKER")
+        self.assertIsNone(anc.validate_device_role(tracker, tracker))
+        form = with_values(self.section_form("device"), f__role=tracker)
         self.assertFalse(anc.apply_section(1, "device", form)[0])
+        ok, msg = anc.apply_section(
+            1, "device", with_values(self.section_form("device"), f__role=role.Value("ROUTER"))
+        )
+        self.assertTrue(ok, msg)
+        self.assertEqual(self.node.sent[0].set_config.device.role, role.Value("ROUTER"))
+        html_text = anc.build_config_tab_html(anc.tab_by_key("device"), self.node, iface_id=1)
+        self.assertIn("Client_base", html_text)
+        self.assertIn("Client mute", html_text)
+        self.assertIn("Router Late", html_text)
+        self.assertNotIn('name="confirm__role"', html_text)
+        self.assertNotIn("TRACKER", html_text)
 
     def test_deprecated_fields_are_read_only(self) -> None:
         html_text = anc.build_config_tab_html(anc.tab_by_key("device"), self.node, iface_id=1)
@@ -562,7 +576,7 @@ class LibraryContractTests(unittest.TestCase):
 
 
 class OverviewOwnerTests(unittest.TestCase):
-    """Overview form must not reset owner flags or bypass the role gate."""
+    """Overview form must not reset owner flags; role changes stay on the allow-list."""
 
     def setUp(self) -> None:
         from modules import admin_web_ops as ops
@@ -601,14 +615,27 @@ class OverviewOwnerTests(unittest.TestCase):
         self.assertEqual(self.owner_calls[0]["is_licensed"], True)
         self.assertEqual(self.owner_calls[0]["is_unmessagable"], True)
 
-    def test_router_role_needs_confirm(self) -> None:
+    def test_router_role_saves_without_confirm(self) -> None:
         ok, msg = self.ops.apply_local_node_settings(1, self._form(role="2"))
-        self.assertFalse(ok)
-        self.assertIn("Rolle", msg)
-        self.assertEqual(self.owner_calls, [])
-        ok, msg = self.ops.apply_local_node_settings(1, self._form(role="2", confirm__role="1"))
         self.assertTrue(ok, msg)
         self.assertEqual(self.node.localConfig.device.role, 2)
+
+    def test_disallowed_role_rejected(self) -> None:
+        ok, msg = self.ops.apply_local_node_settings(1, self._form(role="5"))  # TRACKER
+        self.assertFalse(ok)
+        self.assertIn("Rolle", msg)
+        self.assertEqual(self.node.localConfig.device.role, 0)
+
+    def test_foreign_current_role_kept_on_save(self) -> None:
+        from modules import admin_web_ops as ops
+
+        settings = dict(_OVERVIEW_SETTINGS, role=5, role_name="TRACKER")
+        with mock.patch.object(ops, "fetch_local_node_settings", lambda iface_id: (None, dict(settings))):
+            self.node.localConfig.device.role = 5
+            ok, msg = self.ops.apply_local_node_settings(1, self._form(role="5", short_name="XY"))
+        self.assertTrue(ok, msg)
+        self.assertEqual(self.node.localConfig.device.role, 5)
+        self.assertEqual(self.owner_calls[0]["short_name"], "XY")
 
 
 class OwnerTests(NodeConfigTestBase):
@@ -836,6 +863,10 @@ class RouteTests(NodeConfigTestBase):
         body = self.client.get("/node-settings?iface=1").get_data(as_text=True)
         self.assertIn('name="short_name"', body)
         self.assertEqual(body.count("Schnittstelle:"), 1)
+        self.assertIn("Client_base", body)
+        self.assertIn("Router Late", body)
+        self.assertNotIn('name="confirm__role"', body)
+        self.assertNotIn("Warnung gelesen — Rolle bewusst ändern", body)
         body = self.client.get("/node-settings?iface=1&tab=channels").get_data(as_text=True)
         self.assertIn('name="position_precision"', body)
         self.assertIn('name="is_muted"', body)

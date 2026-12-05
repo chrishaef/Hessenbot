@@ -4,6 +4,10 @@ Notable changes for Hessenbot (Meshhessen). Format inspired by [Keep a Changelog
 
 ## [Unreleased]
 
+### Changed
+
+- **Node Settings – Geräte-Rolle**: Auswahl auf Client_base, CLIENT, Client mute, Router Late und ROUTER beschränkt (lesbare Labels); serverseitig validiert. Andere aktuelle Rollen bleiben sichtbar/speicherbar, sind aber nicht neu wählbar. Die Rollen-Warnung und Bestätigungs-Checkbox entfallen (Übersicht und Tab Gerät).
+
 ### Added
 
 - **ACP-Rechte pro Benutzer**: Im Tab **Benutzer** können Administratoren die Bereichsrechte einzelner ACP-User per Checkbox (Zugang / nur lesen) anpassen. Rolle bleibt Vorgabe; Overrides liegen als JSON in `web_admin_users.db` (`permissions_json`, Migration per `ALTER TABLE`). Administrator-Rolle und Config-Bootstrap immer voller Zugriff; Tab Benutzer nicht delegierbar. Aktion „Auf Rollen-Standard zurücksetzen“. Serverseitige Guards (GET/POST, RO→403) und Tab-Filter nutzen die effektiven Rechte.

@@ -199,6 +199,8 @@ class FieldMeta:
     danger: str = ""
     danger_when: Optional[Callable[[Any, Any], bool]] = None
     readonly: bool = False
+    # Restricted enum choices as (value, readable label); current value outside the set stays selectable.
+    enum_options: Optional[Tuple[Tuple[int, str], ...]] = None
 
 
 def _changed(old: Any, new: Any) -> bool:
@@ -213,19 +215,51 @@ def _turned_off(old: Any, new: Any) -> bool:
     return bool(old) and not bool(new)
 
 
-# CLIENT, CLIENT_MUTE, TAK, CLIENT_BASE behave like a normal reachable client; every other role
-# changes forwarding (ROUTER*, REPEATER), sleeps (TRACKER, SENSOR, TAK_TRACKER) or hides the node.
-_SAFE_ROLES = {0, 1, 7, 12}
+# Device roles offered in Node Settings (Übersicht + Gerät). Order is UI order.
+ALLOWED_DEVICE_ROLE_OPTIONS: Tuple[Tuple[int, str], ...] = (
+    (12, "Client_base"),
+    (0, "CLIENT"),
+    (1, "Client mute"),
+    (11, "Router Late"),
+    (2, "ROUTER"),
+)
+ALLOWED_DEVICE_ROLES: frozenset[int] = frozenset(v for v, _ in ALLOWED_DEVICE_ROLE_OPTIONS)
 
-ROLE_WARNING = (
-    "Router-/Repeater-Rollen leiten aggressiver weiter und verändern das Verhalten des ganzen Mesh. "
-    "TRACKER, SENSOR und TAK_TRACKER schlafen bzw. sparen Energie, CLIENT_HIDDEN und LOST_AND_FOUND "
-    "verändern die Sichtbarkeit — die Bot-Node kann dadurch unerreichbar oder unsichtbar werden."
+_DEVICE_ROLE_HELP = (
+    "Nur Client_base, CLIENT, Client mute, Router Late und ROUTER. "
+    "Eine andere aktuelle Rolle bleibt sichtbar, ist aber nicht neu wählbar."
 )
 
 
-def role_change_needs_confirm(old: Any, new: Any) -> bool:
-    return int(new) != int(old) and int(new) not in _SAFE_ROLES
+def validate_device_role(new_role: int, current_role: int) -> Optional[str]:
+    """Reject role changes outside the Node Settings allow-list. Unchanged current roles stay valid."""
+    if int(new_role) == int(current_role):
+        return None
+    if int(new_role) not in ALLOWED_DEVICE_ROLES:
+        return (
+            "Rolle: nur Client_base, CLIENT, Client mute, Router Late oder ROUTER sind erlaubt."
+        )
+    return None
+
+
+def device_role_options_html(
+    selected: int, *, enum_fd: Any = None, current_label: Optional[str] = None
+) -> str:
+    """`<option>` list for device.role: allow-list plus current value if outside it."""
+    sel = int(selected)
+    allowed = {v for v, _ in ALLOWED_DEVICE_ROLE_OPTIONS}
+    parts: List[str] = []
+    if sel not in allowed:
+        name = (current_label or "").strip() or None
+        if name is None and enum_fd is not None and getattr(enum_fd, "enum_type", None) is not None:
+            ev = enum_fd.enum_type.values_by_number.get(sel)
+            name = ev.name if ev is not None else None
+        label = f"{name} (aktuell)" if name else f"{sel} (aktuell)"
+        parts.append(f'<option value="{sel}" selected>{html.escape(label)}</option>')
+    for val, label in ALLOWED_DEVICE_ROLE_OPTIONS:
+        sel_attr = " selected" if val == sel else ""
+        parts.append(f'<option value="{val}"{sel_attr}>{html.escape(label)}</option>')
+    return "".join(parts)
 
 
 S = "s"
@@ -234,8 +268,7 @@ MS = "ms"
 FIELD_META: Dict[str, FieldMeta] = {
     # Config.DeviceConfig
     "device.role": FieldMeta(
-        "Rolle", "CLIENT ist Standard. Router-Rollen nur an exponierten Standorten und nach Absprache.",
-        danger=ROLE_WARNING, danger_when=role_change_needs_confirm),
+        "Rolle", _DEVICE_ROLE_HELP, enum_options=ALLOWED_DEVICE_ROLE_OPTIONS),
     "device.serial_enabled": FieldMeta("Serielle Konsole (veraltet, siehe Sicherheit)"),
     "device.button_gpio": FieldMeta("GPIO Taster", "0 = Board-Standard"),
     "device.buzzer_gpio": FieldMeta("GPIO Buzzer", "0 = Board-Standard"),
@@ -809,6 +842,13 @@ def parse_field(ref: FieldRef, meta: FieldMeta, form: Any, current: Any) -> Tupl
             val = int(text)
         except ValueError:
             return None, f"{meta.label}: ungültige Auswahl."
+        if meta.enum_options is not None:
+            allowed = {n for n, _ in meta.enum_options}
+            if val not in allowed and val != int(current):
+                if meta.enum_options is ALLOWED_DEVICE_ROLE_OPTIONS:
+                    return None, validate_device_role(val, int(current))
+                return None, f"{meta.label}: ungültige Auswahl."
+            return val, None
         if val not in {v.number for v in fd.enum_type.values}:
             return None, f"{meta.label}: unbekannter Wert {val}."
         return val, None
@@ -1482,12 +1522,28 @@ def _input_html(section: str, ref: FieldRef, meta: FieldMeta, value: Any) -> str
         )
 
     if fd.type == FieldDescriptor.TYPE_ENUM and not _is_repeated(fd):
-        opts = "".join(
-            f'<option value="{v.number}"{" selected" if v.number == int(value) else ""}>{_esc(v.name)}</option>'
-            for v in fd.enum_type.values
-        )
-        if int(value) not in {v.number for v in fd.enum_type.values}:
-            opts = f'<option value="{int(value)}" selected>{int(value)} (unbekannt)</option>' + opts
+        if meta.enum_options is not None:
+            if meta.enum_options is ALLOWED_DEVICE_ROLE_OPTIONS:
+                opts = device_role_options_html(int(value), enum_fd=fd)
+            else:
+                allowed = {n for n, _ in meta.enum_options}
+                parts: List[str] = []
+                cur = int(value)
+                if cur not in allowed:
+                    parts.append(
+                        f'<option value="{cur}" selected>{_esc(str(cur))} (aktuell)</option>'
+                    )
+                for num, opt_label in meta.enum_options:
+                    sel = " selected" if num == cur else ""
+                    parts.append(f'<option value="{num}"{sel}>{_esc(opt_label)}</option>')
+                opts = "".join(parts)
+        else:
+            opts = "".join(
+                f'<option value="{v.number}"{" selected" if v.number == int(value) else ""}>{_esc(v.name)}</option>'
+                for v in fd.enum_type.values
+            )
+            if int(value) not in {v.number for v in fd.enum_type.values}:
+                opts = f'<option value="{int(value)}" selected>{int(value)} (unbekannt)</option>' + opts
         return f'{label}<select class="form-select form-select-sm" id="{fid}" name="{name}">{opts}</select>{help_html}{tech}'
 
     if meta.widget in ("secret", "secret_b64"):
