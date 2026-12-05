@@ -14,9 +14,9 @@ from typing import Any, Dict, List, Optional, Tuple
 from modules import lora_fullpower
 from modules.admin_node_config import (
     FULL_GAIN_WARNING_TEXT,
-    ROLE_WARNING,
+    device_role_options_html,
     plan_tx_power_change,
-    role_change_needs_confirm,
+    validate_device_role,
 )
 from modules.paths import path_in_repo
 
@@ -2019,10 +2019,9 @@ def apply_local_node_settings(iface_id: int, form) -> Tuple[bool, str]:
     except (TypeError, ValueError):
         return False, "Rolle oder Rebroadcast-Modus ungültig."
 
-    if role_change_needs_confirm(current["role"], role) and (
-        (form.get("confirm__role") or "").strip().lower() not in ("1", "on", "yes", "true")
-    ):
-        return False, f"Rolle nicht gespeichert: Bitte die Warnung bestätigen. {ROLE_WARNING}"
+    role_err = validate_device_role(role, int(current["role"]))
+    if role_err:
+        return False, role_err
 
     full_gain_now = lora_fullpower.detect_profile().profile == "fullgain"
     full_gain_request: Optional[bool] = None
@@ -2532,12 +2531,9 @@ def build_channels_settings_html(
 {''.join(rows) if rows else '<p class="text-muted">Keine Kanäle geladen.</p>'}
 """
 
-def node_settings_role_options(selected: int) -> str:
-    opts = []
-    for val, label in sorted(_NODE_ROLE_LABELS.items()):
-        sel = " selected" if val == selected else ""
-        opts.append(f'<option value="{val}"{sel}>{html.escape(label)}</option>')
-    return "".join(opts)
+def node_settings_role_options(selected: int, role_name: Optional[str] = None) -> str:
+    """Allow-listed device roles for the overview form; keep a foreign current role visible."""
+    return device_role_options_html(int(selected), current_label=role_name)
 
 
 def node_settings_rebroadcast_options(selected: int) -> str:
@@ -2711,14 +2707,9 @@ def build_node_settings_html(
     <div class="col-md-4">
       <label class="form-label" for="ns-role">Rolle</label>
       <select class="form-select" id="ns-role" name="role">
-        {node_settings_role_options(settings["role"])}
+        {node_settings_role_options(settings["role"], settings.get("role_name"))}
       </select>
-      <div class="form-text text-danger">Andere Rollen als CLIENT/CLIENT_MUTE/TAK/CLIENT_BASE:
-        {html.escape(ROLE_WARNING)}</div>
-      <div class="form-check small">
-        <input class="form-check-input" type="checkbox" id="ns-role-confirm" name="confirm__role" value="1">
-        <label class="form-check-label" for="ns-role-confirm">Warnung gelesen — Rolle bewusst ändern</label>
-      </div>
+      <div class="form-text">Nur Client_base, CLIENT, Client mute, Router Late und ROUTER.</div>
     </div>
     <div class="col-md-4">
       <label class="form-label" for="ns-rebroadcast">Rebroadcast</label>
