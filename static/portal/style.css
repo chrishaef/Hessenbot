@@ -1006,13 +1006,22 @@ body.page-login {
   height: 240px;
 }
 
-/* Top-Befehle + DM-Zustellung: gleiche Kachelhöhe, Charts unten bündig */
+/* Top-Befehle + DM-Zustellung: gleiche Kachelhöhe (dash-equal-cards).
+   Top-Befehle-Chart direkt unter dem Titel und füllt Restfläche;
+   DM-Chart bleibt unten unter den Metriken. */
 .dash-charts-pair .dash-card-body {
   flex: 1 1 auto;
   min-height: 0;
 }
 
-.dash-charts-pair .dash-card-body > .chart-canvas-wrap,
+.dash-charts-pair .dash-card-body > .chart-canvas-wrap {
+  margin-top: 0;
+  flex: 1 1 auto;
+  height: auto;
+  min-height: 200px;
+  overflow: hidden;
+}
+
 .dash-charts-pair .dm-delivery-chart-wrap {
   margin-top: auto;
   height: 200px;
@@ -1026,6 +1035,44 @@ body.page-login {
   flex: 1 1 auto;
   min-height: 0;
   height: 100%;
+}
+
+/* Top-Befehle + DM-Zustellung: dezenter Rand/Glow + Titel, nur diese zwei Karten */
+.dash-charts-pair .section-card {
+  border-color: rgba(16, 185, 129, 0.16);
+  box-shadow: var(--card-shadow), 0 0 0 1px rgba(16, 185, 129, 0.04);
+}
+
+.dash-charts-pair .section-card:hover {
+  border-color: rgba(16, 185, 129, 0.42);
+  box-shadow: var(--card-shadow-hover), 0 0 22px rgba(16, 185, 129, 0.08);
+}
+
+[data-bs-theme="light"] .dash-charts-pair .section-card {
+  border-color: rgba(16, 185, 129, 0.22);
+  box-shadow: var(--card-shadow), 0 0 0 1px rgba(16, 185, 129, 0.06);
+}
+
+[data-bs-theme="light"] .dash-charts-pair .section-card:hover {
+  border-color: rgba(16, 185, 129, 0.45);
+  box-shadow: var(--card-shadow-hover), 0 0 18px rgba(16, 185, 129, 0.1);
+}
+
+.dash-charts-pair .section-title {
+  display: flex;
+  align-items: center;
+  font-size: 1rem;
+  letter-spacing: -0.015em;
+  margin-bottom: 0.85rem;
+}
+
+.dash-charts-pair .section-title .bi {
+  font-size: 1.08em;
+  filter: drop-shadow(0 0 5px rgba(16, 185, 129, 0.35));
+}
+
+[data-bs-theme="light"] .dash-charts-pair .section-title .bi {
+  filter: drop-shadow(0 0 4px rgba(16, 185, 129, 0.28));
 }
 
 .dash-view-nav .dash-view-btn {
