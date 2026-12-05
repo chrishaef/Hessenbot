@@ -36,6 +36,9 @@ asyncLoop = asyncio.new_event_loop()
 multiPingList = [{'message_from_id': 0, 'count': 0, 'type': '', 'deviceID': 0, 'channel_number': 0, 'startCount': 0}]
 interface_retry_count = 3
 _interface_reconnecting: set[int] = set()
+# Set True in exit_handler before closing interfaces so connection.lost
+# from an orderly SIGINT/shutdown does not schedule reconnect or log WARNING.
+bot_shutting_down: bool = False
 
 # Ping Configuration
 if ping_enabled:
@@ -263,6 +266,9 @@ def mesh_interface_index(iface) -> int | None:
 
 
 def mark_interface_for_retry(iface_num: int, reason: str = "") -> None:
+    """Queue interface for watchdog reconnect. No-op during orderly shutdown."""
+    if bot_shutting_down:
+        return
     if 1 <= iface_num <= 9 and globals().get(f"interface{iface_num}_enabled"):
         globals()[f"retry_int{iface_num}"] = True
         if reason:
@@ -2615,9 +2621,20 @@ def handleAlertBroadcast(deviceID=1):
         logger.error(f"System: Error in handleAlertBroadcast: {e}")
     return False
 
-def onDisconnect(interface):
-    """meshtastic.connection.lost — queue watchdog reconnect (TCP/meshtasticd idle drops)."""
+def onDisconnect(interface) -> None:
+    """meshtastic.connection.lost — queue watchdog reconnect (TCP/meshtasticd idle drops).
+
+    Orderly shutdown (SIGINT via systemd / update.sh) closes interfaces in
+    exit_handler, which also publishes connection.lost. That path must not
+    warn or schedule reconnect; unexpected drops while running still do.
+    """
     idx = mesh_interface_index(interface)
+    if bot_shutting_down:
+        logger.info(
+            "System: Meshtastic connection closed during shutdown"
+            + (f" (interface{idx})" if idx else "")
+        )
+        return
     logger.warning(
         f"System: Meshtastic connection lost"
         + (f" (interface{idx})" if idx else "")
@@ -4404,8 +4421,14 @@ async def dataPersistenceLoop():
         await asyncio.sleep(dataPersistence_interval)
         saveAllData()
 
-def exit_handler():
-    # Close the interface and save all data
+def exit_handler() -> None:
+    """Orderly shutdown: close interfaces, persist data, stop the event loop.
+
+    Sets bot_shutting_down first so meshtastic.connection.lost from close()
+    does not queue reconnect or emit WARNING (update.sh / systemd SIGINT).
+    """
+    global bot_shutting_down
+    bot_shutting_down = True
     logger.debug(f"System: Closing Autoresponder")
     try:
         if interface1 is not None:
