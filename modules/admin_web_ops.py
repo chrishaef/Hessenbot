@@ -200,7 +200,7 @@ def list_node_rows(iface_id: int) -> Tuple[Optional[str], List[Dict[str, Any]]]:
         long_n = html.escape(str(user.get("longName", "")))
         lh = node.get("lastHeard") or 0
         try:
-            lh_s = time.strftime("%Y-%m-%d %H:%M", time.localtime(lh)) if lh else "—"
+            lh_s = time.strftime("%H:%M %d.%m", time.localtime(lh)) if lh else "—"
         except (OverflowError, OSError, TypeError):
             lh_s = "—"
         snr = node.get("snr", "")

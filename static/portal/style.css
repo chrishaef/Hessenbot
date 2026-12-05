@@ -988,23 +988,24 @@ body.page-login {
   max-height: min(62vh, 680px);
 }
 
-/* Öffentliche NodeDB: breitere Tabelle, Node-ID/Standort ohne Umbruch */
+/* Öffentliche NodeDB: Spalten eng am Inhalt, ohne Verschwendung */
 [data-dash-panel="nodedb"] table.nodes-table {
-  min-width: 1120px;
+  min-width: 920px;
   table-layout: auto;
 }
 
 [data-dash-panel="nodedb"] table.nodes-table td.cell-node-id,
 [data-dash-panel="nodedb"] table.nodes-table td.cell-location,
 [data-dash-panel="nodedb"] table.nodes-table td.cell-short,
-[data-dash-panel="nodedb"] table.nodes-table td.cell-heard {
+[data-dash-panel="nodedb"] table.nodes-table td.cell-heard,
+[data-dash-panel="nodedb"] table.nodes-table td.cell-bw {
+  width: 1%;
   white-space: nowrap;
   word-break: normal;
   overflow-wrap: normal;
 }
 
 [data-dash-panel="nodedb"] table.nodes-table td.cell-node-id {
-  width: 1%;
   font-variant-numeric: tabular-nums;
 }
 
@@ -1016,24 +1017,32 @@ body.page-login {
   word-wrap: normal;
 }
 
-[data-dash-panel="nodedb"] table.nodes-table td.cell-location {
-  min-width: 13.5rem;
-}
-
 [data-dash-panel="nodedb"] table.nodes-table td.cell-location .cell-value {
   display: inline-flex;
   align-items: center;
-  gap: 0.35rem;
+  gap: 0.3rem;
   flex-wrap: nowrap;
 }
 
 [data-dash-panel="nodedb"] table.nodes-table td.cell-name {
-  min-width: 9rem;
+  max-width: 22rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-[data-dash-panel="nodedb"] table.nodes-table td.cell-bw {
-  white-space: nowrap;
-  word-break: normal;
+[data-dash-panel="nodedb"] table.nodes-table td.cell-name .cell-value {
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: bottom;
+}
+
+[data-dash-panel="nodedb"] table.nodes-table td.cell-heard {
+  font-variant-numeric: tabular-nums;
+  font-family: var(--mono-font);
+  font-size: 0.86em;
 }
 
 @media (max-width: 767.98px) {
@@ -1106,6 +1115,22 @@ body.page-login {
     justify-self: end;
     text-align: right;
     min-width: 0;
+  }
+
+  [data-dash-panel="nodedb"] table.nodes-table td.cell-name,
+  [data-dash-panel="nodedb"] table.nodes-table td.cell-name .cell-value {
+    max-width: none;
+    white-space: normal;
+    overflow: visible;
+    text-overflow: unset;
+  }
+
+  [data-dash-panel="nodedb"] table.nodes-table td.cell-node-id,
+  [data-dash-panel="nodedb"] table.nodes-table td.cell-location,
+  [data-dash-panel="nodedb"] table.nodes-table td.cell-short,
+  [data-dash-panel="nodedb"] table.nodes-table td.cell-heard,
+  [data-dash-panel="nodedb"] table.nodes-table td.cell-bw {
+    width: auto;
   }
 
   [data-dash-panel="nodedb"] table.nodes-table td.cell-node-id code,
@@ -2169,7 +2194,7 @@ pre.admin-pre {
 }
 
 .portal-main .container:not(.portal-card .container) {
-  max-width: min(100vw - 1.5rem, 1320px);
+  max-width: min(100vw - 1.5rem, 1680px);
   margin-left: auto;
   margin-right: auto;
   background: var(--card-bg);
@@ -2177,6 +2202,10 @@ pre.admin-pre {
   border-radius: 12px;
   padding: clamp(1rem, 3vw, 2rem);
   box-shadow: 0 4px 20px rgba(0, 0, 0, 0.08);
+}
+
+.portal-wrapper--stats .portal-main .container:not(.portal-card .container) {
+  max-width: min(100vw - 1.25rem, 1760px);
 }
 
 .cfg-field-label {
