@@ -2117,12 +2117,18 @@ def _render_public_nodedb(node_tables: List[Dict[str, Any]], *, with_script: boo
             )
             trs.append(
                 f"<tr{nodedb_row_attrs(r)}>"
-                f"<td><code>{r['node_id']}</code></td>"
-                f"<td>{r['shortName']}{local}</td>"
-                f"<td>{r['longName']}</td>"
-                f"<td>{r.get('location_html', '—')}</td>"
-                f"<td>{r.get('blitzwatch_html', '—')}</td>"
-                f'<td class="text-nowrap">{html_escape(str(r.get("lastHeard", "—")))}</td>'
+                f'<td class="cell-node-id" data-label="Node ID">'
+                f'<span class="cell-value"><code>{r["node_id"]}</code></span></td>'
+                f'<td class="cell-short" data-label="Kurzname">'
+                f'<span class="cell-value">{r["shortName"]}{local}</span></td>'
+                f'<td class="cell-name" data-label="Name">'
+                f'<span class="cell-value">{r["longName"]}</span></td>'
+                f'<td class="cell-location" data-label="Standort">'
+                f'<span class="cell-value">{r.get("location_html", "—")}</span></td>'
+                f'<td class="cell-bw" data-label="Blitzwatch">'
+                f'<span class="cell-value">{r.get("blitzwatch_html", "—")}</span></td>'
+                f'<td class="cell-heard text-nowrap" data-label="Zuletzt gehört">'
+                f'<span class="cell-value">{html_escape(str(r.get("lastHeard", "—")))}</span></td>'
                 "</tr>"
             )
         trs.append(

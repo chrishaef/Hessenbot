@@ -6,6 +6,7 @@ Notable changes for Hessenbot (Meshhessen). Format inspired by [Keep a Changelog
 
 ### Changed
 
+- **Web-Portal / Admin Tabellen**: modernes Tabellen-Look (weiche Ränder, grüne Header, Code-Chips); öffentliche NodeDB ohne ID/Standort-Umbruch, mobil als Karten; Befehle-/Blitzwatch-Listen und Admin-CP `nodes-table` angepasst.
 - **Web-Portal Statistik**: Top-Befehle- und DM-Zustellung-Diagramme optisch modernisiert (abgerundete Verlaufs-Balken, dezentes Raster, Tooltips); Kartenhöhen unverändert.
 - **Web-Portal Statistik**: Top-Befehle-Diagramm beginnt direkt unter dem Titel (kein Leerraum durch `margin-top: auto`).
 - **Web-Portal Statistik**: redundanten Infotext unter der Aktivitätskarte („Log-Zeilen pro Stunde …“) entfernt; Diagramm und Legende unverändert
