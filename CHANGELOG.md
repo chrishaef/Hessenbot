@@ -22,6 +22,7 @@ Notable changes for Hessenbot (Meshhessen). Format inspired by [Keep a Changelog
 
 ### Changed
 
+- **Admin-CP Übersicht**: Hinweistext unter der DM-Zustell-Auswertung („Auswertung der letzten 24 Stunden … Voraussetzung: wantAckOnDm = True“) entfernt; Kacheln/Zahlen unverändert
 - **Admin Mesh-DM**: die Zeilen „Aktualisiert HH:MM:SS“ und „Alert-Text (File-Monitor): bearbeiten“ unter dem Eingabefeld entfallen (Route `/alert-text` bleibt).
 - **Web-Portal Statistik**: LoRa-Transceiver- und MQTT-Kachel zeigen die empfangenen Pakete pro Stunde (`≈ N Pakete/h`, Hochrechnung solange weniger als 1 h beobachtet, in den ersten 5 min „Verlauf wird aufgebaut …“) mit einer dezenten Sparkline der letzten Stunde (12 × 5-min-Buckets, serverseitig gerendertes SVG) als Kachel-Hintergrund; Kachelgröße unverändert. Die LoRa-Kachel zeigt keinen Verbindungstyp (Serial/TCP) mehr, die MQTT-Kachel nur noch Status und Pakete/h (kein „MQTT am Node aktiv“, keine Gesamtzahl „seit Start“ mehr). Getrennt/Unbekannt: keine Rate und keine Sparkline. Gezählt werden alle empfangenen Pakete vor der Duplikatfilterung (nur im Speicher, nach Neustart leer); `collect_link_status()` liefert dafür zusätzlich `rates`
 - **Admin-CP Übersicht**: Abschnitt „Verbindung“ zeigt LoRa und MQTT nebeneinander (auf schmalen Displays untereinander) mit denselben Logos wie die Portal-Kacheln (Hell-/Dunkel-Variante mit Glow); Status-Logik unverändert.
