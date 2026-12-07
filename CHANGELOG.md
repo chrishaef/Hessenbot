@@ -6,6 +6,7 @@ Notable changes for Hessenbot (Meshhessen). Format inspired by [Keep a Changelog
 
 ### Changed
 
+- **Web-Admin Einstellungen**: `sysloglevel` als Dropdown (DEBUG … CRITICAL) statt Freitext
 - **Web-Portal Statistik**: Aktivität-Chart zählt **Empfangen/Gesendet** (Kanal + DM aus `messages.log` / Send-Events), nicht mehr alle Log-Zeilen; zusätzlich **Kanalauslastung %** und **Sendezeit %** des lokalen Bots (Minutensampling aus `deviceMetrics`, keine Mesh-Aussendung; rechte %-Achse skaliert dynamisch)
 - **Web-Portal Statistik**: Leaderboard (24h) als strukturierte Zeilen (Kategorie · Node · Wert) statt flacher Textliste
 - **Web-Portal Statistik**: Messages-Karte mit Kanal-Dropdown; LoRa-/MQTT-Kachel ohne „(Hochrechnung)“ bei Pakete/h
