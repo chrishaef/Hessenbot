@@ -987,21 +987,62 @@ def _render_bbs_dm_queue_html(
     )
 
 
-def _resolve_node_label(node_id: Any) -> str:
+def _resolve_node_names(node_id: Any) -> tuple[str, str]:
+    """Return (shortName, longName) for a leaderboard node id."""
     if node_id is None:
-        return "—"
+        return "?", "—"
+    try:
+        nid = int(node_id)
+    except (TypeError, ValueError):
+        return "?", str(node_id)
+    short = ""
+    long_name = ""
     try:
         from modules.system import get_name_from_number
 
-        name = get_name_from_number(int(node_id), "short", 1)
-        if name and str(name).strip() and str(name) != str(node_id):
-            return f"{name} · !{int(node_id):08x}"
+        resolved_short = get_name_from_number(nid, "short", 1)
+        if (
+            resolved_short
+            and str(resolved_short).strip()
+            and not str(resolved_short).startswith("!")
+            and str(resolved_short) != str(nid)
+        ):
+            short = str(resolved_short).strip()
+        resolved_long = get_name_from_number(nid, "long", 1)
+        if (
+            resolved_long
+            and str(resolved_long).strip()
+            and not str(resolved_long).startswith("!")
+        ):
+            long_name = _clean_peer_long_name(str(resolved_long).strip())
     except Exception:
         pass
-    try:
-        return f"!{int(node_id):08x}"
-    except (TypeError, ValueError):
-        return str(node_id)
+    if not short:
+        try:
+            from modules import nodedb as ndb
+
+            ndb._ensure_nodedb_loaded()
+            cached_short = ndb.get_node_short_name(nid)
+            if cached_short and str(cached_short).strip():
+                short = str(cached_short).strip()
+            if not long_name:
+                cached_long = ndb.get_node_long_name(nid)
+                if cached_long and str(cached_long).strip():
+                    long_name = _clean_peer_long_name(str(cached_long).strip())
+        except Exception:
+            pass
+    if not short:
+        short = f"!{nid:08x}"
+    if not long_name:
+        long_name = "—"
+    return short, long_name
+
+
+def _resolve_node_label(node_id: Any) -> str:
+    short, long_name = _resolve_node_names(node_id)
+    if long_name and long_name != "—":
+        return f"{short} · {long_name}"
+    return short
 
 
 # Throttle the expensive leaderboard load (pickle read + full NodeDB sync inside
@@ -1158,24 +1199,24 @@ def _cached_nodedb_leaders(cutoff_ts: float) -> Dict[str, Any]:
 
 def _leaderboard_web_rows(
     lb: Dict[str, Any], *, log: Optional[Dict[str, Any]] = None
-) -> List[str]:
-    """Human-readable mesh leaderboard lines (nur Einträge der letzten 24h)."""
+) -> List[Dict[str, str]]:
+    """Structured mesh leaderboard rows for the last 24h (category / node / value)."""
     cutoff = _leaderboard_24h_cutoff()
     msg_24h = _leaderboard_24h_message_leader(log)
     nodedb_leaders = _cached_nodedb_leaders(cutoff)
     specs = [
-        ("mostMessages", "💬 Meiste Nachrichten", lambda r: str(int(r["value"]))),
-        ("mostTMessages", "📊 Meiste Telemetrie", lambda r: str(int(r["value"]))),
-        ("lowestBattery", "🪫 Niedrigster Akku", lambda r: f"{round(float(r['value']), 1)} %"),
-        ("longestUptime", "🕰️ Längste Laufzeit", lambda r: _format_uptime(r["value"])),
-        ("highestDBm", "📶 Bestes SNR", lambda r: f"{r['value']} dB"),
-        ("weakestDBm", "📶 Schwächstes SNR", lambda r: f"{r['value']} dB"),
-        ("fastestSpeed", "🚓 Höchstgeschwindigkeit", lambda r: f"{round(float(r['value']), 1)} km/h"),
-        ("highestAltitude", "🚀 Höchste Höhe", lambda r: f"{int(round(float(r['value'])))} m"),
-        ("coldestTemp", "🥶 Kälteste Temperatur", lambda r: f"{round(float(r['value']), 1)} °C"),
-        ("hottestTemp", "🥵 Heißeste Temperatur", lambda r: f"{round(float(r['value']), 1)} °C"),
+        ("mostMessages", "Meiste Nachrichten", lambda r: str(int(r["value"]))),
+        ("mostTMessages", "Meiste Telemetrie", lambda r: str(int(r["value"]))),
+        ("lowestBattery", "Niedrigster Akku", lambda r: f"{round(float(r['value']), 1)} %"),
+        ("longestUptime", "Längste Laufzeit", lambda r: _format_uptime(r["value"])),
+        ("highestDBm", "Bestes SNR", lambda r: f"{r['value']} dB"),
+        ("weakestDBm", "Schwächstes SNR", lambda r: f"{r['value']} dB"),
+        ("fastestSpeed", "Höchstgeschwindigkeit", lambda r: f"{round(float(r['value']), 1)} km/h"),
+        ("highestAltitude", "Höchste Höhe", lambda r: f"{int(round(float(r['value'])))} m"),
+        ("coldestTemp", "Kälteste Temperatur", lambda r: f"{round(float(r['value']), 1)} °C"),
+        ("hottestTemp", "Heißeste Temperatur", lambda r: f"{round(float(r['value']), 1)} °C"),
     ]
-    lines: List[str] = []
+    rows: List[Dict[str, str]] = []
     for key, title, fmt in specs:
         if key == "mostMessages" and msg_24h:
             rec = msg_24h
@@ -1191,24 +1232,36 @@ def _leaderboard_web_rows(
             continue
         if key == "hottestTemp" and float(rec.get("value", -999)) <= -999:
             continue
-        node = _resolve_node_label(rec["nodeID"])
-        lines.append(f"{title}: {fmt(rec)} · {node}")
-    return lines
+        short, long_name = _resolve_node_names(rec["nodeID"])
+        node = f"{short} · {long_name}" if long_name != "—" else short
+        rows.append({"category": title, "node": node, "value": fmt(rec)})
+    return rows
 
 
 def _render_mesh_leaderboard_html(
     lb: Dict[str, Any], *, log: Optional[Dict[str, Any]] = None
 ) -> str:
-    lines = _leaderboard_web_rows(lb, log=log)
-    if not lines:
+    rows = _leaderboard_web_rows(lb, log=log)
+    if not rows:
         return (
             '<div class="dash-card-body">'
             '<p class="text-muted small mb-0">In den letzten 24 Stunden noch keine Rekorde.</p></div>'
         )
+    items = []
+    for row in rows:
+        items.append(
+            '<li class="dash-leaderboard-row">'
+            '<div class="dash-leaderboard-main">'
+            f'<div class="dash-leaderboard-cat">{html_escape(row["category"])}</div>'
+            f'<div class="dash-leaderboard-node">{html_escape(row["node"])}</div>'
+            "</div>"
+            f'<div class="dash-leaderboard-val">{html_escape(row["value"])}</div>'
+            "</li>"
+        )
     return (
         '<div class="dash-card-body">'
-        '<ul class="dash-list dash-scroll dash-equal-scroll mb-0">'
-        + "".join(f"<li>{html_escape(line)}</li>" for line in lines)
+        '<ul class="dash-leaderboard dash-list dash-scroll dash-equal-scroll mb-0">'
+        + "".join(items)
         + "</ul></div>"
     )
 
