@@ -113,7 +113,21 @@ NEW_DESCRIBE=$(git describe --always --dirty 2>/dev/null || echo "$NEW_COMMIT")
 NEW_SUBJECT=$(git log -1 --pretty=format:'%s' 2>/dev/null || echo "")
 echo "Updated: ${OLD_DESCRIBE} → ${NEW_DESCRIBE} (${BRANCH})"
 
+# Resolve the service user early — marker append / restore must not leave root-owned logs.
+BOT_USER="meshbot"
+for svc in mesh_bot.service; do
+    if $SUDO systemctl cat "$svc" &>/dev/null; then
+        u=$($SUDO systemctl show "$svc" -p User --value 2>/dev/null || true)
+        if [[ -n "$u" && "$u" != "0" ]]; then
+            BOT_USER="$u"
+            break
+        fi
+    fi
+done
+
 # Append a durable marker into meshbot.log (same file the bot continues writing).
+# If this runs via sudo, the file can become root-owned and the bot can no longer
+# append — fix ownership immediately after writing.
 mkdir -p logs
 _ts=$(date '+%Y-%m-%d %H:%M:%S')
 {
@@ -124,6 +138,14 @@ _ts=$(date '+%Y-%m-%d %H:%M:%S')
     fi
     printf '\n'
 } >> logs/meshbot.log 2>/dev/null || echo "WARN: could not append update marker to logs/meshbot.log"
+if id "$BOT_USER" >/dev/null 2>&1; then
+    $SUDO chown -R "$BOT_USER:$BOT_USER" logs 2>/dev/null || \
+        echo "WARN: could not chown logs/ to $BOT_USER after marker write"
+    $SUDO chmod 775 logs 2>/dev/null || true
+    $SUDO find logs -type f -exec chmod 664 {} \; 2>/dev/null || true
+else
+    echo "WARN: service user '$BOT_USER' missing — logs/ ownership not adjusted yet"
+fi
 
 if [[ -f /usr/local/sbin/hessenbot-fullpower && -f script/install/fullpower.sh ]]; then
     echo
@@ -177,19 +199,14 @@ echo
 echo "----------------------------------------------"
 echo "Runtime permissions (data/, logs/)"
 echo "----------------------------------------------"
-BOT_USER="meshbot"
-for svc in mesh_bot.service; do
-    if $SUDO systemctl cat "$svc" &>/dev/null; then
-        u=$($SUDO systemctl show "$svc" -p User --value 2>/dev/null || true)
-        if [[ -n "$u" && "$u" != "0" ]]; then
-            BOT_USER="$u"
-            break
-        fi
-    fi
-done
+echo "Service user: $BOT_USER"
 if [[ -f "$REPO_ROOT/etc/set-permissions.sh" ]]; then
-    $SUDO bash "$REPO_ROOT/etc/set-permissions.sh" "$BOT_USER" "$REPO_ROOT" || \
+    # Non-interactive: update.sh must not hang on the "user missing?" prompt.
+    if ! MESHBOT_NONINTERACTIVE=1 $SUDO -E bash "$REPO_ROOT/etc/set-permissions.sh" "$BOT_USER" "$REPO_ROOT"; then
         echo "WARN: set-permissions.sh failed (user $BOT_USER)."
+        echo "       Fix manually: sudo bash $REPO_ROOT/etc/set-permissions.sh $BOT_USER $REPO_ROOT"
+        echo "       Then: ls -la $REPO_ROOT/logs/meshbot.log && sudo systemctl restart mesh_bot"
+    fi
 else
     echo "WARN: etc/set-permissions.sh not found — fix manually:"
     echo "  sudo bash $REPO_ROOT/etc/set-permissions.sh $BOT_USER $REPO_ROOT"

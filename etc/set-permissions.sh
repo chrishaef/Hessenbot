@@ -2,6 +2,7 @@
 # Set ownership and permissions for MeshBot / Hessenbot runtime files (data/, logs/, config.ini).
 # Usage:
 #   sudo ./etc/set-permissions.sh [user] [repo_path]
+#   sudo MESHBOT_NONINTERACTIVE=1 ./etc/set-permissions.sh meshbot /opt/Hessenbot
 # Examples:
 #   sudo ./etc/set-permissions.sh meshbot /opt/Hessenbot
 #   sudo ./etc/set-permissions.sh meshbot "$(pwd)"
@@ -16,10 +17,18 @@ fi
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 TARGET_USER="${1:-meshbot}"
 REPO_ROOT="${2:-$(cd "$SCRIPT_DIR/.." && pwd)}"
+NONINTERACTIVE=0
+if [ "${MESHBOT_NONINTERACTIVE:-0}" = "1" ] || [ ! -t 0 ]; then
+  NONINTERACTIVE=1
+fi
 
 if ! id "$TARGET_USER" >/dev/null 2>&1; then
   echo "User '$TARGET_USER' does not exist."
   CUR_USER="$(logname 2>/dev/null || whoami)"
+  if [ "$NONINTERACTIVE" -eq 1 ]; then
+    echo "Non-interactive: refusing to guess another owner. Pass the systemd service user explicitly."
+    exit 1
+  fi
   printf "Use current login user (%s) instead? [y/N]: " "$CUR_USER"
   read -r yn
   if [ "$yn" = "y" ] || [ "$yn" = "Y" ]; then

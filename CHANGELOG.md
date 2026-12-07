@@ -6,6 +6,7 @@ Notable changes for Hessenbot (Meshhessen). Format inspired by [Keep a Changelog
 
 ### Changed
 
+- **update.sh / set-permissions**: nach Update-Marker sofort `logs/` auf den Service-User chownen; `set-permissions.sh` hängt in Non-Interactive nicht mehr am User-Prompt (sonst blieb `meshbot.log` root-owned und der Bot schrieb still ohne Datei-Log)
 - **Log-Auswertung**: immer **heute** (`meshbot.log` / `messages.log`) **plus Vortag** (`*.YYYY-MM-DD`) für ~24 h; fairer Line-Budget-Merge, damit keine Seite die andere verdrängt
 - **Web-Portal Statistik**: KPIs, Top-Befehle und Aktivität immer über die **letzten 24 h** (durchgehendes Stundenfenster), auch wenn Logs um Mitternacht rotieren; ältere Zeilen fließen nicht in die Zähler
 - **update.sh**: Logs bleiben liegen (kein Beiseite-Schieben); einmalig Restore aus `.local_backup`; nach Pull Marker-Zeile in `meshbot.log` mit Branch/Commit

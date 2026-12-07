@@ -76,29 +76,55 @@ stdout_handler.setFormatter(CustomFormatter(logFormat))
 # Add handlers to the logger
 logger.addHandler(stdout_handler)
 
+def _attach_rotating_file(
+    target_logger: logging.Logger,
+    rel_path: str,
+    *,
+    level: int,
+    formatter: logging.Formatter,
+    label: str,
+) -> None:
+    """Attach TimedRotatingFileHandler; keep bot alive if logs/ is not writable."""
+    path = path_in_repo(rel_path)
+    try:
+        handler = TimedRotatingFileHandler(
+            path,
+            when="midnight",
+            backupCount=my_settings.log_backup_count,
+            encoding="utf-8",
+        )
+    except OSError as exc:
+        # Common after sudo update.sh left meshbot.log root-owned — bot still runs
+        # on stdout, but Statistik/Admin see a frozen log until permissions are fixed.
+        print(
+            f"WARNING: cannot write {label} at {path} ({exc}). "
+            f"Check ownership (service user) and SyslogToFile/LogMessagesToFile; "
+            f"e.g. sudo bash etc/set-permissions.sh <bot-user> .",
+            flush=True,
+        )
+        return
+    handler.setLevel(level)
+    handler.setFormatter(formatter)
+    target_logger.addHandler(handler)
+
+
 if my_settings.syslog_to_file:
-    # Create file handler for logging to a file
-    file_handler_sys = TimedRotatingFileHandler(
-        path_in_repo("logs/meshbot.log"),
-        when="midnight",
-        backupCount=my_settings.log_backup_count,
-        encoding="utf-8",
+    _attach_rotating_file(
+        logger,
+        "logs/meshbot.log",
+        level=LOGGING_LEVEL,
+        formatter=plainFormatter(logFormat),
+        label="meshbot.log",
     )
-    file_handler_sys.setLevel(LOGGING_LEVEL) # DEBUG used by default for system logs to disk
-    file_handler_sys.setFormatter(plainFormatter(logFormat))
-    logger.addHandler(file_handler_sys)
 
 if my_settings.log_messages_to_file:
-    # Create file handler for logging to a file
-    file_handler = TimedRotatingFileHandler(
-        path_in_repo("logs/messages.log"),
-        when="midnight",
-        backupCount=my_settings.log_backup_count,
-        encoding="utf-8",
+    _attach_rotating_file(
+        msgLogger,
+        "logs/messages.log",
+        level=logging.INFO,
+        formatter=logging.Formatter(msgLogFormat),
+        label="messages.log",
     )
-    file_handler.setLevel(logging.INFO) # INFO used for messages to disk
-    file_handler.setFormatter(logging.Formatter(msgLogFormat))
-    msgLogger.addHandler(file_handler)
 
 # Pretty Timestamp
 def getPrettyTime(seconds):
