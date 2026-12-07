@@ -99,6 +99,12 @@ FIELD_LABELS = {
     ("messagingSettings", "cmdRateLimitNotifyOnce"): "Nur 1 Hinweis-DM / Fenster",
     ("messagingSettings", "cmdExpensiveCooldownSec"): "Cooldown teure Befehle (Sekunden)",
     ("messagingSettings", "cmdExpensiveCommands"): "Teure Befehle (Komma-Liste)",
+    ("general", "sysloglevel"): "Syslog-Level",
+}
+
+# Explicit <select> options for known enum-like config keys (value == label).
+SELECT_CHOICES: Dict[Tuple[str, str], Tuple[str, ...]] = {
+    ("general", "sysloglevel"): ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"),
 }
 
 PASSWORD_KEYS = frozenset(
@@ -156,6 +162,15 @@ def is_settings_skip_key(section: str, key: str) -> bool:
         section,
         key.lower(),
     ) in _SETTINGS_SKIP_LOWER
+
+
+def field_select_choices(section: str, key: str) -> Optional[Tuple[str, ...]]:
+    """Return fixed select options for a config key, or None for free text."""
+    key_l = key.lower()
+    for (sec, opt), choices in SELECT_CHOICES.items():
+        if sec == section and opt.lower() == key_l:
+            return choices
+    return None
 
 
 def find_existing_option(section_proxy, key: str) -> Optional[str]:
@@ -336,6 +351,24 @@ def build_settings_form_html(config) -> str:
                     f'name="{html.escape(fname)}" autocomplete="new-password" '
                     f'placeholder="(leer = unverändert)">'
                 )
+            elif field_select_choices(section, key) is not None:
+                choices = list(field_select_choices(section, key) or ())
+                current = (raw or "").strip()
+                cur_up = current.upper()
+                known = {c.upper() for c in choices}
+                if current and cur_up not in known:
+                    choices = [current] + choices
+                opts: List[str] = []
+                for opt in choices:
+                    sel = " selected" if opt.upper() == cur_up else ""
+                    opts.append(
+                        f'<option value="{html.escape(opt, quote=True)}"{sel}>'
+                        f"{html.escape(opt)}</option>"
+                    )
+                inp = (
+                    f'<select class="form-select form-select-sm" name="{html.escape(fname)}">'
+                    f"{''.join(opts)}</select>"
+                )
             elif is_bool_value(raw):
                 low = raw.strip().lower()
                 sel_true = "selected" if low in ("true", "yes") else ""
@@ -395,6 +428,16 @@ def apply_form_to_config(config, form, *, config_file: str) -> None:
         existing = find_existing_option(config[section], key)
         dest_key = existing if existing is not None else key
         new_val = (value or "").strip()
+        allowed = field_select_choices(section, key)
+        if allowed is not None:
+            allowed_up = {a.upper() for a in allowed}
+            if new_val.upper() not in allowed_up:
+                continue
+            # Canonical casing from SELECT_CHOICES
+            for opt in allowed:
+                if opt.upper() == new_val.upper():
+                    new_val = opt
+                    break
         if existing is not None and config[section][existing] == new_val:
             continue
         config[section][dest_key] = new_val

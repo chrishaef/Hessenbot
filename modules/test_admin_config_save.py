@@ -139,6 +139,38 @@ class AdminConfigSaveTests(unittest.TestCase):
         )
         self.assertIsNone(parse_field_name("other"))
 
+    def test_sysloglevel_renders_as_select(self) -> None:
+        self._write_ini("[general]\nsysloglevel = INFO\n")
+        cfg = ConfigParser()
+        cfg.read(self.config_path, encoding="utf-8")
+        html = build_settings_form_html(cfg)
+        self.assertIn('name="cfg__general__sysloglevel"', html)
+        self.assertIn("<select", html)
+        self.assertIn('value="DEBUG"', html)
+        self.assertIn('value="INFO" selected', html)
+        self.assertIn('value="CRITICAL"', html)
+        self.assertNotRegex(
+            html,
+            r'<input type="text"[^>]*name="cfg__general__sysloglevel"',
+        )
+
+    def test_sysloglevel_rejects_invalid_and_canonicalizes(self) -> None:
+        self._write_ini("[general]\nsysloglevel = DEBUG\n")
+        cfg = ConfigParser()
+        cfg.read(self.config_path, encoding="utf-8")
+        apply_form_to_config(
+            cfg,
+            {"cfg__general__sysloglevel": "verbose"},
+            config_file=str(self.config_path),
+        )
+        self.assertEqual(cfg["general"]["sysloglevel"], "DEBUG")
+        apply_form_to_config(
+            cfg,
+            {"cfg__general__sysloglevel": "warning"},
+            config_file=str(self.config_path),
+        )
+        self.assertEqual(cfg["general"]["sysloglevel"], "WARNING")
+
 
 if __name__ == "__main__":
     unittest.main()
