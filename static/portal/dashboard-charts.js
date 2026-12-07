@@ -76,6 +76,25 @@
     };
   }
 
+  /** Right-axis max for util %: fits typical <5% values, never above 100. */
+  function utilAxisMax(chValues, airValues) {
+    var peak = 0;
+    function consider(arr) {
+      (arr || []).forEach(function (v) {
+        if (typeof v === "number" && isFinite(v) && v > peak) peak = v;
+      });
+    }
+    consider(chValues);
+    consider(airValues);
+    if (peak <= 0) return 5;
+    var padded = peak * 1.35;
+    var steps = [1, 2, 3, 5, 8, 10, 15, 20, 25, 40, 50, 75, 100];
+    for (var i = 0; i < steps.length; i++) {
+      if (padded <= steps[i]) return steps[i];
+    }
+    return 100;
+  }
+
   function activityDatasets(data) {
     return [
       {
@@ -280,6 +299,10 @@
       "activityChart",
       !!(data.activityLabels && data.activityLabels.length),
       function () {
+        var y1Max = utilAxisMax(
+          data.activityChUtilValues,
+          data.activityAirTxValues
+        );
         return {
           type: "line",
           data: {
@@ -317,7 +340,7 @@
               y1: {
                 position: "right",
                 min: 0,
-                max: 100,
+                max: y1Max,
                 ticks: {
                   color: ticks,
                   callback: function (value) {
@@ -340,6 +363,12 @@
             chart.data.datasets[i].data = ds.data;
             chart.data.datasets[i].label = ds.label;
           });
+        }
+        if (chart.options.scales && chart.options.scales.y1) {
+          chart.options.scales.y1.max = utilAxisMax(
+            data.activityChUtilValues,
+            data.activityAirTxValues
+          );
         }
       }
     );

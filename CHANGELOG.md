@@ -6,7 +6,7 @@ Notable changes for Hessenbot (Meshhessen). Format inspired by [Keep a Changelog
 
 ### Changed
 
-- **Web-Portal Statistik**: Aktivität-Chart zeigt zusätzlich **Kanalauslastung %** und **Sendezeit %** des lokalen Bots (Minutensampling aus `deviceMetrics` der meshtasticd-/Interface-Node-DB, keine Mesh-Aussendung; zweite Y-Achse 0–100 %)
+- **Web-Portal Statistik**: Aktivität-Chart zeigt zusätzlich **Kanalauslastung %** und **Sendezeit %** des lokalen Bots (Minutensampling aus `deviceMetrics` der meshtasticd-/Interface-Node-DB, keine Mesh-Aussendung; rechte %-Achse skaliert dynamisch nach den Messwerten, max. 100 %)
 - **Web-Portal Statistik**: Leaderboard (24h) als strukturierte Zeilen (Kategorie · Node · Wert) statt flacher Textliste
 - **Web-Portal Statistik**: Messages-Karte mit Kanal-Dropdown; LoRa-/MQTT-Kachel ohne „(Hochrechnung)“ bei Pakete/h
 - **Web-Portal**: einheitlich breitere Inhaltsfläche (Statistik/NodeDB, Befehle, FAQ, Blitzwatch, Legal); NodeDB-Spalten Kurzname/Name/Standort enger; „Zuletzt gehört“ als `HH:MM TT.MM`.
