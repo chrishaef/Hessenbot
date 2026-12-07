@@ -53,6 +53,24 @@ class DashboardLogRotationTests(unittest.TestCase):
             stats = wd.parse_meshbot_log(current)
             self.assertEqual(stats["command_counts"].get("ping"), 1)
 
+    def test_finds_rotation_in_local_backup(self):
+        """update.sh parks meshbot.log.* under logs/.local_backup during pull."""
+        with tempfile.TemporaryDirectory() as td:
+            backup_dir = os.path.join(td, ".local_backup")
+            os.makedirs(backup_dir)
+            aside = os.path.join(backup_dir, "meshbot.log.2026-12-07.99999")
+            with open(aside, "w", encoding="utf-8") as f:
+                f.write(
+                    "2026-12-07 23:40:01,000 |     INFO | Bot detected Commands "
+                    "{'cmd': 'solar', 'from': 1} From: Eve\n"
+                )
+            current = os.path.join(td, "meshbot.log")
+            with open(current, "w", encoding="utf-8") as f:
+                f.write("2026-12-08 00:02:01,000 |     INFO | System: boot\n")
+            open(os.path.join(td, "messages.log"), "w", encoding="utf-8").close()
+            stats = wd.parse_meshbot_log(current)
+            self.assertEqual(stats["command_counts"].get("solar"), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

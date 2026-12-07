@@ -71,12 +71,15 @@ BRANCH=$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo main)
 echo "Current branch: $BRANCH"
 
 # Local rotated logs (logs/meshbot.log.*) must not block pull if a bad commit tracked the same path.
+_LOG_BACKUP_PID=$$
 if [[ -d logs ]]; then
     mkdir -p logs/.local_backup
     for f in logs/meshbot.log.*; do
         [[ -e "$f" ]] || continue
+        # Skip our own backup folder entries if glob somehow expands oddly.
+        [[ "$f" == logs/.local_backup/* ]] && continue
         if ! git ls-files --error-unmatch "$f" &>/dev/null; then
-            dest="logs/.local_backup/$(basename "$f").$$"
+            dest="logs/.local_backup/$(basename "$f").${_LOG_BACKUP_PID}"
             echo ">> Moving aside untracked $f (safe for git pull)"
             mv -f "$f" "$dest" 2>/dev/null || rm -f "$f"
         fi
@@ -89,6 +92,24 @@ if ! git pull --ff-only; then
         echo "ERROR: git pull failed. Resolve manually, then re-run update.sh."
         exit 1
     }
+fi
+
+# Put rotated meshbot logs back so Statistik (Top-Befehle etc.) keeps yesterday's data.
+if [[ -d logs/.local_backup ]]; then
+    shopt -s nullglob
+    for f in logs/.local_backup/meshbot.log.*.${_LOG_BACKUP_PID}; do
+        [[ -e "$f" ]] || continue
+        base=$(basename "$f")
+        # dest was basename.PID → strip trailing .PID
+        orig=${base%.${_LOG_BACKUP_PID}}
+        target="logs/${orig}"
+        if [[ -e "$target" ]]; then
+            echo ">> Keep aside $f (target exists: $target)"
+        else
+            mv -f "$f" "$target" && echo ">> Restored $target"
+        fi
+    done
+    shopt -u nullglob
 fi
 
 if [[ -f /usr/local/sbin/hessenbot-fullpower && -f script/install/fullpower.sh ]]; then
