@@ -938,26 +938,37 @@ def interface_has_local_rf(node_int: int = 1) -> bool:
 
 
 def is_tunneled_mesh_packet(packet: dict, transport_mechanism: str) -> bool:
-    """Packet reached us via MQTT broker or LAN gateway — not direct local LoRa RX."""
-    decoded = packet.get("decoded") if isinstance(packet.get("decoded"), dict) else {}
+    """Packet's last hop into *this* node was MQTT/UDP — not local LoRa RX.
+
+    Do not treat MeshPacket.via_mqtt alone as tunneled: that flag means MQTT
+    appeared somewhere on the path and can still be set on TRANSPORT_LORA receives.
+    """
     tm = str(transport_mechanism or "").lower()
-    if decoded.get("viaMqtt"):
-        return True
     if "mqtt" in tm:
         return True
     if "udp" in tm:
         return True
+    # Legacy / incomplete packets without transport_mechanism: via_mqtt is the only hint.
+    if not tm or tm in ("unknown", "internal", "transport_internal", "0"):
+        from modules.link_status import packet_crossed_mqtt
+
+        return packet_crossed_mqtt(packet)
     return False
 
 
 def transport_label_for_packet(packet: dict, transport_mechanism: str) -> str | None:
-    """Display label for QSL hop line: MQTT, Gateway, or None (= LoRa/direct)."""
-    if not is_tunneled_mesh_packet(packet, transport_mechanism):
-        return None
+    """Display label for QSL hop line: MQTT, Gateway, FunkMQTT, or None (= pure LoRa)."""
     tm = str(transport_mechanism or "").lower()
     if "udp" in tm:
         return "Gateway"
-    return "MQTT"
+    if is_tunneled_mesh_packet(packet, transport_mechanism):
+        return "MQTT"
+    from modules.link_status import packet_crossed_mqtt
+
+    # Last hop Funk, but ViaMQTT bit set → path crossed an MQTT bridge earlier.
+    if packet_crossed_mqtt(packet):
+        return "FunkMQTT"
+    return None
 
 
 def resolve_mesh_hop_count(
@@ -1108,19 +1119,16 @@ def format_test_reply(message_from_id, deviceID, hop: str, snr=None, rssi=None) 
 
 
 def _ping_signal_line(hop: str, snr=None, rssi=None) -> str:
-    hop_n, _link = _parse_hop_info(hop)
-    hop_s = (hop or "").strip()
-    upper = hop_s.upper()
-    if "GATEWAY" in upper or hop_s.startswith("Gateway"):
-        via = "Gateway"
-    elif "MQTT" in upper:
-        via = "MQTT"
-    else:
-        via = None
-    if via:
+    hop_n, link = _parse_hop_info(hop)
+    if link == "MQTT":
         if hop_n is None or hop_n == 0:
-            return f"☁️ über {via}"
-        return f"☁️ über {via} · {_hop_count_label(hop_n)}"
+            return "☁️ über MQTT"
+        return f"☁️ über MQTT · {_hop_count_label(hop_n)}"
+    hop_s = (hop or "").strip()
+    if "GATEWAY" in hop_s.upper() or hop_s.startswith("Gateway"):
+        if hop_n is None or hop_n == 0:
+            return "☁️ über Gateway"
+        return f"☁️ über Gateway · {_hop_count_label(hop_n)}"
     if hop_n is None:
         hop_txt = "? Hops"
     elif hop_n == 0:
@@ -1128,9 +1136,10 @@ def _ping_signal_line(hop: str, snr=None, rssi=None) -> str:
     else:
         hop_txt = _hop_count_label(hop_n)
     sig = _fmt_rf_signal(snr, rssi)
+    path = f"{hop_txt} · via MQTT" if link == "LoRa+MQTT" else hop_txt
     if sig:
-        return f"📶 {sig} · {hop_txt}"
-    return f"📶 {hop_txt}"
+        return f"📶 {sig} · {path}"
+    return f"📶 {path}"
 
 
 def format_ping_qsl_response(

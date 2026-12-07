@@ -49,7 +49,17 @@ class TestLinkStatus(unittest.TestCase):
         self.assertTrue(ls.packet_via_mqtt_transport({"transport_mechanism": "TRANSPORT_MQTT"}))
         self.assertFalse(ls.packet_via_mqtt_transport({"transport_mechanism": "TRANSPORT_LORA"}))
         self.assertTrue(ls.packet_via_mqtt_transport({"decoded": {"viaMqtt": True}}))
-        self.assertFalse(ls.packet_via_mqtt_transport({"transport_mechanism": "TRANSPORT_LORA", "viaMqtt": True}))
+        # Last hop Funk — viaMqtt means path crossed MQTT, not last-hop transport.
+        self.assertFalse(
+            ls.packet_via_mqtt_transport(
+                {"transport_mechanism": "TRANSPORT_LORA", "viaMqtt": True}
+            )
+        )
+        self.assertTrue(
+            ls.packet_crossed_mqtt(
+                {"transport_mechanism": "TRANSPORT_LORA", "viaMqtt": True}
+            )
+        )
         self.assertFalse(ls.packet_via_mqtt_transport("nope"))
 
     def test_rx_via_log_token(self):
@@ -57,6 +67,12 @@ class TestLinkStatus(unittest.TestCase):
         self.assertEqual(ls.packet_rx_via({"transport_mechanism": "TRANSPORT_LORA"}), "radio")
         self.assertEqual(ls.rx_via_log_token({"transport_mechanism": "TRANSPORT_MQTT"}), " Via:MQTT")
         self.assertEqual(ls.rx_via_log_token({"transport_mechanism": "TRANSPORT_LORA"}), " Via:Funk")
+        self.assertEqual(
+            ls.rx_via_log_token(
+                {"transport_mechanism": "TRANSPORT_LORA", "viaMqtt": True}
+            ),
+            " Via:Funk+MQTT",
+        )
 
     def test_hardware_down_when_interface_missing(self):
         d = ls.collect_link_status(_sm(None, retry=True), now=1000.0)

@@ -117,6 +117,15 @@ class TestFormatTestReply(unittest.TestCase):
         self.assertIn("📡 Funk · 2 Hops", out)
         self.assertIn("📶 SNR -3.2 dB · RSSI -104 dBm", out)
 
+    def test_funk_with_mqtt_on_path(self):
+        out = self._fmt("3 Hops viaMQTT", snr=5.0, rssi=-95)
+        self.assertIn("📡 Funk · via MQTT · 3 Hops", out)
+        self.assertIn("📶 SNR 5 dB · RSSI -95 dBm", out)
+        self.assertEqual(
+            self._fmt("Direct viaMQTT"),
+            "🎙 QSL - Chris\n📍 Wiesbaden · JO40FD\n📡 Funk · via MQTT · direkt",
+        )
+
     def test_lora_snr_missing_keeps_rssi(self):
         out = self._fmt("2 Hops", snr=0, rssi=-104)
         self.assertTrue(out.endswith("📶 RSSI -104 dBm"))

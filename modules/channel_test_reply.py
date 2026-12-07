@@ -13,11 +13,19 @@ def hop_count_label(hop_n: int | None) -> str:
 
 
 def parse_hop_info(hop: str) -> tuple[int | None, str]:
-    """Hop-Anzahl und Verbindungstyp (LoRa / MQTT) aus der Paket-Hop-Zeichenkette."""
+    """Hop-Anzahl und Verbindungstyp aus der Paket-Hop-Zeichenkette.
+
+    Returns link as ``LoRa``, ``MQTT``, or ``LoRa+MQTT`` (Funk last hop, ViaMQTT on path).
+    """
     hop_s = (hop or "").strip()
     m = re.search(r"(\d+)\s*Hop", hop_s, re.I)
     hop_n = int(m.group(1)) if m else None
-    upper = hop_s.upper()
+    upper = hop_s.upper().replace(" ", "")
+    # "viaMQTT" / "via MQTT" = last hop Funk, MQTT earlier — before bare "MQTT".
+    if "VIAMQTT" in upper:
+        if hop_s.upper().startswith("DIRECT") or "DIRECTVIAMQTT" in upper:
+            return 0, "LoRa+MQTT"
+        return (hop_n if hop_n is not None else 0), "LoRa+MQTT"
     if "MQTT" in upper:
         return (hop_n if hop_n is not None else 0), "MQTT"
     if "GATEWAY" in upper or hop_s.startswith("Gateway"):
@@ -77,7 +85,13 @@ def build_test_reply(
     """
     loc = f"{place} · {grid}" if grid else place
     hop_n, link = parse_hop_info(hop)
-    transport = "☁️ MQTT" if link == "MQTT" else "📡 Funk"
+    if link == "MQTT":
+        transport = "☁️ MQTT"
+    elif link == "LoRa+MQTT":
+        # Last hop Funk, ViaMQTT bit set (Meshtastic header flag along the path).
+        transport = "📡 Funk · via MQTT"
+    else:
+        transport = "📡 Funk"
     if hop_n is None:
         hop_txt = ""
     elif hop_n == 0:

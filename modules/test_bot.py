@@ -239,9 +239,13 @@ class TestBot(unittest.TestCase):
         cleaned, via = split_rx_via_token("Received DM: !ping From: Pete Via:Funk")
         self.assertEqual(via, "radio")
         self.assertNotIn("Via:", cleaned)
+        cleaned, via = split_rx_via_token("ReceivedChannel: hi From: Ada Via:Funk+MQTT")
+        self.assertEqual(via, "radio+mqtt")
+        self.assertNotIn("Via:", cleaned)
         self.assertEqual(split_rx_via_token("no token here")[1], None)
         self.assertIn("MQTT", format_message_transport_badge("mqtt"))
         self.assertIn("Funk", format_message_transport_badge("radio"))
+        self.assertIn("Funk+MQTT", format_message_transport_badge("radio+mqtt"))
         self.assertEqual(format_message_transport_badge(None), "")
 
         mesh = (
