@@ -4306,7 +4306,14 @@ async def watchdog():
         await asyncio.sleep(20)
         now = datetime.now()
 
-                    
+        # Local bot ChUtil%/AirTx% for the activity chart (node cache read, no mesh TX).
+        try:
+            from modules.local_util import sample_local_util
+
+            sample_local_util()
+        except Exception as e:
+            logger.debug(f"System: local util sample skipped: {e}")
+
         if now.minute % 20 == 0 and now.minute != wd_last_logged_minute:
             # perform memory cleanup every 10 minutes
             cleanup_memory()

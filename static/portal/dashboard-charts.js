@@ -2,27 +2,13 @@
   function readChartData() {
     var el = document.getElementById("dash-chart-data");
     if (!el || !el.textContent) {
-      return {
-        cmdLabels: [],
-        cmdValues: [],
-        activityLabels: [],
-        activityValues: [],
-        dmDeliveryLabels: [],
-        dmDeliveryValues: [],
-      };
+      return emptyData();
     }
     try {
       return JSON.parse(el.textContent);
     } catch (e) {
       console.error("dashboard-charts: invalid JSON", e);
-      return {
-        cmdLabels: [],
-        cmdValues: [],
-        activityLabels: [],
-        activityValues: [],
-        dmDeliveryLabels: [],
-        dmDeliveryValues: [],
-      };
+      return emptyData();
     }
   }
 
@@ -83,9 +69,49 @@
       cmdValues: [],
       activityLabels: [],
       activityValues: [],
+      activityChUtilValues: [],
+      activityAirTxValues: [],
       dmDeliveryLabels: [],
       dmDeliveryValues: [],
     };
+  }
+
+  function activityDatasets(data) {
+    return [
+      {
+        label: "Log-Zeilen / Stunde",
+        data: data.activityValues || [],
+        borderColor: "rgba(16, 185, 129, 1)",
+        backgroundColor: "rgba(16, 185, 129, 0.14)",
+        fill: true,
+        tension: 0.25,
+        pointRadius: 2,
+        spanGaps: true,
+        yAxisID: "y",
+      },
+      {
+        label: "Kanalauslastung %",
+        data: data.activityChUtilValues || [],
+        borderColor: "rgba(14, 165, 233, 1)",
+        backgroundColor: "rgba(14, 165, 233, 0.08)",
+        fill: false,
+        tension: 0.25,
+        pointRadius: 0,
+        spanGaps: false,
+        yAxisID: "y1",
+      },
+      {
+        label: "Sendezeit %",
+        data: data.activityAirTxValues || [],
+        borderColor: "rgba(245, 158, 11, 1)",
+        backgroundColor: "rgba(245, 158, 11, 0.08)",
+        fill: false,
+        tension: 0.25,
+        pointRadius: 0,
+        spanGaps: false,
+        yAxisID: "y1",
+      },
+    ];
   }
 
   function destroyChart(canvas) {
@@ -258,35 +284,63 @@
           type: "line",
           data: {
             labels: data.activityLabels,
-            datasets: [
-              {
-                label: "Log-Zeilen / Stunde",
-                data: data.activityValues,
-                borderColor: "rgba(46, 125, 94, 1)",
-                backgroundColor: "rgba(46, 125, 94, 0.15)",
-                fill: true,
-                tension: 0.25,
-                pointRadius: 2,
-              },
-            ],
+            datasets: activityDatasets(data),
           },
           options: {
             responsive: true,
             maintainAspectRatio: false,
-            plugins: { legend: legend },
+            interaction: { mode: "index", intersect: false },
+            plugins: {
+              legend: {
+                display: true,
+                labels: { color: ticks, boxWidth: 12, boxHeight: 12, padding: 12 },
+              },
+              tooltip: modernTooltip(),
+            },
             scales: {
               x: {
-                ticks: { color: ticks, maxRotation: 45, minRotation: 0 },
+                ticks: {
+                  color: ticks,
+                  maxRotation: 45,
+                  minRotation: 0,
+                  maxTicksLimit: 12,
+                  autoSkip: true,
+                },
                 grid: { color: gridColor },
               },
-              y: { ticks: { color: ticks }, grid: { color: gridColor }, beginAtZero: true },
+              y: {
+                position: "left",
+                ticks: { color: ticks },
+                grid: { color: gridColor },
+                beginAtZero: true,
+              },
+              y1: {
+                position: "right",
+                min: 0,
+                max: 100,
+                ticks: {
+                  color: ticks,
+                  callback: function (value) {
+                    return value + " %";
+                  },
+                },
+                grid: { drawOnChartArea: false },
+              },
             },
           },
         };
       },
       function (chart) {
         chart.data.labels = data.activityLabels;
-        chart.data.datasets[0].data = data.activityValues;
+        var next = activityDatasets(data);
+        if (chart.data.datasets.length !== next.length) {
+          chart.data.datasets = next;
+        } else {
+          next.forEach(function (ds, i) {
+            chart.data.datasets[i].data = ds.data;
+            chart.data.datasets[i].label = ds.label;
+          });
+        }
       }
     );
   }

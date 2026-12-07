@@ -627,11 +627,11 @@ def _parse_meshbot_log_uncached(log_path: str, max_lines: int = 25000) -> Dict[s
                         }
                     )
 
-        if "| Telemetry:" in line:
+        if "Telemetry:" in plain or re.search(r"\bInt:\d+", plain):
             telemetry_match = re.search(
-                r"Telemetry:(\d+) numPacketsRx:(\d+).*?totalNodes:(\d+) Online:(\d+).*?"
-                r"Uptime:(\d+d) Volt:([\d.]+) Firmware:([\d.]+)",
-                line,
+                r"(?:Telemetry|Int):(\d+) numPacketsRx:(\d+).*?totalNodes:(\d+) Online:(\d+).*?"
+                r"Uptime:(\S+) Volt:([\d.]+).*?Firmware:([\d.\w]+)",
+                plain,
             )
             if telemetry_match:
                 iface, _rx, total, online, uptime, volt, fw = telemetry_match.groups()
@@ -1548,8 +1548,18 @@ def _render_toplist_html(
 
 
 def _activity_series(hourly: Dict[str, int], *, hours: int = 48) -> tuple[List[str], List[int]]:
+    labels, values, _ch, _air = _activity_chart_series(hourly, hours=hours)
+    return labels, values
+
+
+def _activity_chart_series(
+    hourly: Dict[str, Any],
+    *,
+    hours: int = 48,
+) -> tuple[List[str], List[int], List[Optional[float]], List[Optional[float]]]:
+    """Hourly log-line labels/values (util series attached separately when live samples exist)."""
     if not hourly:
-        return [], []
+        return [], [], [], []
     keys = sorted(hourly.keys())[-hours:]
     labels: List[str] = []
     values: List[int] = []
@@ -1560,7 +1570,32 @@ def _activity_series(hourly: Dict[str, int], *, hours: int = 48) -> tuple[List[s
         except ValueError:
             labels.append(key[-11:] if len(key) > 11 else key)
         values.append(int(hourly[key]))
-    return labels, values
+    empty: List[Optional[float]] = [None] * len(labels)
+    return labels, values, empty, empty
+
+
+def _activity_chart_with_util(
+    hourly: Dict[str, Any],
+    minute_keys: List[str],
+    chutil: List[Optional[float]],
+    airtx: List[Optional[float]],
+) -> tuple[List[str], List[Optional[int]], List[Optional[float]], List[Optional[float]]]:
+    """Minute timeline: util every minute; log counts only on the hour (spanGaps in Chart.js)."""
+    labels: List[str] = []
+    values: List[Optional[int]] = []
+    for key in minute_keys:
+        try:
+            dt = datetime.strptime(key, "%Y-%m-%d %H:%M:00")
+            labels.append(dt.strftime("%d.%m %H:%M"))
+            hour_key = dt.strftime("%Y-%m-%d %H:00:00")
+            if dt.minute == 0 and hour_key in hourly:
+                values.append(int(hourly[hour_key]))
+            else:
+                values.append(None)
+        except ValueError:
+            labels.append(key[-11:] if len(key) > 11 else key)
+            values.append(None)
+    return labels, values, list(chutil), list(airtx)
 
 
 def render_admin_log_alerts_html(log: Dict[str, Any]) -> str:
@@ -2341,7 +2376,27 @@ def _chart_payload(data: Dict[str, Any]) -> Dict[str, Any]:
     raw_cmd = log.get("command_counts") or {}
     cmd: Counter = raw_cmd if isinstance(raw_cmd, Counter) else Counter(raw_cmd)
     top_cmds = cmd.most_common(12)
-    activity_labels, activity_values = _activity_series(log.get("hourly_activity") or {})
+    hourly = log.get("hourly_activity") or {}
+    try:
+        from modules.local_util import sample_local_util, util_series
+
+        sample_local_util()
+        util = util_series()
+    except Exception:
+        util = {"has_samples": False}
+    if util.get("has_samples"):
+        activity_labels, activity_values, activity_chutil, activity_airtx = (
+            _activity_chart_with_util(
+                hourly,
+                util.get("keys") or [],
+                util.get("chutil") or [],
+                util.get("airtx") or [],
+            )
+        )
+    else:
+        activity_labels, activity_values, activity_chutil, activity_airtx = (
+            _activity_chart_series(hourly)
+        )
     dm_stats_chart = data.get("dm_delivery_24h") or {}
     dm_delivery_values = [
         int(dm_stats_chart.get("confirmed", 0) or 0),
@@ -2353,6 +2408,8 @@ def _chart_payload(data: Dict[str, Any]) -> Dict[str, Any]:
         "cmdValues": [c[1] for c in top_cmds],
         "activityLabels": activity_labels,
         "activityValues": activity_values,
+        "activityChUtilValues": activity_chutil,
+        "activityAirTxValues": activity_airtx,
         "dmDeliveryLabels": ["Bestätigt", "PKI-Fehler", "Sonst. Fehler"],
         "dmDeliveryValues": dm_delivery_values if data.get("want_ack_on_dm") else [],
     }
@@ -2611,7 +2668,7 @@ def render_dashboard_page(data: Dict[str, Any]) -> str:
 
 <script type="application/json" id="dash-chart-data">{chart_data_json}</script>
 <script src="/static/portal/chart.umd.min.js"></script>
-<script src="/static/portal/dashboard-charts.js?v=2"></script>
+<script src="/static/portal/dashboard-charts.js?v=4"></script>
 <script src="/static/portal/dashboard-live.js?v=4"></script>
 <script src="/static/portal/dashboard-views.js?v=4"></script>
 """
