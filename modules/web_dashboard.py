@@ -21,6 +21,9 @@ from modules.paths import path_in_repo, repo_root
 
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 
+# Rolling window for Statistik KPIs, Top-Befehle, Aktivität (über Mitternacht via Live+Vortag).
+STATS_WINDOW_HOURS = 24
+
 # Host CPU metrics history (admin overview sparklines)
 _HOST_HIST_MAX = 60
 _HOST_SAMPLE_SEC = 5
@@ -527,6 +530,7 @@ def _parse_meshbot_log_uncached(log_path: str, max_lines: int = 25000) -> Dict[s
     lines = _tail_merged_log_paths(paths, max_lines)
     stats["log_lines"] = len(lines)
 
+    cutoff_24h = datetime.now() - timedelta(hours=STATS_WINDOW_HOURS)
     hourly_in: Dict[str, int] = defaultdict(int)
     hourly_out: Dict[str, int] = defaultdict(int)
     unique_users: set = set()
@@ -546,8 +550,9 @@ def _parse_meshbot_log_uncached(log_path: str, max_lines: int = 25000) -> Dict[s
         timestamp_match = re.match(r"(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}),\d+", line)
         if timestamp_match:
             timestamp = _parse_ts_from_log_line(line)
+        in_window = timestamp is not None and timestamp >= cutoff_24h
 
-        if "Bot detected Commands" in line or "LLM Query:" in line:
+        if in_window and ("Bot detected Commands" in line or "LLM Query:" in line):
             command = re.search(r"'cmd': '(\w+)'", line)
             user = re.search(r"From: (.+)$", line)
             if "LLM Query:" in line and timestamp:
@@ -565,7 +570,11 @@ def _parse_meshbot_log_uncached(log_path: str, max_lines: int = 25000) -> Dict[s
         if ns_match:
             nodes.register(int(ns_match.group(1)), short=ns_match.group(2))
 
-        evt = _extract_message_event(plain, timestamp, nodes) if timestamp else None
+        evt = (
+            _extract_message_event(plain, timestamp, nodes)
+            if in_window and timestamp
+            else None
+        )
         if evt:
             is_chunk = bool(re.search(r"\bChunker\d+", plain))
             if evt.get("dir") == "out":
@@ -584,17 +593,18 @@ def _parse_meshbot_log_uncached(log_path: str, max_lines: int = 25000) -> Dict[s
                     (timestamp.isoformat(), f"{direction}: {peer}")
                 )
 
-        user_match = re.search(r"From: '([^']+)'(?: To:|$)", plain) or re.search(
-            r"From: (.+)$", plain
-        )
-        if user_match:
-            unique_users.add(user_match.group(1).strip()[:80])
+        if in_window:
+            user_match = re.search(r"From: '([^']+)'(?: To:|$)", plain) or re.search(
+                r"From: (.+)$", plain
+            )
+            if user_match:
+                unique_users.add(user_match.group(1).strip()[:80])
 
-        if "WARNING |" in line:
+        if in_window and "WARNING |" in line:
             # Eigenes Echo über MQTT/Kanal — kein Betriebsfehler, nicht in Warnlisten
             if "loop or traffic replay detected" not in plain:
                 warnings.append(line.strip()[:200])
-        if "ERROR |" in line or "CRITICAL |" in line:
+        if in_window and ("ERROR |" in line or "CRITICAL |" in line):
             errors.append(line.strip()[:200])
 
         bbs_match = re.search(
@@ -604,7 +614,7 @@ def _parse_meshbot_log_uncached(log_path: str, max_lines: int = 25000) -> Dict[s
             stats["bbs_messages"] = int(bbs_match.group(1))
             stats["messages_waiting"] = int(bbs_match.group(2))
 
-        if "BBS DM Queued:" in plain and timestamp:
+        if in_window and "BBS DM Queued:" in plain and timestamp:
             qm = re.search(r"from=(\d+)\s+to=(\d+)", plain)
             if qm:
                 bbs_dm_queued.append(
@@ -615,7 +625,7 @@ def _parse_meshbot_log_uncached(log_path: str, max_lines: int = 25000) -> Dict[s
                     }
                 )
 
-        if "BBS DM Delivery:" in plain and timestamp:
+        if in_window and "BBS DM Delivery:" in plain and timestamp:
             dm_new = re.search(r"from=(\d+)\s+to=(\d+)", plain)
             if dm_new:
                 bbs_dm_delivered.append(
@@ -683,6 +693,8 @@ def _parse_meshbot_log_uncached(log_path: str, max_lines: int = 25000) -> Dict[s
             ts = datetime.fromisoformat(str(ts_raw))
         except ValueError:
             continue
+        if ts < cutoff_24h:
+            continue
         hourly_in[ts.strftime("%Y-%m-%d %H:00:00")] += 1
 
     from modules.admin_mesh_chat import build_merged_message_feed
@@ -691,7 +703,6 @@ def _parse_meshbot_log_uncached(log_path: str, max_lines: int = 25000) -> Dict[s
 
     node_rx_counts: defaultdict[int, int] = defaultdict(int)
     node_rx_counts_24h: defaultdict[int, int] = defaultdict(int)
-    cutoff_24h = datetime.now() - timedelta(hours=24)
     for e in recent_messages:
         if e.get("dir") != "in":
             continue
@@ -1580,10 +1591,11 @@ def _activity_series(
     hourly_in: Dict[str, int],
     hourly_out: Optional[Dict[str, int]] = None,
     *,
-    hours: int = 48,
+    hours: int = STATS_WINDOW_HOURS,
+    end: Optional[datetime] = None,
 ) -> tuple[List[str], List[int], List[int]]:
     labels, recv, sent, _ch, _air = _activity_chart_series(
-        hourly_in, hourly_out or {}, hours=hours
+        hourly_in, hourly_out or {}, hours=hours, end=end
     )
     return labels, recv, sent
 
@@ -1592,7 +1604,8 @@ def _activity_chart_series(
     hourly_in: Dict[str, Any],
     hourly_out: Optional[Dict[str, Any]] = None,
     *,
-    hours: int = 48,
+    hours: int = STATS_WINDOW_HOURS,
+    end: Optional[datetime] = None,
 ) -> tuple[
     List[str],
     List[int],
@@ -1600,12 +1613,18 @@ def _activity_chart_series(
     List[Optional[float]],
     List[Optional[float]],
 ]:
-    """Hourly Empfangen/Gesendet (Kanal+DM); util series attached when live samples exist."""
+    """Continuous last-N-hour Empfangen/Gesendet; util series attached when live samples exist."""
     incoming = hourly_in or {}
     outgoing = hourly_out or {}
-    keys = sorted(set(incoming) | set(outgoing))[-hours:]
-    if not keys:
+    hours = max(1, int(hours))
+    if end is None and not incoming and not outgoing:
         return [], [], [], [], []
+    end_dt = end or datetime.now()
+    end_hour = end_dt.replace(minute=0, second=0, microsecond=0)
+    keys = [
+        (end_hour - timedelta(hours=i)).strftime("%Y-%m-%d %H:00:00")
+        for i in range(hours - 1, -1, -1)
+    ]
     labels: List[str] = []
     recv: List[int] = []
     sent: List[int] = []
@@ -2385,12 +2404,18 @@ def _kpi_cards(log: Dict[str, Any], rt: Dict[str, Any], cmd: Any) -> List[Any]:
     """KPI tiles as (key, html); shared by the page render and the live-refresh endpoint."""
     link = rt.get("link_status")
     return [
-        ("messages", _metric_card("Nachrichten", str(log["total_messages"]), "meshbot.log", key="messages")),
+        ("messages", _metric_card("Nachrichten", str(log["total_messages"]), "letzte 24h", key="messages")),
         (
             "commands",
-            _metric_card("Befehle", str(len(cmd)), f"{sum(cmd.values())} Aufrufe", "text-success", key="commands"),
+            _metric_card(
+                "Befehle",
+                str(len(cmd)),
+                f"{sum(cmd.values())} Aufrufe (24h)",
+                "text-success",
+                key="commands",
+            ),
         ),
-        ("users", _metric_card("Nutzer", str(len(log["unique_users"])), "eindeutig", "text-info", key="users")),
+        ("users", _metric_card("Nutzer", str(len(log["unique_users"])), "letzte 24h", "text-info", key="users")),
         (
             "bbs_public",
             _metric_card(
@@ -2538,11 +2563,13 @@ def _stats_sections(data: Dict[str, Any], *, messages_channel: Optional[int] = N
         "motd": _section_html("chat-quote", "Message of the Day", f'<p class="motd-box mb-0">{motd_text}</p>'),
         "activity": _section_html(
             "activity",
-            "Aktivität über die Zeit",
+            "Aktivität über die Zeit (24h)",
             activity_chart_body,
         ),
         "cmd_chart": _section_html(
-            "bar-chart", "Top-Befehle", f'<div class="dash-card-body">{cmd_chart_body}</div>'
+            "bar-chart",
+            "Top-Befehle (24h)",
+            f'<div class="dash-card-body">{cmd_chart_body}</div>',
         ),
         "dm_delivery": _section_html(
             "envelope-check",
