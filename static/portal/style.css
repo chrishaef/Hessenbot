@@ -833,6 +833,53 @@ body.page-login {
 
 .dash-list li:last-child { border-bottom: none; }
 
+/* Leaderboard rows mirror Messages (meta + body), value sits right like a KPI. */
+.dash-leaderboard.dash-list > .dash-leaderboard-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.55rem 0;
+  border-bottom: 1px solid var(--card-border);
+  word-break: normal;
+}
+
+.dash-leaderboard.dash-list > .dash-leaderboard-row:last-child {
+  border-bottom: none;
+}
+
+.dash-leaderboard-main {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.dash-leaderboard-cat {
+  font-size: 0.82rem;
+  color: var(--text-muted, #6c757d);
+  line-height: 1.35;
+  margin-bottom: 0.2rem;
+}
+
+.dash-leaderboard-node {
+  font-size: 0.9rem;
+  line-height: 1.45;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dash-leaderboard-val {
+  flex: 0 0 auto;
+  font-family: var(--mono-font);
+  font-size: 0.9rem;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  line-height: 1.35;
+  white-space: nowrap;
+  color: var(--text-primary);
+}
+
 .dash-toplist-msg {
   display: block;
   padding: 0.55rem 0;
