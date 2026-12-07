@@ -1136,7 +1136,7 @@ def _ping_signal_line(hop: str, snr=None, rssi=None) -> str:
     else:
         hop_txt = _hop_count_label(hop_n)
     sig = _fmt_rf_signal(snr, rssi)
-    path = f"{hop_txt} · via MQTT" if link == "LoRa+MQTT" else hop_txt
+    path = f"{hop_txt} · 📡 Funk & ☁️ MQTT" if link == "LoRa+MQTT" else hop_txt
     if sig:
         return f"📶 {sig} · {path}"
     return f"📶 {path}"

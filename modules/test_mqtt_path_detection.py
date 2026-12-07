@@ -27,8 +27,8 @@ class MqttPathDetectionTests(unittest.TestCase):
         self.assertEqual(parse_hop_info("3 Hops viaMQTT"), (3, "LoRa+MQTT"))
         self.assertEqual(parse_hop_info("3 Hops MQTT"), (3, "MQTT"))
         out = build_test_reply("Ada", "Kassel", "JO41", "2 Hops viaMQTT", 4.0, -100)
-        self.assertIn("📡 Funk · via MQTT · 2 Hops", out)
-        self.assertNotIn("☁️ MQTT", out)
+        self.assertIn("📡 Funk & ☁️ MQTT · 2 Hops", out)
+        self.assertNotIn("\n☁️ MQTT", out)
 
 
 if __name__ == "__main__":

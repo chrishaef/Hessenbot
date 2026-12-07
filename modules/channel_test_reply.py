@@ -89,7 +89,7 @@ def build_test_reply(
         transport = "☁️ MQTT"
     elif link == "LoRa+MQTT":
         # Last hop Funk, ViaMQTT bit set (Meshtastic header flag along the path).
-        transport = "📡 Funk · via MQTT"
+        transport = "📡 Funk & ☁️ MQTT"
     else:
         transport = "📡 Funk"
     if hop_n is None:
