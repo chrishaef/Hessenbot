@@ -1403,6 +1403,18 @@ def _dashboard_messages_channel() -> int:
     return 1
 
 
+def _parse_dashboard_channel(raw: Any, *, default: Optional[int] = None) -> int:
+    """Validate a public dashboard channel query value; fall back to default / config."""
+    fallback = _dashboard_messages_channel() if default is None else int(default)
+    try:
+        ch = int(raw)
+    except (TypeError, ValueError):
+        return fallback
+    if ch < 0 or ch > 7:
+        return fallback
+    return ch
+
+
 def _dashboard_channel_title(channel: int, rx_node: int = 1) -> str:
     try:
         from modules.system import format_channel_label
@@ -1412,13 +1424,47 @@ def _dashboard_channel_title(channel: int, rx_node: int = 1) -> str:
         return f"Kanal {channel}"
 
 
-def _dashboard_messages_heading(channel: int) -> str:
-    """Überschrift-Zusatz z. B. „Kanal 1 · #1MeshHessen“."""
-    name = _dashboard_channel_title(channel)
-    generic = f"Kanal {channel}"
-    if name == generic or name == f"Channel{channel}":
-        return html_escape(generic)
-    return html_escape(f"{generic} · {name}")
+def _dashboard_channel_choices(selected: int) -> List[Dict[str, Any]]:
+    """Radio channels for the Messages dropdown; always includes the selected index."""
+    channels: List[Dict[str, Any]] = []
+    try:
+        from modules.admin_web_ops import list_radio_channels
+
+        channels = list(list_radio_channels() or [])
+    except Exception:
+        channels = []
+    by_num: Dict[int, Dict[str, Any]] = {}
+    for entry in channels:
+        try:
+            num = int(entry.get("number"))
+        except (TypeError, ValueError, AttributeError):
+            continue
+        label = str(entry.get("label") or f"Kanal {num}").strip() or f"Kanal {num}"
+        by_num[num] = {"number": num, "label": label}
+    if selected not in by_num:
+        by_num[selected] = {
+            "number": selected,
+            "label": _dashboard_channel_title(selected),
+        }
+    return [by_num[n] for n in sorted(by_num)]
+
+
+def _render_messages_channel_select(selected: int, channels: List[Dict[str, Any]]) -> str:
+    opts = []
+    for entry in channels:
+        num = int(entry["number"])
+        label = str(entry.get("label") or f"Kanal {num}")
+        sel = " selected" if num == selected else ""
+        opts.append(
+            f'<option value="{num}"{sel}>{html_escape(label)} (#{num})</option>'
+        )
+    return (
+        '<label class="visually-hidden" for="dash-messages-channel">Kanal</label>'
+        '<select id="dash-messages-channel" class="form-select form-select-sm dash-messages-channel" '
+        'data-dash-messages-channel aria-label="Kanal">'
+        + "".join(opts)
+        + "</select>"
+    )
 
 
 def _render_toplist_html(
@@ -1980,10 +2026,9 @@ def _rate_line_html(rate: Any) -> str:
     """Subtitle line "≈ N Pakete/h" (extrapolated while < 1 h observed; no number in the first 5 min)."""
     if rate.get("building"):
         return '<span class="metric-rate-text"><strong>—</strong> Pakete/h · Verlauf wird aufgebaut …</span>'
-    hint = " (Hochrechnung)" if rate.get("partial") else ""
     return (
         f'<span class="metric-rate-text">≈ <strong>{_fmt_int_de(rate.get("per_hour") or 0)}</strong>'
-        f" Pakete/h{hint}</span>"
+        f" Pakete/h</span>"
     )
 
 
@@ -2260,7 +2305,7 @@ def _chart_payload(data: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-def _stats_sections(data: Dict[str, Any]) -> Dict[str, str]:
+def _stats_sections(data: Dict[str, Any], *, messages_channel: Optional[int] = None) -> Dict[str, str]:
     """Inner HTML of every live-refreshed card on the Statistik view."""
     log = data["log"]
     rt = data["runtime"]
@@ -2276,8 +2321,12 @@ def _stats_sections(data: Dict[str, Any]) -> Dict[str, str]:
         if charts["cmdLabels"]
         else '<p class="text-muted small mb-0">Noch keine Befehle im Log.</p>'
     )
-    msg_ch = _dashboard_messages_channel()
-    msg_ch_heading = _dashboard_messages_heading(msg_ch)
+    if messages_channel is not None:
+        msg_ch = _parse_dashboard_channel(messages_channel)
+    else:
+        msg_ch = _dashboard_messages_channel()
+    channel_choices = _dashboard_channel_choices(msg_ch)
+    channel_select = _render_messages_channel_select(msg_ch, channel_choices)
     toplist_html = _render_toplist_html(log, channel=msg_ch, log_dir=data.get("log_dir"))
     leaderboard_html = _render_mesh_leaderboard_html(rt.get("mesh_leaderboard") or {}, log=log)
     want_ack_dm = bool(data.get("want_ack_on_dm"))
@@ -2298,6 +2347,11 @@ def _stats_sections(data: Dict[str, Any]) -> Dict[str, str]:
             "</p>"
         )
     motd_text = html_escape(str(rt.get("motd", "—"))[:500])
+    messages_title = (
+        '<span class="dash-messages-title">'
+        '<i class="bi bi-chat-left-text me-2 text-success"></i>Messages'
+        f"</span>{channel_select}"
+    )
     return {
         "motd": _section_html("chat-quote", "Message of the Day", f'<p class="motd-box mb-0">{motd_text}</p>'),
         "activity": _section_html(
@@ -2313,10 +2367,9 @@ def _stats_sections(data: Dict[str, Any]) -> Dict[str, str]:
             "DM-Zustellung (24h)",
             f'<div class="dash-card-body">{dm_delivery_body}</div>',
         ),
-        "messages": _section_html(
-            "chat-left-text",
-            f'Messages <span class="text-muted fw-normal fs-6">— {msg_ch_heading}</span>',
-            toplist_html,
+        "messages": (
+            f'<h2 class="section-title h5 dash-messages-heading">{messages_title}</h2>'
+            f"{toplist_html}"
         ),
         "leaderboard": _section_html("award", "Leaderboard (24h)", leaderboard_html),
         "recent_cmds": _section_html(
@@ -2374,8 +2427,12 @@ def _nodedb_sections(data: Dict[str, Any]) -> Dict[str, str]:
     }
 
 
-def _live_sections(data: Dict[str, Any], view: str) -> Dict[str, str]:
-    builder = {"stats": _stats_sections, "bbs": _bbs_sections, "nodedb": _nodedb_sections}[view]
+def _live_sections(
+    data: Dict[str, Any], view: str, *, messages_channel: Optional[int] = None
+) -> Dict[str, str]:
+    if view == "stats":
+        return _stats_sections(data, messages_channel=messages_channel)
+    builder = {"bbs": _bbs_sections, "nodedb": _nodedb_sections}[view]
     return builder(data)
 
 
@@ -2384,15 +2441,24 @@ _live_cache: Dict[Any, Dict[str, Any]] = {}
 _live_cache_lock = threading.Lock()
 
 
-def collect_live_payload(log_dir: str, view: str = "stats") -> Dict[str, Any]:
+def collect_live_payload(
+    log_dir: str, view: str = "stats", *, messages_channel: Optional[int] = None
+) -> Dict[str, Any]:
     """Public JSON for live dashboard refresh of one view (rendered fragments only, no secrets).
 
     Results are cached for a few seconds so many open browsers do not multiply the parsing work.
     """
     if view not in LIVE_VIEWS:
         view = "stats"
+    channel = None
+    if view == "stats":
+        channel = (
+            _parse_dashboard_channel(messages_channel)
+            if messages_channel is not None
+            else _dashboard_messages_channel()
+        )
     now = time.time()
-    key = (log_dir, view)
+    key = (log_dir, view, channel)
     with _live_cache_lock:
         hit = _live_cache.get(key)
         if hit is not None and (now - hit["ts"]) < _LIVE_TTL_SEC:
@@ -2401,11 +2467,12 @@ def collect_live_payload(log_dir: str, view: str = "stats") -> Dict[str, Any]:
     payload: Dict[str, Any] = {
         "ts": now,
         "view": view,
-        "sections": _live_sections(data, view),
+        "sections": _live_sections(data, view, messages_channel=channel),
     }
     if view == "stats":
         payload["tiles"] = {k: h.strip() for k, h in _kpi_cards(data["log"], data["runtime"], _command_counter(data["log"]))}
         payload["charts"] = _chart_payload(data)
+        payload["messages_channel"] = channel
     with _live_cache_lock:
         _live_cache[key] = {"ts": now, "payload": payload}
     return payload
@@ -2492,7 +2559,7 @@ def render_dashboard_page(data: Dict[str, Any]) -> str:
 <script type="application/json" id="dash-chart-data">{chart_data_json}</script>
 <script src="/static/portal/chart.umd.min.js"></script>
 <script src="/static/portal/dashboard-charts.js?v=2"></script>
-<script src="/static/portal/dashboard-live.js?v=3"></script>
+<script src="/static/portal/dashboard-live.js?v=4"></script>
 <script src="/static/portal/dashboard-views.js?v=4"></script>
 """
 

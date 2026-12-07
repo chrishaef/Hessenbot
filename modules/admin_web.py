@@ -434,8 +434,17 @@ def create_app(
         from modules.web_dashboard import collect_live_payload
 
         view = request.args.get("view", "stats")
+        channel_raw = request.args.get("channel")
+        messages_channel = None
+        if channel_raw is not None and str(channel_raw).strip() != "":
+            try:
+                messages_channel = int(channel_raw)
+            except (TypeError, ValueError):
+                messages_channel = None
         try:
-            payload = collect_live_payload(log_dir, view)
+            payload = collect_live_payload(
+                log_dir, view, messages_channel=messages_channel
+            )
         except Exception:
             from modules.log import logger
 

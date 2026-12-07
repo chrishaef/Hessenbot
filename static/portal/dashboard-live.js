@@ -12,6 +12,7 @@
   var api = root.getAttribute("data-api") || "/api/public/dashboard-live";
   var pollMs = 15000;
   var inflight = false;
+  var messagesChannel = null;
 
   function activeView() {
     var view = "stats";
@@ -19,6 +20,13 @@
       if (!panel.hidden) view = panel.getAttribute("data-dash-panel") || "stats";
     });
     return view;
+  }
+
+  function readMessagesChannel() {
+    var sel = root.querySelector("[data-dash-messages-channel]");
+    if (!sel || sel.value === "") return messagesChannel;
+    messagesChannel = sel.value;
+    return messagesChannel;
   }
 
   function parseFragment(html) {
@@ -51,6 +59,12 @@
     });
     clone.querySelectorAll("table.nodes-table").forEach(function (t) {
       t.removeAttribute("data-nodedb-sort-init");
+    });
+    clone.querySelectorAll("[data-dash-messages-channel]").forEach(function (sel) {
+      Array.prototype.forEach.call(sel.options, function (opt) {
+        opt.removeAttribute("selected");
+      });
+      sel.removeAttribute("value");
     });
     // Ignore client-side column reorder when comparing live fragments.
     clone.querySelectorAll("table.nodes-table tbody").forEach(function (tbody) {
@@ -91,6 +105,8 @@
     var input = el.querySelector(".nodedb-search-input");
     var query = input ? input.value : "";
     var hadFocus = !!input && document.activeElement === input;
+    var channelSel = el.querySelector("[data-dash-messages-channel]");
+    var keepChannel = channelSel ? channelSel.value : messagesChannel;
 
     if (window.hessenbotCharts) window.hessenbotCharts.destroyIn(el);
     el.innerHTML = html;
@@ -107,10 +123,18 @@
     if (window.hessenbotNodedbSortInit) {
       window.hessenbotNodedbSortInit(el);
     }
+    var freshChannel = el.querySelector("[data-dash-messages-channel]");
+    if (freshChannel && keepChannel != null && keepChannel !== "") {
+      freshChannel.value = String(keepChannel);
+      messagesChannel = freshChannel.value;
+    }
   }
 
   function apply(data) {
     if (!data) return;
+    if (data.messages_channel != null && messagesChannel == null) {
+      messagesChannel = String(data.messages_channel);
+    }
     var tiles = data.tiles || {};
     Object.keys(tiles).forEach(function (key) {
       updateTile(key, tiles[key]);
@@ -125,7 +149,15 @@
   function refresh() {
     if (inflight) return;
     inflight = true;
-    fetch(api + "?view=" + encodeURIComponent(activeView()), {
+    var view = activeView();
+    var url = api + "?view=" + encodeURIComponent(view);
+    if (view === "stats") {
+      var ch = readMessagesChannel();
+      if (ch != null && ch !== "") {
+        url += "&channel=" + encodeURIComponent(ch);
+      }
+    }
+    fetch(url, {
       credentials: "same-origin",
       cache: "no-store",
       headers: { Accept: "application/json" },
@@ -147,6 +179,13 @@
     if (!document.hidden) refresh();
   }
 
+  root.addEventListener("change", function (ev) {
+    var t = ev.target;
+    if (!t || !t.matches || !t.matches("[data-dash-messages-channel]")) return;
+    messagesChannel = t.value;
+    refresh();
+  });
+
   setInterval(poll, pollMs);
   document.addEventListener("visibilitychange", poll);
   var seenView = null;
@@ -156,4 +195,6 @@
     seenView = view;
     if (changed) window.setTimeout(poll, 100);
   });
+
+  readMessagesChannel();
 })();
