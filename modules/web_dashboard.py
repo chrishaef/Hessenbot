@@ -2668,7 +2668,7 @@ def render_dashboard_page(data: Dict[str, Any]) -> str:
 
 <script type="application/json" id="dash-chart-data">{chart_data_json}</script>
 <script src="/static/portal/chart.umd.min.js"></script>
-<script src="/static/portal/dashboard-charts.js?v=4"></script>
+<script src="/static/portal/dashboard-charts.js?v=5"></script>
 <script src="/static/portal/dashboard-live.js?v=4"></script>
 <script src="/static/portal/dashboard-views.js?v=4"></script>
 """
