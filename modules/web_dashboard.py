@@ -2046,7 +2046,12 @@ def _hardware_status_card(link: Optional[Dict[str, Any]]) -> str:
     if not isinstance(hw, list) or not hw:
         return _status_card(title, "—", "", "unknown", kind="hardware")
     if any(h.get("connected") for h in hw):
-        return _status_card(title, "Verbunden", "", "ok", kind="hardware", rate=_link_rate(link, "lora"))
+        mqtt = (link or {}).get("mqtt")
+        hf_only = isinstance(mqtt, dict) and mqtt.get("node_enabled") is False
+        if not hf_only:
+            hf_only = any(h.get("connected") and h.get("mqtt_enabled") is False for h in hw)
+        value = "Verbunden HF-Only" if hf_only else "Verbunden"
+        return _status_card(title, value, "", "ok", kind="hardware", rate=_link_rate(link, "lora"))
     first = hw[0]
     state = "warn" if first.get("state") == "warn" else "down"
     return _status_card(title, "Getrennt", str(first.get("detail") or ""), state, kind="hardware")
@@ -2058,6 +2063,8 @@ def _mqtt_status_card(link: Optional[Dict[str, Any]]) -> str:
     mqtt = (link or {}).get("mqtt")
     if not isinstance(mqtt, dict):
         return _status_card(title, "—", "", "unknown", kind="mqtt")
+    if mqtt.get("node_enabled") is False:
+        return _status_card(title, "Deaktiviert", "Am Node nicht aktiviert", "unknown", kind="mqtt")
     state = str(mqtt.get("state") or "unknown")
     text = str(mqtt.get("text") or "")
     if state == "ok":

@@ -13,19 +13,33 @@ from modules.web_dashboard import (
 )
 
 
-def _link(hw_connected=True, mqtt_state="ok"):
-    return {
-        "hardware": [
-            {
-                "interface": 1,
-                "type_label": "Serial (USB)",
-                "state": "ok" if hw_connected else "down",
-                "connected": hw_connected,
-                "detail": "" if hw_connected else "Reconnect geplant (Watchdog)",
-            }
-        ],
-        "mqtt": {"state": mqtt_state, "text": "Daten fließen", "detail": "MQTT am Node aktiv"},
+def _link(hw_connected=True, mqtt_state="ok", node_enabled=True):
+    mqtt = {"state": mqtt_state, "text": "Daten fließen", "detail": "MQTT am Node aktiv"}
+    if node_enabled is False:
+        mqtt = {
+            "state": "unknown",
+            "text": "Am Node nicht aktiviert",
+            "detail": "",
+            "node_enabled": False,
+            "last_rx_ts": None,
+            "last_rx_age_sec": None,
+        }
+    elif node_enabled is not None:
+        mqtt["node_enabled"] = node_enabled
+    hw = {
+        "interface": 1,
+        "type_label": "Serial (USB)",
+        "state": "ok" if hw_connected else "down",
+        "connected": hw_connected,
+        "detail": "" if hw_connected else "Reconnect geplant (Watchdog)",
+        "mqtt_enabled": node_enabled if hw_connected else None,
+        "text": (
+            "Verbunden HF-Only"
+            if hw_connected and node_enabled is False
+            else ("Verbunden" if hw_connected else "Nicht verbunden")
+        ),
     }
+    return {"hardware": [hw], "mqtt": mqtt}
 
 
 def _rate(series, per_hour=0, partial=False, building=False):
@@ -50,7 +64,23 @@ class DashboardStatusCardTests(unittest.TestCase):
     def test_mqtt_states(self):
         self.assertIn("Verbunden", _mqtt_status_card(_link(mqtt_state="ok")))
         self.assertIn("Keine Daten", _mqtt_status_card(_link(mqtt_state="warn")))
-        self.assertIn("Unbekannt", _mqtt_status_card(_link(mqtt_state="unknown")))
+        self.assertIn("Unbekannt", _mqtt_status_card(_link(mqtt_state="unknown", node_enabled=None)))
+        html = _mqtt_status_card(_link(node_enabled=False))
+        self.assertIn("Deaktiviert", html)
+        self.assertIn("Am Node nicht aktiviert", html)
+        self.assertNotIn("Verbunden", html)
+        self.assertNotIn("Keine Daten", html)
+        self.assertNotIn("Unbekannt", html)
+        self.assertNotIn("Pakete/h", html)
+        self.assertNotIn("<svg", html)
+
+    def test_hardware_hf_only_when_mqtt_disabled(self):
+        html = _hardware_status_card(_link(True, node_enabled=False))
+        self.assertIn("Verbunden HF-Only", html)
+        self.assertIn("status-up", html)
+        normal = _hardware_status_card(_link(True, node_enabled=True))
+        self.assertIn("Verbunden", normal)
+        self.assertNotIn("HF-Only", normal)
 
     def test_safe_status_card_survives_malformed_link_data(self):
         html = _safe_status_card(_hardware_status_card, {"hardware": ["not-a-dict"]}, "Funk-Hardware", "hardware")
