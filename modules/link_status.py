@@ -39,31 +39,68 @@ _INTERFACE_TYPE_LABELS = {
 }
 
 
-def packet_via_mqtt_transport(packet: Any) -> bool:
-    """True when the packet reached the node through its MQTT connection."""
+def packet_transport_mechanism(packet: Any) -> str:
+    """Raw transport_mechanism string from a MeshPacket dict (may be empty)."""
     if not isinstance(packet, dict):
-        return False
+        return ""
     decoded = packet.get("decoded") if isinstance(packet.get("decoded"), dict) else {}
-    tm = str(
+    return str(
         packet.get("transport_mechanism")
         or packet.get("transportMechanism")
         or decoded.get("transport_mechanism")
         or decoded.get("transportMechanism")
         or ""
-    ).lower()
+    )
+
+
+def packet_crossed_mqtt(packet: Any) -> bool:
+    """True when MeshPacket.via_mqtt is set — MQTT somewhere on the path.
+
+    Meshtastic: ViaMQTT travels in the unencrypted LoRa header, so a packet can
+    arrive over Funk (TRANSPORT_LORA) while still having via_mqtt=true after an
+    earlier MQTT bridge hop. Distinct from ``packet_via_mqtt_transport`` (last hop).
+    """
+    if not isinstance(packet, dict):
+        return False
+    decoded = packet.get("decoded") if isinstance(packet.get("decoded"), dict) else {}
+    return bool(
+        packet.get("viaMqtt")
+        or packet.get("via_mqtt")
+        or decoded.get("viaMqtt")
+        or decoded.get("via_mqtt")
+    )
+
+
+def packet_via_mqtt_transport(packet: Any) -> bool:
+    """True when the packet's *last* hop into this node was the MQTT connection.
+
+    Prefer ``transport_mechanism`` (TRANSPORT_MQTT). Only fall back to via_mqtt
+    when transport is unknown — a LoRa RX with via_mqtt=true is still Funk last hop.
+    """
+    if not isinstance(packet, dict):
+        return False
+    tm = packet_transport_mechanism(packet).lower()
     if tm:
         return "mqtt" in tm
-    return bool(packet.get("viaMqtt") or decoded.get("viaMqtt"))
+    return packet_crossed_mqtt(packet)
 
 
 def packet_rx_via(packet: Any) -> str:
-    """Stable RX path for logs/UI: ``mqtt`` or ``radio`` (Funk / LoRa)."""
+    """Stable last-hop RX path for logs/UI: ``mqtt`` or ``radio`` (Funk / LoRa)."""
     return "mqtt" if packet_via_mqtt_transport(packet) else "radio"
 
 
 def rx_via_log_token(packet: Any) -> str:
-    """Suffix for meshbot/messages.log lines, e.g. `` Via:MQTT`` / `` Via:Funk``."""
-    return " Via:MQTT" if packet_rx_via(packet) == "mqtt" else " Via:Funk"
+    """Suffix for meshbot/messages.log lines, e.g. `` Via:MQTT`` / `` Via:Funk``.
+
+    Last hop only. When Funk arrived but ViaMQTT was set along the path, append
+    ``+MQTT`` so Statistik/Admin can still see the bridge (`` Via:Funk+MQTT``).
+    """
+    if packet_rx_via(packet) == "mqtt":
+        return " Via:MQTT"
+    if packet_crossed_mqtt(packet):
+        return " Via:Funk+MQTT"
+    return " Via:Funk"
 
 
 def record_rx(packet: Any, iface_idx: Optional[int], now: Optional[float] = None) -> None:

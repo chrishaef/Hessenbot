@@ -59,7 +59,8 @@ def _parse_ts_from_log_line(line: str) -> Optional[datetime]:
 
 _REALM_TEXT_PREFIX_RE = re.compile(r"^[\w.*-]+\s*\|\s*", re.IGNORECASE)
 # Persisted RX path on meshbot/messages.log lines (see link_status.rx_via_log_token).
-_RX_VIA_TOKEN_RE = re.compile(r"\s+Via:(MQTT|Funk)\b", re.IGNORECASE)
+# Last-hop badge; optional ``+MQTT`` when ViaMQTT was set on a Funk RX.
+_RX_VIA_TOKEN_RE = re.compile(r"\s+Via:(MQTT|Funk(?:\+MQTT)?)\b", re.IGNORECASE)
 
 
 def _strip_realm_text_prefix(text: str) -> str:
@@ -73,13 +74,22 @@ def _strip_realm_text_prefix(text: str) -> str:
 
 
 def split_rx_via_token(text: str) -> Tuple[str, Optional[str]]:
-    """Strip ``Via:MQTT`` / ``Via:Funk`` from a log line; return (cleaned, ``mqtt``|``radio``|None)."""
+    """Strip ``Via:MQTT`` / ``Via:Funk`` / ``Via:Funk+MQTT`` from a log line.
+
+    Returns (cleaned, ``mqtt``|``radio``|``radio+mqtt``|None).
+    """
     if not text:
         return text, None
     m = _RX_VIA_TOKEN_RE.search(text)
     if not m:
         return text, None
-    via = "mqtt" if m.group(1).upper() == "MQTT" else "radio"
+    token = m.group(1).upper()
+    if token == "MQTT":
+        via: Optional[str] = "mqtt"
+    elif "MQTT" in token:
+        via = "radio+mqtt"
+    else:
+        via = "radio"
     cleaned = (text[: m.start()] + text[m.end() :]).rstrip()
     return cleaned, via
 
@@ -89,6 +99,11 @@ def format_message_transport_badge(transport: Optional[str]) -> str:
     if transport == "mqtt":
         return (
             '<span class="badge bg-info text-dark" title="Empfangen über MQTT">MQTT</span>'
+        )
+    if transport == "radio+mqtt":
+        return (
+            '<span class="badge bg-secondary" title="Letzter Hop Funk; ViaMQTT auf dem Pfad">'
+            "Funk+MQTT</span>"
         )
     if transport == "radio":
         return (

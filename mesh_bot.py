@@ -1577,7 +1577,9 @@ def onReceive(packet, interface):
                 return
             message_log_string = message_string.replace('\r', ' ').replace('\n', ' ')
             decoded = packet.get('decoded') or {}
-            via_mqtt = decoded.get('viaMqtt', False)
+            from modules.link_status import packet_crossed_mqtt
+
+            via_mqtt = packet_crossed_mqtt(packet)
             transport_mechanism = (
                 packet.get('transport_mechanism')
                 or packet.get('transportMechanism')
@@ -1636,7 +1638,7 @@ def onReceive(packet, interface):
             ):
                 wait_for_hop_enrichment(packet)
             decoded = packet.get('decoded') or {}
-            via_mqtt = decoded.get('viaMqtt', False)
+            via_mqtt = packet_crossed_mqtt(packet)
             transport_mechanism = (
                 packet.get('transport_mechanism')
                 or packet.get('transportMechanism')
@@ -1695,12 +1697,21 @@ def onReceive(packet, interface):
                 and "lora" in str(transport_mechanism).lower()
                 and (snr != 0 or rssi != 0)
                 and hop_count == 0
+                and transport_label is None
             ):
                 hop = "Direct"
             elif transport_label == "MQTT":
                 hop = f"{hop_count} Hop MQTT" if hop_count == 1 else f"{hop_count} Hops MQTT"
             elif transport_label == "Gateway":
                 hop = f"{hop_count} Hop Gateway" if hop_count == 1 else f"{hop_count} Hops Gateway"
+            elif transport_label == "FunkMQTT":
+                # Last hop LoRa, ViaMQTT bit set (MQTT bridge earlier on the path).
+                if hop_count == 0:
+                    hop = "Direct viaMQTT"
+                elif hop_count == 1:
+                    hop = "1 Hop viaMQTT"
+                else:
+                    hop = f"{hop_count} Hops viaMQTT"
             elif hop_count > 0:
                 hop = f"{hop_count} Hop" if hop_count == 1 else f"{hop_count} Hops"
             else:
