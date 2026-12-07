@@ -6,6 +6,7 @@ Notable changes for Hessenbot (Meshhessen). Format inspired by [Keep a Changelog
 
 ### Changed
 
+- **Log-Auswertung**: Live-Dateien `meshbot.log` / `messages.log` haben Vorrang vor `*.YYYY-MM-DD`-Rotationen (Merge verwirft heutige Zeilen nicht mehr)
 - **update.sh**: Logs bleiben liegen (kein Beiseite-Schieben); einmalig Restore aus `.local_backup`; nach Pull Marker-Zeile in `meshbot.log` mit Branch/Commit
 - **Web-Portal Statistik**: findet Rotationen auch in `logs/.local_backup` (Fallback); nach Mitternacht aktuelle Datei **plus** neueste Rotation
 - **Web-Admin Einstellungen**: `sysloglevel` als Dropdown (DEBUG … CRITICAL) statt Freitext

@@ -557,48 +557,87 @@ def load_public_channel_toplist(
     return list(reversed(filtered[-limit:]))
 
 
+# TimedRotatingFileHandler (when=midnight): live file is ``meshbot.log`` /
+# ``messages.log``; after roll the previous day is ``meshbot.log.YYYY-MM-DD``.
+# Optional ``.<pid>`` suffix comes from older update.sh aside copies.
+_ROTATED_LOG_RE = re.compile(
+    r"^(?P<stem>.+\.log)\.(?P<date>\d{4}-\d{2}-\d{2})(?:\.(?P<pid>\d+))?$"
+)
+
+
 def _resolve_rotated_log_paths(
     log_dir: str, basename: str, *, max_backups: int = 1
 ) -> List[str]:
-    """Current log plus the most recent rotated backup (midnight rotation).
+    """Live log first, then newest dated rotation(s).
 
-    Also checks ``logs/.local_backup/`` — ``update.sh`` temporarily moves
-    untracked ``meshbot.log.*`` there around ``git pull``.
+    Live: ``{basename}`` (e.g. meshbot.log). Rotations: ``{basename}.YYYY-MM-DD``.
+    Also scans ``logs/.local_backup/`` for aside copies left by older update.sh.
     """
     base = os.path.realpath(log_dir)
     paths: List[str] = []
     primary = os.path.join(base, basename)
     if os.path.isfile(primary):
         paths.append(primary)
-    candidates: List[str] = []
+
+    # date -> (prefer_live_dir, mtime, path)
+    by_date: Dict[str, Tuple[int, float, str]] = {}
     for pattern_dir in (base, os.path.join(base, ".local_backup")):
-        candidates.extend(
-            p
-            for p in glob.glob(os.path.join(pattern_dir, f"{basename}.*"))
-            if os.path.isfile(p)
-        )
-    # Prefer real rotations (meshbot.log.YYYY-MM-DD) over aside copies
-    # (meshbot.log.YYYY-MM-DD.<pid>) when both exist — newest mtime wins.
-    backups = sorted(candidates, key=os.path.getmtime, reverse=True)
-    for path in backups:
-        if path in paths:
-            continue
-        paths.append(path)
-        if len(paths) >= 1 + max_backups:
-            break
+        in_live_dir = 1 if pattern_dir == base else 0
+        for path in glob.glob(os.path.join(pattern_dir, f"{basename}.*")):
+            if not os.path.isfile(path):
+                continue
+            m = _ROTATED_LOG_RE.match(os.path.basename(path))
+            if not m or m.group("stem") != basename:
+                continue
+            date = m.group("date")
+            try:
+                mtime = os.path.getmtime(path)
+            except OSError:
+                continue
+            rank = (in_live_dir, mtime, path)
+            prev = by_date.get(date)
+            if prev is None or rank[:2] > prev[:2]:
+                by_date[date] = rank
+
+    for date in sorted(by_date.keys(), reverse=True)[: max(0, int(max_backups))]:
+        path = by_date[date][2]
+        if path not in paths:
+            paths.append(path)
     return paths
 
 
 def _tail_merged_log_paths(paths: List[str], max_lines: int) -> List[str]:
-    """Tail lines from rotated logs in chronological order (oldest file first)."""
+    """Merge live + rotated tails; never drop the live file's newest lines.
+
+    ``paths[0]`` is the live undated log. Older rotations only fill remaining
+    budget. Final order is chronological by log timestamp when parseable.
+    """
     if not paths:
         return []
+    max_lines = max(1, int(max_lines))
+    live = paths[0]
+    live_lines = _tail_lines(live, max_lines)
     if len(paths) == 1:
-        return _tail_lines(paths[0], max_lines)
-    per_file = max(max_lines // len(paths), 400)
-    merged: List[str] = []
-    for path in reversed(paths):
-        merged.extend(_tail_lines(path, per_file))
+        return live_lines
+
+    room = max_lines - len(live_lines)
+    older: List[str] = []
+    if room > 0:
+        # paths[1:] already newest-date-first; read oldest-of-those first.
+        for path in reversed(paths[1:]):
+            older.extend(_tail_lines(path, room))
+        if len(older) > room:
+            older = older[-room:]
+
+    merged = older + live_lines
+
+    def _ts_key(line: str):
+        ts = _parse_ts(line)
+        return ts or datetime.min
+
+    # Stable chronological order across files (live lines win on equal ts via
+    # coming later before sort — re-sort everything for display/parse).
+    merged.sort(key=_ts_key)
     if len(merged) > max_lines:
         merged = merged[-max_lines:]
     return merged
