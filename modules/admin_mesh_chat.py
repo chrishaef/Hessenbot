@@ -560,20 +560,32 @@ def load_public_channel_toplist(
 def _resolve_rotated_log_paths(
     log_dir: str, basename: str, *, max_backups: int = 1
 ) -> List[str]:
-    """Current log plus the most recent rotated backup (midnight rotation)."""
+    """Current log plus the most recent rotated backup (midnight rotation).
+
+    Also checks ``logs/.local_backup/`` — ``update.sh`` temporarily moves
+    untracked ``meshbot.log.*`` there around ``git pull``.
+    """
     base = os.path.realpath(log_dir)
     paths: List[str] = []
     primary = os.path.join(base, basename)
     if os.path.isfile(primary):
         paths.append(primary)
-    backups = sorted(
-        (p for p in glob.glob(os.path.join(base, f"{basename}.*")) if os.path.isfile(p)),
-        key=os.path.getmtime,
-        reverse=True,
-    )
-    for path in backups[:max_backups]:
-        if path not in paths:
-            paths.append(path)
+    candidates: List[str] = []
+    for pattern_dir in (base, os.path.join(base, ".local_backup")):
+        candidates.extend(
+            p
+            for p in glob.glob(os.path.join(pattern_dir, f"{basename}.*"))
+            if os.path.isfile(p)
+        )
+    # Prefer real rotations (meshbot.log.YYYY-MM-DD) over aside copies
+    # (meshbot.log.YYYY-MM-DD.<pid>) when both exist — newest mtime wins.
+    backups = sorted(candidates, key=os.path.getmtime, reverse=True)
+    for path in backups:
+        if path in paths:
+            continue
+        paths.append(path)
+        if len(paths) >= 1 + max_backups:
+            break
     return paths
 
 

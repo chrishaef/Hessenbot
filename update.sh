@@ -69,18 +69,35 @@ fi
 
 BRANCH=$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo main)
 echo "Current branch: $BRANCH"
+OLD_COMMIT=$(git rev-parse --short HEAD 2>/dev/null || echo "?")
+OLD_DESCRIBE=$(git describe --always --dirty 2>/dev/null || echo "$OLD_COMMIT")
 
-# Local rotated logs (logs/meshbot.log.*) must not block pull if a bad commit tracked the same path.
-if [[ -d logs ]]; then
-    mkdir -p logs/.local_backup
-    for f in logs/meshbot.log.*; do
+# logs/* is gitignored — leave meshbot.log / rotations in place so Statistik and
+# continuous logging survive updates. Only warn if git somehow tracks a log path.
+if git ls-files 'logs/meshbot.log*' 2>/dev/null | grep -q .; then
+    echo "WARN: tracked files under logs/meshbot.log* — remove them from git; logs must stay local."
+fi
+
+# One-time: restore rotations parked by older update.sh versions in .local_backup.
+if [[ -d logs/.local_backup ]]; then
+    shopt -s nullglob
+    for f in logs/.local_backup/meshbot.log.*; do
         [[ -e "$f" ]] || continue
-        if ! git ls-files --error-unmatch "$f" &>/dev/null; then
-            dest="logs/.local_backup/$(basename "$f").$$"
-            echo ">> Moving aside untracked $f (safe for git pull)"
-            mv -f "$f" "$dest" 2>/dev/null || rm -f "$f"
+        base=$(basename "$f")
+        # Older script used basename.PID — strip trailing numeric suffix when present.
+        if [[ "$base" =~ ^(meshbot\.log\.[0-9]{4}-[0-9]{2}-[0-9]{2})\.[0-9]+$ ]]; then
+            orig="${BASH_REMATCH[1]}"
+        else
+            orig="$base"
+        fi
+        target="logs/${orig}"
+        if [[ -e "$target" ]]; then
+            echo ">> Skip restore $f (already have $target)"
+        else
+            mv -f "$f" "$target" && echo ">> Restored $target from .local_backup"
         fi
     done
+    shopt -u nullglob
 fi
 
 if ! git pull --ff-only; then
@@ -90,6 +107,23 @@ if ! git pull --ff-only; then
         exit 1
     }
 fi
+
+NEW_COMMIT=$(git rev-parse --short HEAD 2>/dev/null || echo "?")
+NEW_DESCRIBE=$(git describe --always --dirty 2>/dev/null || echo "$NEW_COMMIT")
+NEW_SUBJECT=$(git log -1 --pretty=format:'%s' 2>/dev/null || echo "")
+echo "Updated: ${OLD_DESCRIBE} → ${NEW_DESCRIBE} (${BRANCH})"
+
+# Append a durable marker into meshbot.log (same file the bot continues writing).
+mkdir -p logs
+_ts=$(date '+%Y-%m-%d %H:%M:%S')
+{
+    printf '%s,000 |     INFO | System: update.sh finished branch=%s %s → %s' \
+        "$_ts" "$BRANCH" "$OLD_COMMIT" "$NEW_COMMIT"
+    if [[ -n "$NEW_SUBJECT" ]]; then
+        printf ' — %s' "$NEW_SUBJECT"
+    fi
+    printf '\n'
+} >> logs/meshbot.log 2>/dev/null || echo "WARN: could not append update marker to logs/meshbot.log"
 
 if [[ -f /usr/local/sbin/hessenbot-fullpower && -f script/install/fullpower.sh ]]; then
     echo

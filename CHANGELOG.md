@@ -6,7 +6,8 @@ Notable changes for Hessenbot (Meshhessen). Format inspired by [Keep a Changelog
 
 ### Changed
 
-- **Web-Portal Statistik**: nach Mitternachts-Logrotation (`meshbot.log` → `meshbot.log.YYYY-MM-DD`) werden Top-Befehle/Aktivität aus aktueller Datei **plus** neuester Rotation gelesen (kein leerer Tagesstart mehr)
+- **update.sh**: Logs bleiben liegen (kein Beiseite-Schieben); einmalig Restore aus `.local_backup`; nach Pull Marker-Zeile in `meshbot.log` mit Branch/Commit
+- **Web-Portal Statistik**: findet Rotationen auch in `logs/.local_backup` (Fallback); nach Mitternacht aktuelle Datei **plus** neueste Rotation
 - **Web-Admin Einstellungen**: `sysloglevel` als Dropdown (DEBUG … CRITICAL) statt Freitext
 - **Web-Portal Statistik**: Aktivität-Chart zählt **Empfangen/Gesendet** (Kanal + DM aus `messages.log` / Send-Events), nicht mehr alle Log-Zeilen; zusätzlich **Kanalauslastung %** und **Sendezeit %** des lokalen Bots (Minutensampling aus `deviceMetrics`, keine Mesh-Aussendung; rechte %-Achse skaliert dynamisch)
 - **Web-Portal Statistik**: Leaderboard (24h) als strukturierte Zeilen (Kategorie · Node · Wert) statt flacher Textliste
