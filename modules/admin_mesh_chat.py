@@ -10,7 +10,7 @@ import re
 import threading
 import glob
 from collections import deque
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
 from modules.web_dashboard import (
@@ -568,10 +568,13 @@ _ROTATED_LOG_RE = re.compile(
 def _resolve_rotated_log_paths(
     log_dir: str, basename: str, *, max_backups: int = 1
 ) -> List[str]:
-    """Live log first, then newest dated rotation(s).
+    """Always pair the live log with yesterday's rotation when present.
 
-    Live: ``{basename}`` (e.g. meshbot.log). Rotations: ``{basename}.YYYY-MM-DD``.
+    Live: ``{basename}`` (meshbot.log / messages.log / …).
+    Vortag: ``{basename}.YYYY-MM-DD`` (TimedRotatingFileHandler midnight).
     Also scans ``logs/.local_backup/`` for aside copies left by older update.sh.
+
+    Goal: enough material for a rolling ~24h window (heute + gestern).
     """
     base = os.path.realpath(log_dir)
     paths: List[str] = []
@@ -599,7 +602,21 @@ def _resolve_rotated_log_paths(
             if prev is None or rank[:2] > prev[:2]:
                 by_date[date] = rank
 
-    for date in sorted(by_date.keys(), reverse=True)[: max(0, int(max_backups))]:
+    if not by_date or max_backups <= 0:
+        return paths
+
+    yesterday = (datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d")
+    chosen_dates: List[str] = []
+    if yesterday in by_date:
+        chosen_dates.append(yesterday)
+    for date in sorted(by_date.keys(), reverse=True):
+        if date in chosen_dates:
+            continue
+        chosen_dates.append(date)
+        if len(chosen_dates) >= int(max_backups):
+            break
+
+    for date in chosen_dates[: int(max_backups)]:
         path = by_date[date][2]
         if path not in paths:
             paths.append(path)
@@ -607,40 +624,35 @@ def _resolve_rotated_log_paths(
 
 
 def _tail_merged_log_paths(paths: List[str], max_lines: int) -> List[str]:
-    """Merge live + rotated tails; never drop the live file's newest lines.
+    """Sample live + Vortag with a fair line budget, then keep the last ~24h.
 
-    ``paths[0]`` is the live undated log. Older rotations only fill remaining
-    budget. Final order is chronological by log timestamp when parseable.
+    Each file gets ``max_lines // n`` lines so a huge DEBUG day-file cannot
+    starve yesterday. Results are sorted by log timestamp; lines older than
+    24h are dropped when a timestamp is parseable.
     """
     if not paths:
         return []
     max_lines = max(1, int(max_lines))
-    live = paths[0]
-    live_lines = _tail_lines(live, max_lines)
     if len(paths) == 1:
-        return live_lines
+        return _tail_lines(paths[0], max_lines)
 
-    room = max_lines - len(live_lines)
-    older: List[str] = []
-    if room > 0:
-        # paths[1:] already newest-date-first; read oldest-of-those first.
-        for path in reversed(paths[1:]):
-            older.extend(_tail_lines(path, room))
-        if len(older) > room:
-            older = older[-room:]
+    per = max(max_lines // len(paths), 1)
+    bucket: List[str] = []
+    for path in paths:
+        bucket.extend(_tail_lines(path, per))
 
-    merged = older + live_lines
-
-    def _ts_key(line: str):
+    cutoff = datetime.now() - timedelta(hours=24)
+    stamped: List[Tuple[datetime, str]] = []
+    for line in bucket:
         ts = _parse_ts(line)
-        return ts or datetime.min
-
-    # Stable chronological order across files (live lines win on equal ts via
-    # coming later before sort — re-sort everything for display/parse).
-    merged.sort(key=_ts_key)
-    if len(merged) > max_lines:
-        merged = merged[-max_lines:]
-    return merged
+        if ts is not None and ts < cutoff:
+            continue
+        stamped.append((ts or datetime.min, line))
+    stamped.sort(key=lambda item: item[0])
+    lines = [ln for _, ln in stamped]
+    if len(lines) > max_lines:
+        lines = lines[-max_lines:]
+    return lines
 
 
 def _parse_meshbot_tail(
