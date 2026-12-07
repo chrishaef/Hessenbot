@@ -424,6 +424,8 @@ def _empty_log_stats() -> Dict[str, Any]:
         "warnings": [],
         "errors": [],
         "hourly_activity": {},
+        "hourly_msg_in": {},
+        "hourly_msg_out": {},
         "bbs_messages": 0,
         "messages_waiting": 0,
         "total_messages": 0,
@@ -518,7 +520,8 @@ def _parse_meshbot_log_uncached(log_path: str, max_lines: int = 25000) -> Dict[s
     lines = _tail_lines(log_path, max_lines)
     stats["log_lines"] = len(lines)
 
-    hourly: Dict[str, int] = defaultdict(int)
+    hourly_in: Dict[str, int] = defaultdict(int)
+    hourly_out: Dict[str, int] = defaultdict(int)
     unique_users: set = set()
     command_counts: Counter = Counter()
     message_types: Counter = Counter()
@@ -536,8 +539,6 @@ def _parse_meshbot_log_uncached(log_path: str, max_lines: int = 25000) -> Dict[s
         timestamp_match = re.match(r"(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}),\d+", line)
         if timestamp_match:
             timestamp = _parse_ts_from_log_line(line)
-            if timestamp:
-                hourly[timestamp.strftime("%Y-%m-%d %H:00:00")] += 1
 
         if "Bot detected Commands" in line or "LLM Query:" in line:
             command = re.search(r"'cmd': '(\w+)'", line)
@@ -559,11 +560,16 @@ def _parse_meshbot_log_uncached(log_path: str, max_lines: int = 25000) -> Dict[s
 
         evt = _extract_message_event(plain, timestamp, nodes) if timestamp else None
         if evt:
+            is_chunk = bool(re.search(r"\bChunker\d+", plain))
             if evt.get("dir") == "out":
                 message_types["Ausgehend"] += 1
+                # Multi-Chunk fragments log per chunk; count the logical send once.
+                if timestamp and not is_chunk:
+                    hourly_out[timestamp.strftime("%Y-%m-%d %H:00:00")] += 1
             else:
                 message_types["Eingehend"] += 1
-            stats["total_messages"] += 1
+            if not is_chunk:
+                stats["total_messages"] += 1
             if timestamp:
                 peer = _format_message_peer(evt)
                 direction = "An" if evt.get("dir") == "out" else "Von"
@@ -661,6 +667,17 @@ def _parse_meshbot_log_uncached(log_path: str, max_lines: int = 25000) -> Dict[s
                     stats["node2_ID"] = node_id
 
     log_dir = os.path.dirname(os.path.realpath(log_path))
+    # Canonical inbound traffic (all channels + DM) lives in messages.log — not meshbot noise.
+    for ev in _parse_messages_log_tail(log_path, nodes, max_lines=8000):
+        ts_raw = ev.get("time")
+        if not ts_raw:
+            continue
+        try:
+            ts = datetime.fromisoformat(str(ts_raw))
+        except ValueError:
+            continue
+        hourly_in[ts.strftime("%Y-%m-%d %H:00:00")] += 1
+
     from modules.admin_mesh_chat import build_merged_message_feed
 
     recent_messages = build_merged_message_feed(log_dir, limit=120)
@@ -689,7 +706,12 @@ def _parse_meshbot_log_uncached(log_path: str, max_lines: int = 25000) -> Dict[s
 
     stats["command_counts"] = command_counts
     stats["message_types"] = message_types
-    stats["hourly_activity"] = dict(hourly)
+    stats["hourly_msg_in"] = dict(hourly_in)
+    stats["hourly_msg_out"] = dict(hourly_out)
+    stats["hourly_activity"] = {
+        key: int(hourly_in.get(key, 0)) + int(hourly_out.get(key, 0))
+        for key in set(hourly_in) | set(hourly_out)
+    }
     stats["unique_users"] = list(unique_users)[-30:]
     stats["warnings"] = warnings[-15:][::-1]
     stats["errors"] = errors[-15:][::-1]
@@ -1547,55 +1569,84 @@ def _render_toplist_html(
 </div>"""
 
 
-def _activity_series(hourly: Dict[str, int], *, hours: int = 48) -> tuple[List[str], List[int]]:
-    labels, values, _ch, _air = _activity_chart_series(hourly, hours=hours)
-    return labels, values
+def _activity_series(
+    hourly_in: Dict[str, int],
+    hourly_out: Optional[Dict[str, int]] = None,
+    *,
+    hours: int = 48,
+) -> tuple[List[str], List[int], List[int]]:
+    labels, recv, sent, _ch, _air = _activity_chart_series(
+        hourly_in, hourly_out or {}, hours=hours
+    )
+    return labels, recv, sent
 
 
 def _activity_chart_series(
-    hourly: Dict[str, Any],
+    hourly_in: Dict[str, Any],
+    hourly_out: Optional[Dict[str, Any]] = None,
     *,
     hours: int = 48,
-) -> tuple[List[str], List[int], List[Optional[float]], List[Optional[float]]]:
-    """Hourly log-line labels/values (util series attached separately when live samples exist)."""
-    if not hourly:
-        return [], [], [], []
-    keys = sorted(hourly.keys())[-hours:]
+) -> tuple[
+    List[str],
+    List[int],
+    List[int],
+    List[Optional[float]],
+    List[Optional[float]],
+]:
+    """Hourly Empfangen/Gesendet (Kanal+DM); util series attached when live samples exist."""
+    incoming = hourly_in or {}
+    outgoing = hourly_out or {}
+    keys = sorted(set(incoming) | set(outgoing))[-hours:]
+    if not keys:
+        return [], [], [], [], []
     labels: List[str] = []
-    values: List[int] = []
+    recv: List[int] = []
+    sent: List[int] = []
     for key in keys:
         try:
             dt = datetime.strptime(key, "%Y-%m-%d %H:00:00")
             labels.append(dt.strftime("%d.%m %H:%M"))
         except ValueError:
             labels.append(key[-11:] if len(key) > 11 else key)
-        values.append(int(hourly[key]))
+        recv.append(int(incoming.get(key, 0) or 0))
+        sent.append(int(outgoing.get(key, 0) or 0))
     empty: List[Optional[float]] = [None] * len(labels)
-    return labels, values, empty, empty
+    return labels, recv, sent, empty, empty
 
 
 def _activity_chart_with_util(
-    hourly: Dict[str, Any],
+    hourly_in: Dict[str, Any],
+    hourly_out: Dict[str, Any],
     minute_keys: List[str],
     chutil: List[Optional[float]],
     airtx: List[Optional[float]],
-) -> tuple[List[str], List[Optional[int]], List[Optional[float]], List[Optional[float]]]:
-    """Minute timeline: util every minute; log counts only on the hour (spanGaps in Chart.js)."""
+) -> tuple[
+    List[str],
+    List[Optional[int]],
+    List[Optional[int]],
+    List[Optional[float]],
+    List[Optional[float]],
+]:
+    """Minute timeline: util every minute; message counts on the hour (spanGaps)."""
     labels: List[str] = []
-    values: List[Optional[int]] = []
+    recv: List[Optional[int]] = []
+    sent: List[Optional[int]] = []
     for key in minute_keys:
         try:
             dt = datetime.strptime(key, "%Y-%m-%d %H:%M:00")
             labels.append(dt.strftime("%d.%m %H:%M"))
             hour_key = dt.strftime("%Y-%m-%d %H:00:00")
-            if dt.minute == 0 and hour_key in hourly:
-                values.append(int(hourly[hour_key]))
+            if dt.minute == 0:
+                recv.append(int((hourly_in or {}).get(hour_key, 0) or 0))
+                sent.append(int((hourly_out or {}).get(hour_key, 0) or 0))
             else:
-                values.append(None)
+                recv.append(None)
+                sent.append(None)
         except ValueError:
             labels.append(key[-11:] if len(key) > 11 else key)
-            values.append(None)
-    return labels, values, list(chutil), list(airtx)
+            recv.append(None)
+            sent.append(None)
+    return labels, recv, sent, list(chutil), list(airtx)
 
 
 def render_admin_log_alerts_html(log: Dict[str, Any]) -> str:
@@ -2376,7 +2427,11 @@ def _chart_payload(data: Dict[str, Any]) -> Dict[str, Any]:
     raw_cmd = log.get("command_counts") or {}
     cmd: Counter = raw_cmd if isinstance(raw_cmd, Counter) else Counter(raw_cmd)
     top_cmds = cmd.most_common(12)
-    hourly = log.get("hourly_activity") or {}
+    hourly_in = log.get("hourly_msg_in") or {}
+    hourly_out = log.get("hourly_msg_out") or {}
+    if not hourly_in and not hourly_out:
+        # Legacy fallback: combined hourly_activity treated as Empfangen.
+        hourly_in = log.get("hourly_activity") or {}
     try:
         from modules.local_util import sample_local_util, util_series
 
@@ -2385,18 +2440,27 @@ def _chart_payload(data: Dict[str, Any]) -> Dict[str, Any]:
     except Exception:
         util = {"has_samples": False}
     if util.get("has_samples"):
-        activity_labels, activity_values, activity_chutil, activity_airtx = (
-            _activity_chart_with_util(
-                hourly,
-                util.get("keys") or [],
-                util.get("chutil") or [],
-                util.get("airtx") or [],
-            )
+        (
+            activity_labels,
+            activity_in,
+            activity_out,
+            activity_chutil,
+            activity_airtx,
+        ) = _activity_chart_with_util(
+            hourly_in,
+            hourly_out,
+            util.get("keys") or [],
+            util.get("chutil") or [],
+            util.get("airtx") or [],
         )
     else:
-        activity_labels, activity_values, activity_chutil, activity_airtx = (
-            _activity_chart_series(hourly)
-        )
+        (
+            activity_labels,
+            activity_in,
+            activity_out,
+            activity_chutil,
+            activity_airtx,
+        ) = _activity_chart_series(hourly_in, hourly_out)
     dm_stats_chart = data.get("dm_delivery_24h") or {}
     dm_delivery_values = [
         int(dm_stats_chart.get("confirmed", 0) or 0),
@@ -2407,7 +2471,8 @@ def _chart_payload(data: Dict[str, Any]) -> Dict[str, Any]:
         "cmdLabels": [c[0] for c in top_cmds],
         "cmdValues": [c[1] for c in top_cmds],
         "activityLabels": activity_labels,
-        "activityValues": activity_values,
+        "activityInValues": activity_in,
+        "activityOutValues": activity_out,
         "activityChUtilValues": activity_chutil,
         "activityAirTxValues": activity_airtx,
         "dmDeliveryLabels": ["Bestätigt", "PKI-Fehler", "Sonst. Fehler"],
@@ -2424,7 +2489,7 @@ def _stats_sections(data: Dict[str, Any], *, messages_channel: Optional[int] = N
     activity_chart_body = (
         '<div class="chart-canvas-wrap chart-canvas-wrap--wide"><canvas id="activityChart"></canvas></div>'
         if activity_labels
-        else '<p class="text-muted small mb-0">Noch keine Aktivitätsdaten im Log.</p>'
+        else '<p class="text-muted small mb-0">Noch keine Nachrichten im Log.</p>'
     )
     cmd_chart_body = (
         '<div class="chart-canvas-wrap"><canvas id="cmdChart"></canvas></div>'
@@ -2668,7 +2733,7 @@ def render_dashboard_page(data: Dict[str, Any]) -> str:
 
 <script type="application/json" id="dash-chart-data">{chart_data_json}</script>
 <script src="/static/portal/chart.umd.min.js"></script>
-<script src="/static/portal/dashboard-charts.js?v=5"></script>
+<script src="/static/portal/dashboard-charts.js?v=6"></script>
 <script src="/static/portal/dashboard-live.js?v=4"></script>
 <script src="/static/portal/dashboard-views.js?v=4"></script>
 """
