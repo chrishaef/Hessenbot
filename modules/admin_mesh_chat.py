@@ -641,7 +641,9 @@ def _tail_merged_log_paths(paths: List[str], max_lines: int) -> List[str]:
     for path in paths:
         bucket.extend(_tail_lines(path, per))
 
-    cutoff = datetime.now() - timedelta(hours=24)
+    from modules.web_dashboard import STATS_WINDOW_HOURS
+
+    cutoff = datetime.now() - timedelta(hours=STATS_WINDOW_HOURS)
     stamped: List[Tuple[datetime, str]] = []
     for line in bucket:
         ts = _parse_ts(line)

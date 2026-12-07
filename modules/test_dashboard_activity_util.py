@@ -4,7 +4,7 @@ import os
 import sys
 import tempfile
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
@@ -20,6 +20,7 @@ class ActivityUtilSeriesTests(unittest.TestCase):
         lu.reset_for_tests()
 
     def test_hourly_chart_empfangen_gesendet(self):
+        end = datetime(2026, 12, 7, 12, 30, 0)
         hourly_in = {
             "2026-12-07 10:00:00": 12,
             "2026-12-07 11:00:00": 8,
@@ -28,12 +29,26 @@ class ActivityUtilSeriesTests(unittest.TestCase):
             "2026-12-07 10:00:00": 3,
             "2026-12-07 12:00:00": 5,
         }
-        labels, recv, sent, ch, air = wd._activity_chart_series(hourly_in, hourly_out)
+        labels, recv, sent, ch, air = wd._activity_chart_series(
+            hourly_in, hourly_out, hours=3, end=end
+        )
         self.assertEqual(len(labels), 3)
         self.assertEqual(recv, [12, 8, 0])
         self.assertEqual(sent, [3, 0, 5])
         self.assertEqual(ch, [None, None, None])
         self.assertTrue(labels[0].endswith("10:00"))
+
+    def test_hourly_chart_fills_continuous_24h(self):
+        end = datetime(2026, 12, 8, 3, 10, 0)
+        hourly_in = {"2026-12-08 02:00:00": 4}
+        labels, recv, sent, _ch, _air = wd._activity_chart_series(
+            hourly_in, {}, hours=24, end=end
+        )
+        self.assertEqual(len(labels), 24)
+        self.assertEqual(labels[0], "07.12 04:00")
+        self.assertEqual(labels[-1], "08.12 03:00")
+        self.assertEqual(sum(recv), 4)
+        self.assertEqual(recv[-2], 4)
 
     def test_minute_chart_aligns_hourly_messages_and_util(self):
         hourly_in = {"2026-12-07 10:00:00": 40, "2026-12-07 11:00:00": 22}
@@ -55,19 +70,23 @@ class ActivityUtilSeriesTests(unittest.TestCase):
         self.assertEqual(air, [4.0, None, 2.5])
 
     def test_parse_counts_messages_not_all_log_lines(self):
+        now = datetime.now().replace(microsecond=0)
+        hour = now.replace(minute=0, second=0)
+        t = lambda m: (now - timedelta(minutes=m)).strftime("%Y-%m-%d %H:%M:%S")
         meshbot = [
-            "2026-12-07 10:05:01,000 |     INFO | Device:1 ReceivedChannel: hi From: Alice\n",
-            "2026-12-07 10:05:02,000 |     INFO | some reboot noise line that is not a message\n",
-            "2026-12-07 10:06:01,000 |     INFO | Device:1 SendingChannel: reply\n",
-            "2026-12-07 10:07:01,000 |     INFO | Device:1 Chunker1 SendingChannel: part\n",
-            "2026-12-07 10:08:01,000 |     INFO | Device:1 Sending Multi-Chunk Message: long\n",
-            "2026-12-07 10:09:01,000 |     INFO | Device:1 Sending DM: ping To: Bob\n",
+            f"{t(20)},000 |     INFO | Device:1 ReceivedChannel: hi From: Alice\n",
+            f"{t(19)},000 |     INFO | some reboot noise line that is not a message\n",
+            f"{t(18)},000 |     INFO | Device:1 SendingChannel: reply\n",
+            f"{t(17)},000 |     INFO | Device:1 Chunker1 SendingChannel: part\n",
+            f"{t(16)},000 |     INFO | Device:1 Sending Multi-Chunk Message: long\n",
+            f"{t(15)},000 |     INFO | Device:1 Sending DM: ping To: Bob\n",
         ]
         msglog = [
-            "2026-12-07 10:05:01,100 | Device:1 Channel:1|Primary | Alice | hi\n",
-            "2026-12-07 10:10:01,100 | Device:1 Channel:2|Secondary | Carol | yo\n",
-            "2026-12-07 10:11:01,100 | Device:1 Channel:0|DM | Bob | DM | secret\n",
+            f"{t(20)},100 | Device:1 Channel:1|Primary | Alice | hi\n",
+            f"{t(10)},100 | Device:1 Channel:2|Secondary | Carol | yo\n",
+            f"{t(5)},100 | Device:1 Channel:0|DM | Bob | DM | secret\n",
         ]
+        hour_key = hour.strftime("%Y-%m-%d %H:00:00")
         with tempfile.TemporaryDirectory() as td:
             mesh_path = os.path.join(td, "meshbot.log")
             with open(mesh_path, "w", encoding="utf-8") as f:
@@ -75,9 +94,9 @@ class ActivityUtilSeriesTests(unittest.TestCase):
             with open(os.path.join(td, "messages.log"), "w", encoding="utf-8") as f:
                 f.writelines(msglog)
             stats = wd.parse_meshbot_log(mesh_path)
-        self.assertEqual(stats["hourly_msg_in"]["2026-12-07 10:00:00"], 3)
+        self.assertEqual(stats["hourly_msg_in"].get(hour_key), 3)
         # SendingChannel + Multi-Chunk + Sending DM; Chunker skipped
-        self.assertEqual(stats["hourly_msg_out"]["2026-12-07 10:00:00"], 3)
+        self.assertEqual(stats["hourly_msg_out"].get(hour_key), 3)
         payload = wd._chart_payload(
             {
                 "log": stats,
@@ -85,8 +104,26 @@ class ActivityUtilSeriesTests(unittest.TestCase):
                 "dm_delivery_24h": {},
             }
         )
+        self.assertEqual(len(payload["activityLabels"]), 24)
         self.assertIn(3, payload["activityInValues"])
         self.assertIn(3, payload["activityOutValues"])
+
+    def test_parse_drops_stats_older_than_24h(self):
+        old = (datetime.now() - timedelta(hours=30)).strftime("%Y-%m-%d %H:%M:%S")
+        fresh = (datetime.now() - timedelta(minutes=5)).strftime("%Y-%m-%d %H:%M:%S")
+        with tempfile.TemporaryDirectory() as td:
+            mesh_path = os.path.join(td, "meshbot.log")
+            with open(mesh_path, "w", encoding="utf-8") as f:
+                f.write(
+                    f"{old},000 |     INFO | Bot detected Commands "
+                    "{'cmd': 'wx', 'from': 1} From: Old\n"
+                    f"{fresh},000 |     INFO | Bot detected Commands "
+                    "{'cmd': 'ping', 'from': 1} From: New\n"
+                )
+            open(os.path.join(td, "messages.log"), "w").close()
+            stats = wd.parse_meshbot_log(mesh_path)
+        self.assertEqual(stats["command_counts"].get("ping"), 1)
+        self.assertNotIn("wx", stats["command_counts"])
 
 
 if __name__ == "__main__":

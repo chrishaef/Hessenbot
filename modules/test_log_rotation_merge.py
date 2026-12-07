@@ -6,6 +6,7 @@ import os
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timedelta
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
@@ -15,8 +16,6 @@ from modules import web_dashboard as wd
 
 class LogRotationMergeTests(unittest.TestCase):
     def test_resolve_live_file_first_then_yesterday(self):
-        from datetime import datetime, timedelta
-
         with tempfile.TemporaryDirectory() as td:
             yesterday = (datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d")
             older_day = (datetime.now() - timedelta(days=2)).strftime("%Y-%m-%d")
@@ -37,19 +36,22 @@ class LogRotationMergeTests(unittest.TestCase):
             self.assertEqual(paths[1], yday)
 
     def test_tail_merge_never_drops_live_lines(self):
+        now = datetime.now().replace(microsecond=0)
+        yesterday = (now - timedelta(days=1)).strftime("%Y-%m-%d")
+        today = now.strftime("%Y-%m-%d")
         with tempfile.TemporaryDirectory() as td:
             live = os.path.join(td, "meshbot.log")
-            rotated = os.path.join(td, "meshbot.log.2026-12-07")
+            rotated = os.path.join(td, f"meshbot.log.{yesterday}")
             with open(rotated, "w", encoding="utf-8") as f:
                 for i in range(200):
                     f.write(
-                        f"2026-12-07 22:{i % 60:02d}:01,000 |     INFO | OLD {i}\n"
+                        f"{yesterday} 22:{i % 60:02d}:01,000 |     INFO | OLD {i}\n"
                     )
             with open(live, "w", encoding="utf-8") as f:
                 f.write(
-                    "2026-12-08 00:15:01,000 |     INFO | Bot detected Commands "
+                    f"{today} 00:15:01,000 |     INFO | Bot detected Commands "
                     "{'cmd': 'ping', 'from': 1} From: Now\n"
-                    "2026-12-08 00:16:01,000 |     INFO | Device:1 Sending DM: hi To: Bob\n"
+                    f"{today} 00:16:01,000 |     INFO | Device:1 Sending DM: hi To: Bob\n"
                 )
             paths = [live, rotated]
             # Tiny budget: old algorithm split 50/50 and could bury live if ordered wrong.
@@ -57,21 +59,24 @@ class LogRotationMergeTests(unittest.TestCase):
             text = "".join(merged)
             self.assertIn("Sending DM: hi", text)
             self.assertIn("cmd': 'ping'", text)
-            self.assertTrue(any(line.startswith("2026-12-08") for line in merged))
+            self.assertTrue(any(line.startswith(today) for line in merged))
 
     def test_parse_sees_today_commands_despite_huge_yesterday(self):
+        now = datetime.now().replace(microsecond=0)
+        yesterday = (now - timedelta(days=1)).strftime("%Y-%m-%d")
+        fresh = (now - timedelta(minutes=10)).strftime("%Y-%m-%d %H:%M:%S")
         with tempfile.TemporaryDirectory() as td:
-            rotated = os.path.join(td, "meshbot.log.2026-12-07")
+            rotated = os.path.join(td, f"meshbot.log.{yesterday}")
             with open(rotated, "w", encoding="utf-8") as f:
                 for i in range(3000):
                     f.write(
-                        "2026-12-07 23:00:01,000 |     INFO | Bot detected Commands "
+                        f"{yesterday} 23:00:01,000 |     INFO | Bot detected Commands "
                         "{'cmd': 'wx', 'from': 1} From: Old\n"
                     )
             current = os.path.join(td, "meshbot.log")
             with open(current, "w", encoding="utf-8") as f:
                 f.write(
-                    "2026-12-08 00:20:01,000 |     INFO | Bot detected Commands "
+                    f"{fresh},000 |     INFO | Bot detected Commands "
                     "{'cmd': 'ping', 'from': 1} From: New\n"
                 )
             open(os.path.join(td, "messages.log"), "w").close()
@@ -79,15 +84,18 @@ class LogRotationMergeTests(unittest.TestCase):
             self.assertEqual(stats["command_counts"].get("ping"), 1)
 
     def test_messages_feed_includes_todays_dm(self):
+        now = datetime.now().replace(microsecond=0)
+        yesterday = (now - timedelta(days=1)).strftime("%Y-%m-%d")
+        fresh = (now - timedelta(minutes=5)).strftime("%Y-%m-%d %H:%M:%S")
         with tempfile.TemporaryDirectory() as td:
-            with open(os.path.join(td, "messages.log.2026-12-07"), "w", encoding="utf-8") as f:
+            with open(os.path.join(td, f"messages.log.{yesterday}"), "w", encoding="utf-8") as f:
                 for i in range(500):
                     f.write(
-                        f"2026-12-07 23:10:{i % 60:02d},100 | Device:1 Channel:1|P | Old | msg{i}\n"
+                        f"{yesterday} 23:10:{i % 60:02d},100 | Device:1 Channel:1|P | Old | msg{i}\n"
                     )
             with open(os.path.join(td, "messages.log"), "w", encoding="utf-8") as f:
                 f.write(
-                    "2026-12-08 00:25:01,100 | Device:1 Channel:0|DM | Alice | DM | hello-now\n"
+                    f"{fresh},100 | Device:1 Channel:0|DM | Alice | DM | hello-now\n"
                 )
             open(os.path.join(td, "meshbot.log"), "w").close()
             feed = amc.build_merged_message_feed(td, limit=50)
@@ -96,24 +104,26 @@ class LogRotationMergeTests(unittest.TestCase):
 
     def test_both_today_and_yesterday_kept_for_24h(self):
         """Huge live file must not starve yesterday — both sides stay in the merge."""
-        from datetime import datetime, timedelta
-
+        now = datetime.now().replace(microsecond=0)
+        yesterday = (now - timedelta(days=1)).strftime("%Y-%m-%d")
+        t_yday = (now - timedelta(hours=6)).strftime("%Y-%m-%d %H:%M:%S")
+        t_noise = (now - timedelta(minutes=30)).strftime("%Y-%m-%d %H:%M:%S")
+        t_ping = (now - timedelta(minutes=5)).strftime("%Y-%m-%d %H:%M:%S")
         with tempfile.TemporaryDirectory() as td:
-            yesterday = (datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d")
             live = os.path.join(td, "meshbot.log")
             rotated = os.path.join(td, f"meshbot.log.{yesterday}")
             with open(rotated, "w", encoding="utf-8") as f:
                 f.write(
-                    f"{yesterday} 23:27:01,000 |     INFO | Bot detected Commands "
+                    f"{t_yday},000 |     INFO | Bot detected Commands "
                     "{'cmd': 'wx', 'from': 1} From: Yday\n"
                 )
             with open(live, "w", encoding="utf-8") as f:
                 for i in range(800):
                     f.write(
-                        f"2026-12-08 01:{i % 60:02d}:01,000 |     INFO | noise {i}\n"
+                        f"{t_noise},000 |     INFO | noise {i}\n"
                     )
                 f.write(
-                    "2026-12-08 01:50:01,000 |     INFO | Bot detected Commands "
+                    f"{t_ping},000 |     INFO | Bot detected Commands "
                     "{'cmd': 'ping', 'from': 1} From: Today\n"
                 )
             paths = amc._resolve_rotated_log_paths(td, "meshbot.log", max_backups=1)
