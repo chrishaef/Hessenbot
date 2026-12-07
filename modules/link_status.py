@@ -192,10 +192,20 @@ def _iface_connected(iface: Any) -> bool:
 def _node_mqtt_enabled(iface: Any) -> Optional[bool]:
     """Node MQTT module on/off from the cached module config; None if not loaded."""
     try:
-        mqtt = iface.localNode.moduleConfig.mqtt
-        if not iface.localNode.moduleConfig.HasField("mqtt"):
+        local = getattr(iface, "localNode", None)
+        mc = getattr(local, "moduleConfig", None) if local is not None else None
+        if mc is None:
             return None
-        return bool(mqtt.enabled)
+        has = getattr(mc, "HasField", None)
+        if callable(has) and not has("mqtt"):
+            return None
+        mqtt = getattr(mc, "mqtt", None)
+        if mqtt is None:
+            return None
+        enabled = getattr(mqtt, "enabled", None)
+        if enabled is None:
+            return None
+        return bool(enabled)
     except Exception:
         return None
 
@@ -222,6 +232,7 @@ def _hardware_entries(sm: Any, now: float) -> list[Dict[str, Any]]:
         rx_ts = last_rx.get(i)
         rx_age = None if rx_ts is None else now - rx_ts
 
+        mqtt_enabled: Optional[bool] = None
         if iface is None:
             state = "down"
             text = "Nicht verbunden"
@@ -239,8 +250,9 @@ def _hardware_entries(sm: Any, now: float) -> list[Dict[str, Any]]:
             connected = False
         else:
             state = "ok"
-            text = "Verbunden"
             connected = True
+            mqtt_enabled = _node_mqtt_enabled(iface)
+            text = "Verbunden HF-Only" if mqtt_enabled is False else "Verbunden"
             name = _node_short_name(iface)
             detail = f"Node {name}" if name else ""
         out.append(
@@ -254,7 +266,7 @@ def _hardware_entries(sm: Any, now: float) -> list[Dict[str, Any]]:
                 "connected": connected,
                 "last_rx_ts": rx_ts,
                 "last_rx_age_sec": rx_age,
-                "mqtt_enabled": _node_mqtt_enabled(iface) if connected else None,
+                "mqtt_enabled": mqtt_enabled,
             }
         )
     return out
@@ -277,15 +289,26 @@ def _mqtt_entry(hw: list[Dict[str, Any]], now: float) -> Dict[str, Any]:
     else:
         node_enabled = None
 
+    # Node MQTT module off: HF-Only — ignore stale/flowing MQTT RX (no warn/error).
+    # Checked before ``flowing`` so disable is visible immediately (not after MQTT_FLOW_WINDOW_SEC).
+    if connected_hw and node_enabled is False:
+        return {
+            "state": "unknown",
+            "text": "Am Node nicht aktiviert",
+            "detail": "",
+            "node_enabled": False,
+            "last_rx_ts": None,
+            "last_rx_age_sec": None,
+            "packet_count": count,
+            "window_sec": MQTT_FLOW_WINDOW_SEC,
+        }
+
     if flowing:
         state = "ok"
         text = "Daten fließen"
     elif not connected_hw:
         state = "unknown"
         text = "Unbekannt (Hardware nicht verbunden)"
-    elif node_enabled is False:
-        state = "unknown"
-        text = "Am Node nicht aktiviert"
     elif last_ts is None:
         state = "warn"
         text = "Keine MQTT-Pakete seit Bot-Start"
@@ -296,8 +319,6 @@ def _mqtt_entry(hw: list[Dict[str, Any]], now: float) -> Dict[str, Any]:
     parts = []
     if node_enabled is True:
         parts.append("MQTT am Node aktiv")
-    elif node_enabled is False and not flowing:
-        parts.append("MQTT am Node aus")
     if count:
         parts.append(f"{count} MQTT-Pakete seit Bot-Start")
     elif connected_hw:

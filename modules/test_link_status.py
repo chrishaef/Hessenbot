@@ -82,12 +82,39 @@ class TestLinkStatus(unittest.TestCase):
         d = ls.collect_link_status(_sm(_iface()), now=100.0 + ls.MQTT_FLOW_WINDOW_SEC + 5)
         self.assertEqual(d["mqtt"]["state"], "warn")
 
-    def test_mqtt_never_seen_is_warn_and_disabled_is_unknown(self):
+    def _mqtt_panel_html(self, html: str) -> str:
+        marker = 'data-link-panel="mqtt"'
+        start = html.find(marker)
+        self.assertGreaterEqual(start, 0)
+        return html[start:]
+
+    def test_mqtt_never_seen_is_warn_and_disabled_is_hf_only(self):
         d = ls.collect_link_status(_sm(_iface(mqtt_enabled=True)), now=1000.0)
         self.assertEqual(d["mqtt"]["state"], "warn")
         d = ls.collect_link_status(_sm(_iface(mqtt_enabled=False)), now=1000.0)
         self.assertEqual(d["mqtt"]["state"], "unknown")
-        self.assertIn("nicht aktiviert", d["mqtt"]["text"])
+        self.assertEqual(d["mqtt"]["node_enabled"], False)
+        self.assertEqual(d["mqtt"]["text"], "Am Node nicht aktiviert")
+        self.assertEqual(d["mqtt"]["detail"], "")
+        self.assertIsNone(d["mqtt"]["last_rx_ts"])
+        self.assertEqual(d["hardware"][0]["text"], "Verbunden HF-Only")
+        mqtt_html = self._mqtt_panel_html(d["html"])
+        self.assertNotIn("Letztes Paket", mqtt_html)
+        self.assertIn("Am Node nicht aktiviert", mqtt_html)
+        self.assertIn("Verbunden HF-Only", d["html"])
+
+    def test_mqtt_disabled_ignores_recent_mqtt_flow(self):
+        ls.record_rx({"transport_mechanism": "TRANSPORT_MQTT"}, 1, now=990.0)
+        d = ls.collect_link_status(_sm(_iface(mqtt_enabled=False)), now=1000.0)
+        self.assertEqual(d["mqtt"]["state"], "unknown")
+        self.assertEqual(d["mqtt"]["node_enabled"], False)
+        self.assertEqual(d["mqtt"]["text"], "Am Node nicht aktiviert")
+        self.assertIsNone(d["mqtt"]["last_rx_ts"])
+        self.assertNotIn("Daten fließen", d["mqtt"]["text"])
+        self.assertEqual(d["hardware"][0]["text"], "Verbunden HF-Only")
+        mqtt_html = self._mqtt_panel_html(d["html"])
+        self.assertNotIn("Letztes Paket", mqtt_html)
+        self.assertNotIn("Daten fließen", mqtt_html)
 
     def test_lora_packets_do_not_count_as_mqtt(self):
         ls.record_rx({"transport_mechanism": "TRANSPORT_LORA"}, 1, now=990.0)
