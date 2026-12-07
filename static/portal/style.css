@@ -666,6 +666,27 @@ body.page-login {
   margin-bottom: 0.75rem;
 }
 
+.dash-messages-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.dash-messages-title {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.dash-messages-channel {
+  width: auto;
+  min-width: 10rem;
+  max-width: 100%;
+  margin-left: auto;
+}
+
 .dash-row {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));

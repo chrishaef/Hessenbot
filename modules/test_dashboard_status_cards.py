@@ -125,7 +125,8 @@ class DashboardStatusCardTests(unittest.TestCase):
         link = _link(True)
         link["rates"] = {"lora": _rate([0] * 12, per_hour=0, partial=True)}
         html = _hardware_status_card(link)
-        self.assertIn("≈ <strong>0</strong> Pakete/h (Hochrechnung)", html)
+        self.assertIn("≈ <strong>0</strong> Pakete/h", html)
+        self.assertNotIn("Hochrechnung", html)
         self.assertIn("metric-spark-bg", html)
         link["rates"] = {"lora": _rate([0] * 12, building=True, partial=True)}
         html = _hardware_status_card(link)
