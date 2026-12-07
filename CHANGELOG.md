@@ -6,8 +6,9 @@ Notable changes for Hessenbot (Meshhessen). Format inspired by [Keep a Changelog
 
 ### Changed
 
-- **`!test` / Weg-Badge**: erkennt Funk-Empfang mit MQTT irgendwo auf dem Pfad (`MeshPacket.via_mqtt` / ViaMQTT-Headerbit laut Meshtastic) getrennt vom letzten Hop (`transport_mechanism`); Anzeige z. B. `📡 Funk & ☁️ MQTT · 3 Hops`, Log-Token `Via:Funk+MQTT`, Badge „Funk+MQTT“
-- **update.sh / set-permissions**: nach Update-Marker sofort `logs/` auf den Service-User chownen; `set-permissions.sh` hängt in Non-Interactive nicht mehr am User-Prompt (sonst blieb `meshbot.log` root-owned und der Bot schrieb still ohne Datei-Log)
+- **`messages.log`**: bei `LogMessagesToFile=True` alle eingehenden Fremdtexte (DM inkl. Befehle und Kanal), nicht nur „Ignoring Message“
+- **`!test` / Weg-Badge**: Funk-Empfang mit MQTT auf dem Pfad als `📡 Funk & ☁️ MQTT`; Log `Via:Funk+MQTT`
+- **update.sh / set-permissions**: nach Update-Marker `logs/` auf Service-User chownen; Non-Interactive ohne User-Prompt
 - **Log-Auswertung**: immer **heute** (`meshbot.log` / `messages.log`) **plus Vortag** (`*.YYYY-MM-DD`) für ~24 h; fairer Line-Budget-Merge, damit keine Seite die andere verdrängt
 - **Web-Portal Statistik**: KPIs, Top-Befehle und Aktivität immer über die **letzten 24 h** (durchgehendes Stundenfenster), auch wenn Logs um Mitternacht rotieren; ältere Zeilen fließen nicht in die Zähler
 - **update.sh**: Logs bleiben liegen (kein Beiseite-Schieben); einmalig Restore aus `.local_backup`; nach Pull Marker-Zeile in `meshbot.log` mit Branch/Commit

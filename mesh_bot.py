@@ -1740,9 +1740,27 @@ def onReceive(packet, interface):
                 # ignore help and welcome messages
                 logger.warning(f"Got Own Welcome/Help header. From: {get_name_from_number(message_from_id, 'long', rxNode)}")
                 return
-        
+
+            # One place for messages.log: every inbound foreign text (DM + Kanal),
+            # including commands — previously only some branches wrote the file.
+            _is_dm_to_us = packet.get('to') in [
+                myNodeNum1, myNodeNum2, myNodeNum3, myNodeNum4, myNodeNum5,
+                myNodeNum6, myNodeNum7, myNodeNum8, myNodeNum9,
+            ]
+            if my_settings.log_messages_to_file:
+                _msg_peer = (
+                    format_dm_peer_for_log(message_from_id, rxNode)
+                    if _is_dm_to_us
+                    else get_name_from_number(message_from_id, "long", rxNode)
+                )
+                _msg_kind = " | DM | " if _is_dm_to_us else " | "
+                msgLogger.info(
+                    f"Device:{rxNode} {format_channel_log(channel_number, rxNode)} | "
+                    f"{_msg_peer}{_msg_kind}{message_log_string}{via_log}"
+                )
+
             # If the packet is a DM (Direct Message) respond to it, otherwise validate its a message for us on the channel
-            if packet.get('to') in [myNodeNum1, myNodeNum2, myNodeNum3, myNodeNum4, myNodeNum5, myNodeNum6, myNodeNum7, myNodeNum8, myNodeNum9]:
+            if _is_dm_to_us:
                 # message is DM to us
                 isDM = True
                 # DMs: accept first-word commands with or without "!"; channels still require bang
@@ -1787,10 +1805,6 @@ def onReceive(packet, interface):
                         # add to the tts_read_queue
                         readMe = f"DM from {get_name_from_number(message_from_id, 'short', rxNode)}: {message_string}"
                         tts_read_queue.append(readMe)
-                        
-                    # log the message to the message log
-                    if log_messages_to_file:
-                        msgLogger.info(f"Device:{rxNode} {format_channel_log(channel_number, rxNode)} | {get_name_from_number(message_from_id, 'long', rxNode)} | DM | " + message_log_string + via_log)
             else:
                 # message is on a channel
                 # Channel "test" feature: bare "test"/"Test" (no "!") on a configured
@@ -1846,8 +1860,6 @@ def onReceive(packet, interface):
                             send_message(
                                 _test_resp, channel_number, 0, rxNode, reply_id=packet_id
                             )
-                        if my_settings.log_messages_to_file:
-                            msgLogger.info(f"Device:{rxNode} {format_channel_log(channel_number, rxNode)} | {get_name_from_number(message_from_id, 'long', rxNode)} | " + message_log_string + via_log)
                 elif messageTrap(message_string, require_bang=True):
                     # message is for us to respond to, or is it...
                     if my_settings.ignoreDefaultChannel and channel_number == my_settings.publicChannel:
@@ -1919,8 +1931,6 @@ def onReceive(packet, interface):
                     # print the message to the log and sdout
                     logger.info(f"Device:{rxNode} {format_channel_log(channel_number, rxNode)} " + CustomFormatter.green + "Ignoring Message:" + CustomFormatter.white +\
                                 f" {message_log_string} " + CustomFormatter.purple + "From:" + CustomFormatter.white + f" {get_name_from_number(message_from_id)}{via_log}")
-                    if my_settings.log_messages_to_file:
-                        msgLogger.info(f"Device:{rxNode} {format_channel_log(channel_number, rxNode)} | {get_name_from_number(message_from_id, 'long', rxNode)} | " + message_log_string + via_log)
 
                     # repeat the message on the other device
                     if my_settings.repeater_enabled and my_settings.multiple_interface:
