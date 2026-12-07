@@ -511,13 +511,20 @@ def parse_meshbot_log(log_path: str, max_lines: int = 25000) -> Dict[str, Any]:
 
 
 def _parse_meshbot_log_uncached(log_path: str, max_lines: int = 25000) -> Dict[str, Any]:
-    """Parse meshbot.log (same patterns as report_generator5)."""
+    """Parse meshbot.log (+ newest midnight rotation) like the message feed."""
     stats = _empty_log_stats()
-    if not os.path.isfile(log_path):
+    log_dir = os.path.dirname(os.path.realpath(log_path))
+    basename = os.path.basename(log_path) or "meshbot.log"
+    from modules.admin_mesh_chat import _resolve_rotated_log_paths, _tail_merged_log_paths
+
+    # TimedRotatingFileHandler rolls at midnight — without the previous file,
+    # Top-Befehle / Aktivität look empty until the new day accumulates lines.
+    paths = _resolve_rotated_log_paths(log_dir, basename, max_backups=1)
+    if not paths:
         stats["log_error"] = f"Logdatei nicht gefunden: {log_path}"
         return stats
 
-    lines = _tail_lines(log_path, max_lines)
+    lines = _tail_merged_log_paths(paths, max_lines)
     stats["log_lines"] = len(lines)
 
     hourly_in: Dict[str, int] = defaultdict(int)
