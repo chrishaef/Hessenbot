@@ -1244,38 +1244,35 @@ body.page-login {
   height: 240px;
 }
 
-/* Top-Befehle + DM-Zustellung: Inhaltshöhe statt Stretch-Lücke.
-   Kein margin-top:auto / flex-grow — sonst entsteht leerer Mittelraum. */
-.dash-charts-pair.dash-equal-cards {
-  align-items: flex-start;
-}
-
+/* Top-Befehle + DM-Zustellung: gleiche Kachelhöhe (dash-equal-cards).
+   Charts wachsen in die Restfläche — kein margin-top:auto (sonst Lücke). */
 .dash-charts-pair .dash-card-body {
-  flex: 0 1 auto;
+  flex: 1 1 auto;
   min-height: 0;
 }
 
 .dash-charts-pair .dash-card-body > .chart-canvas-wrap {
   margin-top: 0;
-  flex: 0 0 auto;
-  height: 160px;
-  min-height: 0;
+  flex: 1 1 auto;
+  height: auto;
+  min-height: 160px;
   overflow: hidden;
 }
 
 .dash-charts-pair .dm-delivery-chart-wrap {
   margin-top: 0.45rem;
-  height: 140px;
-  flex: 0 0 140px;
+  flex: 1 1 auto;
+  height: auto;
+  min-height: 140px;
   overflow: hidden;
 }
 
 .dash-charts-pair .dm-delivery-stats-compact {
   display: flex;
   flex-direction: column;
-  flex: 0 1 auto;
+  flex: 1 1 auto;
   min-height: 0;
-  height: auto;
+  height: 100%;
   gap: 0.15rem;
 }
 
