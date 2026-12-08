@@ -1176,6 +1176,8 @@ def _load_mesh_leaderboard_uncached() -> Dict[str, Any]:
         return lb
 
     try:
+        if os.path.getsize(pkl) == 0:
+            return lb
         with open(pkl, "rb") as f:
             disk = pickle.load(f)
         if not isinstance(disk, dict):
@@ -1191,6 +1193,8 @@ def _load_mesh_leaderboard_uncached() -> Dict[str, Any]:
 
         if not lb:
             lb = disk
+    except (EOFError, pickle.UnpicklingError, OSError):
+        pass
     except Exception:
         pass
     return lb
