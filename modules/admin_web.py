@@ -1060,7 +1060,7 @@ def create_app(
                 "peer": chat.peer_label(m),
             }
             transport = m.get("transport")
-            if transport in ("mqtt", "radio"):
+            if transport in ("mqtt", "radio", "radio+mqtt"):
                 row["transport"] = transport
             if m.get("kind") == "dm":
                 row["peer_id"] = chat.dm_peer_id(m)

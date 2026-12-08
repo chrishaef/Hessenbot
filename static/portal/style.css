@@ -1244,35 +1244,43 @@ body.page-login {
   height: 240px;
 }
 
-/* Top-Befehle + DM-Zustellung: gleiche Kachelhöhe (dash-equal-cards).
-   Top-Befehle-Chart direkt unter dem Titel und füllt Restfläche;
-   DM-Chart bleibt unten unter den Metriken. */
+/* Top-Befehle + DM-Zustellung: Inhaltshöhe statt Stretch-Lücke.
+   Kein margin-top:auto / flex-grow — sonst entsteht leerer Mittelraum. */
+.dash-charts-pair.dash-equal-cards {
+  align-items: flex-start;
+}
+
 .dash-charts-pair .dash-card-body {
-  flex: 1 1 auto;
+  flex: 0 1 auto;
   min-height: 0;
 }
 
 .dash-charts-pair .dash-card-body > .chart-canvas-wrap {
   margin-top: 0;
-  flex: 1 1 auto;
-  height: auto;
-  min-height: 200px;
+  flex: 0 0 auto;
+  height: 160px;
+  min-height: 0;
   overflow: hidden;
 }
 
 .dash-charts-pair .dm-delivery-chart-wrap {
-  margin-top: auto;
-  height: 200px;
-  flex: 0 0 200px;
+  margin-top: 0.45rem;
+  height: 140px;
+  flex: 0 0 140px;
   overflow: hidden;
 }
 
 .dash-charts-pair .dm-delivery-stats-compact {
   display: flex;
   flex-direction: column;
-  flex: 1 1 auto;
+  flex: 0 1 auto;
   min-height: 0;
-  height: 100%;
+  height: auto;
+  gap: 0.15rem;
+}
+
+.dash-charts-pair .dm-delivery-stats-compact .metric-value {
+  font-size: 1.35rem;
 }
 
 /* Top-Befehle + DM-Zustellung: dezenter Rand/Glow + Titel, nur diese zwei Karten */
@@ -2179,6 +2187,67 @@ pre.admin-pre {
 .dash-toplist-msg__via .badge,
 .mesh-msg-via.badge {
   font-size: 0.62rem;
+}
+
+/* Messages / Letzte Nachrichten: LoRa + MQTT logos instead of text badges */
+.mesh-via-logos {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.28rem;
+  vertical-align: middle;
+}
+
+.mesh-via-logo {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 1.05rem;
+  max-width: 2.6rem;
+  vertical-align: middle;
+  line-height: 0;
+}
+
+.mesh-via-logo-img {
+  display: block;
+  height: 100%;
+  width: auto;
+  max-width: 100%;
+  object-fit: contain;
+}
+
+.mesh-via-logo-img--dark {
+  display: none;
+}
+
+.mesh-via-logo--lora {
+  --via-logo-glow: 0, 174, 239;
+}
+
+.mesh-via-logo--mqtt {
+  --via-logo-glow: 160, 60, 170;
+  max-width: 3.1rem;
+}
+
+.mesh-via-logo-img--light {
+  filter: drop-shadow(0 0 3px rgba(var(--via-logo-glow), 0.35));
+}
+
+[data-bs-theme="dark"] .mesh-via-logo-img--light {
+  display: none;
+}
+
+[data-bs-theme="dark"] .mesh-via-logo-img--dark {
+  display: block;
+  filter: drop-shadow(0 0 4px rgba(var(--via-logo-glow), 0.5));
+}
+
+[data-bs-theme="dark"] .mesh-via-logo--mqtt {
+  --via-logo-glow: 200, 120, 214;
+}
+
+.dash-toplist-msg__via .mesh-via-logo,
+.dash-toplist-msg__via .mesh-via-logos {
+  margin-left: 0.15rem;
 }
 
 .mesh-msg-who {

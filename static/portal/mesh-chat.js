@@ -204,6 +204,39 @@
     return m.peer || "?";
   }
 
+  /** Inline LoRa/MQTT logos (same KPI assets); radio+mqtt shows both. */
+  function transportLogoBadge(kind, title) {
+    const el = document.createElement("span");
+    el.className = "mesh-via-logo mesh-via-logo--" + kind;
+    el.title = title;
+    ["", "-dark"].forEach(function (suffix) {
+      const img = document.createElement("img");
+      img.className =
+        "mesh-via-logo-img mesh-via-logo-img--" +
+        (suffix ? "dark" : "light");
+      img.src = "/static/portal/" + kind + "-logo" + suffix + ".png?v=1";
+      img.alt = "";
+      img.decoding = "async";
+      el.appendChild(img);
+    });
+    return el;
+  }
+
+  function transportLogoBadges(transport) {
+    if (transport === "mqtt") {
+      return transportLogoBadge("mqtt", "Empfangen über MQTT");
+    }
+    if (transport === "radio") {
+      return transportLogoBadge("lora", "Empfangen über Funk (LoRa)");
+    }
+    const wrap = document.createElement("span");
+    wrap.className = "mesh-via-logos";
+    wrap.title = "Letzter Hop Funk; ViaMQTT auf dem Pfad";
+    wrap.appendChild(transportLogoBadge("lora", "Funk (LoRa)"));
+    wrap.appendChild(transportLogoBadge("mqtt", "MQTT auf dem Pfad"));
+    return wrap;
+  }
+
   function renderMessage(m) {
     const out = m.dir === "out";
     const kind = m.kind || "channel";
@@ -253,17 +286,13 @@
 
     head.appendChild(badgeEl);
     head.appendChild(whoEl);
-    if (!out && (m.transport === "mqtt" || m.transport === "radio")) {
-      const viaEl = document.createElement("span");
-      viaEl.className =
-        "badge mesh-msg-via " +
-        (m.transport === "mqtt" ? "bg-info text-dark" : "bg-secondary");
-      viaEl.title =
-        m.transport === "mqtt"
-          ? "Empfangen über MQTT"
-          : "Empfangen über Funk (LoRa)";
-      viaEl.textContent = m.transport === "mqtt" ? "MQTT" : "Funk";
-      head.appendChild(viaEl);
+    if (
+      !out &&
+      (m.transport === "mqtt" ||
+        m.transport === "radio" ||
+        m.transport === "radio+mqtt")
+    ) {
+      head.appendChild(transportLogoBadges(m.transport));
     }
     if (out && kind === "dm" && m.source !== "web") {
       const toName = dmPartnerLabel(m);
