@@ -1185,24 +1185,37 @@ def get_name_from_number(number, type='long', nodeInt=1):
                         break
             if node is not None:
                 user = node.get('user') or {}
-                long_n = user.get('longName', '')
-                short_n = user.get('shortName', '')
-                # opportunistically keep nodeDB warm
+                long_n = (user.get('longName') or '').strip()
+                short_n = (user.get('shortName') or '').strip()
+                # opportunistically keep nodeDB warm (never clear known names
+                # with empty stub user blocks after a text-only packet)
                 _ndb.update_node(number,
                                  long_name=long_n or None,
                                  short_name=short_n or None,
                                  public_key=user.get('publicKey') or None)
-                return long_n if type == 'long' else short_n
+                live = long_n if type == 'long' else short_n
+                if live:
+                    return live
+                # Live NodeDB stub without names → fall through to persistent DB
         except Exception:
             pass
 
-    # interface missing or node not in interface.nodes — try persistent nodeDB
+    # interface missing, node absent, or live names empty — try persistent nodeDB
+    _ndb._ensure_nodedb_loaded()
     if type == 'long':
         cached = _ndb.get_node_long_name(number)
     else:
         cached = _ndb.get_node_short_name(number)
     if cached:
         return cached
+    # Prefer the other name field before hex fallback
+    alt = (
+        _ndb.get_node_short_name(number)
+        if type == 'long'
+        else _ndb.get_node_long_name(number)
+    )
+    if alt:
+        return alt
 
     return str(decimal_to_hex(number))
 
