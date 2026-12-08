@@ -202,7 +202,18 @@ echo "----------------------------------------------"
 echo "Service user: $BOT_USER"
 if [[ -f "$REPO_ROOT/etc/set-permissions.sh" ]]; then
     # Non-interactive: update.sh must not hang on the "user missing?" prompt.
-    if ! MESHBOT_NONINTERACTIVE=1 $SUDO -E bash "$REPO_ROOT/etc/set-permissions.sh" "$BOT_USER" "$REPO_ROOT"; then
+    # When already root, SUDO is empty — do not pass a bare "-E" (would be executed as a command).
+    set_perm_ok=0
+    if [[ -n "$SUDO" ]]; then
+        if MESHBOT_NONINTERACTIVE=1 $SUDO -E bash "$REPO_ROOT/etc/set-permissions.sh" "$BOT_USER" "$REPO_ROOT"; then
+            set_perm_ok=1
+        fi
+    else
+        if MESHBOT_NONINTERACTIVE=1 bash "$REPO_ROOT/etc/set-permissions.sh" "$BOT_USER" "$REPO_ROOT"; then
+            set_perm_ok=1
+        fi
+    fi
+    if [[ "$set_perm_ok" -ne 1 ]]; then
         echo "WARN: set-permissions.sh failed (user $BOT_USER)."
         echo "       Fix manually: sudo bash $REPO_ROOT/etc/set-permissions.sh $BOT_USER $REPO_ROOT"
         echo "       Then: ls -la $REPO_ROOT/logs/meshbot.log && sudo systemctl restart mesh_bot"
