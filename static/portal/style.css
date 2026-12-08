@@ -1244,8 +1244,8 @@ body.page-login {
   height: 240px;
 }
 
-/* Top-Befehle + DM-Zustellung: gleiche Kachelhöhe (dash-equal-cards).
-   Charts wachsen in die Restfläche — kein margin-top:auto (sonst Lücke). */
+/* Top-Befehle + DM-Zustellung: gleiche, kompakte Höhe.
+   Feste Chart-Höhe; DM Metriken + Donut nebeneinander (kein Stretch-Wachstum). */
 .dash-charts-pair .dash-card-body {
   flex: 1 1 auto;
   min-height: 0;
@@ -1253,31 +1253,80 @@ body.page-login {
 
 .dash-charts-pair .dash-card-body > .chart-canvas-wrap {
   margin-top: 0;
-  flex: 1 1 auto;
-  height: auto;
-  min-height: 160px;
-  overflow: hidden;
-}
-
-.dash-charts-pair .dm-delivery-chart-wrap {
-  margin-top: 0.45rem;
-  flex: 1 1 auto;
-  height: auto;
-  min-height: 140px;
+  flex: 0 0 auto;
+  height: 168px;
+  min-height: 0;
   overflow: hidden;
 }
 
 .dash-charts-pair .dm-delivery-stats-compact {
   display: flex;
-  flex-direction: column;
-  flex: 1 1 auto;
+  flex-direction: row;
+  align-items: center;
+  gap: 0.75rem 1rem;
+  flex: 0 0 auto;
   min-height: 0;
-  height: 100%;
-  gap: 0.15rem;
+  height: 168px;
+}
+
+.dash-charts-pair .dm-delivery-metrics {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 0.45rem;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.dash-charts-pair .dm-delivery-metric {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.65rem;
+}
+
+.dash-charts-pair .dm-delivery-metric .metric-label {
+  margin-top: 0;
 }
 
 .dash-charts-pair .dm-delivery-stats-compact .metric-value {
-  font-size: 1.35rem;
+  font-size: 1.25rem;
+  line-height: 1;
+}
+
+.dash-charts-pair .dm-delivery-chart-wrap {
+  margin-top: 0;
+  flex: 0 0 148px;
+  width: 148px;
+  height: 148px;
+  overflow: hidden;
+}
+
+@media (max-width: 575.98px) {
+  .dash-charts-pair .dm-delivery-stats-compact {
+    flex-direction: column;
+    height: auto;
+    align-items: stretch;
+  }
+
+  .dash-charts-pair .dm-delivery-metrics {
+    flex-direction: row;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 0.35rem 0.75rem;
+  }
+
+  .dash-charts-pair .dm-delivery-metric {
+    flex: 1 1 auto;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.1rem;
+  }
+
+  .dash-charts-pair .dm-delivery-chart-wrap {
+    align-self: center;
+    flex-basis: 140px;
+  }
 }
 
 /* Top-Befehle + DM-Zustellung: dezenter Rand/Glow + Titel, nur diese zwei Karten */

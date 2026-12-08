@@ -181,16 +181,16 @@ def render_dm_delivery_stats_html(stats: Dict[str, Any], *, compact: bool = Fals
             )
         return f"""
 <div class="dm-delivery-stats-compact">
-  <div class="row g-2 text-center mb-0">
-    <div class="col-4">
+  <div class="dm-delivery-metrics">
+    <div class="dm-delivery-metric">
       <div class="metric-label small">Bestätigt</div>
       <div class="metric-value text-success">{c}</div>
     </div>
-    <div class="col-4">
+    <div class="dm-delivery-metric">
       <div class="metric-label small">PKI-Fehler</div>
       <div class="metric-value text-danger">{fp}</div>
     </div>
-    <div class="col-4">
+    <div class="dm-delivery-metric">
       <div class="metric-label small">Sonst. Fehler</div>
       <div class="metric-value text-warning">{fo}</div>
     </div>
