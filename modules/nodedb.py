@@ -2,7 +2,9 @@
 Persistent node registry for Hessenbot.
 
 Stores longName, shortName, publicKey (PKI) and last-seen timestamp per node.
-Survives bot restarts and interface reconnects.
+Survives bot restarts and interface reconnects. Distinct from the radio's
+flash NodeDB (meshtasticd / interface.nodes), which is size-limited and can
+evict nodes — this file is the long-term backup for names and keys.
 
 Cleanup policy: only drop entries older than NODE_DB_MAX_AGE_DAYS when the
 total number of entries exceeds NODE_DB_MIN_SIZE (1000).
@@ -12,6 +14,7 @@ from typing import Optional
 
 import base64
 import json
+import os
 import re
 import time
 
@@ -24,6 +27,7 @@ NODE_DB_MAX_AGE_DAYS = 60
 
 _nodedb: dict = {}      # str(node_id_int) -> entry dict
 _dirty: bool = False    # needs save
+_load_failed: bool = False  # True after a corrupt-file load; block overwrite saves
 
 
 # ---------------------------------------------------------------------------
@@ -46,36 +50,65 @@ def _to_str(value) -> str:
 # ---------------------------------------------------------------------------
 
 def load_nodedb() -> None:
-    global _nodedb
+    global _nodedb, _load_failed
+    path = _path()
     try:
-        with open(_path(), encoding="utf-8") as f:
+        if os.path.isfile(path) and os.path.getsize(path) == 0:
+            logger.warning(f"NodeDB: empty file at {path}, keeping in-memory DB")
+            _load_failed = True
+            if not _nodedb:
+                _nodedb = {}
+            return
+        with open(path, encoding="utf-8") as f:
             data = json.load(f)
         if isinstance(data, dict):
             _nodedb = data
-            logger.debug(f"NodeDB: loaded {len(_nodedb)} entries from {_path()}")
+            _load_failed = False
+            logger.debug(f"NodeDB: loaded {len(_nodedb)} entries from {path}")
         else:
-            _nodedb = {}
+            logger.error(f"NodeDB: unexpected JSON type {type(data).__name__} in {path}")
+            _load_failed = True
+            if not _nodedb:
+                _nodedb = {}
     except FileNotFoundError:
         _nodedb = {}
+        _load_failed = False
         logger.debug("NodeDB: no file yet, starting fresh")
     except Exception as exc:
+        # Do not wipe a good in-memory DB / do not mark dirty so a later save
+        # would overwrite the on-disk file with {}.
         logger.error(f"NodeDB: load error: {exc}")
-        _nodedb = {}
+        _load_failed = True
+        if not _nodedb:
+            _nodedb = {}
 
 
 def save_nodedb() -> bool:
-    global _dirty
+    global _dirty, _load_failed
     if not _dirty:
         return True
+    if _load_failed and not _nodedb:
+        # Refuse to clobber a possibly recoverable on-disk file with {}.
+        logger.error("NodeDB: skip save — previous load failed and DB is empty")
+        return False
+    path = _path()
+    tmp_path = f"{path}.tmp"
     try:
-        path = _path()
         ensure_parent_dir(path)
-        with open(path, "w", encoding="utf-8") as f:
+        with open(tmp_path, "w", encoding="utf-8") as f:
             json.dump(_nodedb, f, ensure_ascii=False)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_path, path)
         _dirty = False
+        _load_failed = False
         logger.debug(f"NodeDB: saved {len(_nodedb)} entries")
         return True
     except Exception as exc:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
         logger.error(f"NodeDB: save error: {exc}")
         return False
 

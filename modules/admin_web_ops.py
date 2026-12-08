@@ -229,6 +229,16 @@ def list_node_rows(iface_id: int) -> Tuple[Optional[str], List[Dict[str, Any]]]:
         hops, hops_src = resolve_node_hops(
             node, transport, persistent_hops, is_self=is_self
         )
+        # Prefer live names; if the radio only has a stub, fill from persistent DB.
+        if _ndb is not None and (not short_n or not long_n):
+            try:
+                cached = _ndb.get_node(int(num))
+            except Exception:
+                cached = {}
+            if not short_n and cached.get("shortName"):
+                short_n = html.escape(str(cached["shortName"]))
+            if not long_n and cached.get("longName"):
+                long_n = html.escape(str(cached["longName"]))
         rows.append(
             {
                 "num": num,
@@ -254,8 +264,64 @@ def list_node_rows(iface_id: int) -> Tuple[Optional[str], List[Dict[str, Any]]]:
                 "location_html": format_node_location_html(
                     has_gps, lat, lon, source=loc_source
                 ),
+                "from_persistent": False,
             }
         )
+    # Nodes only in data/nodedb.json (evicted from meshtasticd flash NodeDB).
+    if _ndb is not None:
+        seen_nums = {int(r["num"]) for r in rows if r.get("num") is not None}
+        try:
+            persistent = _ndb.list_nodes()
+        except Exception:
+            persistent = []
+        for nid, entry in persistent:
+            if nid in seen_nums:
+                continue
+            short_n = html.escape(str(entry.get("shortName") or ""))
+            long_n = html.escape(str(entry.get("longName") or ""))
+            if not short_n and not long_n:
+                continue
+            lh = float(entry.get("lastSeen") or 0)
+            try:
+                lh_s = time.strftime("%H:%M %d.%m", time.localtime(lh)) if lh else "—"
+            except (OverflowError, OSError, TypeError, ValueError):
+                lh_s = "—"
+            try:
+                node_id_disp = html.escape(decimal_to_hex(int(nid)))
+            except (TypeError, ValueError):
+                node_id_disp = "—"
+            persistent_hops = 0
+            try:
+                persistent_hops = int(entry.get("hopsAway") or 0)
+            except (TypeError, ValueError):
+                persistent_hops = 0
+            hops, hops_src = resolve_node_hops(
+                {}, None, persistent_hops, is_self=False
+            )
+            rows.append(
+                {
+                    "num": nid,
+                    "favorite": False,
+                    "hops": hops,
+                    "hops_source": hops_src,
+                    "hops_html": _format_hops(hops, hops_src),
+                    "transport": None,
+                    "transport_html": _format_transport(None, "", None),
+                    "node_id": node_id_disp,
+                    "shortName": short_n,
+                    "longName": long_n,
+                    "lastHeard": lh_s,
+                    "lastHeard_raw": lh or 0,
+                    "snr": "",
+                    "is_self": nid == myn,
+                    "has_gps": False,
+                    "lat": None,
+                    "lon": None,
+                    "location_source": "",
+                    "location_html": format_node_location_html(False, None, None),
+                    "from_persistent": True,
+                }
+            )
     rows.sort(key=lambda r: r.get("lastHeard_raw", 0), reverse=True)
     _enrich_blitzwatch_rows(rows)
     return None, rows

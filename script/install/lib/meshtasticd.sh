@@ -118,18 +118,84 @@ mac_source_iface() {
     fi
 }
 
-# ensure_general_config: General.MACAddressSource (stable node id source on a Pi 4; SMLunchen uses end0). Written as its
-# own config.d file so the packaged conffile config.yaml stays untouched (no dpkg conffile prompt on upgrades).
-ensure_general_config() {
-    local cfg="$MESHTASTICD_ETC/config.yaml" target="$MESHTASTICD_ETC/config.d/hessenbot.yaml" iface
-    if [[ -f "$cfg" ]] && grep -qE '^[[:space:]]+MACAddress(Source)?:' "$cfg"; then
-        log "config.yaml: MACAddress/MACAddressSource bereits gesetzt."
-        return 0
+# _general_yaml_int FILE KEY DEFAULT — first matching scalar under a YAML key (shell-grep, not a full parser).
+_general_yaml_int() {
+    local file="$1" key="$2" default="$3" val
+    [[ -f "$file" ]] || { echo "$default"; return 0; }
+    # grep exit 1 = no match; keep going under set -e / pipefail
+    val="$(grep -E "^[[:space:]]+${key}:" "$file" 2>/dev/null | head -1 | awk '{print $2}' | tr -d '\r' || true)"
+    if [[ "$val" =~ ^[0-9]+$ ]]; then
+        echo "$val"
+    else
+        echo "$default"
     fi
-    iface="$(mac_source_iface)"
-    log "meshtasticd: setze General.MACAddressSource: $iface ($target)"
+}
+
+# _general_yaml_scalar FILE KEY — non-empty scalar or empty string.
+_general_yaml_scalar() {
+    local file="$1" key="$2" val
+    [[ -f "$file" ]] || { echo ""; return 0; }
+    val="$(grep -E "^[[:space:]]+${key}:" "$file" 2>/dev/null | head -1 | awk '{print $2}' | tr -d '\r' || true)"
+    echo "$val"
+}
+
+# ensure_general_config: write config.d/hessenbot.yaml with MACAddressSource.
+# IMPORTANT: meshtasticd merges config.d by *replacing* whole top-level keys (firmware #6102).
+# A file with only `General: MACAddressSource:` silently drops MaxNodes from config.yaml
+# (default 200). Always include MaxNodes + MaxMessageQueue in the same General block.
+ensure_general_config() {
+    local cfg="$MESHTASTICD_ETC/config.yaml" target="$MESHTASTICD_ETC/config.d/hessenbot.yaml"
+    local iface max_nodes max_queue mac_cfg mac_hb need_write=0
+
+    max_nodes="$(_general_yaml_int "$cfg" MaxNodes 1000)"
+    max_queue="$(_general_yaml_int "$cfg" MaxMessageQueue 100)"
+    # Prefer values already in hessenbot.yaml if someone raised them there.
+    if [[ -f "$target" ]]; then
+        local hb_nodes hb_queue
+        hb_nodes="$(_general_yaml_int "$target" MaxNodes 0)"
+        hb_queue="$(_general_yaml_int "$target" MaxMessageQueue 0)"
+        if [[ "$hb_nodes" -gt "$max_nodes" ]]; then
+            max_nodes="$hb_nodes"
+        fi
+        if [[ "$hb_queue" -gt "$max_queue" ]]; then
+            max_queue="$hb_queue"
+        fi
+    fi
+
+    mac_cfg="$(_general_yaml_scalar "$cfg" MACAddressSource)"
+    [[ -z "$mac_cfg" ]] && mac_cfg="$(_general_yaml_scalar "$cfg" MACAddress)"
+    mac_hb="$(_general_yaml_scalar "$target" MACAddressSource)"
+
+    if [[ -n "$mac_cfg" ]]; then
+        # MAC already in config.yaml — only rewrite/repair an existing incomplete hessenbot.yaml.
+        if [[ ! -f "$target" ]]; then
+            log "config.yaml: MACAddress/MACAddressSource bereits gesetzt."
+            return 0
+        fi
+        iface="$mac_hb"
+        [[ -z "$iface" ]] && iface="$(mac_source_iface)"
+        if grep -qE '^[[:space:]]+MaxNodes:' "$target" \
+            && grep -qE '^[[:space:]]+MaxMessageQueue:' "$target" \
+            && grep -qE '^[[:space:]]+MACAddressSource:' "$target"; then
+            log "config.d/hessenbot.yaml: General-Block bereits vollständig."
+            return 0
+        fi
+        need_write=1
+        log "meshtasticd: repariere config.d/hessenbot.yaml (MaxNodes/$max_nodes — sonst überschreibt General den Wert aus config.yaml, Default 200)."
+    else
+        iface="$mac_hb"
+        [[ -z "$iface" ]] && iface="$(mac_source_iface)"
+        need_write=1
+        log "meshtasticd: setze General (MACAddressSource: $iface, MaxNodes: $max_nodes) → $target"
+    fi
+
+    [[ "$need_write" == "1" ]] || return 0
     write_file "$target" 644 root:root <<EOF
+# Hessenbot: full General block required — meshtasticd replaces (does not merge) General
+# from config.d over config.yaml (see meshtastic/firmware#6102).
 General:
+  MaxNodes: $max_nodes
+  MaxMessageQueue: $max_queue
   MACAddressSource: $iface
 EOF
 }
