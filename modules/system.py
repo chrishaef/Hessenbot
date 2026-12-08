@@ -4,6 +4,8 @@
 import meshtastic.serial_interface #pip install meshtastic or use launch.sh for venv
 import meshtastic.tcp_interface
 import meshtastic.ble_interface
+import os
+import pickle
 import time
 import json
 import asyncio
@@ -3823,32 +3825,67 @@ def noisyTelemetryCheck():
             positionMetadata[nodeID]['packetCount'] = 0
 
 def saveLeaderboard():
-    # save the meshLeaderboard to a pickle file
+    # Atomic write: tmp + replace, so a crash never leaves an empty/truncated pickle.
     global meshLeaderboard
     path = _mesh_leaderboard_pkl_path()
+    tmp_path = f"{path}.tmp"
     try:
         ensure_parent_dir(path)
-        with open(path, "wb") as f:
+        with open(tmp_path, "wb") as f:
             pickle.dump(meshLeaderboard, f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_path, path)
         if logMetaStats:
             logger.debug(f"System: Mesh Leaderboard saved to {path}")
         return True
     except OSError as e:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
         logger.warning(
             f"System: Error saving Mesh Leaderboard to {path}: {e}. "
             "Prüfe Schreibrechte auf data/ (z. B. sudo chown -R <bot-user>:<bot-user> data/ oder etc/set-permissions.sh)."
         )
         return False
     except Exception as e:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
         logger.warning(f"System: Error saving Mesh Leaderboard to {path}: {e}")
         return False
 
 def loadLeaderboard():
     global meshLeaderboard
     path = _mesh_leaderboard_pkl_path()
+
+    def _fresh() -> None:
+        initializeMeshLeaderboard()
+        sync_leaderboard_from_nodedb()
+
     try:
+        if os.path.getsize(path) == 0:
+            # Truncated/empty file (e.g. crash mid-write before atomic save).
+            logger.info(
+                f"System: Mesh Leaderboard empty at {path}, starting fresh"
+            )
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+            _fresh()
+            return
         with open(path, "rb") as f:
             loaded = pickle.load(f)
+        if not isinstance(loaded, dict):
+            logger.warning(
+                f"System: Mesh Leaderboard at {path} has unexpected type "
+                f"{type(loaded).__name__}, starting fresh"
+            )
+            _fresh()
+            return
         # Merge with current default structure to add any new keys
         initializeMeshLeaderboard()  # sets meshLeaderboard to default structure
         for k, v in loaded.items():
@@ -3859,12 +3896,20 @@ def loadLeaderboard():
     except FileNotFoundError:
         if logMetaStats:
             logger.debug(f"System: No existing Mesh Leaderboard at {path}, starting fresh")
-        initializeMeshLeaderboard()
-        sync_leaderboard_from_nodedb()
+        _fresh()
+    except (EOFError, pickle.UnpicklingError) as e:
+        # "Ran out of input" / corrupt pickle — recover quietly, rewrite on next save.
+        logger.info(
+            f"System: Mesh Leaderboard unreadable at {path} ({e}), starting fresh"
+        )
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+        _fresh()
     except Exception as e:
         logger.warning(f"System: Error loading Mesh Leaderboard: {e}")
-        initializeMeshLeaderboard()
-        sync_leaderboard_from_nodedb()
+        _fresh()
 
 def get_mesh_leaderboard(msg, fromID, deviceID):
     """Get formatted leaderboard of extreme mesh metrics"""
