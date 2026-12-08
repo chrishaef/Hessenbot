@@ -6,6 +6,8 @@ Notable changes for Hessenbot (Meshhessen). Format inspired by [Keep a Changelog
 
 ### Changed
 
+- **Web-Portal Statistik**: Top-Befehle- und DM-Zustellung-Karten ohne Stretch-Leerraum (Inhaltshöhe, kompaktere Charts)
+- **Messages / Letzte Nachrichten / Mesh-Chat**: Weg-Kennzeichnung als LoRa-/MQTT-Logos (wie KPI-Kacheln); Funk mit MQTT auf dem Pfad zeigt beide Logos
 - **`messages.log`**: bei `LogMessagesToFile=True` alle eingehenden Fremdtexte (DM inkl. Befehle und Kanal), nicht nur „Ignoring Message“
 - **`!test` / Weg-Badge**: Funk-Empfang mit MQTT auf dem Pfad als `📡 Funk & ☁️ MQTT`; Log `Via:Funk+MQTT`
 - **update.sh / set-permissions**: nach Update-Marker `logs/` auf Service-User chownen; Non-Interactive ohne User-Prompt

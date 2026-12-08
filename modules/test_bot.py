@@ -243,9 +243,16 @@ class TestBot(unittest.TestCase):
         self.assertEqual(via, "radio+mqtt")
         self.assertNotIn("Via:", cleaned)
         self.assertEqual(split_rx_via_token("no token here")[1], None)
-        self.assertIn("MQTT", format_message_transport_badge("mqtt"))
-        self.assertIn("Funk", format_message_transport_badge("radio"))
-        self.assertIn("Funk+MQTT", format_message_transport_badge("radio+mqtt"))
+        mqtt_badge = format_message_transport_badge("mqtt")
+        radio_badge = format_message_transport_badge("radio")
+        both_badge = format_message_transport_badge("radio+mqtt")
+        self.assertIn("mqtt-logo", mqtt_badge)
+        self.assertNotIn("lora-logo", mqtt_badge)
+        self.assertIn("lora-logo", radio_badge)
+        self.assertNotIn("mqtt-logo", radio_badge)
+        self.assertIn("lora-logo", both_badge)
+        self.assertIn("mqtt-logo", both_badge)
+        self.assertIn("mesh-via-logos", both_badge)
         self.assertEqual(format_message_transport_badge(None), "")
 
         mesh = (
@@ -255,6 +262,8 @@ class TestBot(unittest.TestCase):
             "Received DM: !ping From: Bob Via:Funk\n"
             "2026-06-02 10:00:02,100 |     INFO | Device:1 Channel:1|Mesh Hessen "
             "Ignoring Message: alt ohne via From: Carol\n"
+            "2026-06-02 10:00:03,100 |     INFO | Device:1 Channel:1|Mesh Hessen "
+            "Ignoring Message: bridged From: Dana Via:Funk+MQTT\n"
         )
         msglog = (
             "2026-06-02 10:00:00,150 | Device:1 Channel:1|Mesh Hessen | "
@@ -272,6 +281,7 @@ class TestBot(unittest.TestCase):
         by_text = {m.get("text"): m for m in ch_msgs}
         self.assertEqual(by_text["hallo mqtt"].get("transport"), "mqtt")
         self.assertIsNone(by_text["alt ohne via"].get("transport"))
+        self.assertEqual(by_text["bridged"].get("transport"), "radio+mqtt")
         self.assertEqual(len(dm_msgs), 1)
         self.assertEqual(dm_msgs[0].get("text"), "!ping")
         self.assertEqual(dm_msgs[0].get("transport"), "radio")

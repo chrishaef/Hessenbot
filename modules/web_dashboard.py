@@ -94,20 +94,51 @@ def split_rx_via_token(text: str) -> Tuple[str, Optional[str]]:
     return cleaned, via
 
 
+# Cache-bust for inline LoRa/MQTT message badges (same PNGs as KPI tiles).
+_TRANSPORT_LOGO_VER = "1"
+
+
+def _transport_logo_img(kind: str) -> str:
+    """Inline LoRa/MQTT logo pair (light + dark), same assets as KPI tiles."""
+    if kind not in ("lora", "mqtt"):
+        return ""
+    base = f"/static/portal/{kind}-logo"
+    ver = _TRANSPORT_LOGO_VER
+    return (
+        f'<img class="mesh-via-logo-img mesh-via-logo-img--light" '
+        f'src="{base}.png?v={ver}" alt="" decoding="async">'
+        f'<img class="mesh-via-logo-img mesh-via-logo-img--dark" '
+        f'src="{base}-dark.png?v={ver}" alt="" decoding="async">'
+    )
+
+
+def _transport_logo_badge(kind: str, title: str) -> str:
+    """Single transport logo badge (LoRa or MQTT)."""
+    imgs = _transport_logo_img(kind)
+    if not imgs:
+        return ""
+    return (
+        f'<span class="mesh-via-logo mesh-via-logo--{html_escape(kind)}" '
+        f'title="{html_escape(title)}">{imgs}</span>'
+    )
+
+
 def format_message_transport_badge(transport: Optional[str]) -> str:
-    """NodeDB-style Weg badge for a message; empty when unknown (legacy logs)."""
+    """LoRa/MQTT logo badge(s) for a message; empty when unknown (legacy logs).
+
+    ``radio+mqtt`` (Funk last hop, ViaMQTT on path) shows both logos.
+    """
     if transport == "mqtt":
-        return (
-            '<span class="badge bg-info text-dark" title="Empfangen über MQTT">MQTT</span>'
-        )
+        return _transport_logo_badge("mqtt", "Empfangen über MQTT")
+    if transport == "radio":
+        return _transport_logo_badge("lora", "Empfangen über Funk (LoRa)")
     if transport == "radio+mqtt":
         return (
-            '<span class="badge bg-secondary" title="Letzter Hop Funk; ViaMQTT auf dem Pfad">'
-            "Funk+MQTT</span>"
-        )
-    if transport == "radio":
-        return (
-            '<span class="badge bg-secondary" title="Empfangen über Funk (LoRa)">Funk</span>'
+            '<span class="mesh-via-logos" '
+            'title="Letzter Hop Funk; ViaMQTT auf dem Pfad">'
+            f'{_transport_logo_badge("lora", "Funk (LoRa)")}'
+            f'{_transport_logo_badge("mqtt", "MQTT auf dem Pfad")}'
+            "</span>"
         )
     return ""
 
@@ -297,7 +328,7 @@ def _format_message_line(entry: Dict[str, Any]) -> str:
 
 
 def _format_message_line_html(entry: Dict[str, Any]) -> str:
-    """Like ``_format_message_line`` but with an optional MQTT/Funk badge."""
+    """Like ``_format_message_line`` but with optional LoRa/MQTT logo badge(s)."""
     line = html_escape(_format_message_line(entry))
     badge = format_message_transport_badge(entry.get("transport"))
     if not badge:
