@@ -175,7 +175,7 @@ def render_dm_delivery_stats_html(stats: Dict[str, Any], *, compact: bool = Fals
             )
         else:
             chart_block = (
-                '<p class="text-muted small mb-0 mt-3 text-center">'
+                '<p class="text-muted small mb-0 dm-delivery-empty">'
                 "Noch keine DM-Zustell-Meldungen im Auswertungszeitraum."
                 "</p>"
             )
