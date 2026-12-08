@@ -308,7 +308,9 @@ def test_general_config_goes_to_config_d_and_leaves_conffile_untouched(tmp_path:
     etc = tmp_path / "etc"
     etc.mkdir()
     conffile = etc / "config.yaml"
-    conffile.write_text("General:\n  MaxNodes: 200\n", encoding="utf-8")
+    conffile.write_text(
+        "General:\n  MaxNodes: 1800\n  MaxMessageQueue: 500\n", encoding="utf-8"
+    )
     before = conffile.read_text()
     net = tmp_path / "net"
     net.mkdir()
@@ -317,14 +319,41 @@ def test_general_config_goes_to_config_d_and_leaves_conffile_untouched(tmp_path:
     r = run_wizard_lib("DRY_RUN=0\nensure_general_config", tmp_path, **env)
     assert r.returncode == 0, r.stderr
     assert conffile.read_text() == before
-    assert "MACAddressSource: end0" in (etc / "config.d" / "hessenbot.yaml").read_text()
+    hb = (etc / "config.d" / "hessenbot.yaml").read_text()
+    assert "MACAddressSource: end0" in hb
+    # config.d General replaces config.yaml General — MaxNodes must be copied in.
+    assert "MaxNodes: 1800" in hb
+    assert "MaxMessageQueue: 500" in hb
 
-    # already configured by the user: nothing is written
+    # MAC already in config.yaml and no hessenbot.yaml → nothing written
     conffile.write_text("General:\n  MACAddressSource: wlan0\n", encoding="utf-8")
     (etc / "config.d" / "hessenbot.yaml").unlink()
     r = run_wizard_lib("DRY_RUN=0\nensure_general_config", tmp_path, **env)
     assert r.returncode == 0, r.stderr
     assert not (etc / "config.d" / "hessenbot.yaml").exists()
+
+
+def test_general_config_repairs_incomplete_hessenbot_yaml(tmp_path: Path):
+    """Existing MAC-only hessenbot.yaml must gain MaxNodes (firmware #6102)."""
+    etc = tmp_path / "etc"
+    (etc / "config.d").mkdir(parents=True)
+    conffile = etc / "config.yaml"
+    conffile.write_text(
+        "General:\n  MaxNodes: 1800\n  MaxMessageQueue: 500\n  MACAddressSource: end0\n",
+        encoding="utf-8",
+    )
+    hb_path = etc / "config.d" / "hessenbot.yaml"
+    hb_path.write_text("General:\n  MACAddressSource: end0\n", encoding="utf-8")
+    net = tmp_path / "net"
+    net.mkdir()
+    (net / "end0").mkdir()
+    env = {"MESHTASTICD_ETC": str(etc), "HB_NET_DIR": str(net)}
+    r = run_wizard_lib("DRY_RUN=0\nensure_general_config", tmp_path, **env)
+    assert r.returncode == 0, r.stderr
+    hb = hb_path.read_text()
+    assert "MaxNodes: 1800" in hb
+    assert "MaxMessageQueue: 500" in hb
+    assert "MACAddressSource: end0" in hb
 
 
 # --- I2 / I4: TX gate verification ---------------------------------------------------------------
