@@ -81,7 +81,8 @@ class ActivityUtilSeriesTests(unittest.TestCase):
         self.assertEqual(wd._bucket_avg_series([None, None], bucket=2), [None, None])
 
     def test_parse_counts_messages_not_all_log_lines(self):
-        now = datetime.now().replace(microsecond=0)
+        # Pin mid-hour so t(20) stays in the same hour (avoids flake near :00).
+        now = datetime.now().replace(minute=40, second=0, microsecond=0)
         hour = now.replace(minute=0, second=0)
         t = lambda m: (now - timedelta(minutes=m)).strftime("%Y-%m-%d %H:%M:%S")
         meshbot = [
