@@ -6,6 +6,8 @@ Notable changes for Hessenbot (Meshhessen). Format inspired by [Keep a Changelog
 
 ### Changed
 
+- **Web-Portal Statistik**: LoRa-/MQTT-Status auf schmalen Displays kleiner und umbrechbar; MQTT aus nur noch „Deaktiviert“; Mesh-Knoten ohne „n Radio(s)“
+- **Web-Portal Aktivität**: Kanalauslastung als 5‑Minuten-Mittel (weniger Zacken); Sendezeit-Linie vor der Kanalauslastung gezeichnet
 - **Web-Portal Statistik**: Top-Befehle- und DM-Zustellung gleiche kompakte Höhe (feste Chart-Höhe; DM Metriken und Donut nebeneinander)
 - **Messages / Letzte Nachrichten / Mesh-Chat**: Weg-Kennzeichnung als LoRa-/MQTT-Logos (wie KPI-Kacheln); Funk mit MQTT auf dem Pfad zeigt beide Logos
 - **`messages.log`**: bei `LogMessagesToFile=True` alle eingehenden Fremdtexte (DM inkl. Befehle und Kanal), nicht nur „Ignoring Message“

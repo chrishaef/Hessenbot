@@ -97,6 +97,8 @@
   }
 
   function activityDatasets(data) {
+    // Chart.js: higher `order` is drawn first (behind). Sendezeit stays in front of
+    // the denser Kanalauslastung line.
     return [
       {
         label: "Empfangen / Stunde",
@@ -108,6 +110,7 @@
         pointRadius: 2,
         spanGaps: true,
         yAxisID: "y",
+        order: 4,
       },
       {
         label: "Gesendet / Stunde",
@@ -119,17 +122,20 @@
         pointRadius: 2,
         spanGaps: true,
         yAxisID: "y",
+        order: 3,
       },
       {
         label: "Kanalauslastung %",
         data: data.activityChUtilValues || [],
-        borderColor: "rgba(14, 165, 233, 1)",
-        backgroundColor: "rgba(14, 165, 233, 0.08)",
+        borderColor: "rgba(14, 165, 233, 0.85)",
+        backgroundColor: "rgba(14, 165, 233, 0.06)",
         fill: false,
-        tension: 0.25,
+        tension: 0.35,
         pointRadius: 0,
-        spanGaps: false,
+        borderWidth: 1.5,
+        spanGaps: true,
         yAxisID: "y1",
+        order: 2,
       },
       {
         label: "Sendezeit %",
@@ -139,8 +145,10 @@
         fill: false,
         tension: 0.25,
         pointRadius: 0,
-        spanGaps: false,
+        borderWidth: 2.25,
+        spanGaps: true,
         yAxisID: "y1",
+        order: 1,
       },
     ];
   }

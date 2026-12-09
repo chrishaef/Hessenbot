@@ -331,7 +331,7 @@ def _mqtt_entry(hw: list[Dict[str, Any]], now: float) -> Dict[str, Any]:
     if connected_hw and node_enabled is False:
         return {
             "state": "unknown",
-            "text": "Am Node nicht aktiviert",
+            "text": "Deaktiviert",
             "detail": "",
             "node_enabled": False,
             "last_rx_ts": None,

@@ -18,7 +18,7 @@ def _link(hw_connected=True, mqtt_state="ok", node_enabled=True):
     if node_enabled is False:
         mqtt = {
             "state": "unknown",
-            "text": "Am Node nicht aktiviert",
+            "text": "Deaktiviert",
             "detail": "",
             "node_enabled": False,
             "last_rx_ts": None,
@@ -67,7 +67,7 @@ class DashboardStatusCardTests(unittest.TestCase):
         self.assertIn("Unbekannt", _mqtt_status_card(_link(mqtt_state="unknown", node_enabled=None)))
         html = _mqtt_status_card(_link(node_enabled=False))
         self.assertIn("Deaktiviert", html)
-        self.assertIn("Am Node nicht aktiviert", html)
+        self.assertNotIn("Am Node nicht aktiviert", html)
         self.assertNotIn("Verbunden", html)
         self.assertNotIn("Keine Daten", html)
         self.assertNotIn("Unbekannt", html)

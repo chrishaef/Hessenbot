@@ -1690,6 +1690,27 @@ def _activity_chart_series(
     return labels, recv, sent, empty, empty
 
 
+# Chart display only: minute samples stay in local_util; Kanalauslastung is
+# averaged into N-minute buckets so the activity line is not a noisy scribble.
+_ACTIVITY_UTIL_BUCKET_MIN = 5
+
+
+def _bucket_avg_series(
+    values: List[Optional[float]], *, bucket: int = _ACTIVITY_UTIL_BUCKET_MIN
+) -> List[Optional[float]]:
+    """Average non-None values per bucket; place avg on the last index of each bucket."""
+    bucket = max(1, int(bucket))
+    out: List[Optional[float]] = [None] * len(values)
+    i = 0
+    while i < len(values):
+        chunk = values[i : i + bucket]
+        nums = [float(v) for v in chunk if v is not None]
+        if nums:
+            out[i + len(chunk) - 1] = round(sum(nums) / len(nums), 2)
+        i += bucket
+    return out
+
+
 def _activity_chart_with_util(
     hourly_in: Dict[str, Any],
     hourly_out: Dict[str, Any],
@@ -1703,7 +1724,7 @@ def _activity_chart_with_util(
     List[Optional[float]],
     List[Optional[float]],
 ]:
-    """Minute timeline: util every minute; message counts on the hour (spanGaps)."""
+    """Minute timeline: util chart-smoothed; message counts on the hour (spanGaps)."""
     labels: List[str] = []
     recv: List[Optional[int]] = []
     sent: List[Optional[int]] = []
@@ -1722,7 +1743,9 @@ def _activity_chart_with_util(
             labels.append(key[-11:] if len(key) > 11 else key)
             recv.append(None)
             sent.append(None)
-    return labels, recv, sent, list(chutil), list(airtx)
+    # Only Kanalauslastung is downsampled; Sendezeit stays denser and is drawn on top.
+    ch_smooth = _bucket_avg_series(list(chutil), bucket=_ACTIVITY_UTIL_BUCKET_MIN)
+    return labels, recv, sent, ch_smooth, list(airtx)
 
 
 def render_admin_log_alerts_html(log: Dict[str, Any]) -> str:
@@ -2324,7 +2347,7 @@ def _mqtt_status_card(link: Optional[Dict[str, Any]]) -> str:
     if not isinstance(mqtt, dict):
         return _status_card(title, "—", "", "unknown", kind="mqtt")
     if mqtt.get("node_enabled") is False:
-        return _status_card(title, "Deaktiviert", "Am Node nicht aktiviert", "unknown", kind="mqtt")
+        return _status_card(title, "Deaktiviert", "", "unknown", kind="mqtt")
     state = str(mqtt.get("state") or "unknown")
     text = str(mqtt.get("text") or "")
     if state == "ok":
@@ -2481,7 +2504,7 @@ def _kpi_cards(log: Dict[str, Any], rt: Dict[str, Any], cmd: Any) -> List[Any]:
             _metric_card(
                 "Mesh-Knoten",
                 str(rt["mesh_nodes_total"]),
-                f"{rt['interfaces_active']} Radio(s)",
+                "",
                 "text-success",
                 key="nodes",
             ),
