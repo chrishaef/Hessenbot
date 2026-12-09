@@ -2324,7 +2324,7 @@ def _mqtt_status_card(link: Optional[Dict[str, Any]]) -> str:
     if not isinstance(mqtt, dict):
         return _status_card(title, "—", "", "unknown", kind="mqtt")
     if mqtt.get("node_enabled") is False:
-        return _status_card(title, "Deaktiviert", "Am Node nicht aktiviert", "unknown", kind="mqtt")
+        return _status_card(title, "Deaktiviert", "", "unknown", kind="mqtt")
     state = str(mqtt.get("state") or "unknown")
     text = str(mqtt.get("text") or "")
     if state == "ok":
@@ -2481,7 +2481,7 @@ def _kpi_cards(log: Dict[str, Any], rt: Dict[str, Any], cmd: Any) -> List[Any]:
             _metric_card(
                 "Mesh-Knoten",
                 str(rt["mesh_nodes_total"]),
-                f"{rt['interfaces_active']} Radio(s)",
+                "",
                 "text-success",
                 key="nodes",
             ),
