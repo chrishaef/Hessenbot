@@ -7,6 +7,7 @@ Notable changes for Hessenbot (Meshhessen). Format inspired by [Keep a Changelog
 ### Changed
 
 - **GitHub Actions Greetings**: `first-interaction@v3` Inputs auf snake_case (`repo_token` …); Workflow überspringt PRs/Issues des Repo-Owners (stoppt `startup_failure`-Mails)
+- **Web-Portal Aktivität**: Kanalauslastung/Sendezeit-Minutenwerte in `data/local_util.json` (24 h) persistiert — überleben Restart/Update
 - **Web-Portal Statistik**: LoRa-/MQTT-Status auf schmalen Displays kleiner und umbrechbar; MQTT aus nur noch „Deaktiviert“; Mesh-Knoten ohne „n Radio(s)“
 - **Web-Portal Aktivität**: Kanalauslastung als 5‑Minuten-Mittel (weniger Zacken); Sendezeit-Linie vor der Kanalauslastung gezeichnet
 - **Web-Portal Statistik**: Top-Befehle- und DM-Zustellung gleiche kompakte Höhe (feste Chart-Höhe; DM Metriken und Donut nebeneinander)
