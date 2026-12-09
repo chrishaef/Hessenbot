@@ -14,10 +14,13 @@ jobs:
   greeting:
     name: Greet first-time contributors
     runs-on: ubuntu-latest
+    # Owner/agent PRs are never a first interaction; skip to avoid noise.
+    if: github.actor != github.repository_owner
     steps:
       - uses: actions/first-interaction@v3
         with:
-          repo-token: ${{ secrets.GITHUB_TOKEN }}
+          # v3 expects snake_case inputs (kebab-case was ignored → startup_failure).
+          repo_token: ${{ secrets.GITHUB_TOKEN }}
           issue_message: |
             Danke fürs Öffnen eines Issues bei **Hessenbot**!
 
