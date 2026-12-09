@@ -1690,7 +1690,7 @@ def _activity_chart_series(
     return labels, recv, sent, empty, empty
 
 
-# Chart display only: minute samples stay in local_util; Kanalauslastung is
+# Chart display only: minute samples in local_util (RAM + data/local_util.json); Kanalauslastung is
 # averaged into N-minute buckets so the activity line is not a noisy scribble.
 _ACTIVITY_UTIL_BUCKET_MIN = 5
 

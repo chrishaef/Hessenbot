@@ -1,29 +1,45 @@
 # Local bot channel / air utilization samples for the Statistik activity chart.
 # Reads interface.nodes[myNode].deviceMetrics only — no mesh TX, not remote stations.
+# Minute samples live in RAM and are mirrored to data/local_util.json (24h window).
 
 from __future__ import annotations
 
+import json
+import os
 import threading
 import time
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
+from modules.paths import ensure_parent_dir, path_in_repo
+
 SAMPLE_INTERVAL_SEC = 60
 WINDOW_MINUTES = 24 * 60
 _KEY_FMT = "%Y-%m-%d %H:%M:00"
+LOCAL_UTIL_PATH = "data/local_util.json"
 
 _lock = threading.Lock()
 _last_minute_key: Optional[str] = None
 _chutil: Dict[str, float] = {}
 _airtx: Dict[str, float] = {}
+_loaded: bool = False
+_load_failed: bool = False
+_dirty: bool = False
+
+
+def _path() -> str:
+    return path_in_repo(LOCAL_UTIL_PATH)
 
 
 def reset_for_tests() -> None:
-    global _last_minute_key
+    global _last_minute_key, _loaded, _load_failed, _dirty
     with _lock:
         _chutil.clear()
         _airtx.clear()
         _last_minute_key = None
+        _loaded = False
+        _load_failed = False
+        _dirty = False
 
 
 def _node_key(node_num: int) -> str:
@@ -117,15 +133,107 @@ def _prune(now_dt: datetime) -> None:
             del store[key]
 
 
+def _coerce_float_map(raw: Any) -> Dict[str, float]:
+    out: Dict[str, float] = {}
+    if not isinstance(raw, dict):
+        return out
+    for key, val in raw.items():
+        if not isinstance(key, str):
+            continue
+        try:
+            out[key] = float(val)
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+def _load_unlocked(now_dt: Optional[datetime] = None) -> None:
+    """Load disk samples into RAM. Caller must hold _lock."""
+    global _loaded, _load_failed, _last_minute_key, _dirty
+    if _loaded:
+        return
+    _loaded = True
+    path = _path()
+    if not os.path.isfile(path):
+        return
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            raw = json.load(f)
+        if not isinstance(raw, dict):
+            raise ValueError("root must be object")
+        ch = _coerce_float_map(raw.get("chutil"))
+        air = _coerce_float_map(raw.get("airtx"))
+        _chutil.clear()
+        _airtx.clear()
+        _chutil.update(ch)
+        _airtx.update(air)
+        if now_dt is None:
+            now_dt = datetime.now()
+        _prune(now_dt)
+        if _chutil or _airtx:
+            _last_minute_key = max(set(_chutil) | set(_airtx))
+        _load_failed = False
+        _dirty = False
+    except Exception:
+        _load_failed = True
+        _chutil.clear()
+        _airtx.clear()
+        _last_minute_key = None
+
+
+def _save_unlocked() -> bool:
+    """Atomic JSON write. Caller must hold _lock."""
+    global _dirty, _load_failed
+    if not _dirty:
+        return True
+    if _load_failed and not _chutil and not _airtx:
+        # Refuse to clobber a possibly recoverable on-disk file with {}.
+        return False
+    path = _path()
+    tmp_path = f"{path}.tmp"
+    payload = {"chutil": dict(_chutil), "airtx": dict(_airtx)}
+    try:
+        ensure_parent_dir(path)
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=False, separators=(",", ":"))
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_path, path)
+        _dirty = False
+        _load_failed = False
+        return True
+    except Exception:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        return False
+
+
+def ensure_loaded(now: Optional[float] = None) -> None:
+    """Public hook: load persisted samples once (safe to call often)."""
+    ts = time.time() if now is None else now
+    dt = datetime.fromtimestamp(ts)
+    with _lock:
+        _load_unlocked(dt)
+
+
+def save_local_util() -> bool:
+    """Flush dirty samples to disk (atomic)."""
+    with _lock:
+        return _save_unlocked()
+
+
 def sample_local_util(
     system_mod: Any = None, now: Optional[float] = None, *, force: bool = False
 ) -> bool:
     """Store one sample for the current wall-clock minute. Safe to call often; no mesh TX."""
-    global _last_minute_key
+    global _last_minute_key, _dirty
     ts = time.time() if now is None else now
     dt = datetime.fromtimestamp(ts)
     minute_key = dt.strftime(_KEY_FMT)
     with _lock:
+        _load_unlocked(dt)
         if not force and _last_minute_key == minute_key:
             return False
     pair = read_bot_util(system_mod)
@@ -133,21 +241,25 @@ def sample_local_util(
         return False
     ch, air = pair
     with _lock:
+        _load_unlocked(dt)
         if not force and _last_minute_key == minute_key:
             return False
         _chutil[minute_key] = ch
         _airtx[minute_key] = air
         _last_minute_key = minute_key
         _prune(dt)
+        _dirty = True
+        _save_unlocked()
     return True
 
 
 def record_sample_for_tests(
     minute_key: str, chutil: float, airtx: float
 ) -> None:
-    """Inject a sample (unit tests)."""
-    global _last_minute_key
+    """Inject a sample (unit tests). Does not touch disk."""
+    global _last_minute_key, _loaded
     with _lock:
+        _loaded = True
         _chutil[minute_key] = float(chutil)
         _airtx[minute_key] = float(airtx)
         _last_minute_key = minute_key
@@ -165,6 +277,7 @@ def util_series(
     ch_vals: List[Optional[float]] = []
     air_vals: List[Optional[float]] = []
     with _lock:
+        _load_unlocked(end)
         ch_snap = dict(_chutil)
         air_snap = dict(_airtx)
     cursor = start

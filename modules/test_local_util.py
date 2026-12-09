@@ -1,9 +1,12 @@
 # Unit tests for local bot ChUtil%/AirTx% minute sampler (no radio).
 # Run: python -m unittest modules.test_local_util -q
+import json
 import os
 import sys
+import tempfile
 import unittest
 from types import SimpleNamespace
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
@@ -49,9 +52,12 @@ class LocalUtilSamplerTests(unittest.TestCase):
 
     def test_sample_once_per_minute(self):
         sm = self._system()
-        self.assertTrue(lu.sample_local_util(sm, now=1_000_000.0))
-        self.assertFalse(lu.sample_local_util(sm, now=1_000_010.0))
-        self.assertTrue(lu.sample_local_util(sm, now=1_000_060.0))
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "local_util.json")
+            with patch.object(lu, "_path", return_value=path):
+                self.assertTrue(lu.sample_local_util(sm, now=1_000_000.0))
+                self.assertFalse(lu.sample_local_util(sm, now=1_000_010.0))
+                self.assertTrue(lu.sample_local_util(sm, now=1_000_060.0))
 
     def test_util_series_dense_with_gaps(self):
         lu.record_sample_for_tests("2026-12-07 10:00:00", 11.0, 2.0)
@@ -73,7 +79,61 @@ class LocalUtilSamplerTests(unittest.TestCase):
             setattr(sm, f"interface{i}_enabled", False)
             setattr(sm, f"interface{i}", None)
         self.assertIsNone(lu.read_bot_util(sm))
-        self.assertFalse(lu.sample_local_util(sm, now=1_000_000.0))
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "local_util.json")
+            with patch.object(lu, "_path", return_value=path):
+                self.assertFalse(lu.sample_local_util(sm, now=1_000_000.0))
+
+    def test_persist_roundtrip_across_reset(self):
+        sm = self._system(21.5, 3.25)
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "local_util.json")
+            with patch.object(lu, "_path", return_value=path):
+                self.assertTrue(lu.sample_local_util(sm, now=1_700_000_000.0))
+                self.assertTrue(os.path.isfile(path))
+                self.assertFalse(os.path.exists(path + ".tmp"))
+                with open(path, encoding="utf-8") as f:
+                    raw = json.load(f)
+                self.assertIn("chutil", raw)
+                self.assertIn("airtx", raw)
+                lu.reset_for_tests()
+                series = lu.util_series(minutes=3, now=1_700_000_000.0)
+                self.assertTrue(series["has_samples"])
+                self.assertIn(21.5, series["chutil"])
+                self.assertIn(3.25, series["airtx"])
+
+    def test_corrupt_load_does_not_clobber(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "local_util.json")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write("{not-json")
+            with patch.object(lu, "_path", return_value=path):
+                lu.ensure_loaded(now=1_700_000_000.0)
+                self.assertTrue(lu._load_failed)
+                lu._dirty = True
+                self.assertFalse(lu.save_local_util())
+                with open(path, encoding="utf-8") as f:
+                    self.assertEqual(f.read(), "{not-json")
+
+    def test_load_prunes_older_than_24h(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "local_util.json")
+            old_key = "2020-01-01 12:00:00"
+            fresh_key = "2026-12-09 12:00:00"
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(
+                    {
+                        "chutil": {old_key: 9.0, fresh_key: 11.0},
+                        "airtx": {old_key: 1.0, fresh_key: 2.0},
+                    },
+                    f,
+                )
+            with patch.object(lu, "_path", return_value=path):
+                series = lu.util_series(
+                    minutes=3, now=datetime_ts("2026-12-09 12:00:30")
+                )
+                self.assertEqual(series["chutil"][-1], 11.0)
+                self.assertNotIn(old_key, lu._chutil)
 
 
 def datetime_ts(s: str) -> float:
