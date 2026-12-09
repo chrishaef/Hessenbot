@@ -56,18 +56,29 @@ class ActivityUtilSeriesTests(unittest.TestCase):
         keys = [
             "2026-12-07 10:00:00",
             "2026-12-07 10:01:00",
+            "2026-12-07 10:02:00",
+            "2026-12-07 10:03:00",
+            "2026-12-07 10:04:00",
             "2026-12-07 11:00:00",
         ]
-        chutil = [12.5, 13.0, 9.0]
-        airtx = [4.0, None, 2.5]
+        chutil = [10.0, 20.0, 30.0, None, 40.0, 9.0]
+        airtx = [4.0, None, 2.5, 1.0, 1.5, 2.0]
         labels, recv, sent, ch, air = wd._activity_chart_with_util(
             hourly_in, hourly_out, keys, chutil, airtx
         )
         self.assertEqual(labels[0], "07.12 10:00")
-        self.assertEqual(recv, [40, None, 22])
-        self.assertEqual(sent, [4, None, 0])
-        self.assertEqual(ch, [12.5, 13.0, 9.0])
-        self.assertEqual(air, [4.0, None, 2.5])
+        self.assertEqual(recv, [40, None, None, None, None, 22])
+        self.assertEqual(sent, [4, None, None, None, None, 0])
+        # 5-minute bucket avg of [10,20,30,None,40] → 25.0 on last slot; lone 9.0 next.
+        self.assertEqual(ch, [None, None, None, None, 25.0, 9.0])
+        self.assertEqual(air, [4.0, None, 2.5, 1.0, 1.5, 2.0])
+
+    def test_bucket_avg_series(self):
+        self.assertEqual(
+            wd._bucket_avg_series([1.0, 3.0, 5.0, 7.0], bucket=2),
+            [None, 2.0, None, 6.0],
+        )
+        self.assertEqual(wd._bucket_avg_series([None, None], bucket=2), [None, None])
 
     def test_parse_counts_messages_not_all_log_lines(self):
         now = datetime.now().replace(microsecond=0)
