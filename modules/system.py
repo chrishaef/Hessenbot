@@ -2033,6 +2033,12 @@ def send_message(message, ch, nodeid=0, nodeInt=1, bypassChuncking=False, reply_
                         f"{format_dm_peer_for_log(nodeid, nodeInt)}"
                     )
                 sent = _send_with_reply(**send_kwargs)
+                try:
+                    from modules.link_status import record_outbound
+
+                    record_outbound(nodeInt)
+                except Exception:
+                    pass
                 if packet_ids_out is not None:
                     pid = _extract_mesh_packet_id(sent)
                     if pid is not None:
@@ -2064,6 +2070,12 @@ def send_message(message, ch, nodeid=0, nodeInt=1, bypassChuncking=False, reply_
                     f"{format_dm_peer_for_log(nodeid, nodeInt)}"
                 )
             sent = _send_with_reply(**send_kwargs)
+            try:
+                from modules.link_status import record_outbound
+
+                record_outbound(nodeInt)
+            except Exception:
+                pass
             if packet_ids_out is not None:
                 pid = _extract_mesh_packet_id(sent)
                 if pid is not None:
@@ -2129,6 +2141,12 @@ def send_emoji_reaction(emoji: str, channel: int, reply_to_id, nodeInt: int = 1)
         mesh_packet.decoded.emoji = 1
         mesh_packet.id = interface._generatePacketId()
         interface._sendPacket(mesh_packet, "^all", wantAck=False)
+        try:
+            from modules.link_status import record_outbound
+
+            record_outbound(nodeInt)
+        except Exception:
+            pass
         logger.info(
             f"Device:{nodeInt} {format_channel_log(channel, nodeInt)} "
             f"SendingReaction: {CustomFormatter.white}{text} "
@@ -2160,6 +2178,12 @@ def send_raw_bytes(nodeid, raw_bytes, nodeInt=1, channel=0, portnum=256, want_ac
                 interface.sendData(raw_bytes, **send_kwargs)
         else:
             interface.sendData(raw_bytes, **send_kwargs)
+        try:
+            from modules.link_status import record_outbound
+
+            record_outbound(nodeInt)
+        except Exception:
+            pass
         # Throttle the message sending to prevent spamming the device
         logger.debug(f"System: Sent raw bytes to {nodeid} on portnum {portnum} via Device{nodeInt}")
         time.sleep(responseDelay)

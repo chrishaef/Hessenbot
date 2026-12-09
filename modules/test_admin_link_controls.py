@@ -85,8 +85,16 @@ class LinkStatusAdminRenderTests(unittest.TestCase):
                 "last_rx_age_sec": None,
             },
             "rates": {
-                "lora": {"per_hour": 10, "building": False, "series": [1, 2, 3]},
-                "mqtt": {"per_hour": 20, "building": False, "series": [2, 3, 4]},
+                "lora": {
+                    "building": False,
+                    "in": {"per_hour": 10, "series": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]},
+                    "out": {"per_hour": 3, "series": [0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1]},
+                },
+                "mqtt": {
+                    "building": False,
+                    "in": {"per_hour": 20, "series": [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]},
+                    "out": {"per_hour": 5, "series": [1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0]},
+                },
             },
         }
         html = ls.render_link_status_rows(link, can_control=True)
@@ -95,7 +103,11 @@ class LinkStatusAdminRenderTests(unittest.TestCase):
         self.assertIn('data-link-control="lora_tx"', html)
         self.assertIn('data-link-control="mqtt"', html)
         self.assertIn("metric-card", html)
+        self.assertIn("In ≈", html)
+        self.assertIn("Out ≈", html)
         self.assertIn("Pakete/h", html)
+        self.assertIn("spark-line--in", html)
+        self.assertIn("spark-line--out", html)
 
 
 if __name__ == "__main__":

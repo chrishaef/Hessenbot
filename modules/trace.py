@@ -315,6 +315,12 @@ def run_traceroute(dest_id: int, node_int: int, channel: int, hop_limit: int = _
         channelIndex=channel,
         hopLimit=hop_limit,
     )
+    try:
+        from modules.link_status import record_outbound
+
+        record_outbound(node_int)
+    except Exception:
+        pass
     interface.waitForTraceRoute(wait_factor)
 
     return format_traceroute_packet(captured.get("packet"), node_int, dest_id)

@@ -170,7 +170,7 @@ class TestPacketRates(unittest.TestCase):
         ls.reset_for_tests()
         ls._started_ts = self.T0 - 7200.0
 
-    def test_buckets_split_lora_and_mqtt(self):
+    def test_buckets_split_lora_and_mqtt_in(self):
         lora = {"transport_mechanism": "TRANSPORT_LORA"}
         mqtt = {"transport_mechanism": "TRANSPORT_MQTT"}
         ls.record_rx(lora, 1, now=self.T0 - 300 + 5)
@@ -178,14 +178,59 @@ class TestPacketRates(unittest.TestCase):
             ls.record_rx(lora, 1, now=self.T0 + 10)
         ls.record_rx(mqtt, 1, now=self.T0 + 20)
         r = ls.packet_rate_series(self.T0 + 30)
-        self.assertEqual(r["lora"]["series"][-2:], [1, 3])
-        self.assertEqual(r["mqtt"]["series"][-2:], [0, 1])
-        self.assertEqual(len(r["lora"]["series"]), ls.RATE_BUCKET_COUNT)
-        self.assertEqual(r["lora"]["per_hour"], 4)
+        self.assertEqual(r["lora"]["in"]["series"][-2:], [1, 3])
+        self.assertEqual(r["mqtt"]["in"]["series"][-2:], [0, 1])
+        self.assertEqual(len(r["lora"]["in"]["series"]), ls.RATE_BUCKET_COUNT)
+        self.assertEqual(r["lora"]["in"]["per_hour"], 4)
+        self.assertEqual(r["lora"]["out"]["per_hour"], 0)
         self.assertFalse(r["lora"]["partial"])
         self.assertFalse(r["lora"]["building"])
-        self.assertEqual(r["lora"]["total_since_start"], 4)
-        self.assertEqual(r["mqtt"]["total_since_start"], 1)
+        self.assertEqual(r["lora"]["in"]["total_since_start"], 4)
+        self.assertEqual(r["mqtt"]["in"]["total_since_start"], 1)
+
+    def test_tx_buckets_split_lora_and_mqtt_out(self):
+        ls.record_tx("lora", now=self.T0 - 300 + 5)
+        for _ in range(2):
+            ls.record_tx("lora", now=self.T0 + 10)
+        ls.record_tx("mqtt", now=self.T0 + 20)
+        r = ls.packet_rate_series(self.T0 + 30)
+        self.assertEqual(r["lora"]["out"]["series"][-2:], [1, 2])
+        self.assertEqual(r["mqtt"]["out"]["series"][-2:], [0, 1])
+        self.assertEqual(r["lora"]["out"]["per_hour"], 3)
+        self.assertEqual(r["mqtt"]["out"]["per_hour"], 1)
+        self.assertEqual(r["lora"]["out"]["total_since_start"], 3)
+        self.assertEqual(r["mqtt"]["out"]["total_since_start"], 1)
+        self.assertEqual(r["lora"]["in"]["per_hour"], 0)
+
+    def test_record_outbound_counts_mqtt_when_node_mqtt_on(self):
+        import modules.system as sm
+
+        prev = getattr(sm, "interface1", None)
+        sm.interface1 = _iface(mqtt_enabled=True)
+        try:
+            ls.record_outbound(1, now=self.T0)
+            r = ls.packet_rate_series(self.T0 + 1)
+            self.assertEqual(r["lora"]["out"]["per_hour"], 1)
+            self.assertEqual(r["mqtt"]["out"]["per_hour"], 1)
+        finally:
+            if prev is None:
+                delattr(sm, "interface1")
+            else:
+                sm.interface1 = prev
+
+        ls.reset_for_tests()
+        ls._started_ts = self.T0 - 7200.0
+        sm.interface1 = _iface(mqtt_enabled=False)
+        try:
+            ls.record_outbound(1, now=self.T0)
+            r = ls.packet_rate_series(self.T0 + 1)
+            self.assertEqual(r["lora"]["out"]["per_hour"], 1)
+            self.assertEqual(r["mqtt"]["out"]["per_hour"], 0)
+        finally:
+            if prev is None and hasattr(sm, "interface1"):
+                delattr(sm, "interface1")
+            else:
+                sm.interface1 = prev
 
     def test_old_and_future_buckets_are_pruned(self):
         lora = {}
@@ -193,13 +238,14 @@ class TestPacketRates(unittest.TestCase):
         ls.record_rx(lora, 1, now=self.T0 + 5000)
         ls.record_rx(lora, 1, now=self.T0)
         r = ls.packet_rate_series(self.T0 + 1)
-        self.assertEqual(sum(r["lora"]["series"]), 1)
+        self.assertEqual(sum(r["lora"]["in"]["series"]), 1)
 
     def test_window_slides_and_zero_traffic(self):
         ls.record_rx({}, 1, now=self.T0)
         r = ls.packet_rate_series(self.T0 + ls.RATE_WINDOW_SEC + 1)
-        self.assertEqual(r["lora"]["series"], [0] * ls.RATE_BUCKET_COUNT)
-        self.assertEqual(r["lora"]["per_hour"], 0)
+        self.assertEqual(r["lora"]["in"]["series"], [0] * ls.RATE_BUCKET_COUNT)
+        self.assertEqual(r["lora"]["in"]["per_hour"], 0)
+        self.assertEqual(r["lora"]["out"]["series"], [0] * ls.RATE_BUCKET_COUNT)
 
     def test_partial_extrapolation_and_building(self):
         ls._started_ts = self.T0 - 600.0
@@ -208,15 +254,18 @@ class TestPacketRates(unittest.TestCase):
         r = ls.packet_rate_series(self.T0)["lora"]
         self.assertTrue(r["partial"])
         self.assertFalse(r["building"])
-        self.assertEqual(r["per_hour"], 30)
+        self.assertEqual(r["in"]["per_hour"], 30)
         ls._started_ts = self.T0 - 60.0
         self.assertTrue(ls.packet_rate_series(self.T0)["lora"]["building"])
 
     def test_collect_link_status_exposes_rates(self):
         ls.record_rx({}, 1, now=self.T0)
+        ls.record_tx("lora", now=self.T0)
         d = ls.collect_link_status(_sm(_iface()), now=self.T0 + 1)
-        self.assertEqual(d["rates"]["lora"]["per_hour"], 1)
+        self.assertEqual(d["rates"]["lora"]["in"]["per_hour"], 1)
+        self.assertEqual(d["rates"]["lora"]["out"]["per_hour"], 1)
         self.assertIn("mqtt", d["rates"])
+        self.assertIn("out", d["rates"]["mqtt"])
 
 
 if __name__ == "__main__":

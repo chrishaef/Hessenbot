@@ -42,8 +42,15 @@ def _link(hw_connected=True, mqtt_state="ok", node_enabled=True):
     return {"hardware": [hw], "mqtt": mqtt}
 
 
-def _rate(series, per_hour=0, partial=False, building=False):
-    return {"series": series, "per_hour": per_hour, "partial": partial, "building": building}
+def _rate(series_in, per_hour_in=0, series_out=None, per_hour_out=0, partial=False, building=False):
+    if series_out is None:
+        series_out = [0] * len(series_in) if isinstance(series_in, (list, tuple)) else []
+    return {
+        "in": {"series": series_in, "per_hour": per_hour_in},
+        "out": {"series": series_out, "per_hour": per_hour_out},
+        "partial": partial,
+        "building": building,
+    }
 
 
 class DashboardStatusCardTests(unittest.TestCase):
@@ -112,20 +119,29 @@ class DashboardStatusCardTests(unittest.TestCase):
 
     def test_lora_tile_rate_and_sparkline(self):
         link = _link(True)
-        link["rates"] = {"lora": _rate([0, 2, 5, 3, 1, 0, 4, 6, 2, 1, 3, 9], per_hour=1234)}
+        link["rates"] = {
+            "lora": _rate(
+                [0, 2, 5, 3, 1, 0, 4, 6, 2, 1, 3, 9],
+                per_hour_in=1234,
+                series_out=[1, 0, 2, 1, 0, 3, 1, 2, 0, 1, 0, 4],
+                per_hour_out=56,
+            )
+        }
         html = _hardware_status_card(link)
         self.assertIn("metric-card--spark", html)
         self.assertIn('class="metric-spark-bg"', html)
-        self.assertIn("≈ <strong>1.234</strong> Pakete/h", html)
+        self.assertIn("spark-line--in", html)
+        self.assertIn("spark-line--out", html)
+        self.assertIn("In ≈ <strong>1.234</strong> · Out ≈ <strong>56</strong> Pakete/h", html)
         self.assertNotIn("Hochrechnung", html)
         self.assertEqual(html.count("<svg"), 1)
         self.assertEqual(html, _hardware_status_card(link))
 
     def test_lora_tile_partial_building_and_missing_rate(self):
         link = _link(True)
-        link["rates"] = {"lora": _rate([0] * 12, per_hour=0, partial=True)}
+        link["rates"] = {"lora": _rate([0] * 12, per_hour_in=0, partial=True)}
         html = _hardware_status_card(link)
-        self.assertIn("≈ <strong>0</strong> Pakete/h", html)
+        self.assertIn("In ≈ <strong>0</strong> · Out ≈ <strong>0</strong> Pakete/h", html)
         self.assertNotIn("Hochrechnung", html)
         self.assertIn("metric-spark-bg", html)
         link["rates"] = {"lora": _rate([0] * 12, building=True, partial=True)}
@@ -139,7 +155,7 @@ class DashboardStatusCardTests(unittest.TestCase):
 
     def test_lora_disconnected_has_no_rate(self):
         link = _link(False)
-        link["rates"] = {"lora": _rate([1] * 12, per_hour=99)}
+        link["rates"] = {"lora": _rate([1] * 12, per_hour_in=99, per_hour_out=12)}
         html = _hardware_status_card(link)
         self.assertIn("Getrennt", html)
         self.assertNotIn("Pakete/h", html)
@@ -148,20 +164,28 @@ class DashboardStatusCardTests(unittest.TestCase):
     def test_mqtt_tile_shows_only_rate_no_total(self):
         link = _link(mqtt_state="ok")
         link["mqtt"]["detail"] = "MQTT am Node aktiv · 12 MQTT-Pakete seit Bot-Start"
-        link["rates"] = {"mqtt": _rate([4, 6, 5, 7, 3, 8, 9, 2, 6, 5, 4, 7], per_hour=66)}
+        link["rates"] = {
+            "mqtt": _rate(
+                [4, 6, 5, 7, 3, 8, 9, 2, 6, 5, 4, 7],
+                per_hour_in=66,
+                series_out=[1, 1, 0, 2, 1, 0, 1, 1, 0, 1, 2, 1],
+                per_hour_out=11,
+            )
+        }
         html = _mqtt_status_card(link)
-        self.assertIn("≈ <strong>66</strong> Pakete/h", html)
+        self.assertIn("In ≈ <strong>66</strong> · Out ≈ <strong>11</strong> Pakete/h", html)
         self.assertIn("metric-spark-bg", html)
+        self.assertIn("spark-line--out", html)
         for word in ("seit Start", "seit Bot-Start", "MQTT-Pakete", "am Node aktiv"):
             self.assertNotIn(word, html)
 
     def test_mqtt_warn_keeps_text_and_zero_rate_only_when_not_disabled(self):
         link = _link(mqtt_state="warn")
         link["mqtt"]["text"] = "Keine MQTT-Pakete seit 10 min"
-        link["rates"] = {"mqtt": _rate([3, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], per_hour=4)}
+        link["rates"] = {"mqtt": _rate([3, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], per_hour_in=4)}
         html = _mqtt_status_card(link)
         self.assertIn("Keine MQTT-Pakete seit 10 min", html)
-        self.assertIn("≈ <strong>4</strong> Pakete/h", html)
+        self.assertIn("In ≈ <strong>4</strong> · Out ≈ <strong>0</strong> Pakete/h", html)
         for state in ("unknown", "down"):
             link["mqtt"]["state"] = state
             html = _mqtt_status_card(link)
@@ -169,7 +193,11 @@ class DashboardStatusCardTests(unittest.TestCase):
             self.assertNotIn("<svg", html)
 
     def test_safe_link_status_passes_rates(self):
-        snap = {"hardware": [], "mqtt": None, "rates": {"lora": {"series": [1]}}}
+        snap = {
+            "hardware": [],
+            "mqtt": None,
+            "rates": {"lora": {"in": {"series": [1]}, "out": {"series": [0]}}},
+        }
         with mock.patch.dict(sys.modules, {"modules.system": object()}):
             with mock.patch("modules.link_status.collect_link_status", return_value=snap):
                 self.assertEqual(_safe_link_status()["rates"], snap["rates"])

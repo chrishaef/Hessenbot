@@ -2800,7 +2800,7 @@ pre.admin-pre {
   padding-right: 5rem;
 }
 
-/* LoRa/MQTT KPI tiles: packets/h sparkline as soft background (server-rendered SVG, no extra row). */
+/* LoRa/MQTT KPI tiles: In/Out packets/h sparklines as soft background (server SVG, no extra row). */
 .metric-card--spark {
   position: relative;
   overflow: hidden;
@@ -2816,7 +2816,8 @@ pre.admin-pre {
 }
 
 .metric-spark-bg {
-  --spark: 16, 185, 129;
+  --spark-in: 16, 185, 129;
+  --spark-out: 234, 140, 48;
   position: absolute;
   left: 0;
   right: 0;
@@ -2825,24 +2826,46 @@ pre.admin-pre {
   height: 64%;
   z-index: 0;
   pointer-events: none;
-  color: rgb(var(--spark));
+  color: rgb(var(--spark-in));
 }
 
-[data-kpi="hardware"] .metric-spark-bg { --spark: 0, 150, 214; }
-[data-kpi="mqtt"] .metric-spark-bg { --spark: 160, 60, 170; }
-[data-bs-theme="dark"] [data-kpi="hardware"] .metric-spark-bg { --spark: 70, 200, 250; }
-[data-bs-theme="dark"] [data-kpi="mqtt"] .metric-spark-bg { --spark: 200, 120, 214; }
+[data-kpi="hardware"] .metric-spark-bg {
+  --spark-in: 0, 150, 214;
+  --spark-out: 234, 140, 48;
+}
+[data-kpi="mqtt"] .metric-spark-bg {
+  --spark-in: 160, 60, 170;
+  --spark-out: 234, 140, 48;
+}
+[data-bs-theme="dark"] [data-kpi="hardware"] .metric-spark-bg {
+  --spark-in: 70, 200, 250;
+  --spark-out: 255, 170, 80;
+}
+[data-bs-theme="dark"] [data-kpi="mqtt"] .metric-spark-bg {
+  --spark-in: 200, 120, 214;
+  --spark-out: 255, 170, 80;
+}
 
 .metric-spark-bg .spark-area { stroke: none; }
+.metric-spark-bg .spark-area--in { color: rgb(var(--spark-in)); }
 
 .metric-spark-bg .spark-line {
   fill: none;
-  stroke: currentColor;
   stroke-width: 1.6;
-  opacity: 0.55;
   stroke-linejoin: round;
   stroke-linecap: round;
   vector-effect: non-scaling-stroke;
+}
+
+.metric-spark-bg .spark-line--in {
+  stroke: rgb(var(--spark-in));
+  opacity: 0.55;
+}
+
+.metric-spark-bg .spark-line--out {
+  stroke: rgb(var(--spark-out));
+  opacity: 0.72;
+  stroke-width: 1.5;
 }
 
 .metric-rate-text { font-variant-numeric: tabular-nums; }

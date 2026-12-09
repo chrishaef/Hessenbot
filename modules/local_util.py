@@ -11,6 +11,7 @@ import time
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
+from modules.log import logger
 from modules.paths import ensure_parent_dir, path_in_repo
 
 SAMPLE_INTERVAL_SEC = 60
@@ -157,8 +158,22 @@ def _load_unlocked(now_dt: Optional[datetime] = None) -> None:
     if not os.path.isfile(path):
         return
     try:
+        # Empty file (e.g. set-permissions.sh `touch`) = no data yet, not corrupt.
+        if os.path.getsize(path) == 0:
+            logger.warning(
+                "local_util: empty file at %s (treating as missing; often from set-permissions touch)",
+                path,
+            )
+            _load_failed = False
+            _dirty = False
+            return
         with open(path, "r", encoding="utf-8") as f:
-            raw = json.load(f)
+            text = f.read()
+        if not text.strip():
+            _load_failed = False
+            _dirty = False
+            return
+        raw = json.loads(text)
         if not isinstance(raw, dict):
             raise ValueError("root must be object")
         ch = _coerce_float_map(raw.get("chutil"))
@@ -174,7 +189,8 @@ def _load_unlocked(now_dt: Optional[datetime] = None) -> None:
             _last_minute_key = max(set(_chutil) | set(_airtx))
         _load_failed = False
         _dirty = False
-    except Exception:
+    except Exception as exc:
+        logger.error("local_util: load error at %s: %s", path, exc)
         _load_failed = True
         _chutil.clear()
         _airtx.clear()
@@ -188,6 +204,7 @@ def _save_unlocked() -> bool:
         return True
     if _load_failed and not _chutil and not _airtx:
         # Refuse to clobber a possibly recoverable on-disk file with {}.
+        logger.error("local_util: skip save — previous load failed and stores are empty")
         return False
     path = _path()
     tmp_path = f"{path}.tmp"
@@ -202,11 +219,12 @@ def _save_unlocked() -> bool:
         _dirty = False
         _load_failed = False
         return True
-    except Exception:
+    except Exception as exc:
         try:
             os.unlink(tmp_path)
         except OSError:
             pass
+        logger.error("local_util: save error at %s: %s", path, exc)
         return False
 
 

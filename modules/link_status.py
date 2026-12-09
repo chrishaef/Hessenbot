@@ -27,8 +27,15 @@ _last_rx: Dict[int, float] = {}
 _last_mqtt_rx: Dict[int, float] = {}
 _mqtt_rx_count = 0
 _lora_rx_count = 0
-# kind ("lora" | "mqtt") -> {bucket id (ts // RATE_BUCKET_SEC): packets received in that bucket}
-_rate_buckets: Dict[str, Dict[int, int]] = {"lora": {}, "mqtt": {}}
+_mqtt_tx_count = 0
+_lora_tx_count = 0
+# bucket key ("lora_in" | "lora_out" | "mqtt_in" | "mqtt_out") -> {bucket id: count}
+_rate_buckets: Dict[str, Dict[int, int]] = {
+    "lora_in": {},
+    "lora_out": {},
+    "mqtt_in": {},
+    "mqtt_out": {},
+}
 # (interface index, node num) -> (last packet arrived via MQTT, timestamp)
 _node_transport: Dict[Tuple[int, int], Tuple[bool, float]] = {}
 
@@ -103,8 +110,16 @@ def rx_via_log_token(packet: Any) -> str:
     return " Via:Funk"
 
 
+def _bump_rate_bucket(bucket_key: str, ts: float) -> None:
+    """Increment one rate bucket. Caller holds _lock."""
+    buckets = _rate_buckets[bucket_key]
+    bid = int(ts // RATE_BUCKET_SEC)
+    buckets[bid] = buckets.get(bid, 0) + 1
+    _prune_buckets(buckets, bid)
+
+
 def record_rx(packet: Any, iface_idx: Optional[int], now: Optional[float] = None) -> None:
-    """Remember last packet time (any / via MQTT) per interface index and count it per rate bucket."""
+    """Remember last packet time (any / via MQTT) per interface index and count it per In-rate bucket."""
     global _mqtt_rx_count, _lora_rx_count
     if not isinstance(packet, dict):
         return
@@ -126,12 +141,43 @@ def record_rx(packet: Any, iface_idx: Optional[int], now: Optional[float] = None
         if mqtt:
             _last_mqtt_rx[idx] = ts
             _mqtt_rx_count += 1
+            _bump_rate_bucket("mqtt_in", ts)
         else:
             _lora_rx_count += 1
-        buckets = _rate_buckets["mqtt" if mqtt else "lora"]
-        bid = int(ts // RATE_BUCKET_SEC)
-        buckets[bid] = buckets.get(bid, 0) + 1
-        _prune_buckets(buckets, bid)
+            _bump_rate_bucket("lora_in", ts)
+
+
+def record_tx(kind: str, now: Optional[float] = None) -> None:
+    """Count one outbound packet for kind ``lora`` or ``mqtt`` into the Out-rate buckets."""
+    global _mqtt_tx_count, _lora_tx_count
+    key = str(kind or "").lower()
+    if key not in ("lora", "mqtt"):
+        return
+    ts = time.time() if now is None else now
+    with _lock:
+        if key == "mqtt":
+            _mqtt_tx_count += 1
+            _bump_rate_bucket("mqtt_out", ts)
+        else:
+            _lora_tx_count += 1
+            _bump_rate_bucket("lora_out", ts)
+
+
+def record_outbound(iface_idx: Optional[int] = None, now: Optional[float] = None) -> None:
+    """Count a bot-originated send: always LoRa Out; also MQTT Out when the node MQTT module is on."""
+    record_tx("lora", now)
+    mqtt_on = False
+    try:
+        import modules.system as sm
+
+        idx = int(iface_idx) if iface_idx else 1
+        iface = getattr(sm, f"interface{idx}", None)
+        if iface is not None:
+            mqtt_on = _node_mqtt_enabled(iface) is True
+    except Exception:
+        mqtt_on = False
+    if mqtt_on:
+        record_tx("mqtt", now)
 
 
 def _prune_buckets(buckets: Dict[int, int], current_bid: int) -> None:
@@ -141,13 +187,38 @@ def _prune_buckets(buckets: Dict[int, int], current_bid: int) -> None:
         del buckets[bid]
 
 
-def packet_rate_series(now: Optional[float] = None) -> Dict[str, Dict[str, Any]]:
-    """Received packets per kind ("lora" | "mqtt") over the last hour in 5-minute buckets.
+def _direction_rate(
+    buckets: Dict[int, int],
+    *,
+    first: int,
+    bid_now: int,
+    observed: float,
+    total: int,
+) -> Dict[str, Any]:
+    """One In or Out rate block (series + per_hour). Caller holds _lock."""
+    _prune_buckets(buckets, bid_now)
+    series = [int(buckets.get(b, 0)) for b in range(first, bid_now + 1)]
+    count = sum(series)
+    partial = observed < RATE_WINDOW_SEC
+    if partial and observed > 0:
+        per_hour = int(round(count / observed * 3600))
+    else:
+        per_hour = count
+    return {
+        "series": series,
+        "per_hour": per_hour,
+        "total_since_start": total,
+    }
 
-    ``series``: RATE_BUCKET_COUNT ints, oldest -> newest (last = running bucket).
-    ``per_hour``: packets in the window, extrapolated while observed < 1 h (``partial``).
-    ``building``: observed less than RATE_MIN_OBSERVED_SEC (no meaningful rate yet).
-    Counts every received packet (before dedup, like record_rx); own transmissions are not included.
+
+def packet_rate_series(now: Optional[float] = None) -> Dict[str, Dict[str, Any]]:
+    """In/Out packets per kind ("lora" | "mqtt") over the last hour in 5-minute buckets.
+
+    Each kind has ``in`` / ``out`` with ``series`` (RATE_BUCKET_COUNT ints, oldest -> newest)
+    and ``per_hour`` (window total, extrapolated while observed < 1 h). Shared ``partial`` /
+    ``building`` / ``observed_sec`` describe the observation window.
+    In counts every received packet (before dedup, like record_rx); Out counts bot-originated
+    sends via ``record_tx`` / ``record_outbound``.
     """
     ts = time.time() if now is None else now
     bid_now = int(ts // RATE_BUCKET_SEC)
@@ -155,23 +226,34 @@ def packet_rate_series(now: Optional[float] = None) -> Dict[str, Dict[str, Any]]
     out: Dict[str, Dict[str, Any]] = {}
     with _lock:
         observed = max(0.0, min(ts - _started_ts, float(RATE_WINDOW_SEC)))
-        totals = {"lora": _lora_rx_count, "mqtt": _mqtt_rx_count}
-        for kind, buckets in _rate_buckets.items():
-            _prune_buckets(buckets, bid_now)
-            series = [int(buckets.get(b, 0)) for b in range(first, bid_now + 1)]
-            count = sum(series)
-            partial = observed < RATE_WINDOW_SEC
-            if partial and observed > 0:
-                per_hour = int(round(count / observed * 3600))
-            else:
-                per_hour = count
+        partial = observed < RATE_WINDOW_SEC
+        building = observed < RATE_MIN_OBSERVED_SEC
+        observed_sec = int(observed)
+        totals = {
+            "lora_in": _lora_rx_count,
+            "lora_out": _lora_tx_count,
+            "mqtt_in": _mqtt_rx_count,
+            "mqtt_out": _mqtt_tx_count,
+        }
+        for kind in ("lora", "mqtt"):
             out[kind] = {
-                "series": series,
-                "per_hour": per_hour,
+                "in": _direction_rate(
+                    _rate_buckets[f"{kind}_in"],
+                    first=first,
+                    bid_now=bid_now,
+                    observed=observed,
+                    total=totals[f"{kind}_in"],
+                ),
+                "out": _direction_rate(
+                    _rate_buckets[f"{kind}_out"],
+                    first=first,
+                    bid_now=bid_now,
+                    observed=observed,
+                    total=totals[f"{kind}_out"],
+                ),
                 "partial": partial,
-                "building": observed < RATE_MIN_OBSERVED_SEC,
-                "observed_sec": int(observed),
-                "total_since_start": totals[kind],
+                "building": building,
+                "observed_sec": observed_sec,
             }
     return out
 
@@ -187,15 +269,17 @@ def last_node_transport(iface_idx: Optional[int], node_num: Any) -> Optional[Tup
 
 
 def reset_for_tests() -> None:
-    global _mqtt_rx_count, _lora_rx_count, _started_ts
+    global _mqtt_rx_count, _lora_rx_count, _mqtt_tx_count, _lora_tx_count, _started_ts
     with _lock:
         for buckets in _rate_buckets.values():
             buckets.clear()
         _lora_rx_count = 0
+        _lora_tx_count = 0
         _node_transport.clear()
         _last_rx.clear()
         _last_mqtt_rx.clear()
         _mqtt_rx_count = 0
+        _mqtt_tx_count = 0
         _started_ts = time.time()
 
 
