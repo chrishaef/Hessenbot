@@ -2584,6 +2584,12 @@ def _chart_payload(data: Dict[str, Any]) -> Dict[str, Any]:
         util = util_series()
     except Exception:
         util = {"has_samples": False}
+    try:
+        from modules.link_status import sample_lora_tx_from_system
+
+        sample_lora_tx_from_system()
+    except Exception:
+        pass
     if util.get("has_samples"):
         (
             activity_labels,

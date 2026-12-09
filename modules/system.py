@@ -3510,15 +3510,32 @@ def consumeMetadata(packet, rxNode=0, channel=-1):
                     f"System: TELEMETRY_APP iaq error: Device: {rxNode} Channel: {channel} {e} packet {packet}"
                 )
 
-        # Update localStats in telemetryData
-        if telemetry_packet.get('localStats'):
-            localStats = telemetry_packet['localStats']
+        # Update localStats in telemetryData (own node only — Remote LocalStats is another radio).
+        local_stats_raw = telemetry_packet.get("localStats") or telemetry_packet.get(
+            "local_stats"
+        )
+        if local_stats_raw and isinstance(local_stats_raw, dict):
+            my_num = globals().get(f"myNodeNum{rxNode}")
+            is_local = False
             try:
-                # Only store keys where value is not 0
-                filtered_stats = {k: v for k, v in localStats.items() if v != 0}
-                localTelemetryData[rxNode].update(filtered_stats)
-            except Exception as e:
-                logger.debug(f"System: TELEMETRY_APP localStats error: Device: {rxNode} Channel: {channel} {e} packet {packet}")
+                is_local = my_num is not None and int(nodeID) == int(my_num)
+            except (TypeError, ValueError):
+                is_local = False
+            if is_local:
+                try:
+                    # Keep zeros too (counters can be 0 right after reboot).
+                    localTelemetryData[rxNode].update(local_stats_raw)
+                except Exception as e:
+                    logger.debug(
+                        f"System: TELEMETRY_APP localStats error: Device: {rxNode} "
+                        f"Channel: {channel} {e} packet {packet}"
+                    )
+                try:
+                    from modules.link_status import observe_local_stats
+
+                    observe_local_stats(rxNode, local_stats_raw)
+                except Exception as e:
+                    logger.debug(f"System: link_status localStats observe failed: {e}")
 
     #POSITION_APP packets
     if packet_type == 'POSITION_APP':
@@ -4404,6 +4421,14 @@ async def watchdog():
             sample_local_util()
         except Exception as e:
             logger.debug(f"System: local util sample skipped: {e}")
+
+        # LoRa Out from LocalStats.numPacketsTx deltas (telemetry / relays / firmware TX).
+        try:
+            from modules.link_status import sample_lora_tx_from_system
+
+            sample_lora_tx_from_system()
+        except Exception as e:
+            logger.debug(f"System: lora tx sample skipped: {e}")
 
         if now.minute % 20 == 0 and now.minute != wd_last_logged_minute:
             # perform memory cleanup every 10 minutes
