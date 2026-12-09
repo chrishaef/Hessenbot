@@ -531,7 +531,10 @@ def create_app(
             render_admin_log_alerts_html,
             render_host_metrics_html,
         )
-        from modules.link_status import render_link_status_html
+        from modules.link_status import (
+            render_link_status_html,
+            render_system_link_controls_html,
+        )
         from modules import host_power
 
         dash = collect_dashboard(log_dir)
@@ -551,7 +554,7 @@ def create_app(
 {render_dm_delivery_stats_html(dash["dm_delivery_24h"])}
 <hr class="my-3">
 """
-        shutdown_block = ""
+        shutdown_inner = ""
         if is_admin:
             helper_note = (
                 ""
@@ -562,9 +565,7 @@ def create_app(
                     "</div>"
                 )
             )
-            shutdown_block = f"""
-<hr class="my-3">
-<h3 class="h6 section-title mb-2"><i class="bi bi-power me-2 text-danger"></i>System</h3>
+            shutdown_inner = f"""
 <div class="admin-shutdown-box mb-1" id="host-shutdown" data-api="/api/admin/host-poweroff">
   <div class="d-flex flex-wrap align-items-start justify-content-between gap-3">
     <div>
@@ -587,6 +588,12 @@ def create_app(
 </div>
 <script src="/static/portal/host-shutdown.js?v=1"></script>
 """
+        system_block = f"""
+<hr class="my-3">
+<h3 class="h6 section-title mb-2"><i class="bi bi-power me-2 text-danger"></i>System</h3>
+{render_system_link_controls_html(can_control=can_control, control_api="/api/admin/link-control")}
+{shutdown_inner}
+"""
         host_block = f"""
 <h3 class="h6 section-title mb-2"><i class="bi bi-activity me-2 text-success"></i>Verbindung</h3>
 {render_link_status_html(can_control=can_control, control_api="/api/admin/link-control")}
@@ -594,7 +601,7 @@ def create_app(
 {dm_admin_block}
 <h3 class="h6 section-title mb-2"><i class="bi bi-pc-display me-2 text-success"></i>Host</h3>
 {render_host_metrics_html()}
-{shutdown_block}
+{system_block}
 <hr class="my-3">
 <h3 class="h6 section-title mb-2"><i class="bi bi-exclamation-triangle me-2 text-warning"></i>Log-Warnungen &amp; Fehler</h3>
 {alerts_html}

@@ -522,11 +522,11 @@ def collect_link_status(
     }
 
 
-def _switch_head(label: str, kind: str, enabled: Optional[bool], *, can_control: bool) -> str:
+def _switch_item(label: str, kind: str, enabled: Optional[bool], *, can_control: bool) -> str:
     checked = " checked" if enabled is not False else ""
     disabled = "" if can_control and enabled is not None else " disabled"
     return (
-        f'<div class="admin-tile-head" data-link-head="{html_escape(kind)}">'
+        f'<div class="admin-link-switch" data-link-head="{html_escape(kind)}">'
         f'<span class="head-label">{html_escape(label)}</span>'
         f'<div class="form-check form-switch mb-0">'
         f'<input class="form-check-input link-control-switch" type="checkbox" role="switch"'
@@ -536,27 +536,37 @@ def _switch_head(label: str, kind: str, enabled: Optional[bool], *, can_control:
     )
 
 
+def render_link_controls_bar(
+    controls: Optional[Dict[str, Any]] = None,
+    *,
+    can_control: bool = False,
+) -> str:
+    """Compact LoRa TX / MQTT switches for the System section (not above the tiles)."""
+    ctrl = controls if isinstance(controls, dict) else {}
+    return (
+        '<div class="admin-link-controls" data-link-controls>'
+        + _switch_item("LoRa TX", "lora_tx", ctrl.get("lora_tx_enabled"), can_control=can_control)
+        + _switch_item("MQTT", "mqtt", ctrl.get("mqtt_enabled"), can_control=can_control)
+        + "</div>"
+    )
+
+
 def render_link_status_rows(
     link: Dict[str, Any],
     *,
     can_control: bool = False,
 ) -> str:
-    """KPI-style LoRa/MQTT tiles (with packetrate sparklines) + compact switches above."""
+    """KPI-style LoRa/MQTT tiles (with packetrate sparklines); switches live in System."""
     from modules.web_dashboard import _hardware_status_card, _mqtt_status_card
 
-    controls = _controls_snapshot(link.get("hardware") or [], link.get("mqtt") or {})
+    _ = can_control  # kept for API compat; control UI is render_link_controls_bar
     lora_card = _hardware_status_card(link)
     mqtt_card = _mqtt_status_card(link)
     return (
         '<div class="row g-2 link-status-kpi">'
-        '<div class="col-md-6">'
-        + _switch_head("LoRa TX", "lora_tx", controls.get("lora_tx_enabled"), can_control=can_control)
-        + lora_card
-        + "</div>"
-        '<div class="col-md-6">'
-        + _switch_head("MQTT", "mqtt", controls.get("mqtt_enabled"), can_control=can_control)
-        + mqtt_card
-        + "</div></div>"
+        f'<div class="col-md-6">{lora_card}</div>'
+        f'<div class="col-md-6">{mqtt_card}</div>'
+        "</div>"
     )
 
 
@@ -576,5 +586,27 @@ def render_link_status_html(*, can_control: bool = False, control_api: str = "")
   <div data-link-rows>{rows}</div>
   <div class="form-text text-danger mb-0" data-link-error hidden></div>
 </div>
-<script src="/static/portal/link-status.js?v=4"></script>
+<script src="/static/portal/link-status.js?v=5"></script>
+"""
+
+
+def render_system_link_controls_html(
+    *,
+    can_control: bool = False,
+    control_api: str = "/api/admin/link-control",
+) -> str:
+    """System-section switches; state refreshed by link-status.js via the shared API."""
+    try:
+        data = collect_link_status(can_control=can_control)
+        controls = data.get("controls") or {}
+    except Exception:
+        controls = {}
+    bar = render_link_controls_bar(controls, can_control=can_control)
+    ctrl = f' data-control-api="{html_escape(control_api)}"' if control_api else ""
+    can = "1" if can_control else "0"
+    return f"""
+<div id="link-controls" data-can-control="{can}"{ctrl}>
+  {bar}
+  <div class="form-text text-danger mb-0" data-link-control-error hidden></div>
+</div>
 """

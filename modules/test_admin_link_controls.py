@@ -59,8 +59,8 @@ class HostPowerTests(unittest.TestCase):
 
 
 class LinkStatusAdminRenderTests(unittest.TestCase):
-    def test_render_includes_switches_and_kpi(self):
-        link = {
+    def _link(self):
+        return {
             "hardware": [
                 {
                     "interface": 1,
@@ -97,17 +97,28 @@ class LinkStatusAdminRenderTests(unittest.TestCase):
                 },
             },
         }
-        html = ls.render_link_status_rows(link, can_control=True)
-        self.assertIn("LoRa TX", html)
-        self.assertIn("MQTT", html)
-        self.assertIn('data-link-control="lora_tx"', html)
-        self.assertIn('data-link-control="mqtt"', html)
+
+    def test_tiles_have_kpi_without_switches(self):
+        html = ls.render_link_status_rows(self._link(), can_control=True)
+        self.assertNotIn("LoRa TX", html)
+        self.assertNotIn('data-link-control="lora_tx"', html)
+        self.assertNotIn("admin-link-switch", html)
         self.assertIn("metric-card", html)
         self.assertIn("In ≈", html)
         self.assertIn("Out ≈", html)
         self.assertIn("Pakete/h", html)
         self.assertIn("spark-line--in", html)
         self.assertIn("spark-line--out", html)
+
+    def test_system_bar_has_switches(self):
+        controls = {"lora_tx_enabled": True, "mqtt_enabled": False}
+        html = ls.render_link_controls_bar(controls, can_control=True)
+        self.assertIn("LoRa TX", html)
+        self.assertIn("MQTT", html)
+        self.assertIn('data-link-control="lora_tx"', html)
+        self.assertIn('data-link-control="mqtt"', html)
+        self.assertIn("admin-link-controls", html)
+        self.assertEqual(html.count("link-control-switch"), 2)
 
 
 if __name__ == "__main__":
