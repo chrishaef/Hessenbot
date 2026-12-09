@@ -202,7 +202,7 @@ class TestPacketRates(unittest.TestCase):
         self.assertEqual(r["mqtt"]["out"]["total_since_start"], 1)
         self.assertEqual(r["lora"]["in"]["per_hour"], 0)
 
-    def test_record_outbound_counts_mqtt_when_node_mqtt_on(self):
+    def test_record_outbound_only_mqtt_when_node_mqtt_on(self):
         import modules.system as sm
 
         prev = getattr(sm, "interface1", None)
@@ -210,7 +210,8 @@ class TestPacketRates(unittest.TestCase):
         try:
             ls.record_outbound(1, now=self.T0)
             r = ls.packet_rate_series(self.T0 + 1)
-            self.assertEqual(r["lora"]["out"]["per_hour"], 1)
+            # LoRa Out is LocalStats-driven, not bot send hooks.
+            self.assertEqual(r["lora"]["out"]["per_hour"], 0)
             self.assertEqual(r["mqtt"]["out"]["per_hour"], 1)
         finally:
             if prev is None:
@@ -224,13 +225,53 @@ class TestPacketRates(unittest.TestCase):
         try:
             ls.record_outbound(1, now=self.T0)
             r = ls.packet_rate_series(self.T0 + 1)
-            self.assertEqual(r["lora"]["out"]["per_hour"], 1)
+            self.assertEqual(r["lora"]["out"]["per_hour"], 0)
             self.assertEqual(r["mqtt"]["out"]["per_hour"], 0)
         finally:
             if prev is None and hasattr(sm, "interface1"):
                 delattr(sm, "interface1")
             else:
                 sm.interface1 = prev
+
+    def test_localstats_tx_delta_counts_lora_out(self):
+        self.assertEqual(ls.observe_lora_tx_total(1, 100, now=self.T0), 0)  # baseline
+        self.assertEqual(ls.observe_lora_tx_total(1, 105, now=self.T0 + 10), 5)
+        r = ls.packet_rate_series(self.T0 + 30)
+        self.assertEqual(r["lora"]["out"]["per_hour"], 5)
+        self.assertEqual(r["lora"]["out"]["total_since_start"], 5)
+        # reboot / counter drop → new baseline
+        self.assertEqual(ls.observe_lora_tx_total(1, 3, now=self.T0 + 40), 0)
+        self.assertEqual(ls.observe_lora_tx_total(1, 4, now=self.T0 + 50), 1)
+        self.assertEqual(
+            ls.packet_rate_series(self.T0 + 60)["lora"]["out"]["total_since_start"], 6
+        )
+
+    def test_observe_local_stats_camel_and_snake(self):
+        self.assertEqual(
+            ls.observe_local_stats(1, {"numPacketsTx": 10}, now=self.T0), 0
+        )
+        self.assertEqual(
+            ls.observe_local_stats(1, {"num_packets_tx": 12}, now=self.T0 + 1), 2
+        )
+        self.assertEqual(
+            ls.packet_rate_series(self.T0 + 2)["lora"]["out"]["per_hour"], 2
+        )
+
+    def test_sample_lora_tx_from_system_uses_local_telemetry(self):
+        import modules.system as sm
+
+        sm.interface1_enabled = True
+        sm.interface1 = _iface()
+        sm.myNodeNum1 = 0xABCDE
+        sm.localTelemetryData = {1: {"numPacketsTx": 50}}
+        try:
+            self.assertEqual(ls.sample_lora_tx_from_system(sm, now=self.T0), 0)
+            sm.localTelemetryData[1]["numPacketsTx"] = 57
+            self.assertEqual(ls.sample_lora_tx_from_system(sm, now=self.T0 + 1), 7)
+        finally:
+            sm.interface1_enabled = False
+            sm.interface1 = None
+            sm.localTelemetryData = {}
 
     def test_old_and_future_buckets_are_pruned(self):
         lora = {}

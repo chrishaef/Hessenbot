@@ -29,6 +29,8 @@ _mqtt_rx_count = 0
 _lora_rx_count = 0
 _mqtt_tx_count = 0
 _lora_tx_count = 0
+# Last observed LocalStats.numPacketsTx per interface (cumulative since radio boot).
+_last_lora_tx_total: Dict[int, int] = {}
 # bucket key ("lora_in" | "lora_out" | "mqtt_in" | "mqtt_out") -> {bucket id: count}
 _rate_buckets: Dict[str, Dict[int, int]] = {
     "lora_in": {},
@@ -147,25 +149,98 @@ def record_rx(packet: Any, iface_idx: Optional[int], now: Optional[float] = None
             _bump_rate_bucket("lora_in", ts)
 
 
-def record_tx(kind: str, now: Optional[float] = None) -> None:
-    """Count one outbound packet for kind ``lora`` or ``mqtt`` into the Out-rate buckets."""
+def record_tx(kind: str, now: Optional[float] = None, *, count: int = 1) -> None:
+    """Count outbound packet(s) for kind ``lora`` or ``mqtt`` into the Out-rate buckets."""
     global _mqtt_tx_count, _lora_tx_count
     key = str(kind or "").lower()
     if key not in ("lora", "mqtt"):
         return
+    n = int(count)
+    if n <= 0:
+        return
     ts = time.time() if now is None else now
     with _lock:
         if key == "mqtt":
-            _mqtt_tx_count += 1
-            _bump_rate_bucket("mqtt_out", ts)
+            _mqtt_tx_count += n
+            buckets = _rate_buckets["mqtt_out"]
         else:
-            _lora_tx_count += 1
-            _bump_rate_bucket("lora_out", ts)
+            _lora_tx_count += n
+            buckets = _rate_buckets["lora_out"]
+        bid = int(ts // RATE_BUCKET_SEC)
+        buckets[bid] = buckets.get(bid, 0) + n
+        _prune_buckets(buckets, bid)
+
+
+def _local_stats_tx_total(stats: Any) -> Optional[int]:
+    """Extract cumulative RF TX count from a LocalStats dict (camelCase or snake_case)."""
+    if not isinstance(stats, dict):
+        return None
+    raw = stats.get("numPacketsTx")
+    if raw is None:
+        raw = stats.get("num_packets_tx")
+    if raw is None:
+        return None
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        return None
+
+
+def observe_lora_tx_total(
+    iface_idx: Optional[int],
+    total: Any,
+    now: Optional[float] = None,
+) -> int:
+    """Feed LoRa Out from LocalStats.numPacketsTx (RadioLib txGood).
+
+    Cumulative since radio boot: first sighting only sets a baseline (no spike).
+    Later increases add the delta (telemetry, NodeInfo, Position, relays, bot sends).
+    Radio reboot (counter drop) resets the baseline. Returns counted delta.
+    """
+    global _lora_tx_count
+    try:
+        value = int(total)
+    except (TypeError, ValueError):
+        return 0
+    if value < 0:
+        return 0
+    idx = int(iface_idx) if iface_idx else 0
+    ts = time.time() if now is None else now
+    with _lock:
+        prev = _last_lora_tx_total.get(idx)
+        if prev is None or value < prev:
+            _last_lora_tx_total[idx] = value
+            return 0
+        delta = value - prev
+        _last_lora_tx_total[idx] = value
+        if delta <= 0:
+            return 0
+        _lora_tx_count += delta
+        buckets = _rate_buckets["lora_out"]
+        bid = int(ts // RATE_BUCKET_SEC)
+        buckets[bid] = buckets.get(bid, 0) + delta
+        _prune_buckets(buckets, bid)
+    return delta
+
+
+def observe_local_stats(
+    iface_idx: Optional[int],
+    stats: Any,
+    now: Optional[float] = None,
+) -> int:
+    """Apply a LocalStats dict (from TELEMETRY_APP) to LoRa Out."""
+    total = _local_stats_tx_total(stats)
+    if total is None:
+        return 0
+    return observe_lora_tx_total(iface_idx, total, now=now)
 
 
 def record_outbound(iface_idx: Optional[int] = None, now: Optional[float] = None) -> None:
-    """Count a bot-originated send: always LoRa Out; also MQTT Out when the node MQTT module is on."""
-    record_tx("lora", now)
+    """Count a bot-originated send for MQTT Out when the node MQTT module is on.
+
+    LoRa Out comes from LocalStats.numPacketsTx (includes firmware TX/relays), not from
+    bot send hooks — calling this for LoRa would under-count radio traffic.
+    """
     mqtt_on = False
     try:
         import modules.system as sm
@@ -217,8 +292,9 @@ def packet_rate_series(now: Optional[float] = None) -> Dict[str, Dict[str, Any]]
     Each kind has ``in`` / ``out`` with ``series`` (RATE_BUCKET_COUNT ints, oldest -> newest)
     and ``per_hour`` (window total, extrapolated while observed < 1 h). Shared ``partial`` /
     ``building`` / ``observed_sec`` describe the observation window.
-    In counts every received packet (before dedup, like record_rx); Out counts bot-originated
-    sends via ``record_tx`` / ``record_outbound``.
+    In counts every received packet (before dedup, like record_rx).
+    LoRa Out: deltas of LocalStats.numPacketsTx (RF TX incl. telemetry/relays).
+    MQTT Out: bot-originated sends while the node MQTT module is enabled (no MQTT TX counter).
     """
     ts = time.time() if now is None else now
     bid_now = int(ts // RATE_BUCKET_SEC)
@@ -275,12 +351,49 @@ def reset_for_tests() -> None:
             buckets.clear()
         _lora_rx_count = 0
         _lora_tx_count = 0
+        _last_lora_tx_total.clear()
         _node_transport.clear()
         _last_rx.clear()
         _last_mqtt_rx.clear()
         _mqtt_rx_count = 0
         _mqtt_tx_count = 0
         _started_ts = time.time()
+
+
+def sample_lora_tx_from_system(system_mod: Any = None, now: Optional[float] = None) -> int:
+    """Poll cached LocalStats / node localStats for LoRa Out (watchdog / dashboard)."""
+    if system_mod is None:
+        import modules.system as system_mod
+    counted = 0
+    local_tel = getattr(system_mod, "localTelemetryData", None) or {}
+    for i in range(1, 10):
+        if not getattr(system_mod, f"interface{i}_enabled", False):
+            continue
+        total = None
+        slot = local_tel.get(i) if isinstance(local_tel, dict) else None
+        if isinstance(slot, dict):
+            total = _local_stats_tx_total(slot)
+        if total is None:
+            iface = getattr(system_mod, f"interface{i}", None)
+            my = getattr(system_mod, f"myNodeNum{i}", None)
+            nodes = getattr(iface, "nodes", None) or {}
+            if my is not None and isinstance(nodes, dict):
+                try:
+                    mid = int(my)
+                    node = (
+                        nodes.get(f"!{mid:08x}")
+                        or nodes.get(f"{mid:08x}")
+                        or nodes.get(mid)
+                    )
+                except (TypeError, ValueError):
+                    node = None
+                if isinstance(node, dict):
+                    total = _local_stats_tx_total(
+                        node.get("localStats") or node.get("local_stats")
+                    )
+        if total is not None:
+            counted += observe_lora_tx_total(i, total, now=now)
+    return counted
 
 
 def format_age(age_sec: Optional[float]) -> str:
