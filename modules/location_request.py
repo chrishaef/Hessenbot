@@ -149,6 +149,12 @@ def _fire_position_request(device_id: int, node_id: int, channel: int) -> None:
             onResponse=_on_response,
             channelIndex=int(channel or 0),
         )
+        try:
+            from modules.link_status import record_outbound
+
+            record_outbound(device_id)
+        except Exception:
+            pass
         logger.info(
             f"LocationRequest: POSITION request sent to {node_id} via IF{device_id} ch={channel}"
         )

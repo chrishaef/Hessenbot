@@ -2237,36 +2237,72 @@ def _sparkline_path(points: List[Tuple[float, float]]) -> str:
     return d
 
 
-def _sparkline_bg_svg(series: Any, kind: str) -> str:
-    """Soft background sparkline (absolutely positioned inside the tile, text stays on top)."""
+def _series_points(series: Any, *, width: float, height: float, peak: int) -> List[Tuple[float, float]]:
     vals = [max(0, int(v)) for v in series] if isinstance(series, (list, tuple)) else []
     if len(vals) < 2:
-        return ""
-    width, height = 120, 40
-    peak = max(vals + [1])
+        return []
     step = width / (len(vals) - 1)
-    pts = [(i * step, height - 2 - (v / peak) * (height - 8)) for i, v in enumerate(vals)]
-    line = _sparkline_path(pts)
+    return [(i * step, height - 2 - (v / peak) * (height - 8)) for i, v in enumerate(vals)]
+
+
+def _sparkline_bg_svg(rate: Any, kind: str) -> str:
+    """Soft background In/Out sparklines (absolutely positioned; text stays on top)."""
+    if not isinstance(rate, dict):
+        return ""
+    in_block = rate.get("in") if isinstance(rate.get("in"), dict) else {}
+    out_block = rate.get("out") if isinstance(rate.get("out"), dict) else {}
+    series_in = in_block.get("series")
+    series_out = out_block.get("series")
+    vals_in = [max(0, int(v)) for v in series_in] if isinstance(series_in, (list, tuple)) else []
+    vals_out = [max(0, int(v)) for v in series_out] if isinstance(series_out, (list, tuple)) else []
+    if len(vals_in) < 2 and len(vals_out) < 2:
+        return ""
+    n = max(len(vals_in), len(vals_out), 2)
+    if len(vals_in) < n:
+        vals_in = (vals_in + [0] * n)[:n]
+    if len(vals_out) < n:
+        vals_out = (vals_out + [0] * n)[:n]
+    width, height = 120, 40
+    peak = max(vals_in + vals_out + [1])
+    pts_in = _series_points(vals_in, width=width, height=height, peak=peak)
+    pts_out = _series_points(vals_out, width=width, height=height, peak=peak)
+    if len(pts_in) < 2 and len(pts_out) < 2:
+        return ""
     grad = f"spark-grad-{html_escape(kind)}"
-    label = "Pakete pro 5 Minuten, letzte Stunde"
-    return (
+    label = "In/Out Pakete"
+    parts = [
         f'<svg class="metric-spark-bg" viewBox="0 0 {width} {height}" preserveAspectRatio="none" '
-        f'role="img" aria-label="{label}"><title>{label}</title>'
+        f'role="img" aria-label="{label}"><title>{label}</title>',
         f'<defs><linearGradient id="{grad}" x1="0" y1="0" x2="0" y2="1">'
         '<stop offset="0" stop-color="currentColor" stop-opacity="0.34"/>'
-        '<stop offset="1" stop-color="currentColor" stop-opacity="0.05"/></linearGradient></defs>'
-        f'<path class="spark-area" d="{line} L{width},{height} L0,{height} Z" fill="url(#{grad})"/>'
-        f'<path class="spark-line" d="{line}"/></svg>'
-    )
+        '<stop offset="1" stop-color="currentColor" stop-opacity="0.05"/></linearGradient></defs>',
+    ]
+    if len(pts_in) >= 2:
+        line_in = _sparkline_path(pts_in)
+        parts.append(
+            f'<path class="spark-area spark-area--in" d="{line_in} L{width},{height} L0,{height} Z" '
+            f'fill="url(#{grad})"/>'
+        )
+        parts.append(f'<path class="spark-line spark-line--in" d="{line_in}"/>')
+    if len(pts_out) >= 2:
+        line_out = _sparkline_path(pts_out)
+        parts.append(f'<path class="spark-line spark-line--out" d="{line_out}"/>')
+    parts.append("</svg>")
+    return "".join(parts)
 
 
 def _rate_line_html(rate: Any) -> str:
-    """Subtitle line "≈ N Pakete/h" (extrapolated while < 1 h observed; no number in the first 5 min)."""
+    """Subtitle: In/Out Pakete/h (extrapolated while < 1 h; no numbers in the first 5 min)."""
     if rate.get("building"):
         return '<span class="metric-rate-text"><strong>—</strong> Pakete/h · Verlauf wird aufgebaut …</span>'
+    in_block = rate.get("in") if isinstance(rate.get("in"), dict) else {}
+    out_block = rate.get("out") if isinstance(rate.get("out"), dict) else {}
+    in_ph = _fmt_int_de(in_block.get("per_hour") or 0)
+    out_ph = _fmt_int_de(out_block.get("per_hour") or 0)
     return (
-        f'<span class="metric-rate-text">≈ <strong>{_fmt_int_de(rate.get("per_hour") or 0)}</strong>'
-        f" Pakete/h</span>"
+        f'<span class="metric-rate-text">'
+        f'In ≈ <strong>{in_ph}</strong> · Out ≈ <strong>{out_ph}</strong> Pakete/h'
+        f"</span>"
     )
 
 
@@ -2281,8 +2317,8 @@ def _status_card(
 ) -> str:
     """KPI tile with a status dot (state: ok | warn | down | unknown); ``sub`` may hold several lines.
 
-    ``rate`` (link_status.packet_rate_series entry) appends a "Pakete/h" subtitle line and draws the
-    sparkline as tile background; the tile keeps its size (no extra row).
+    ``rate`` (link_status.packet_rate_series entry) appends an In/Out "Pakete/h" subtitle and draws
+    dual sparklines as tile background; the tile keeps its size (no extra row).
     """
     dot_cls = _LINK_DOT_CLASS.get(state, "")
     sub_lines = [sub] if isinstance(sub, str) else list(sub)
@@ -2292,7 +2328,7 @@ def _status_card(
         try:
             rate_html = _rate_line_html(rate)
             if not rate.get("building"):
-                spark = _sparkline_bg_svg(rate.get("series"), kind or "tile")
+                spark = _sparkline_bg_svg(rate, kind or "tile")
             lines.append(rate_html)
         except Exception:
             spark = ""

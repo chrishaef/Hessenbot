@@ -115,6 +115,25 @@ class LocalUtilSamplerTests(unittest.TestCase):
                 with open(path, encoding="utf-8") as f:
                     self.assertEqual(f.read(), "{not-json")
 
+    def test_empty_file_from_touch_is_not_corrupt(self):
+        """set-permissions.sh used to `touch` local_util.json → empty file."""
+        sm = self._system(15.0, 2.5)
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "local_util.json")
+            open(path, "w").close()
+            with patch.object(lu, "_path", return_value=path):
+                lu.ensure_loaded(now=1_700_000_000.0)
+                self.assertFalse(lu._load_failed)
+                self.assertFalse(lu.util_series(minutes=3, now=1_700_000_000.0)["has_samples"])
+                self.assertTrue(lu.sample_local_util(sm, now=1_700_000_000.0))
+                with open(path, encoding="utf-8") as f:
+                    raw = json.load(f)
+                self.assertTrue(raw.get("chutil"))
+                lu.reset_for_tests()
+                series = lu.util_series(minutes=3, now=1_700_000_000.0)
+                self.assertTrue(series["has_samples"])
+                self.assertIn(15.0, series["chutil"])
+
     def test_load_prunes_older_than_24h(self):
         with tempfile.TemporaryDirectory() as td:
             path = os.path.join(td, "local_util.json")

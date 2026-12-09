@@ -1,5 +1,5 @@
 /**
- * Admin overview: live LoRa / MQTT KPI tiles + optional TX/MQTT toggles.
+ * Admin overview: live LoRa / MQTT KPI tiles + System-section TX/MQTT toggles.
  */
 (function () {
   "use strict";
@@ -7,12 +7,19 @@
   var root = document.getElementById("link-status");
   if (!root) return;
 
+  var controlsRoot = document.getElementById("link-controls");
   var api = root.getAttribute("data-api") || "/api/admin/link-status";
   var controlApi =
-    root.getAttribute("data-control-api") || "/api/admin/link-control";
-  var canControl = root.getAttribute("data-can-control") === "1";
+    (controlsRoot && controlsRoot.getAttribute("data-control-api")) ||
+    root.getAttribute("data-control-api") ||
+    "/api/admin/link-control";
+  var canControl =
+    (controlsRoot && controlsRoot.getAttribute("data-can-control") === "1") ||
+    root.getAttribute("data-can-control") === "1";
   var rows = root.querySelector("[data-link-rows]");
-  var errEl = root.querySelector("[data-link-error]");
+  var errEl =
+    (controlsRoot && controlsRoot.querySelector("[data-link-control-error]")) ||
+    root.querySelector("[data-link-error]");
   var pollMs = 5000;
   var busy = false;
 
@@ -22,12 +29,34 @@
     errEl.hidden = !msg;
   }
 
+  function switchEls() {
+    var scope = controlsRoot || root;
+    return scope.querySelectorAll(".link-control-switch");
+  }
+
   function bindSwitches() {
-    if (!rows || !canControl) return;
-    rows.querySelectorAll(".link-control-switch").forEach(function (el) {
+    if (!canControl) return;
+    switchEls().forEach(function (el) {
       if (el._bound) return;
       el._bound = true;
       el.addEventListener("change", onSwitch);
+    });
+  }
+
+  function syncSwitches(controls) {
+    if (!controls || typeof controls !== "object") return;
+    var map = {
+      lora_tx: controls.lora_tx_enabled,
+      mqtt: controls.mqtt_enabled,
+    };
+    switchEls().forEach(function (el) {
+      var kind = el.getAttribute("data-link-control");
+      if (!(kind in map)) return;
+      var enabled = map[kind];
+      el.disabled = !(canControl && enabled !== null && enabled !== undefined);
+      if (!busy) {
+        el.checked = enabled !== false;
+      }
     });
   }
 
@@ -71,7 +100,7 @@
       })
       .finally(function () {
         busy = false;
-        el.disabled = false;
+        el.disabled = !canControl;
       });
   }
 
@@ -88,9 +117,11 @@
       .then(function (data) {
         if (rows && typeof data.html === "string" && !busy) {
           rows.innerHTML = data.html;
-          bindSwitches();
         }
-        if (!busy) setError("");
+        if (!busy) {
+          syncSwitches(data.controls);
+          setError("");
+        }
       })
       .catch(function () {
         if (!busy) setError("Statusabfrage fehlgeschlagen.");

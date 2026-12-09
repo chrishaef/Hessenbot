@@ -70,8 +70,22 @@ for f in "${RUNTIME_FILES[@]}"; do
   if [ -n "$parent" ] && [ "$parent" != "." ]; then
     mkdir -p "$parent"
   fi
+  # Do not `touch` structured data (json/pkl/db/pickle): an empty file breaks
+  # json.load/pickle.load on next bot start (e.g. data/local_util.json).
+  # Text runtime files may be created empty; JSON gets a minimal object seed.
   if [ ! -f "$f" ]; then
-    touch "$f"
+    case "$f" in
+      *.json)
+        printf '%s\n' '{}' >"$f"
+        ;;
+      *.pkl|*.pickle|*.db)
+        # Leave missing — the bot creates these on first write.
+        continue
+        ;;
+      *)
+        touch "$f"
+        ;;
+    esac
   fi
   chown "$TARGET_USER:$TARGET_USER" "$f"
   chmod 664 "$f"

@@ -6,6 +6,9 @@ Notable changes for Hessenbot (Meshhessen). Format inspired by [Keep a Changelog
 
 ### Changed
 
+- **Web-Portal / Admin Übersicht**: LoRa- und MQTT-Kacheln zeigen In- und Out-Packetrate (zwei Sparklines, `In ≈ N · Out ≈ M Pakete/h`) statt einer Empfangs-Linie; Out zählt Bot-Sends (`send_message` / Reaction / raw / Location-Request), MQTT-Out nur bei aktivem Node-MQTT-Modul
+- **Admin Übersicht**: Schalter **LoRa TX** / **MQTT** aus „Verbindung“ (über den Kacheln) nach **System** (über Pi-Herunterfahren) verschoben — Kacheln und Trennlinie wieder ohne Überlappung
+- **Web-Portal Aktivität**: leere `data/local_util.json` (z. B. früher durch `set-permissions.sh touch`) gilt nicht mehr als korrupt — Kanalauslastung/Sendezeit laden/schreiben wieder; set-permissions erzeugt JSON als `{}` statt leerer Datei und fasst pkl/db nicht an
 - **Admin Übersicht**: LoRa-/MQTT-Kacheln wie öffentlich (Packetrate-Sparkline); kompakte Schalter **LoRa TX** / **MQTT** darüber (grün an / rot aus); schreibt `lora.tx_enabled` bzw. `mqtt.enabled` auf die Node (Node-Settings-Schreibrecht)
 - **Admin Übersicht**: Raspberry Pi herunterfahren (nur Administrator, Passwort erneut); Root-Helper `script/install/hostpower.sh` (Installer/update.sh)
 - **GitHub Actions Greetings**: `first-interaction@v3` Inputs auf snake_case (`repo_token` …); Workflow überspringt PRs/Issues des Repo-Owners (stoppt `startup_failure`-Mails)
