@@ -247,6 +247,27 @@ def _node_mqtt_enabled(iface: Any) -> Optional[bool]:
         return None
 
 
+def _node_lora_tx_enabled(iface: Any) -> Optional[bool]:
+    """config.lora.tx_enabled from the cached localConfig; None if not loaded."""
+    try:
+        local = getattr(iface, "localNode", None)
+        lc = getattr(local, "localConfig", None) if local is not None else None
+        if lc is None:
+            return None
+        has = getattr(lc, "HasField", None)
+        if callable(has) and not has("lora"):
+            return None
+        lora = getattr(lc, "lora", None)
+        if lora is None:
+            return None
+        enabled = getattr(lora, "tx_enabled", None)
+        if enabled is None:
+            return None
+        return bool(enabled)
+    except Exception:
+        return None
+
+
 def _node_short_name(iface: Any) -> str:
     try:
         return str(((iface.getMyNodeInfo() or {}).get("user") or {}).get("shortName") or "")
@@ -270,6 +291,7 @@ def _hardware_entries(sm: Any, now: float) -> list[Dict[str, Any]]:
         rx_age = None if rx_ts is None else now - rx_ts
 
         mqtt_enabled: Optional[bool] = None
+        tx_enabled: Optional[bool] = None
         if iface is None:
             state = "down"
             text = "Nicht verbunden"
@@ -289,7 +311,13 @@ def _hardware_entries(sm: Any, now: float) -> list[Dict[str, Any]]:
             state = "ok"
             connected = True
             mqtt_enabled = _node_mqtt_enabled(iface)
-            text = "Verbunden HF-Only" if mqtt_enabled is False else "Verbunden"
+            tx_enabled = _node_lora_tx_enabled(iface)
+            if tx_enabled is False:
+                text = "TX aus"
+            elif mqtt_enabled is False:
+                text = "Verbunden HF-Only"
+            else:
+                text = "Verbunden"
             name = _node_short_name(iface)
             detail = f"Node {name}" if name else ""
         out.append(
@@ -304,6 +332,7 @@ def _hardware_entries(sm: Any, now: float) -> list[Dict[str, Any]]:
                 "last_rx_ts": rx_ts,
                 "last_rx_age_sec": rx_age,
                 "mqtt_enabled": mqtt_enabled,
+                "tx_enabled": tx_enabled,
             }
         )
     return out
@@ -372,88 +401,96 @@ def _mqtt_entry(hw: list[Dict[str, Any]], now: float) -> Dict[str, Any]:
     }
 
 
-def collect_link_status(system_mod: Any = None, now: Optional[float] = None) -> Dict[str, Any]:
+def _controls_snapshot(hw: list[Dict[str, Any]], mqtt: Dict[str, Any]) -> Dict[str, Any]:
+    connected = [h for h in hw if h.get("connected")]
+    iface = connected[0]["interface"] if connected else None
+    tx_vals = [h.get("tx_enabled") for h in connected if h.get("tx_enabled") is not None]
+    return {
+        "iface": iface,
+        "lora_tx_enabled": None if not tx_vals else all(tx_vals),
+        "mqtt_enabled": mqtt.get("node_enabled"),
+    }
+
+
+def collect_link_status(
+    system_mod: Any = None,
+    now: Optional[float] = None,
+    *,
+    can_control: bool = False,
+) -> Dict[str, Any]:
     """Snapshot for the admin overview (JSON-safe, no secrets)."""
     ts = time.time() if now is None else now
     if system_mod is None:
         import modules.system as system_mod
     hw = _hardware_entries(system_mod, ts)
     mqtt = _mqtt_entry(hw, ts)
+    rates = packet_rate_series(ts)
+    link = {"hardware": hw, "mqtt": mqtt, "rates": rates}
+    controls = _controls_snapshot(hw, mqtt)
     return {
         "ts": ts,
         "hardware": hw,
         "mqtt": mqtt,
-        "rates": packet_rate_series(ts),
-        "html": render_link_status_rows(hw, mqtt),
+        "rates": rates,
+        "controls": controls,
+        "can_control": bool(can_control),
+        "html": render_link_status_rows(link, can_control=can_control),
     }
 
 
-_STATE_CLASS = {
-    "ok": "status-up",
-    "warn": "status-maintenance",
-    "down": "status-down",
-    "unknown": "",
-}
-
-
-def _row(title: str, state: str, text: str, detail: str, last_ts: Optional[float], age: Optional[float]) -> str:
-    cls = _STATE_CLASS.get(state, "")
-    seen = ""
-    if last_ts is not None:
-        seen = f"Letztes Paket {html_escape(format_age(age))} ({html_escape(_clock(last_ts))})"
-    extra = " · ".join(p for p in (html_escape(detail) if detail else "", seen) if p)
-    extra_html = f'<div class="form-text mb-0">{extra}</div>' if extra else ""
+def _switch_head(label: str, kind: str, enabled: Optional[bool], *, can_control: bool) -> str:
+    checked = " checked" if enabled is not False else ""
+    disabled = "" if can_control and enabled is not None else " disabled"
     return (
-        '<div class="d-flex align-items-start gap-2 py-1" data-link-state="'
-        + html_escape(state)
-        + '">'
-        f'<span class="status-dot {cls} mt-2" aria-hidden="true"></span>'
-        f'<div><span class="fw-semibold">{html_escape(title)}</span> '
-        f'<span class="small">{html_escape(text)}</span>{extra_html}</div></div>'
+        f'<div class="admin-tile-head" data-link-head="{html_escape(kind)}">'
+        f'<span class="head-label">{html_escape(label)}</span>'
+        f'<div class="form-check form-switch mb-0">'
+        f'<input class="form-check-input link-control-switch" type="checkbox" role="switch"'
+        f' data-link-control="{html_escape(kind)}" aria-label="{html_escape(label)}"'
+        f"{checked}{disabled}>"
+        f"</div></div>"
     )
 
 
-def _panel(kind: str, label: str, rows: str) -> str:
-    """One connection panel (LoRa / MQTT) with the portal KPI logo top-right."""
-    from modules.web_dashboard import _kpi_logo_html
+def render_link_status_rows(
+    link: Dict[str, Any],
+    *,
+    can_control: bool = False,
+) -> str:
+    """KPI-style LoRa/MQTT tiles (with packetrate sparklines) + compact switches above."""
+    from modules.web_dashboard import _hardware_status_card, _mqtt_status_card
 
+    controls = _controls_snapshot(link.get("hardware") or [], link.get("mqtt") or {})
+    lora_card = _hardware_status_card(link)
+    mqtt_card = _mqtt_status_card(link)
     return (
-        f'<div class="link-status-panel" data-link-panel="{kind}" aria-label="{html_escape(label)}">'
-        f"{_kpi_logo_html(kind)}{rows}</div>"
-    )
-
-
-def render_link_status_rows(hw: list[Dict[str, Any]], mqtt: Dict[str, Any]) -> str:
-    hw_rows = []
-    if not hw:
-        hw_rows.append(_row("Hardware", "unknown", "Kein Interface aktiviert", "", None, None))
-    for h in hw:
-        title = f"Hardware / meshtasticd · Interface {h['interface']} ({h['type_label']})"
-        hw_rows.append(
-            _row(title, h["state"], h["text"], h["detail"], h["last_rx_ts"], h["last_rx_age_sec"])
-        )
-    mqtt_row = _row(
-        "MQTT", mqtt["state"], mqtt["text"], mqtt["detail"], mqtt["last_rx_ts"], mqtt["last_rx_age_sec"]
-    )
-    return (
-        '<div class="link-status-grid">'
-        + _panel("hardware", "LoRa", "".join(hw_rows))
-        + _panel("mqtt", "MQTT", mqtt_row)
+        '<div class="row g-2 link-status-kpi">'
+        '<div class="col-md-6">'
+        + _switch_head("LoRa TX", "lora_tx", controls.get("lora_tx_enabled"), can_control=can_control)
+        + lora_card
         + "</div>"
+        '<div class="col-md-6">'
+        + _switch_head("MQTT", "mqtt", controls.get("mqtt_enabled"), can_control=can_control)
+        + mqtt_card
+        + "</div></div>"
     )
 
 
-def render_link_status_html() -> str:
-    """Overview section: server-rendered rows, refreshed by static/portal/link-status.js."""
+def render_link_status_html(*, can_control: bool = False, control_api: str = "") -> str:
+    """Overview section: server-rendered tiles, refreshed by static/portal/link-status.js."""
     try:
-        data = collect_link_status()
+        data = collect_link_status(can_control=can_control)
         rows = data["html"]
     except Exception:
-        rows = _row("Status", "unknown", "Nicht verfügbar", "", None, None)
+        from modules.web_dashboard import _status_card
+
+        rows = _status_card("Status", "—", "Nicht verfügbar", "unknown")
+    ctrl = f' data-control-api="{html_escape(control_api)}"' if control_api else ""
+    can = "1" if can_control else "0"
     return f"""
-<div id="link-status" data-api="/api/admin/link-status">
+<div id="link-status" data-api="/api/admin/link-status" data-can-control="{can}"{ctrl}>
   <div data-link-rows>{rows}</div>
   <div class="form-text text-danger mb-0" data-link-error hidden></div>
 </div>
-<script src="/static/portal/link-status.js?v=3"></script>
+<script src="/static/portal/link-status.js?v=4"></script>
 """

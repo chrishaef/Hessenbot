@@ -532,9 +532,16 @@ def create_app(
             render_host_metrics_html,
         )
         from modules.link_status import render_link_status_html
+        from modules import host_power
 
         dash = collect_dashboard(log_dir)
         alerts_html = render_admin_log_alerts_html(dash["log"])
+        can_control = bool(
+            getattr(current_user, "can_write", lambda _t: False)("nodesettings")
+        )
+        is_admin = bool(getattr(current_user, "is_bootstrap", False)) or (
+            getattr(current_user, "role", "") == awa.ROLE_ADMINISTRATOR
+        )
         dm_admin_block = ""
         if dash.get("want_ack_on_dm") and dash.get("dm_delivery_24h") is not None:
             from modules.dm_delivery_stats import render_dm_delivery_stats_html
@@ -544,13 +551,50 @@ def create_app(
 {render_dm_delivery_stats_html(dash["dm_delivery_24h"])}
 <hr class="my-3">
 """
+        shutdown_block = ""
+        if is_admin:
+            helper_note = (
+                ""
+                if host_power.helper_available()
+                else (
+                    '<div class="form-text text-warning mb-0">'
+                    "Host-Power-Helper fehlt — Installer bzw. update.sh ausführen."
+                    "</div>"
+                )
+            )
+            shutdown_block = f"""
+<hr class="my-3">
+<h3 class="h6 section-title mb-2"><i class="bi bi-power me-2 text-danger"></i>System</h3>
+<div class="admin-shutdown-box mb-1" id="host-shutdown" data-api="/api/admin/host-poweroff">
+  <div class="d-flex flex-wrap align-items-start justify-content-between gap-3">
+    <div>
+      <div class="fw-semibold">Raspberry Pi herunterfahren</div>
+      <div class="form-text mb-0">Nur Administrator · Passwort erneut eingeben</div>
+      {helper_note}
+    </div>
+    <button type="button" class="btn btn-outline-danger btn-sm" data-shutdown-open>Herunterfahren…</button>
+  </div>
+  <form class="mt-3" data-shutdown-form hidden>
+    <label class="form-label small" for="hostShutdownPw">Passwort bestätigen</label>
+    <div class="input-group input-group-sm" style="max-width:360px">
+      <input type="password" class="form-control" id="hostShutdownPw" name="password"
+             autocomplete="current-password" placeholder="Admin-Passwort" required>
+      <button type="submit" class="btn btn-danger">Jetzt herunterfahren</button>
+    </div>
+    <button type="button" class="btn btn-link btn-sm px-0 mt-1" data-shutdown-cancel>Abbrechen</button>
+    <div class="form-text text-danger mb-0 mt-1" data-shutdown-error hidden></div>
+  </form>
+</div>
+<script src="/static/portal/host-shutdown.js?v=1"></script>
+"""
         host_block = f"""
 <h3 class="h6 section-title mb-2"><i class="bi bi-activity me-2 text-success"></i>Verbindung</h3>
-{render_link_status_html()}
+{render_link_status_html(can_control=can_control, control_api="/api/admin/link-control")}
 <hr class="my-3">
 {dm_admin_block}
 <h3 class="h6 section-title mb-2"><i class="bi bi-pc-display me-2 text-success"></i>Host</h3>
 {render_host_metrics_html()}
+{shutdown_block}
 <hr class="my-3">
 <h3 class="h6 section-title mb-2"><i class="bi bi-exclamation-triangle me-2 text-warning"></i>Log-Warnungen &amp; Fehler</h3>
 {alerts_html}
@@ -1021,9 +1065,63 @@ def create_app(
     def api_admin_link_status():
         from modules.link_status import collect_link_status
 
-        resp = jsonify(collect_link_status())
+        can_control = bool(
+            getattr(current_user, "can_write", lambda _t: False)("nodesettings")
+        )
+        resp = jsonify(collect_link_status(can_control=can_control))
         resp.headers["Cache-Control"] = "no-store"
         return resp
+
+    @app.route("/api/admin/link-control", methods=["POST"])
+    @login_required
+    def api_admin_link_control():
+        denied = awa.check_tab_access("nodesettings", write=True)
+        if denied is not None:
+            return denied
+        from modules import admin_link_controls as alc
+
+        payload = request.get_json(silent=True) or {}
+        control = str(payload.get("control") or "").strip()
+        enabled = bool(payload.get("enabled"))
+        if control == "lora_tx":
+            ok, msg = alc.set_lora_tx_enabled(enabled)
+        elif control == "mqtt":
+            ok, msg = alc.set_mqtt_enabled(enabled)
+        else:
+            return jsonify({"ok": False, "error": "Unbekannte Steuerung."}), 400
+        status = 200 if ok else 400
+        return jsonify({"ok": ok, "message": msg, "error": None if ok else msg}), status
+
+    @app.route("/api/admin/host-poweroff", methods=["POST"])
+    @login_required
+    def api_admin_host_poweroff():
+        is_admin = bool(getattr(current_user, "is_bootstrap", False)) or (
+            getattr(current_user, "role", "") == awa.ROLE_ADMINISTRATOR
+        )
+        if not is_admin:
+            return jsonify({"ok": False, "error": "Nur Administrator."}), 403
+        from modules import host_power
+        from modules.log import logger
+
+        payload = request.get_json(silent=True) or {}
+        password = str(payload.get("password") or "")
+        username = str(getattr(current_user, "username", "") or "")
+        user = awa.authenticate(
+            username=username,
+            password=password,
+            bootstrap_username=admin_username,
+            bootstrap_password=admin_password,
+            store=user_store,
+        )
+        if user is None:
+            return jsonify({"ok": False, "error": "Passwort ungültig."}), 403
+        ok, msg = host_power.request_poweroff()
+        if ok:
+            logger.warning(
+                "System: Host poweroff requested by ACP user %s", username
+            )
+        status = 200 if ok else 400
+        return jsonify({"ok": ok, "message": msg, "error": None if ok else msg}), status
 
     @app.route("/api/admin/mesh/messages")
     @login_required

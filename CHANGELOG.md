@@ -6,6 +6,8 @@ Notable changes for Hessenbot (Meshhessen). Format inspired by [Keep a Changelog
 
 ### Changed
 
+- **Admin Übersicht**: LoRa-/MQTT-Kacheln wie öffentlich (Packetrate-Sparkline); kompakte Schalter **LoRa TX** / **MQTT** darüber (grün an / rot aus); schreibt `lora.tx_enabled` bzw. `mqtt.enabled` auf die Node (Node-Settings-Schreibrecht)
+- **Admin Übersicht**: Raspberry Pi herunterfahren (nur Administrator, Passwort erneut); Root-Helper `script/install/hostpower.sh` (Installer/update.sh)
 - **GitHub Actions Greetings**: `first-interaction@v3` Inputs auf snake_case (`repo_token` …); Workflow überspringt PRs/Issues des Repo-Owners (stoppt `startup_failure`-Mails)
 - **Web-Portal Aktivität**: Kanalauslastung/Sendezeit-Minutenwerte in `data/local_util.json` (24 h) persistiert — überleben Restart/Update
 - **Web-Portal Statistik**: LoRa-/MQTT-Status auf schmalen Displays kleiner und umbrechbar; MQTT aus nur noch „Deaktiviert“; Mesh-Knoten ohne „n Radio(s)“

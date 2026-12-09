@@ -2329,11 +2329,15 @@ def _hardware_status_card(link: Optional[Dict[str, Any]]) -> str:
     if not isinstance(hw, list) or not hw:
         return _status_card(title, "—", "", "unknown", kind="hardware")
     if any(h.get("connected") for h in hw):
-        mqtt = (link or {}).get("mqtt")
-        hf_only = isinstance(mqtt, dict) and mqtt.get("node_enabled") is False
-        if not hf_only:
-            hf_only = any(h.get("connected") and h.get("mqtt_enabled") is False for h in hw)
-        value = "Verbunden HF-Only" if hf_only else "Verbunden"
+        tx_off = any(h.get("connected") and h.get("tx_enabled") is False for h in hw)
+        if tx_off:
+            value = "TX aus"
+        else:
+            mqtt = (link or {}).get("mqtt")
+            hf_only = isinstance(mqtt, dict) and mqtt.get("node_enabled") is False
+            if not hf_only:
+                hf_only = any(h.get("connected") and h.get("mqtt_enabled") is False for h in hw)
+            value = "Verbunden HF-Only" if hf_only else "Verbunden"
         return _status_card(title, value, "", "ok", kind="hardware", rate=_link_rate(link, "lora"))
     first = hw[0]
     state = "warn" if first.get("state") == "warn" else "down"
