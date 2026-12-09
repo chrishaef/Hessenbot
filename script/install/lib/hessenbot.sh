@@ -142,3 +142,12 @@ install_fullpower_helper() {
     fi
     bash "$INSTALL_LIB_DIR/../fullpower.sh" install-helper --user "$HB_USER" || warn "Root-Helper fuer das Volllast-Profil konnte nicht installiert werden (Web-Admin-Schalter nicht verfuegbar)."
 }
+
+install_hostpower_helper() {
+    CURRENT_PHASE="hostpower-helper"
+    if [[ "$DRY_RUN" == "1" ]]; then
+        _emit INFO "[dry-run] hostpower.sh install-helper --user $HB_USER"
+        return 0
+    fi
+    bash "$INSTALL_LIB_DIR/../hostpower.sh" install-helper --user "$HB_USER" || warn "Root-Helper fuer Host-Poweroff konnte nicht installiert werden (Web-Admin-Schalter nicht verfuegbar)."
+}

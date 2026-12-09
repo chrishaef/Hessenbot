@@ -153,6 +153,12 @@ if [[ -f /usr/local/sbin/hessenbot-fullpower && -f script/install/fullpower.sh ]
     $SUDO bash script/install/fullpower.sh install-helper --user "$(stat -c %U "$REPO_ROOT")" || echo "WARN: fullpower.sh install-helper failed (non-fatal)."
 fi
 
+if [[ -f script/install/hostpower.sh ]]; then
+    echo
+    echo ">> Installing/refreshing root helper for host poweroff (/usr/local/sbin/hessenbot-hostpower)"
+    $SUDO bash script/install/hostpower.sh install-helper --user "$(stat -c %U "$REPO_ROOT")" || echo "WARN: hostpower.sh install-helper failed (non-fatal)."
+fi
+
 echo
 echo "----------------------------------------------"
 echo "Python dependencies (venv)"

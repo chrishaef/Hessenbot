@@ -20,13 +20,25 @@ class _ModuleConfig:
         return self._loaded
 
 
-def _iface(connected=True, mqtt_enabled=True, name="HESS"):
+class _LocalConfig:
+    def __init__(self, tx_enabled=True, loaded=True):
+        self.lora = types.SimpleNamespace(tx_enabled=tx_enabled)
+        self._loaded = loaded
+
+    def HasField(self, name):
+        return self._loaded
+
+
+def _iface(connected=True, mqtt_enabled=True, name="HESS", tx_enabled=True):
     ev = threading.Event()
     if connected:
         ev.set()
     return types.SimpleNamespace(
         isConnected=ev,
-        localNode=types.SimpleNamespace(moduleConfig=_ModuleConfig(mqtt_enabled)),
+        localNode=types.SimpleNamespace(
+            moduleConfig=_ModuleConfig(mqtt_enabled),
+            localConfig=_LocalConfig(tx_enabled),
+        ),
         getMyNodeInfo=lambda: {"user": {"shortName": name}},
     )
 
@@ -99,9 +111,9 @@ class TestLinkStatus(unittest.TestCase):
         self.assertEqual(d["mqtt"]["state"], "warn")
 
     def _mqtt_panel_html(self, html: str) -> str:
-        marker = 'data-link-panel="mqtt"'
+        marker = 'data-kpi="mqtt"'
         start = html.find(marker)
-        self.assertGreaterEqual(start, 0)
+        self.assertGreaterEqual(start, 0, "MQTT KPI tile missing")
         return html[start:]
 
     def test_mqtt_never_seen_is_warn_and_disabled_is_hf_only(self):
@@ -142,7 +154,8 @@ class TestLinkStatus(unittest.TestCase):
     def test_html_escaped_and_no_secrets(self):
         d = ls.collect_link_status(_sm(_iface(name="<b>")), now=1000.0)
         self.assertNotIn("<b>", d["html"])
-        self.assertIn("&lt;b&gt;", d["html"])
+        # KPI tiles no longer echo the short name; still no raw markup leakage.
+        self.assertIn("metric-card", d["html"])
 
     def test_format_age(self):
         self.assertEqual(ls.format_age(5), "vor 5 s")

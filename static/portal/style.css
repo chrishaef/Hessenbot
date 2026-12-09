@@ -2848,28 +2848,64 @@ pre.admin-pre {
 .metric-rate-text { font-variant-numeric: tabular-nums; }
 .metric-rate-text strong { font-weight: 700; color: var(--text-primary); }
 
-/* Admin overview "Verbindung": LoRa and MQTT panels side by side (stacked on narrow screens). */
-.link-status-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0.75rem;
+/* Admin overview "Verbindung": compact switch above KPI tiles. */
+.admin-tile-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.35rem;
+  min-height: 1.6rem;
 }
 
-.link-status-panel {
-  position: relative;
-  min-width: 0;
-  padding: 0.5rem 0.85rem;
-  padding-right: 5.5rem;
-  border: 1px solid var(--bs-border-color, rgba(128, 128, 128, 0.25));
+.admin-tile-head .head-label {
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.admin-tile-head .form-check {
+  margin: 0;
+  padding-left: 2.2em;
+  min-height: 0;
+}
+
+.admin-tile-head .form-check-input {
+  width: 2.2em;
+  height: 1.15em;
+  margin-top: 0.1em;
+  cursor: pointer;
+  background-color: #dc3545;
+  border-color: #dc3545;
+}
+
+.admin-tile-head .form-check-input:focus {
+  box-shadow: 0 0 0 0.2rem rgba(220, 53, 69, 0.25);
+}
+
+.admin-tile-head .form-check-input:checked {
+  background-color: #198754;
+  border-color: #198754;
+}
+
+.admin-tile-head .form-check-input:checked:focus {
+  box-shadow: 0 0 0 0.2rem rgba(25, 135, 84, 0.25);
+}
+
+.admin-tile-head .form-check-input:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.admin-shutdown-box {
+  border: 1px solid rgba(220, 53, 69, 0.35);
   border-radius: 0.5rem;
-  background: var(--bs-tertiary-bg, transparent);
-  overflow-wrap: anywhere;
+  padding: 0.85rem 1rem;
+  background: rgba(220, 53, 69, 0.06);
 }
 
-@media (max-width: 575.98px) {
-  .link-status-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
+[data-bs-theme="dark"] .admin-shutdown-box {
+  background: rgba(220, 53, 69, 0.12);
 }
 
 .metric-value--status .status-dot {

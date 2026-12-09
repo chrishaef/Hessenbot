@@ -176,6 +176,7 @@ phase_b() {
     fi
     setup_hessenbot
     install_fullpower_helper
+    install_hostpower_helper
     configure_node
     apply_bot_channels
     fix_permissions
