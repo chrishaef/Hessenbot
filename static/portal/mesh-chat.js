@@ -241,35 +241,55 @@
     return wrap;
   }
 
+  function renderSysLine(m) {
+    const text = (m.text || "").trim() || "—";
+    const time = m.time_short || "";
+    const stage = !!m.bbs_stage;
+    const line = document.createElement("div");
+    line.className = "mesh-sys-line" + (stage ? " mesh-sys-line--stage" : "");
+    line.dataset.mid = m.mid || "";
+
+    const timeEl = document.createElement("time");
+    timeEl.className = "mesh-sys-line-time";
+    timeEl.textContent = time;
+
+    const badgeEl = document.createElement("span");
+    badgeEl.className =
+      "mesh-sys-line-badge" + (stage ? " mesh-sys-line-badge--stage" : "");
+    badgeEl.textContent = stage ? "Status" : "System";
+
+    const textEl = document.createElement("span");
+    textEl.className = "mesh-sys-line-text";
+    textEl.textContent = text;
+
+    line.appendChild(timeEl);
+    line.appendChild(badgeEl);
+    line.appendChild(textEl);
+    return line;
+  }
+
   function renderMessage(m) {
     const sys = isBbsStatus(m);
+    if (sys) {
+      return renderSysLine(m);
+    }
     const out = m.dir === "out";
     const kind = m.kind || "channel";
     const peer = splitPeer(m.peer);
     const text = (m.text || "").trim();
     const time = m.time_short || "";
 
-    let badge;
-    let badgeClass;
+    const badge = out ? "Gesendet" : "Empfangen";
+    const badgeClass = out ? "mesh-msg-badge--out" : "mesh-msg-badge--in";
     let who;
-    if (sys) {
-      badge = m.bbs_stage ? "Status" : "System";
-      badgeClass = m.bbs_stage ? "mesh-msg-badge--stage" : "mesh-msg-badge--sys";
-      who = "BBS-DM";
+    if (out) {
+      who = outSenderLabel(m, peer);
     } else {
-      badge = out ? "Gesendet" : "Empfangen";
-      badgeClass = out ? "mesh-msg-badge--out" : "mesh-msg-badge--in";
-      if (out) {
-        who = outSenderLabel(m, peer);
-      } else {
-        who = peer.short || peer.long || "?";
-      }
+      who = peer.short || peer.long || "?";
     }
 
     let tag = "";
-    if (sys) {
-      tag = "BBS";
-    } else if (kind === "dm") {
+    if (kind === "dm") {
       tag = m.bbs_dm ? "BBS-DM" : "DM";
     } else if (m.channel_label) {
       tag = m.channel_label;
@@ -281,13 +301,7 @@
     }
 
     const article = document.createElement("article");
-    let msgClass =
-      "mesh-msg " +
-      (sys ? "mesh-msg--sys" : out ? "mesh-msg--out" : "mesh-msg--in");
-    if (sys && m.bbs_stage) {
-      msgClass += " mesh-msg--sys-stage";
-    }
-    article.className = msgClass;
+    article.className = "mesh-msg " + (out ? "mesh-msg--out" : "mesh-msg--in");
     article.dataset.mid = m.mid || "";
 
     const head = document.createElement("div");
@@ -308,7 +322,6 @@
     head.appendChild(badgeEl);
     head.appendChild(whoEl);
     if (
-      !sys &&
       !out &&
       (m.transport === "mqtt" ||
         m.transport === "radio" ||
@@ -316,7 +329,7 @@
     ) {
       head.appendChild(transportLogoBadges(m.transport));
     }
-    if (!sys && out && kind === "dm" && m.source !== "web") {
+    if (out && kind === "dm" && m.source !== "web") {
       const toName = dmPartnerLabel(m);
       if (toName && toName !== "?") {
         const subEl = document.createElement("span");
@@ -324,7 +337,7 @@
         subEl.textContent = "An: " + toName;
         head.appendChild(subEl);
       }
-    } else if (!sys && peer.long && !out && peer.short && peer.long !== peer.short) {
+    } else if (peer.long && !out && peer.short && peer.long !== peer.short) {
       const subEl = document.createElement("span");
       subEl.className = "mesh-msg-who-sub";
       subEl.textContent = peer.long;

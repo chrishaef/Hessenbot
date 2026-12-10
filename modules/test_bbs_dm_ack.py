@@ -244,6 +244,20 @@ class BbsDmAckTests(unittest.TestCase):
             )
         )
 
+    def test_ui_message_records_full_wire_mail_text(self):
+        with mock.patch.object(self.bbs, "_bot_node_num", return_value=0xA1B2C3D4), mock.patch.object(
+            self.bbs, "_node_short_name", return_value="MHH"
+        ), mock.patch(
+            "modules.admin_mesh_chat.default_mesh_interface", return_value=1
+        ):
+            self.bbs.bbs_post_dm(1001, "test", 0, require_user_ack=True)
+        self.assertTrue(self._ui_msg_mock.called)
+        wire = self._ui_msg_mock.call_args.args[1]
+        self.assertIn("Mail: test", wire)
+        self.assertIn("From: MHH !a1b2c3d4", wire)
+        self.assertIn("Bitte bestätigen: ack", wire)
+        self.assertNotEqual(wire.strip(), "test")
+
     def test_mail_from_uses_bot_short_and_hex_for_web_sender(self):
         entry = self.bbs.migrate_dm_entry(
             {"to": 1, "body": "hi", "from": 0, "require_user_ack": True, "msg_id": "ab12"}
