@@ -148,7 +148,7 @@ BEHAVIOR: Dict[TooltipKey, str] = {
     ("location", "blitzortungPassword"): "Passwort zu blitzortungUser; nur lokal in config.ini.",
     ("location", "enableDEalerts"): "True: !warning und !dealert (NINA/Katwarn/DWD) sind verfügbar.",
     ("location", "deAlertAutoBroadcast"): "False: Warnungen nur auf Anfrage. True: Bot sendet aktiv in Kanäle.",
-    ("location", "myRegionalKeysDE"): "Regionen für !dealert und Hintergrund-Abfrage (ARS, kommagetrennt).",
+    ("location", "myRegionalKeysDE"): "Nur für !dealert / Auto-Broadcast (ARS, kommagetrennt). !warning nutzt GPS/Ort, nicht diese Liste.",
     ("location", "eAlertBroadcastCh"): "Zusätzliche Kanäle für automatische DE-Warnungen; leer = keine Extra-Kanäle.",
     ("location", "alertDuration"): "Minuten zwischen automatischen NINA-Abfragen im Hintergrund.",
     # ── checklist, inventory, qrz, repeater ──

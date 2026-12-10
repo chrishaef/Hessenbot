@@ -298,12 +298,12 @@ def _sections() -> List[CommandSection]:
                 ),
                 _cmd(
                     f"{p}warning",
-                    "Aktive NINA-Warnungen. Optional: !warning Friedberg · !warning 50.34 8.76 · !warning JO40AA",
+                    "Aktive NINA/Katwarn/DWD-Warnungen für den Standort. Optional: !warning Friedberg · !warning 50.34 8.76 · !warning JO40AA",
                     enabled=lambda: getattr(st, "enableDEalerts", False),
                 ),
                 _cmd(
                     f"{p}dealert",
-                    "Warnungen für konfigurierte Regionen (Broadcast).",
+                    "Warnungen nur für konfigurierte ARS-Zonen (myRegionalKeysDE), nicht Node-GPS.",
                     enabled=lambda: getattr(st, "enableDEalerts", False),
                 ),
             ),

@@ -597,8 +597,9 @@ def handle_metar(message_from_id, deviceID, message=""):
 def handle_warning(message_from_id, deviceID, channel_number, isDM, message=""):
     if "?" in (message or ""):
         return (
-            "🤖 !warning — NINA-Warnungen für den Standort.\n"
-            "Optional: !warning Friedberg · !warning 50.34 8.76 · !warning JO40AA"
+            "🤖 !warning — NINA/Katwarn/DWD-Warnungen für den Standort.\n"
+            "Optional: !warning Friedberg · !warning 50.34 8.76 · !warning JO40AA\n"
+            "Verwandt: !dealert (nur konfigurierte ARS-Zonen, kein GPS)"
         )
     if not my_settings.enableDEalerts:
         return "🤖NINA/Warnung Bund ist in der Konfiguration deaktiviert."

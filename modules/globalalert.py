@@ -3,6 +3,7 @@
 
 import json
 import re
+import time
 from typing import Optional
 import requests
 import bs4 as bs
@@ -32,10 +33,20 @@ trap_list_location_de = ("dealert", "warning")
 # Official NINA API (nina.api.proxy.bund.dev no longer resolves).
 NINA_API_BASE = "https://warnung.bund.de/api31"
 GEMEINDEN_JSON_URL = "https://warnung.bund.de/assets/json/converted_gemeinden.json"
+# DWD WarnWetter JSONP — used when NINA Kreis-dashboard omits active weather alerts.
+DWD_WARNAPP_URL = "https://www.dwd.de/DWD/warnungen/warnapp/json/warnings.json"
+DWD_WARNAPP_CACHE_TTL_SEC = 180
+# DWD intermittently 403s bare Python-urllib/requests UAs.
+_HTTP_HEADERS = {
+    "User-Agent": "Hessenbot/1.0 (+https://github.com/chrishaef/Hessenbot; Meshtastic)",
+    "Accept": "application/json,text/javascript,*/*;q=0.8",
+}
 
 _gemeinden_points = None  # type: Optional[list]
 # warning_id -> {"area": str, "description": str}
 _warning_detail_cache: dict = {}
+# Cached DWD warnapp payload: {"ts": float, "warnings": dict}
+_dwd_warnapp_cache: dict = {"ts": 0.0, "warnings": {}}
 
 
 def _warning_id_from_item(item: dict) -> str:
@@ -50,7 +61,7 @@ def _load_warning_detail(warning_id: str) -> dict:
     result = {"area": "", "description": ""}
     try:
         url = f"{NINA_API_BASE}/warnings/{warning_id}.json"
-        resp = requests.get(url, timeout=urlTimeoutSeconds)
+        resp = requests.get(url, timeout=urlTimeoutSeconds, headers=_HTTP_HEADERS)
         resp.raise_for_status()
         detail = resp.json()
         info = detail.get("info") or []
@@ -129,6 +140,175 @@ def normalize_nina_ars(regional_key: str) -> str:
     return key
 
 
+def kreis_code_from_ars(ars: str) -> str:
+    """Five-digit AGS/ARS Kreis code from a (normalized) 12-digit ARS."""
+    key = normalize_nina_ars(ars)
+    digits = "".join(ch for ch in key if ch.isdigit())
+    if len(digits) >= 5:
+        return digits[:5]
+    return digits
+
+
+def dwd_cell_ids_for_ars(ars: str) -> list[str]:
+    """
+    Candidate DWD warn-cell IDs for a Kreis ARS.
+
+    Common Landkreis/Stadt pattern: ``1`` + 5-digit Kreis + ``000``.
+    Combined Stadt+Kreis cells often use ``9`` + Kreis + ``999``.
+    """
+    kreis = kreis_code_from_ars(ars)
+    if len(kreis) != 5:
+        return []
+    return [f"1{kreis}000", f"9{kreis}999"]
+
+
+def _parse_dwd_warnapp_payload(raw: str) -> dict:
+    """Parse DWD warnWetter JSONP (`warnWetter.loadWarnings({...});`) into a dict."""
+    text = (raw or "").strip()
+    prefix = "warnWetter.loadWarnings("
+    if text.startswith(prefix):
+        text = text[len(prefix) :]
+    if text.endswith(");"):
+        text = text[:-2]
+    elif text.endswith(")"):
+        text = text[:-1]
+    data = json.loads(text)
+    if not isinstance(data, dict):
+        raise ValueError(f"unexpected DWD warnapp type {type(data).__name__}")
+    return data
+
+
+def fetch_dwd_warnapp_warnings(force_refresh: bool = False) -> dict:
+    """
+    Return ``warnings`` map from DWD warnapp (cell_id -> list[dict]).
+
+    Cached briefly to avoid re-downloading the full JSONP on every ARS lookup.
+    """
+    now = time.monotonic()
+    cached = _dwd_warnapp_cache.get("warnings") or {}
+    ts = float(_dwd_warnapp_cache.get("ts") or 0.0)
+    if not force_refresh and cached and (now - ts) < DWD_WARNAPP_CACHE_TTL_SEC:
+        return cached
+    response = requests.get(
+        DWD_WARNAPP_URL, timeout=urlTimeoutSeconds, headers=_HTTP_HEADERS
+    )
+    response.raise_for_status()
+    data = _parse_dwd_warnapp_payload(response.text)
+    warnings = data.get("warnings") or {}
+    if not isinstance(warnings, dict):
+        raise ValueError(f"unexpected DWD warnings type {type(warnings).__name__}")
+    _dwd_warnapp_cache["warnings"] = warnings
+    _dwd_warnapp_cache["ts"] = now
+    return warnings
+
+
+def _dwd_item_to_dashboard(cell_id: str, item: dict, index: int = 0) -> dict:
+    """Normalize a DWD warnapp entry into the NINA dashboard item shape."""
+    headline = str(item.get("headline") or item.get("event") or "DWD Warnung").strip()
+    region = str(item.get("regionName") or "").strip()
+    desc = _clean_html(str(item.get("description") or ""))
+    instr = _clean_html(str(item.get("instruction") or ""))
+    start = item.get("start")
+    end = item.get("end")
+    warning_id = f"dwd.warnapp.{cell_id}.{start}.{end}.{index}"
+    return {
+        "id": warning_id,
+        "i18nTitle": {"de": headline},
+        "payload": {
+            "id": warning_id,
+            "data": {
+                "area": region,
+                "areaDesc": region,
+                "description": desc,
+                "instruction": instr,
+                "provider": "DWD",
+            },
+        },
+    }
+
+
+def fetch_dwd_alerts_for_ars(ars: str) -> list[dict]:
+    """Active DWD weather alerts for the Kreis, as NINA-shaped dashboard items."""
+    cell_ids = dwd_cell_ids_for_ars(ars)
+    if not cell_ids:
+        return []
+    try:
+        warnings = fetch_dwd_warnapp_warnings()
+    except Exception as exc:
+        logger.warning(f"DWD warnapp fetch failed for ARS {ars}: {exc}")
+        return []
+
+    kreis = kreis_code_from_ars(ars)
+    # Prefer canonical cell IDs; also accept any cell that embeds the Kreis code.
+    candidate_cells = list(cell_ids)
+    for cell_id in warnings.keys():
+        cid = str(cell_id)
+        if kreis and kreis in cid and cid not in candidate_cells:
+            candidate_cells.append(cid)
+
+    out: list[dict] = []
+    seen_keys: set[str] = set()
+    for cell_id in candidate_cells:
+        items = warnings.get(cell_id) or warnings.get(str(cell_id)) or []
+        if not isinstance(items, list):
+            continue
+        for idx, item in enumerate(items):
+            if not isinstance(item, dict):
+                continue
+            # Dedup identical headline+region within one Kreis (e.g. 1…000 vs 9…999).
+            key = (
+                str(item.get("headline") or "").strip().casefold(),
+                str(item.get("regionName") or "").strip().casefold(),
+                str(item.get("start") or ""),
+                str(item.get("end") or ""),
+            )
+            if key in seen_keys:
+                continue
+            seen_keys.add(key)
+            out.append(_dwd_item_to_dashboard(str(cell_id), item, index=idx))
+    return out
+
+
+def _alert_dedupe_key(item: dict) -> str:
+    """Stable key so NINA dashboard and DWD warnapp copies of the same alert collapse."""
+    title = _short_alert_title(_alert_title(item)).casefold()
+    area = (_area_from_payload(item) or "").strip().casefold()
+    if title or area:
+        return f"title:{title}|area:{area}"
+    warning_id = _warning_id_from_item(item)
+    return f"id:{warning_id or id(item)}"
+
+
+def merge_alert_items(*groups: list) -> list[dict]:
+    """Merge dashboard-shaped alert lists; keep first occurrence per id/title."""
+    merged: list[dict] = []
+    seen: set[str] = set()
+    for group in groups:
+        if not group:
+            continue
+        for item in group:
+            if not isinstance(item, dict):
+                continue
+            key = _alert_dedupe_key(item)
+            if key in seen:
+                continue
+            seen.add(key)
+            merged.append(item)
+    return merged
+
+
+def fetch_alerts_for_ars(ars: str) -> list[dict]:
+    """NINA Kreis-dashboard plus DWD warnapp fallback for the same Kreis."""
+    nina_items: list[dict] = []
+    try:
+        data = fetch_nina_dashboard(ars)
+        nina_items = [item for item in data if isinstance(item, dict)]
+    except Exception as exc:
+        logger.warning(f"NINA DE alerts for ARS {ars}: {exc}")
+    dwd_items = fetch_dwd_alerts_for_ars(ars)
+    return merge_alert_items(nina_items, dwd_items)
+
+
 def _alert_title(item: dict) -> str:
     title_obj = item.get("i18nTitle") or {}
     if isinstance(title_obj, dict):
@@ -155,7 +335,9 @@ def _load_gemeinden_points() -> list[tuple[float, float, str]]:
     if _gemeinden_points is not None:
         return _gemeinden_points
     try:
-        response = requests.get(GEMEINDEN_JSON_URL, timeout=urlTimeoutSeconds)
+        response = requests.get(
+            GEMEINDEN_JSON_URL, timeout=urlTimeoutSeconds, headers=_HTTP_HEADERS
+        )
         response.raise_for_status()
         raw = response.json()
     except Exception as exc:
@@ -206,7 +388,9 @@ def lat_lon_to_ars_kreis(lat, lon) -> Optional[str]:
 
 def fetch_nina_dashboard(ars: str) -> list:
     url = f"{NINA_API_BASE}/dashboard/{ars}.json"
-    response = requests.get(url, timeout=urlTimeoutSeconds)
+    response = requests.get(
+        url, timeout=urlTimeoutSeconds, headers=_HTTP_HEADERS
+    )
     response.raise_for_status()
     data = response.json()
     if not isinstance(data, list):
@@ -241,7 +425,7 @@ def get_nina_alerts_for_location(lat, lon, max_alerts: int = 3) -> str:
         logger.warning(f"NINA: could not resolve ARS for {lat}, {lon}")
         return NO_ALERTS
     try:
-        data = fetch_nina_dashboard(ars)
+        data = fetch_alerts_for_ars(ars)
         return format_nina_dashboard_alerts(data, max_alerts=max_alerts)
     except requests.RequestException as exc:
         logger.warning(f"NINA DE alerts for {lat},{lon} (ARS {ars}): {exc}")
@@ -312,12 +496,7 @@ def _fetch_warning_items(lat, lon) -> list[dict]:
     ars = lat_lon_to_ars_kreis(lat, lon)
     if not ars:
         return []
-    try:
-        data = fetch_nina_dashboard(ars)
-    except Exception as exc:
-        logger.warning(f"NINA DE alerts for {lat},{lon} (ARS {ars}): {exc}")
-        return []
-    return [item for item in data if isinstance(item, dict)]
+    return fetch_alerts_for_ars(ars)
 
 
 def build_warning_messages(
@@ -365,9 +544,10 @@ def build_warning_messages(
 
 
 def get_nina_alerts():
+    """Alerts for configured ``myRegionalKeysDE`` zones (used by !dealert / broadcast)."""
     alerts = []
     seen_ars: set[str] = set()
-    seen_ids: set[str] = set()  # deduplicate across ARS regions by warning ID
+    seen_keys: set[str] = set()  # deduplicate across ARS regions
     try:
         for regional_key in myRegionalKeysDE:
             raw = (regional_key or "").strip()
@@ -377,26 +557,12 @@ def get_nina_alerts():
             if ars in seen_ars:
                 continue
             seen_ars.add(ars)
-            url = f"{NINA_API_BASE}/dashboard/{ars}.json"
-            try:
-                response = requests.get(url, timeout=urlTimeoutSeconds)
-                response.raise_for_status()
-                data = response.json()
-            except requests.RequestException as exc:
-                logger.warning(f"NINA DE alerts for {raw} (ARS {ars}): {exc}")
-                continue
-            if not isinstance(data, list):
-                logger.warning(f"NINA DE alerts for {raw}: unexpected response type {type(data).__name__}")
-                continue
+            data = fetch_alerts_for_ars(ars)
             for item in data:
-                if not isinstance(item, dict):
+                key = _alert_dedupe_key(item)
+                if key in seen_keys:
                     continue
-                payload = item.get("payload") if isinstance(item.get("payload"), dict) else {}
-                warning_id = str(payload.get("id") or item.get("id") or "")
-                if warning_id and warning_id in seen_ids:
-                    continue
-                if warning_id:
-                    seen_ids.add(warning_id)
+                seen_keys.add(key)
                 provider = _alert_provider(item)
                 title = _alert_title(item)
                 area = _fetch_warning_area(item)
