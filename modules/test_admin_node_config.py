@@ -149,18 +149,30 @@ class NodeConfigTestBase(unittest.TestCase):
 class TabLayoutTests(unittest.TestCase):
     def test_companion_sections_present(self) -> None:
         keys = [t.key for t in anc.available_tabs()]
-        for key in ("overview", "user", "channels", "device", "position", "power", "network", "display",
-                    "lora", "bluetooth", "security", "mqtt", "serial", "external_notification",
-                    "store_forward", "range_test", "telemetry", "canned_message", "audio", "remote_hardware",
-                    "neighbor_info", "ambient_lighting", "detection_sensor", "paxcounter", "admin"):
+        for key in ("overview", "user", "channels", "device", "lora", "position", "power", "security",
+                    "display", "bluetooth", "mqtt", "external_notification", "telemetry", "neighbor_info",
+                    "range_test", "admin"):
             self.assertIn(key, keys)
+        for key in ("network", "serial", "store_forward", "canned_message", "audio", "remote_hardware",
+                    "ambient_lighting", "detection_sensor", "paxcounter"):
+            self.assertNotIn(key, keys)
         self.assertEqual(keys[-1], "admin")
+        # Mockup order: LoRa before Position/Energie; Display/Bluetooth after Sicherheit
+        self.assertLess(keys.index("lora"), keys.index("position"))
+        self.assertLess(keys.index("security"), keys.index("display"))
+        self.assertLess(keys.index("mqtt"), keys.index("range_test"))
 
     def test_every_protobuf_section_has_a_tab(self) -> None:
         keys = {(t.kind, t.section) for t in anc.available_tabs()}
         for name in anc._section_names("config"):
+            if ("config", name) in anc.HIDDEN_SECTIONS:
+                self.assertNotIn(("config", name), keys)
+                continue
             self.assertIn(("config", name), keys)
         for name in anc._section_names("module"):
+            if ("module", name) in anc.HIDDEN_SECTIONS:
+                self.assertNotIn(("module", name), keys)
+                continue
             self.assertIn(("module", name), keys)
 
     def test_every_field_has_german_metadata(self) -> None:
@@ -185,12 +197,11 @@ class TabLayoutTests(unittest.TestCase):
 
 class RoundTripTests(NodeConfigTestBase):
     def test_unchanged_submit_is_noop_for_every_section(self) -> None:
-        self.node.localConfig.network.ipv4_config.ip = anc.ip_to_int("192.168.1.10")
         self.node.localConfig.security.admin_key.append(b"\x01" * 32)
         self.node.localConfig.lora.ignore_incoming.extend([0x1234ABCD])
         self.node.localConfig.position.position_flags = 1 | 2 | 128
         self.node.localConfig.lora.frequency_offset = 1.5
-        self.node.localConfig.network.wifi_psk = "geheim"
+        self.node.moduleConfig.mqtt.password = "geheim"
         for spec in anc.available_tabs():
             if spec.kind not in ("config", "module"):
                 continue
@@ -202,16 +213,16 @@ class RoundTripTests(NodeConfigTestBase):
         self.assertEqual(self.node.sent, [])
 
     def test_secret_not_rendered(self) -> None:
-        self.node.localConfig.network.wifi_psk = "supersecret"
+        self.node.moduleConfig.mqtt.password = "supersecret"
         self.node.localConfig.security.private_key = b"\x07" * 32
-        for tab in ("network", "security"):
+        for tab in ("mqtt", "security"):
             html_text = anc.build_config_tab_html(anc.tab_by_key(tab), self.node, iface_id=1, read_strings=False)
             self.assertNotIn("supersecret", html_text)
             self.assertNotIn(base64.b64encode(b"\x07" * 32).decode(), html_text)
 
     def test_values_are_html_escaped(self) -> None:
-        self.node.localConfig.network.wifi_ssid = '"><script>x</script>'
-        html_text = anc.build_config_tab_html(anc.tab_by_key("network"), self.node, iface_id=1, read_strings=False)
+        self.node.moduleConfig.mqtt.address = '"><script>x</script>'
+        html_text = anc.build_config_tab_html(anc.tab_by_key("mqtt"), self.node, iface_id=1, read_strings=False)
         self.assertNotIn("<script>x</script>", html_text)
         self.assertIn("&lt;script&gt;", html_text)
 
@@ -309,31 +320,17 @@ class LoraValidationTests(NodeConfigTestBase):
 
 
 class OtherSectionTests(NodeConfigTestBase):
-    def test_static_ip_little_endian(self) -> None:
-        self.assertEqual(anc.int_to_ip(anc.ip_to_int("10.0.0.1")), "10.0.0.1")
-        self.assertEqual(anc.ip_to_int("1.0.0.0"), 1)
-        form = with_values(self.section_form("network"), **{"f__ipv4_config.gateway": "192.168.0.1"})
-        ok, msg = anc.apply_section(1, "network", form)
-        self.assertTrue(ok, msg)
-        self.assertEqual(anc.int_to_ip(self.node.sent[0].set_config.network.ipv4_config.gateway), "192.168.0.1")
-        bad = with_values(self.section_form("network"), **{"f__ipv4_config.dns": "300.1.1.1"})
-        self.assertFalse(anc.apply_section(1, "network", bad)[0])
-
     def test_secret_empty_keeps_and_clear_empties(self) -> None:
-        self.node.localConfig.network.wifi_psk = "alt"
-        ok, _ = anc.apply_section(1, "network", with_values(self.section_form("network"), f__wifi_ssid="Netz"))
+        self.node.moduleConfig.mqtt.password = "alt"
+        ok, _ = anc.apply_section(1, "mqtt", with_values(self.section_form("mqtt"), f__address="mqtt.example"))
         self.assertTrue(ok)
-        self.assertEqual(self.node.sent[-1].set_config.network.wifi_psk, "alt")
-        ok, _ = anc.apply_section(1, "network", with_values(self.section_form("network"), clear__wifi_psk="1"))
+        self.assertEqual(self.node.sent[-1].set_module_config.mqtt.password, "alt")
+        ok, _ = anc.apply_section(1, "mqtt", with_values(self.section_form("mqtt"), clear__password="1"))
         self.assertTrue(ok)
-        self.assertEqual(self.node.sent[-1].set_config.network.wifi_psk, "")
+        self.assertEqual(self.node.sent[-1].set_module_config.mqtt.password, "")
 
-    def test_wifi_disable_needs_confirm(self) -> None:
-        self.node.localConfig.network.wifi_enabled = True
-        form = self.section_form("network")
-        form.poplist("f__wifi_enabled")
-        self.assertFalse(anc.apply_section(1, "network", form)[0])
-        self.assertTrue(anc.apply_section(1, "network", with_values(form, confirm__wifi_enabled="1"))[0])
+
+
 
     def test_position_flags_bitmask(self) -> None:
         form = with_values(self.section_form("position"), f__position_flags=["1", "128"])
@@ -416,14 +413,6 @@ class OtherSectionTests(NodeConfigTestBase):
         self.assertFalse(anc.apply_section(1, "range_test", form)[0])
         self.assertTrue(anc.apply_section(1, "range_test", with_values(form, confirm__sender="1"))[0])
 
-    def test_remote_hardware_pins(self) -> None:
-        form = with_values(self.section_form("remote_hardware"), f__available_pins="12;Relais;DIGITAL_WRITE\n4;Tür;digital_read")
-        ok, msg = anc.apply_section(1, "remote_hardware", form)
-        self.assertTrue(ok, msg)
-        pins = self.node.sent[0].set_module_config.remote_hardware.available_pins
-        self.assertEqual([(p.gpio_pin, p.name) for p in pins], [(12, "Relais"), (4, "Tür")])
-        bad = with_values(self.section_form("remote_hardware"), f__available_pins="12;Relais")
-        self.assertFalse(anc.apply_section(1, "remote_hardware", bad)[0])
 
     def test_module_without_lib_writeconfig_uses_admin_message(self) -> None:
         if "statusmessage" not in anc._section_names("module"):
@@ -433,11 +422,6 @@ class OtherSectionTests(NodeConfigTestBase):
         self.assertTrue(ok, msg)
         self.assertEqual(self.node.sent[0].set_module_config.statusmessage.node_status, "Bot online")
 
-    def test_paxcounter_negative_threshold(self) -> None:
-        form = with_values(self.section_form("paxcounter"), f__wifi_threshold=-80)
-        ok, msg = anc.apply_section(1, "paxcounter", form)
-        self.assertTrue(ok, msg)
-        self.assertEqual(self.node.sent[0].set_module_config.paxcounter.wifi_threshold, -80)
 
     def test_string_maxlen_rejected(self) -> None:
         form = with_values(self.section_form("mqtt"), f__root="x" * 40)
@@ -484,11 +468,6 @@ class OtherSectionTests(NodeConfigTestBase):
         self.assertTrue(ok, msg)
         self.assertEqual(self.node.sent, [])
 
-    def test_canned_message_enabled_stays_editable(self) -> None:
-        form = with_values(self.section_form("canned_message"), f__enabled="1")
-        ok, msg = anc.apply_section(1, "canned_message", form)
-        self.assertTrue(ok, msg)
-        self.assertTrue(self.node.sent[0].set_module_config.canned_message.enabled)
 
     def test_mqtt_password_not_rendered(self) -> None:
         self.node.moduleConfig.mqtt.password = "mqtt-geheim"
@@ -533,6 +512,8 @@ class StaleCacheTests(NodeConfigTestBase):
     def test_request_enum_for_every_section(self) -> None:
         for kind in ("config", "module"):
             for section in anc._section_names(kind):
+                if (kind, section) in anc.HIDDEN_SECTIONS:
+                    continue
                 self.assertIsNotNone(anc.section_request_enum(kind, section), section)
 
 
@@ -685,13 +666,6 @@ class OwnerTests(NodeConfigTestBase):
 
 
 class StringsAndAdminTests(NodeConfigTestBase):
-    def test_canned_messages_join_and_limit(self) -> None:
-        ok, msg = anc.apply_canned_messages(1, MultiDict({"canned_messages": "Hallo\n\nBin unterwegs\r\nOK"}))
-        self.assertTrue(ok, msg)
-        self.assertEqual(self.node.sent[0].set_canned_message_module_messages, "Hallo|Bin unterwegs|OK")
-        ok, msg = anc.apply_canned_messages(1, MultiDict({"canned_messages": "x" * 201}))
-        self.assertFalse(ok)
-        self.assertIn("nichts abgeschnitten", msg)
 
     def test_ringtone_limit(self) -> None:
         self.assertFalse(anc.apply_ringtone(1, MultiDict({"ringtone": "a" * 231}))[0])
@@ -700,14 +674,14 @@ class StringsAndAdminTests(NodeConfigTestBase):
 
     def test_request_admin_string_reads_response(self) -> None:
         def responder(p):
-            raw = admin_pb2.AdminMessage(get_canned_message_module_messages_response="A|B")
+            raw = admin_pb2.AdminMessage(get_ringtone_response="24:d=32,o=5,b=565:f6")
             return {"decoded": {"admin": {"raw": raw}}}
 
         self.node.responder = responder
-        val, err = anc.request_admin_string(self.node, "get_canned_message_module_messages_request",
-                                            "get_canned_message_module_messages_response", timeout=0.5)
+        val, err = anc.request_admin_string(self.node, "get_ringtone_request", "get_ringtone_response",
+                                            timeout=0.5)
         self.assertIsNone(err)
-        self.assertEqual(val, "A|B")
+        self.assertEqual(val, "24:d=32,o=5,b=565:f6")
 
     def test_request_admin_string_times_out(self) -> None:
         val, err = anc.request_admin_string(self.node, "get_ringtone_request", "get_ringtone_response",
@@ -745,9 +719,10 @@ class StringsAndAdminTests(NodeConfigTestBase):
             self.assertIn(f'value="{a.key}"', html_text)
 
     def test_nav_marks_active_tab(self) -> None:
-        nav = anc.build_tab_nav_html("lora", iface_id=1, ifaces=[1, 2], base_url="/node-settings")
-        self.assertIn('class="nav-link py-1 px-2 active" href="/node-settings?iface=1&amp;tab=lora"', nav)
-        self.assertIn("iface=2&amp;tab=lora", nav)
+        nav = anc.build_tab_nav_html("lora", base_url="/node-settings")
+        self.assertIn('class="nav-link py-1 px-2 active" href="/node-settings?tab=lora"', nav)
+        self.assertNotIn("iface=", nav)
+        self.assertNotIn("Schnittstelle", nav)
 
 
 class ChannelModuleSettingsTests(unittest.TestCase):
@@ -839,12 +814,12 @@ class RouteTests(NodeConfigTestBase):
 
     def test_rendered_forms_carry_session_token(self) -> None:
         for tab in ("overview", "channels", "lora", "user", "admin"):
-            body = self.client.get(f"/node-settings?iface=1&tab={tab}").get_data(as_text=True)
+            body = self.client.get(f"/node-settings?tab={tab}").get_data(as_text=True)
             self.assertGreater(body.count(f'name="csrf_token" value="{self.token}"'), 0, tab)
             self.assertEqual(body.count('<form method="post"'), body.count('name="csrf_token"'), tab)
 
     def test_post_without_token_is_rejected(self) -> None:
-        resp = self.client.post("/node-settings?iface=1&tab=admin", data={
+        resp = self.client.post("/node-settings?tab=admin", data={
             "action": "admin_action", "iface_id": "1", "admin_op": "factory_reset_device",
             "confirm_admin": "1", "confirm_word": "RESET",
         })
@@ -855,17 +830,18 @@ class RouteTests(NodeConfigTestBase):
         with mock.patch.object(anc, "request_admin_string", lambda *a, **k: ("A|B", None)):
             for spec in anc.available_tabs():
                 with self.subTest(tab=spec.key):
-                    resp = self.client.get(f"/node-settings?iface=1&tab={spec.key}")
+                    resp = self.client.get(f"/node-settings?tab={spec.key}")
                     self.assertEqual(resp.status_code, 200)
                     body = resp.get_data(as_text=True)
                     self.assertIn("node-settings-tabs", body)
                     self.assertNotIn("Seite konnte nicht geladen werden", body)
                     self.assertIn(f"tab={spec.key}\" aria-current", body)
+                    self.assertNotIn("Schnittstelle:", body)
 
     def test_overview_and_channels_content(self) -> None:
-        body = self.client.get("/node-settings?iface=1").get_data(as_text=True)
+        body = self.client.get("/node-settings").get_data(as_text=True)
         self.assertIn('name="short_name"', body)
-        self.assertEqual(body.count("Schnittstelle:"), 1)
+        self.assertNotIn("Schnittstelle:", body)
         self.assertIn("CLIENT_BASE", body)
         self.assertIn("ROUTER_LATE", body)
         self.assertNotIn("Client_base", body)
@@ -873,17 +849,18 @@ class RouteTests(NodeConfigTestBase):
         self.assertNotIn("Nur CLIENT_BASE", body)
         self.assertNotIn('name="confirm__role"', body)
         self.assertNotIn("Warnung gelesen — Rolle bewusst ändern", body)
-        body = self.client.get("/node-settings?iface=1&tab=channels").get_data(as_text=True)
+        body = self.client.get("/node-settings?tab=channels").get_data(as_text=True)
         self.assertIn('name="position_precision"', body)
         self.assertIn('name="is_muted"', body)
 
     def test_post_section_redirects_back_to_tab(self) -> None:
-        resp = self.client.post("/node-settings?iface=1&tab=lora", data={
+        resp = self.client.post("/node-settings?tab=lora", data={
             "action": "save_section", "iface_id": "1", "section_tab": "lora",
             "present": "hop_limit", "f__hop_limit": "5", "csrf_token": self.token,
         })
         self.assertEqual(resp.status_code, 302)
         self.assertIn("tab=lora", resp.headers["Location"])
+        self.assertNotIn("iface=", resp.headers["Location"])
         self.assertEqual(self.node.sent[0].set_config.lora.hop_limit, 5)
 
 

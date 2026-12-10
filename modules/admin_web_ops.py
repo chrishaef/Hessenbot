@@ -2692,23 +2692,8 @@ def build_node_settings_html(
     settings: Dict[str, Any],
     *,
     iface_id: int,
-    ifaces: List[int],
-    form_action: str,
-    show_iface_selector: bool = True,
 ) -> str:
     """HTML form for local node settings."""
-    tab_parts = []
-    for i in ifaces:
-        cls = "btn-light" if i == iface_id else "btn-outline-secondary"
-        sep = "&" if "?" in form_action else "?"
-        tab_parts.append(
-            f'<a class="btn btn-sm {cls}" href="{html.escape(form_action)}{sep}iface={i}">IF {i}</a>'
-        )
-    tabs = " ".join(tab_parts)
-    iface_line = (
-        f'<p class="small text-muted mb-2">Schnittstelle: {tabs}</p>' if show_iface_selector else ""
-    )
-
     lat_val = settings["latitude"]
     lon_val = settings["longitude"]
     lat_disp = "" if lat_val is None else f"{float(lat_val):.6f}".rstrip("0").rstrip(".")
@@ -2723,7 +2708,6 @@ def build_node_settings_html(
     cfg_lon = settings["config_longitude"]
 
     return f"""
-{iface_line}
 <p class="small text-muted">Liest und schreibt die Konfiguration der <strong>lokal verbundenen</strong> Meshtastic-Node
   (wie <code>meshtastic --set</code>). Änderungen werden im Gerät gespeichert und gelten unabhängig vom Bot.</p>
 <p class="small text-muted">Dieser Bot hat <strong>kein GPS</strong> — es können nur <strong>feste Positionen</strong> gesetzt werden
@@ -2740,7 +2724,7 @@ def build_node_settings_html(
   <div class="col-md-4">
     <div class="p-3 rounded border border-secondary-subtle h-100">
       <div class="small text-muted">Verbindung</div>
-      <div>{html.escape(str(settings["iface_type"]).upper())} (Interface {iface_id})</div>
+      <div>{html.escape(str(settings["iface_type"]).upper())}</div>
     </div>
   </div>
   <div class="col-md-4">

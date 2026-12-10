@@ -2298,24 +2298,12 @@ def create_app(
                 "(Bot läuft ohne Radio oder noch nicht verbunden).</p>"
             )
         else:
-            try:
-                q = request.args.get("iface", type=int)
-            except Exception:
-                q = None
-            iface_id = q if q in ifaces else ifaces[0]
-            redirect_kw["iface"] = iface_id
+            iface_id = ifaces[0]
             tab = node_cfg.tab_by_key(request.args.get("tab")).key
             if tab != node_cfg.DEFAULT_TAB:
                 redirect_kw["tab"] = tab
 
             if request.method == "POST":
-                try:
-                    post_iface = int(request.form.get("iface_id") or "0")
-                except (TypeError, ValueError):
-                    post_iface = 0
-                if post_iface in ifaces:
-                    iface_id = post_iface
-                    redirect_kw["iface"] = iface_id
                 try:
                     ok, msg = node_cfg.dispatch_post(iface_id, request.form, session)
                 except Exception as e:
@@ -2330,7 +2318,6 @@ def create_app(
                 body = node_cfg.build_node_settings_tab_page(
                     tab,
                     iface_id=iface_id,
-                    ifaces=ifaces,
                     base_url=url_for("node_settings_index"),
                     csrf_token=node_cfg.ensure_csrf_token(session),
                     refresh=request.args.get("refresh") == "1",
