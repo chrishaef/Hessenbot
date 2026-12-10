@@ -184,7 +184,7 @@ class BbsDmAckTests(unittest.TestCase):
         )
         self.assertTrue(
             any(
-                "Empfang durch Node bestätigt" in str(c)
+                c.args and c.args[1] == "Zugestellt"
                 for c in self._ui_status_mock.call_args_list
             )
         )
@@ -192,11 +192,11 @@ class BbsDmAckTests(unittest.TestCase):
     def test_ui_status_on_post_deliver_and_user_ack(self):
         self.bbs.bbs_post_dm(77, "ui-mail", 88, require_user_ack=True)
         self._ui_msg_mock.assert_called()
+        texts = [c.args[1] for c in self._ui_status_mock.call_args_list if c.args]
+        self.assertIn("Eingereicht", texts)
+        self.assertIn("Warten auf Empfänger-Aktivität", texts)
         self.assertTrue(
-            any(
-                c.args and c.args[1] == "Warten auf Empfänger-Aktivität"
-                for c in self._ui_status_mock.call_args_list
-            )
+            any(c.kwargs.get("stage") for c in self._ui_status_mock.call_args_list if c.args and c.args[1] == "Eingereicht")
         )
         entry = self.bbs.bbs_dm[1]
         self._ui_status_mock.reset_mock()
@@ -212,13 +212,70 @@ class BbsDmAckTests(unittest.TestCase):
         )
         entry["state"] = self.bbs.DM_STATE_AWAITING_USER_ACK
         self._ui_status_mock.reset_mock()
+        self.bbs.bbs_on_mesh_delivery_result(77, True, device_id=1)
+        self.assertTrue(
+            any(
+                c.args and c.args[1] == "Zugestellt" and c.kwargs.get("stage")
+                for c in self._ui_status_mock.call_args_list
+            )
+        )
+        self._ui_status_mock.reset_mock()
         reply = self.bbs.bbs_handle_user_ack(77, entry.get("msg_id"), device_id=1)
         self.assertIn("Danke", reply or "")
         self.assertTrue(
             any(
-                c.args and c.args[1] == "Empfang durch Antwort vom Empfänger bestätigt"
+                c.args and c.args[1] == "Bestätigt" and c.kwargs.get("stage")
                 for c in self._ui_status_mock.call_args_list
             )
+        )
+
+    def test_ui_status_without_ack_has_zugestellt(self):
+        self.bbs.bbs_post_dm(91, "plain", 92, require_user_ack=False)
+        entry = self.bbs.bbs_dm[1]
+        self._ui_status_mock.reset_mock()
+        with mock.patch.object(self.bbs, "node_known_in_nodedb", return_value=True), mock.patch.object(
+            self.bbs, "_send_dm_to_recipient", return_value=True
+        ):
+            self.assertEqual(self.bbs.bbs_deliver_entry(entry, device_id=1), "delivered")
+        self.assertTrue(
+            any(
+                c.args and c.args[1] == "Zugestellt" and c.kwargs.get("stage")
+                for c in self._ui_status_mock.call_args_list
+            )
+        )
+
+    def test_mail_from_uses_bot_short_and_hex_for_web_sender(self):
+        entry = self.bbs.migrate_dm_entry(
+            {"to": 1, "body": "hi", "from": 0, "require_user_ack": True, "msg_id": "ab12"}
+        )
+
+        class _FakeSm:
+            def __init__(self):
+                self.__dict__["myNodeNum1"] = 0xA1B2C3D4
+
+            def get_name_from_number(self, node_id, kind="short", device_id=1):
+                return "MHH"
+
+        with mock.patch.dict("sys.modules", {"modules.system": _FakeSm()}):
+            label = self.bbs._bbs_mail_from_label(0, device_id=1)
+            body = self.bbs._format_mail_body(entry, device_id=1)
+        self.assertEqual(label, "MHH !a1b2c3d4")
+        self.assertIn("From: MHH !a1b2c3d4", body)
+        self.assertNotIn("!00000000", body)
+
+    def test_load_bbsdb_preserves_timestamp(self):
+        import pickle
+
+        row = [1, "Betreff", "Text", 99, "2026-12-10 15:20:00", 0, 0]
+        with open("data/bbsdb.pkl", "wb") as f:
+            pickle.dump([row], f)
+        self.bbs.bbs_messages = []
+        self.assertTrue(self.bbs.load_bbsdb())
+        self.assertEqual(len(self.bbs.bbs_messages), 1)
+        self.assertEqual(self.bbs.bbs_messages[0][4], "2026-12-10 15:20:00")
+        self.assertEqual(
+            self.bbs.format_bbs_timestamp_display(self.bbs.bbs_messages[0][4]),
+            "10.12.2026 15:20",
         )
 
     def test_load_migrates_and_saves(self):

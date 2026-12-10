@@ -253,8 +253,8 @@
     let badgeClass;
     let who;
     if (sys) {
-      badge = "System";
-      badgeClass = "mesh-msg-badge--sys";
+      badge = m.bbs_stage ? "Status" : "System";
+      badgeClass = m.bbs_stage ? "mesh-msg-badge--stage" : "mesh-msg-badge--sys";
       who = "BBS-DM";
     } else {
       badge = out ? "Gesendet" : "Empfangen";
@@ -281,9 +281,13 @@
     }
 
     const article = document.createElement("article");
-    article.className =
+    let msgClass =
       "mesh-msg " +
       (sys ? "mesh-msg--sys" : out ? "mesh-msg--out" : "mesh-msg--in");
+    if (sys && m.bbs_stage) {
+      msgClass += " mesh-msg--sys-stage";
+    }
+    article.className = msgClass;
     article.dataset.mid = m.mid || "";
 
     const head = document.createElement("div");

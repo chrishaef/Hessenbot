@@ -362,6 +362,10 @@ def _parse_meshbot_line(
         peer = _peer_from_log_label(nodes, to_label) if to_label else {}
         text_m = _SEND_DM_TEXT_RE.search(plain)
         text = text_m.group(1).strip() if text_m else ""
+        # BBS deliveries are already shown once via bbs_dm_record_ui_message
+        # (body only). Skip the formatted "Mail: … From: …" mesh log line.
+        if text.startswith("Mail:") and " From:" in text:
+            return None
         return _bot_event({**base, "dir": "out", "kind": "dm", "text": text, **peer})
 
     if "SendingChannel:" in plain or "Sending Multi-Chunk Message:" in plain:

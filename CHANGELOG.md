@@ -7,7 +7,8 @@ Notable changes for Hessenbot (Meshhessen). Format inspired by [Keep a Changelog
 ### Changed
 
 - **Admin Mesh-DM / Kanal**: Interface-/Radio-Auswahl entfernt — Versand nutzt das einzige verbundene Interface; BBS-DM-Checkbox-Texte „(Zustellung sobald Node erreichbar)“ und Lesebestätigung „(erfordert ACK Antwort durch Empfänger)“
-- **Admin Mesh-DM BBS-Status**: Verlauf zeigt die eingereihte Nachricht sowie Systemmeldungen live (Polling): „Warten auf Empfänger-Aktivität“, „Zustellversuch n“, „Empfang durch Node bestätigt“, „Empfang durch Antwort vom Empfänger bestätigt“
+- **Admin Mesh-DM BBS-Status**: Verlauf zeigt die Nachricht einmal (kein doppeltes Mail-Log); Stufen hervorgehoben: ohne ACK „Eingereicht“/„Zugestellt“, mit ACK zusätzlich „Bestätigt“; Zwischenstatus (Warten/Zustellversuch) bleiben. Mail-From nutzt Bot-Kurzname + Node-ID statt `!00000000`
+- **Öffentliches/Admin-BBS**: Zeitstempel wieder sichtbar (`load_bbsdb` behält `when`; Anzeige `DD.MM.YYYY HH:MM`, Europe/Berlin)
 - **Web-Portal Logo**: Trademark-LoRa-Wortmarke durch eigene Funk-Wortmarke ersetzt (`LoR` + Gittermast als A, Wellen links/rechts, Blau→Grün); Hell-/Dunkel-Variante, Favicon (Mast+Wellen), Glow angepasst
 - **Web-Portal / Admin Übersicht**: LoRa-/MQTT-Kacheln mit In/Out-Sparklines (`In ≈ N · Out ≈ M Pakete/h`); LoRa-Out aus `LocalStats.numPacketsTx`-Deltas (RF inkl. Telemetrie/Relays), MQTT-Out aus Bot-Sends bei aktivem Node-MQTT
 - **Admin Übersicht**: Schalter **LoRa TX** / **MQTT** aus „Verbindung“ (über den Kacheln) nach **System** (über Pi-Herunterfahren) verschoben — Kacheln und Trennlinie wieder ohne Überlappung

@@ -814,22 +814,34 @@ def _load_bbs_public_messages() -> List[List[Any]]:
 
 
 def _format_bbs_public_timestamp(when_raw: str) -> str:
-    if not when_raw:
-        return "—"
     try:
-        return datetime.strptime(when_raw[:19], "%Y-%m-%d %H:%M:%S").strftime(
-            "%d.%m.%Y %H:%M"
-        )
-    except ValueError:
-        return when_raw[:16] if len(when_raw) >= 16 else when_raw
+        from modules.bbstools import format_bbs_timestamp_display
+
+        return format_bbs_timestamp_display(when_raw)
+    except Exception:
+        if not when_raw:
+            return "—"
+        try:
+            return datetime.strptime(str(when_raw)[:19], "%Y-%m-%d %H:%M:%S").strftime(
+                "%d.%m.%Y %H:%M"
+            )
+        except ValueError:
+            raw = str(when_raw)
+            return raw[:16] if len(raw) >= 16 else raw
 
 
 def _render_bbs_public_item_html(entry: List[Any]) -> str:
-    mid = entry[0] if entry else "?"
-    subject = str(entry[1]).strip() if len(entry) > 1 else "—"
-    body = str(entry[2]).strip() if len(entry) > 2 else ""
-    from_id = entry[3] if len(entry) > 3 else 0
-    when_raw = str(entry[4]) if len(entry) > 4 else ""
+    try:
+        from modules.bbstools import normalize_bbs_public_entry
+
+        row = normalize_bbs_public_entry(entry)
+    except Exception:
+        row = list(entry) if isinstance(entry, (list, tuple)) else []
+    mid = row[0] if row else "?"
+    subject = str(row[1]).strip() if len(row) > 1 else "—"
+    body = str(row[2]).strip() if len(row) > 2 else ""
+    from_id = row[3] if len(row) > 3 else 0
+    when_raw = str(row[4]) if len(row) > 4 else ""
 
     sender = html_escape(_bbs_dm_party_label(from_id))
     when_disp = html_escape(_format_bbs_public_timestamp(when_raw))

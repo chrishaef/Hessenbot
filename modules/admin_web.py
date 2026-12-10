@@ -1028,7 +1028,7 @@ def create_app(
 </div>
 <script type="application/json" id="mesh-chat-config">{json.dumps(cfg_json)}</script>
 <script>window.__MESH_CHAT__ = JSON.parse(document.getElementById('mesh-chat-config').textContent);</script>
-<script src="/static/portal/mesh-chat.js?v=18"></script>
+<script src="/static/portal/mesh-chat.js?v=19"></script>
 """
         else:
             inner = f"""
@@ -1044,7 +1044,7 @@ def create_app(
 </div>
 <script type="application/json" id="mesh-chat-config">{json.dumps(cfg_json)}</script>
 <script>window.__MESH_CHAT__ = JSON.parse(document.getElementById('mesh-chat-config').textContent);</script>
-<script src="/static/portal/mesh-chat.js?v=18"></script>
+<script src="/static/portal/mesh-chat.js?v=19"></script>
 """
         return _render_admin_template(
             inner,
@@ -1158,6 +1158,8 @@ def create_app(
             }
             if m.get("bbs_dm"):
                 row["bbs_dm"] = True
+            if m.get("bbs_stage"):
+                row["bbs_stage"] = True
             transport = m.get("transport")
             if transport in ("mqtt", "radio", "radio+mqtt"):
                 row["transport"] = transport
@@ -2670,12 +2672,13 @@ def create_app(
 
         rows_html = []
         for m in bbs.bbs_messages:
-            mid = m[0]
-            subj = html_escape(str(m[1]))
-            raw_body = m[2] if len(m) > 2 else ""
+            row = bbs.normalize_bbs_public_entry(m)
+            mid = row[0]
+            subj = html_escape(str(row[1]))
+            raw_body = row[2] if len(row) > 2 else ""
             preview = html_escape(raw_body[:120] + ("…" if len(raw_body) > 120 else ""))
-            fn = m[3] if len(m) > 3 else 0
-            when = html_escape(str(m[4])) if len(m) > 4 else ""
+            fn = row[3] if len(row) > 3 else 0
+            when = html_escape(bbs.format_bbs_timestamp_display(row[4] if len(row) > 4 else ""))
             fn_h = html_escape(bbs.bbs_party_display_label(fn))
             del_form = (
                 f'<form method="post" action="{url_for("bbs_delete", mid=mid)}" style="display:inline" '
@@ -2721,13 +2724,13 @@ def create_app(
         if mid < 1 or mid > len(bbs.bbs_messages):
             flash("Nachricht nicht gefunden.", "error")
             return redirect(url_for("bbs_index"))
-        m = bbs.bbs_messages[mid - 1]
-        subj = html_escape(str(m[1]))
-        raw_body = m[2] if len(m) > 2 else ""
+        row = bbs.normalize_bbs_public_entry(bbs.bbs_messages[mid - 1])
+        subj = html_escape(str(row[1]))
+        raw_body = row[2] if len(row) > 2 else ""
         body_esc = html_escape(raw_body)
-        fn = m[3] if len(m) > 3 else 0
+        fn = row[3] if len(row) > 3 else 0
         fn_h = html_escape(bbs.bbs_party_display_label(fn))
-        when = html_escape(str(m[4])) if len(m) > 4 else ""
+        when = html_escape(bbs.format_bbs_timestamp_display(row[4] if len(row) > 4 else ""))
         return _render_admin_template(
             f"""
   <p><strong>Betreff:</strong> {subj}</p>

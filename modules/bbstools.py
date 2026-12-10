@@ -87,6 +87,61 @@ def bbs_party_display_label(node_id, node_int: int = 1) -> str:
     return " · ".join(parts)
 
 
+def _bbs_now_str() -> str:
+    """Wall-clock timestamp for BBS posts (Europe/Berlin)."""
+    try:
+        from zoneinfo import ZoneInfo
+
+        return datetime.now(ZoneInfo("Europe/Berlin")).strftime("%Y-%m-%d %H:%M:%S")
+    except Exception:
+        return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def format_bbs_timestamp_display(when_raw: Any) -> str:
+    """Portal/Admin display: DD.MM.YYYY HH:MM (Europe/Berlin wall clock as stored)."""
+    raw = str(when_raw or "").strip()
+    if not raw or raw in ("0", "None"):
+        return "—"
+    try:
+        return datetime.strptime(raw[:19], "%Y-%m-%d %H:%M:%S").strftime("%d.%m.%Y %H:%M")
+    except ValueError:
+        return raw[:16] if len(raw) >= 16 else raw
+
+
+def normalize_bbs_public_entry(raw: Any, message_id: Optional[int] = None) -> list:
+    """Normalize a bbsdb row to [id, subject, body, from, when, thread, replyto]."""
+    if not isinstance(raw, (list, tuple)) or len(raw) < 3:
+        mid = int(message_id or 1)
+        return [mid, "—", "", 0, "", 0, 0]
+    try:
+        mid = int(raw[0]) if message_id is None else int(message_id)
+    except (TypeError, ValueError):
+        mid = int(message_id or 1)
+    subject = str(raw[1] or "")
+    body = str(raw[2] or "")
+    try:
+        from_n = int(raw[3]) if len(raw) > 3 else 0
+    except (TypeError, ValueError):
+        from_n = 0
+    when = ""
+    if len(raw) > 4 and raw[4] not in (None, ""):
+        # Reject bare thread/reply ints mistaken as timestamps (legacy short rows).
+        candidate = str(raw[4]).strip()
+        if candidate and not candidate.isdigit():
+            when = candidate
+        elif len(candidate) >= 19:
+            when = candidate
+    try:
+        thread = int(raw[5]) if len(raw) > 5 else 0
+    except (TypeError, ValueError):
+        thread = 0
+    try:
+        replyto = int(raw[6]) if len(raw) > 6 else 0
+    except (TypeError, ValueError):
+        replyto = 0
+    return [mid, subject, body, from_n, when, thread, replyto]
+
+
 def load_bbsdb():
     global bbs_messages
     try:
@@ -94,16 +149,19 @@ def load_bbsdb():
             new_bbs_messages = pickle.load(f)
             if isinstance(new_bbs_messages, list):
                 for msg in new_bbs_messages:
+                    if not isinstance(msg, (list, tuple)) or len(msg) < 3:
+                        continue
                     msgHash = hash(tuple(msg[1:3]))
                     if all(hash(tuple(existing_msg[1:3])) != msgHash for existing_msg in bbs_messages):
                         new_id = len(bbs_messages) + 1
-                        bbs_messages.append([new_id, msg[1], msg[2], msg[3]])
+                        # Keep timestamp/thread/replyto — older load path dropped them.
+                        bbs_messages.append(normalize_bbs_public_entry(msg, new_id))
                 return True  # Loaded successfully, regardless of whether new messages were added
             return False # File existed but did not contain a valid list of messages (possibly corrupted)
     except FileNotFoundError:
         # create a new bbsdb.pkl with a welcome message
         # template ([messageID, subject, message, fromNode, now, thread, replyto])
-        bbs_messages = [[1, "Willkommen bei Meshhessen-BBS", "Hessenbot-BBS — schreib eine Nachricht mit bbspost!",0,time.strftime('%Y-%m-%d %H:%M:%S'),0,0]]
+        bbs_messages = [[1, "Willkommen bei Meshhessen-BBS", "Hessenbot-BBS — schreib eine Nachricht mit bbspost!",0,_bbs_now_str(),0,0]]
         logger.debug("System: bbsdb.pkl not found, creating new one")
         try:
             with open('data/bbsdb.pkl', 'wb') as f:
@@ -351,8 +409,17 @@ def node_known_in_nodedb(node_id: int) -> bool:
     return False
 
 
-def bbs_dm_record_ui_status(to_node: int, text: str, device_id: int = 1) -> None:
-    """Push a BBS-DM system line into the Admin Mesh-DM feed (polling ring)."""
+def bbs_dm_record_ui_status(
+    to_node: int,
+    text: str,
+    device_id: int = 1,
+    *,
+    stage: bool = False,
+) -> None:
+    """Push a BBS-DM system line into the Admin Mesh-DM feed (polling ring).
+
+    ``stage=True`` marks the main milestones Eingereicht / Zugestellt / Bestätigt.
+    """
     try:
         to_i = int(to_node)
     except (TypeError, ValueError):
@@ -384,6 +451,7 @@ def bbs_dm_record_ui_status(to_node: int, text: str, device_id: int = 1) -> None
             "device": iface,
             "text": body,
             "source": "bbs-status",
+            "bbs_stage": bool(stage),
         }
         ev.update(_dest_peer_fields(to_i, iface))
         record_optimistic(ev)
@@ -559,7 +627,7 @@ def bbs_delete_message_system(message_id: int):
 
 def bbs_post_message(subject, message, fromNode, threadID=0, replytoID=0):
     # post a message to the bbsdb
-    now = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+    now = _bbs_now_str()
     thread = threadID
     replyto = replytoID
     # post a message to the bbsdb and assign a messageID
@@ -731,6 +799,7 @@ def bbs_post_dm(toNode, message, fromNode, require_user_ack: bool = False):
             _notify_sender(entry, f"BBS-DM eingereiht an {to_i}, Lesebestätigung nein")
 
         bbs_dm_record_ui_message(to_i, body)
+        bbs_dm_record_ui_status(to_i, "Eingereicht", stage=True)
         bbs_dm_record_ui_status(to_i, "Warten auf Empfänger-Aktivität")
 
         if not node_known_in_nodedb(to_i):
@@ -842,14 +911,37 @@ def _is_expired(entry: dict, now: Optional[float] = None) -> bool:
     return False
 
 
-def _format_mail_body(entry: dict, device_id: int = 1) -> str:
-    from_n = dm_from(entry)
+def _bbs_mail_from_label(from_n: int, device_id: int = 1) -> str:
+    """Mail From: Kurzname + !hex. Web-Admin (0) → Bot-Radio-Identität."""
     try:
-        from modules.system import get_name_from_number
+        import modules.system as sm
 
-        from_name = get_name_from_number(from_n, "long", device_id)
+        node_id = int(from_n)
+        if node_id <= 0:
+            my = sm.__dict__.get(f"myNodeNum{int(device_id)}")
+            try:
+                my_i = int(my) if my is not None else 0
+            except (TypeError, ValueError):
+                my_i = 0
+            # 777 is the unset placeholder in system.py
+            if my_i > 0 and my_i != 777:
+                node_id = my_i
+            else:
+                return "Hessenbot"
+        short = str(sm.get_name_from_number(node_id, "short", device_id) or "").strip()
+        hex_id = f"!{int(node_id):08x}"
+        if short and short.lower() != hex_id.lower() and not short.startswith("!"):
+            return f"{short} {hex_id}"
+        return hex_id
     except Exception:
-        from_name = str(from_n)
+        try:
+            return f"!{int(from_n):08x}"
+        except (TypeError, ValueError):
+            return str(from_n)
+
+
+def _format_mail_body(entry: dict, device_id: int = 1) -> str:
+    from_name = _bbs_mail_from_label(dm_from(entry), device_id)
     text = f"Mail: {dm_body(entry)}  From: {from_name}"
     if dm_require_user_ack(entry):
         mid = dm_msg_id(entry) or "?"
@@ -941,6 +1033,7 @@ def bbs_deliver_entry(entry: dict, device_id: int = 1, channel: int = 0, *, forc
                     pass
                 save_bbsdm()
                 _notify_sender(entry, f"BBS-DM zugestellt an {to_n}", device_id)
+                bbs_dm_record_ui_status(to_n, "Zugestellt", device_id, stage=True)
                 return "delivered"
             # Keep in queue for the next live packet trigger (do not drop on send fail).
             entry["state"] = DM_STATE_QUEUED
@@ -1058,11 +1151,7 @@ def bbs_handle_user_ack(from_node: int, msg_id: Optional[str] = None, device_id:
             f"Nutzer bestätigt: ID {mid_ok} von Empfänger {from_node}",
             device_id,
         )
-        bbs_dm_record_ui_status(
-            from_node,
-            "Empfang durch Antwort vom Empfänger bestätigt",
-            device_id,
-        )
+        bbs_dm_record_ui_status(from_node, "Bestätigt", device_id, stage=True)
         try:
             bbs_dm.remove(target)
         except ValueError:
@@ -1137,9 +1226,7 @@ def bbs_on_mesh_delivery_result(
             mid = dm_msg_id(msg) or "?"
             if success and prev is not True:
                 _notify_sender(msg, f"Node-Empfang bestätigt (ID {mid})", device_id)
-                bbs_dm_record_ui_status(
-                    target, "Empfang durch Node bestätigt", device_id
-                )
+                bbs_dm_record_ui_status(target, "Zugestellt", device_id, stage=True)
             elif not success and prev is not False:
                 _notify_sender(msg, f"Node-Empfang fehlgeschlagen/offen (ID {mid})", device_id)
             break

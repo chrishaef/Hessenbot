@@ -2229,6 +2229,24 @@ pre.admin-pre {
   color: var(--text-secondary, #6c757d);
 }
 
+.mesh-msg-badge--stage {
+  background: rgba(46, 125, 94, 0.22);
+  color: #1b5e3a;
+  font-weight: 700;
+}
+
+.mesh-msg--sys-stage {
+  border-style: solid;
+  border-color: rgba(46, 125, 94, 0.55);
+  background: rgba(46, 125, 94, 0.12);
+}
+
+.mesh-msg--sys-stage .mesh-msg-body {
+  font-style: normal;
+  font-weight: 600;
+  color: var(--text-primary, #212529);
+}
+
 .mesh-msg-badge--out {
   background: rgba(77, 159, 255, 0.22);
   color: #a8d4ff;
@@ -2371,6 +2389,21 @@ pre.admin-pre {
 
 [data-bs-theme="dark"] .mesh-msg--sys .mesh-msg-body {
   color: #adb5bd;
+}
+
+[data-bs-theme="dark"] .mesh-msg-badge--stage {
+  background: rgba(110, 200, 150, 0.22);
+  color: #a8e6c3;
+}
+
+[data-bs-theme="dark"] .mesh-msg--sys-stage {
+  border-color: rgba(110, 200, 150, 0.55);
+  background: rgba(110, 200, 150, 0.12);
+}
+
+[data-bs-theme="dark"] .mesh-msg--sys-stage .mesh-msg-body {
+  font-style: normal;
+  color: #e8f5ee;
 }
 
 @media (max-width: 768px) {
