@@ -567,22 +567,27 @@ def create_app(
             update_badge = ""
             if update_helper_ok and host_update.update_available():
                 update_badge = (
-                    ' <span class="badge text-bg-info align-middle">Update verfügbar</span>'
+                    '<span class="admin-update-badge" title="Update verfügbar">Update</span>'
                 )
             update_btn = ""
             if update_helper_ok:
                 update_btn = (
-                    '<button type="button" class="btn btn-outline-primary admin-update-btn"'
+                    '<button type="button" '
+                    'class="btn btn-outline-primary btn-sm admin-update-btn"'
                     ' data-host-update-open>Aktualisieren'
                     f"{update_badge}</button>"
                 )
             shutdown_btn = (
-                '<div class="admin-host-power-btns">'
+                '<div class="admin-host-power-btns" data-host-action-btns>'
                 f"{update_btn}"
-                '<button type="button" class="btn btn-danger admin-shutdown-btn"'
-                f'{shutdown_disabled} data-host-power-open="poweroff">Herunterfahren</button>'
-                '<button type="button" class="btn btn-danger admin-reboot-btn"'
-                f'{shutdown_disabled} data-host-power-open="reboot">Neustarten</button>'
+                '<button type="button" '
+                'class="btn btn-outline-danger btn-sm admin-shutdown-btn"'
+                f'{shutdown_disabled} data-host-power-open="poweroff">'
+                "Herunterfahren…</button>"
+                '<button type="button" '
+                'class="btn btn-outline-danger btn-sm admin-reboot-btn"'
+                f'{shutdown_disabled} data-host-power-open="reboot">'
+                "Neustarten…</button>"
                 "</div>"
             )
             if update_helper_ok:
@@ -592,38 +597,42 @@ def create_app(
      data-status-api="/api/admin/host-update/status"
      data-log-api="/api/admin/host-update/log"
      data-csrf="{html_escape(host_power_csrf, quote=True)}">
-  <form class="admin-update-form mt-2" data-update-form hidden>
-    <label class="form-label small" for="hostUpdatePw">Passwort bestätigen</label>
-    <div class="input-group input-group-sm" style="max-width:360px">
-      <input type="password" class="form-control" id="hostUpdatePw" name="password"
-             autocomplete="current-password" placeholder="Admin-Passwort" required>
-      <button type="submit" class="btn btn-primary" data-update-submit>Jetzt aktualisieren</button>
-    </div>
-    <button type="button" class="btn btn-link btn-sm px-0 mt-1" data-update-cancel>Abbrechen</button>
-    <div class="form-text text-danger mb-0 mt-1" data-update-error hidden></div>
-  </form>
-  <pre class="admin-update-log mt-2 mb-0" data-update-log hidden></pre>
-  <div class="small text-body-secondary mt-1" data-update-state hidden></div>
+  <div class="admin-host-action-panel" data-update-panel hidden>
+    <form class="admin-update-form" data-update-form>
+      <label class="form-label small" for="hostUpdatePw">Passwort bestätigen</label>
+      <div class="input-group input-group-sm" style="max-width:360px">
+        <input type="password" class="form-control" id="hostUpdatePw" name="password"
+               autocomplete="current-password" placeholder="Admin-Passwort" required>
+        <button type="submit" class="btn btn-primary btn-sm" data-update-submit>Jetzt aktualisieren</button>
+      </div>
+      <button type="button" class="btn btn-link btn-sm px-0 mt-1" data-update-cancel>Abbrechen</button>
+      <div class="form-text text-danger mb-0 mt-1" data-update-error hidden></div>
+    </form>
+    <pre class="admin-update-log mt-2 mb-0" data-update-log hidden></pre>
+    <div class="small text-body-secondary mt-1" data-update-state hidden></div>
+  </div>
 </div>
-<script src="/static/portal/host-update.js?v=1"></script>
+<script src="/static/portal/host-update.js?v=2"></script>
 """
             shutdown_form = f"""
 <div id="host-shutdown"
      data-poweroff-api="/api/admin/host-poweroff"
      data-reboot-api="/api/admin/host-reboot"
      data-csrf="{html_escape(host_power_csrf, quote=True)}">
-  <form class="admin-shutdown-form mt-2" data-shutdown-form hidden>
-    <label class="form-label small" for="hostShutdownPw">Passwort bestätigen</label>
-    <div class="input-group input-group-sm" style="max-width:360px">
-      <input type="password" class="form-control" id="hostShutdownPw" name="password"
-             autocomplete="current-password" placeholder="Admin-Passwort" required>
-      <button type="submit" class="btn btn-danger" data-shutdown-submit>Bestätigen</button>
-    </div>
-    <button type="button" class="btn btn-link btn-sm px-0 mt-1" data-shutdown-cancel>Abbrechen</button>
-    <div class="form-text text-danger mb-0 mt-1" data-shutdown-error hidden></div>
-  </form>
+  <div class="admin-host-action-panel" data-shutdown-panel hidden>
+    <form class="admin-shutdown-form" data-shutdown-form>
+      <label class="form-label small" for="hostShutdownPw">Passwort bestätigen</label>
+      <div class="input-group input-group-sm" style="max-width:360px">
+        <input type="password" class="form-control" id="hostShutdownPw" name="password"
+               autocomplete="current-password" placeholder="Admin-Passwort" required>
+        <button type="submit" class="btn btn-danger btn-sm" data-shutdown-submit>Bestätigen</button>
+      </div>
+      <button type="button" class="btn btn-link btn-sm px-0 mt-1" data-shutdown-cancel>Abbrechen</button>
+      <div class="form-text text-danger mb-0 mt-1" data-shutdown-error hidden></div>
+    </form>
+  </div>
 </div>
-<script src="/static/portal/host-shutdown.js?v=3"></script>
+<script src="/static/portal/host-shutdown.js?v=4"></script>
 """
         link_controls_html = render_system_link_controls_html(
             can_control=can_control,
