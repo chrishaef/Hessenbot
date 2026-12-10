@@ -262,6 +262,13 @@ def migrate_dm_entry(raw: Any) -> dict:
 
     entry.setdefault("require_user_ack", False)
     entry["require_user_ack"] = bool(entry.get("require_user_ack"))
+    # Opt-out visibility: missing/legacy → public (shown on public portal).
+    if "public" not in entry:
+        entry["public"] = True
+    else:
+        entry["public"] = bool(entry.get("public"))
+    entry.setdefault("alert_bell", False)
+    entry["alert_bell"] = bool(entry.get("alert_bell"))
     entry.setdefault("state", DM_STATE_QUEUED)
     entry.setdefault("created_at", _dm_now())
     entry.setdefault("last_attempt_at", None)
@@ -285,6 +292,8 @@ def make_placeholder_dm() -> dict:
         "body": _PLACEHOLDER_BODY,
         "from": _PLACEHOLDER_FROM,
         "require_user_ack": False,
+        "public": True,
+        "alert_bell": False,
         "state": DM_STATE_QUEUED,
         "created_at": 0.0,
         "last_attempt_at": None,
@@ -368,6 +377,21 @@ def dm_from(entry: Any) -> int:
 def dm_require_user_ack(entry: Any) -> bool:
     if isinstance(entry, dict):
         return bool(entry.get("require_user_ack"))
+    return False
+
+
+def dm_is_public(entry: Any) -> bool:
+    """True unless explicitly marked private (opt-out). Legacy rows → public."""
+    if isinstance(entry, dict):
+        if "public" not in entry:
+            return True
+        return bool(entry.get("public"))
+    return True
+
+
+def dm_alert_bell(entry: Any) -> bool:
+    if isinstance(entry, dict):
+        return bool(entry.get("alert_bell"))
     return False
 
 
@@ -733,8 +757,20 @@ def load_bbsdm():
                 logger.error(f"System: Error creating bbsdm.pkl: {err}")
 
 
-def bbs_post_dm(toNode, message, fromNode, require_user_ack: bool = False):
-    """Queue a BBS DM. require_user_ack enables Lesebestätigung (Issue #9)."""
+def bbs_post_dm(
+    toNode,
+    message,
+    fromNode,
+    require_user_ack: bool = False,
+    *,
+    public: bool = True,
+    alert_bell: bool = False,
+):
+    """Queue a BBS DM. require_user_ack enables Lesebestätigung (Issue #9).
+
+    ``public=False`` keeps the DM Admin-only (hidden from the public portal).
+    ``alert_bell`` prepends ASCII BEL to the wire text on delivery.
+    """
     global bbs_dm
     with _bbs_dm_lock:
         _ensure_dm_list_normalized()
@@ -757,6 +793,8 @@ def bbs_post_dm(toNode, message, fromNode, require_user_ack: bool = False):
         to_i = int(toNode)
         from_i = int(fromNode)
         body = str(message)
+        is_public = bool(public)
+        want_bell = bool(alert_bell)
 
         for msg in bbs_dm[1:]:
             if dm_to(msg) == to_i and dm_body(msg).strip().lower() == body.strip().lower():
@@ -774,6 +812,8 @@ def bbs_post_dm(toNode, message, fromNode, require_user_ack: bool = False):
             "body": body,
             "from": from_i,
             "require_user_ack": want_ack,
+            "public": is_public,
+            "alert_bell": want_bell,
             "state": DM_STATE_QUEUED,
             "created_at": _dm_now(),
             "last_attempt_at": None,
@@ -792,7 +832,7 @@ def bbs_post_dm(toNode, message, fromNode, require_user_ack: bool = False):
         mid = entry.get("msg_id") or ""
         logger.info(
             f"System: BBS DM Queued: from={from_i} to={to_i} "
-            f"ack={want_ack} msg_id={mid or '-'}"
+            f"ack={want_ack} msg_id={mid or '-'} public={is_public}"
         )
 
         if want_ack:
@@ -971,12 +1011,15 @@ def _bbs_mail_from_label(from_n: int, device_id: int = 1) -> str:
 
 
 def _format_mail_body(entry: dict, device_id: int = 1) -> str:
+    from modules.mesh_alert import with_mesh_alert_bell
+
     from_name = _bbs_mail_from_label(dm_from(entry), device_id)
     text = f"Mail: {dm_body(entry)}  From: {from_name}"
     if dm_require_user_ack(entry):
         mid = dm_msg_id(entry) or "?"
         text += f"\nBitte bestätigen: ack {mid}"
-    return text
+    return with_mesh_alert_bell(text, dm_alert_bell(entry))
+
 
 
 def _send_dm_to_recipient(entry: dict, device_id: int, channel: int = 0) -> bool:
@@ -1065,7 +1108,7 @@ def bbs_deliver_entry(entry: dict, device_id: int = 1, channel: int = 0, *, forc
                 _notify_sender(entry, f"BBS-DM zugestellt an {to_n}", device_id)
                 logger.info(
                     f"System: BBS DM Delivery: from={dm_from(entry)} to={to_n} "
-                    f"ack=False msg_id=-"
+                    f"ack=False msg_id=- public={dm_is_public(entry)}"
                 )
                 bbs_dm_record_ui_status(
                     to_n, "Zugestellt", device_id, stage=True, stage_tone="ok"
@@ -1081,7 +1124,8 @@ def bbs_deliver_entry(entry: dict, device_id: int = 1, channel: int = 0, *, forc
         save_bbsdm()
         logger.info(
             f"System: BBS DM Delivery (ACK pending): from={dm_from(entry)} to={to_n} "
-            f"msg_id={mid} attempt={attempt} mesh_req={entry.get('mesh_request_id')}"
+            f"msg_id={mid} attempt={attempt} mesh_req={entry.get('mesh_request_id')} "
+            f"public={dm_is_public(entry)}"
         )
         if ok:
             # Mesh send succeeded; user-ACK still open → yellow pending stage.

@@ -559,6 +559,14 @@ def parse_meshbot_log(log_path: str, max_lines: int = 25000) -> Dict[str, Any]:
     return stats
 
 
+def _bbs_dm_log_is_public(plain: str) -> bool:
+    """Parse ``public=`` from BBS-DM log lines; missing → public (legacy default)."""
+    m = re.search(r"\bpublic=(True|False|1|0|yes|no)\b", plain or "", re.IGNORECASE)
+    if not m:
+        return True
+    return m.group(1).lower() in ("true", "1", "yes")
+
+
 def _parse_meshbot_log_uncached(log_path: str, max_lines: int = 25000) -> Dict[str, Any]:
     """Parse meshbot.log (+ newest midnight rotation) like the message feed."""
     stats = _empty_log_stats()
@@ -664,7 +672,7 @@ def _parse_meshbot_log_uncached(log_path: str, max_lines: int = 25000) -> Dict[s
 
         if in_window and "BBS DM Queued:" in plain and timestamp:
             qm = re.search(r"from=(\d+)\s+to=(\d+)", plain)
-            if qm:
+            if qm and _bbs_dm_log_is_public(plain):
                 bbs_dm_queued.append(
                     {
                         "time": timestamp.isoformat(),
@@ -674,29 +682,32 @@ def _parse_meshbot_log_uncached(log_path: str, max_lines: int = 25000) -> Dict[s
                 )
 
         if in_window and "BBS DM Delivery:" in plain and timestamp:
-            dm_new = re.search(r"from=(\d+)\s+to=(\d+)", plain)
-            if dm_new:
-                bbs_dm_delivered.append(
-                    {
-                        "time": timestamp.isoformat(),
-                        "from_id": dm_new.group(1),
-                        "to_id": dm_new.group(2),
-                    }
-                )
+            if not _bbs_dm_log_is_public(plain):
+                pass
             else:
-                dm_del = re.search(r"BBS DM Delivery:\s*(.+?)\s+For:\s*(.+)$", plain)
-                if dm_del:
-                    to_label = dm_del.group(2).strip()[:80]
-                    to_resolved = nodes.resolve(to_label)
+                dm_new = re.search(r"from=(\d+)\s+to=(\d+)", plain)
+                if dm_new:
                     bbs_dm_delivered.append(
                         {
                             "time": timestamp.isoformat(),
-                            "text": dm_del.group(1).strip(),
-                            "to": to_label,
-                            "to_id": to_resolved.get("id") or "",
-                            "from_id": "",
+                            "from_id": dm_new.group(1),
+                            "to_id": dm_new.group(2),
                         }
                     )
+                else:
+                    dm_del = re.search(r"BBS DM Delivery:\s*(.+?)\s+For:\s*(.+)$", plain)
+                    if dm_del:
+                        to_label = dm_del.group(2).strip()[:80]
+                        to_resolved = nodes.resolve(to_label)
+                        bbs_dm_delivered.append(
+                            {
+                                "time": timestamp.isoformat(),
+                                "text": dm_del.group(1).strip(),
+                                "to": to_label,
+                                "to_id": to_resolved.get("id") or "",
+                                "from_id": "",
+                            }
+                        )
 
         if "Telemetry:" in plain or re.search(r"\bInt:\d+", plain):
             telemetry_match = re.search(
@@ -916,9 +927,14 @@ def _load_bbs_dm_queue() -> List[Any]:
     try:
         from modules.bbstools import is_placeholder_dm
 
+        from modules.bbstools import dm_is_public
+
         out: List[Any] = []
         for idx, row in enumerate(rows):
             if idx == 0 or is_placeholder_dm(row, idx):
+                continue
+            # Public portal only — Admin-CP reads bbs_dm directly.
+            if not dm_is_public(row):
                 continue
             out.append(row)
         return out

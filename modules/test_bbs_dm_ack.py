@@ -522,6 +522,51 @@ class BbsDmAckTests(unittest.TestCase):
         self.assertNotIn("Dashboard:", page)
         self.assertIn("dash-dm-item", page)
 
+    def test_migrate_defaults_public_true(self):
+        entry = self.bbs.migrate_dm_entry([10, "hi", 20])
+        self.assertTrue(entry["public"])
+        self.assertFalse(entry["alert_bell"])
+        self.assertTrue(self.bbs.dm_is_public(entry))
+
+    def test_post_private_not_in_public_queue_loader(self):
+        from modules.web_dashboard import _load_bbs_dm_queue
+
+        self.bbs.bbs_post_dm(55, "secret", 0, public=False)
+        self.bbs.bbs_post_dm(56, "open", 0, public=True)
+        with mock.patch.object(self.bbs, "bbs_dm", self.bbs.bbs_dm):
+            # Loader imports bbstools.bbs_dm live — ensure our list is used.
+            pass
+        rows = _load_bbs_dm_queue()
+        bodies = [self.bbs.dm_body(r) for r in rows]
+        self.assertIn("open", bodies)
+        self.assertNotIn("secret", bodies)
+
+    def test_alert_bell_in_wire_mail_body(self):
+        from modules.mesh_alert import MESH_ALERT_BELL
+
+        entry = self.bbs.migrate_dm_entry(
+            {
+                "to": 9,
+                "body": "ping",
+                "from": 0,
+                "alert_bell": True,
+                "require_user_ack": False,
+            }
+        )
+        with mock.patch.object(self.bbs, "_bot_node_num", return_value=0xA1B2C3D4), mock.patch.object(
+            self.bbs, "_node_short_name", return_value="MHH"
+        ):
+            wire = self.bbs._format_mail_body(entry, device_id=1)
+        self.assertTrue(wire.startswith(MESH_ALERT_BELL))
+        self.assertIn("Mail: ping", wire)
+
+    def test_bbs_dm_log_public_flag_parser(self):
+        from modules.web_dashboard import _bbs_dm_log_is_public
+
+        self.assertTrue(_bbs_dm_log_is_public("BBS DM Delivery: from=1 to=2 ack=False"))
+        self.assertTrue(_bbs_dm_log_is_public("… public=True"))
+        self.assertFalse(_bbs_dm_log_is_public("… public=False msg_id=-"))
+
 
 if __name__ == "__main__":
     unittest.main()
