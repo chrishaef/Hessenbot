@@ -4,6 +4,11 @@ Notable changes for Hessenbot (Meshhessen). Format inspired by [Keep a Changelog
 
 ## [Unreleased]
 
+### Fixed
+
+- **Admin BBS Beitragsansicht**: „Zurück“-Link zeigte unausgewertetes `{ url_for('bbs_index') }` statt `/bbs` (f-String mit zu wenigen geschweiften Klammern); CI prüft gerendertes HTML und Quell-Muster
+- **Web/Admin-Absender**: Anzeige und Labels für Aussendungen/Beiträge nur noch **Hessenbot** (nicht mehr „Hessenbot (Meshhessen Web-Admin)“ / „Web-Admin“); alte Labels bleiben erkannt; Cache-Bust `mesh-chat.js?v=23`
+
 ### Added
 
 - **ACP Host-/Link-Rechte**: Bereiche **Software Update**, **Neustarten**, **Herunterfahren**, **LoRa TX / MQTT** in Rechte-pro-Bereich (Default nur Administrator; bestehende Nicht-Admins ohne, Admins behalten); Host-Buttons und Schalter nur mit Recht (Schalter sonst disabled); APIs inkl. Update-Status/Log und `link-control` serverseitig geprüft; CI inkl. `test_admin_web_auth`

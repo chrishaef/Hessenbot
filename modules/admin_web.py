@@ -1384,7 +1384,7 @@ def create_app(
 </div>
 <script type="application/json" id="mesh-chat-config">{json.dumps(cfg_json)}</script>
 <script>window.__MESH_CHAT__ = JSON.parse(document.getElementById('mesh-chat-config').textContent);</script>
-<script src="/static/portal/mesh-chat.js?v=22"></script>
+<script src="/static/portal/mesh-chat.js?v=23"></script>
 """
         else:
             inner = f"""
@@ -1400,7 +1400,7 @@ def create_app(
 </div>
 <script type="application/json" id="mesh-chat-config">{json.dumps(cfg_json)}</script>
 <script>window.__MESH_CHAT__ = JSON.parse(document.getElementById('mesh-chat-config').textContent);</script>
-<script src="/static/portal/mesh-chat.js?v=22"></script>
+<script src="/static/portal/mesh-chat.js?v=23"></script>
 """
         return _render_admin_template(
             inner,
@@ -3397,7 +3397,7 @@ def create_app(
   <p><strong>Von:</strong> {fn_h} &nbsp; <strong>Zeit:</strong> {when}</p>
   <pre class="admin-pre">{body_esc}</pre>
   <div class="text-center mt-3">
-    <a href="{{ url_for('bbs_index') }}" class="btn btn-outline-secondary btn-sm">Zurück</a>
+    <a href="{url_for('bbs_index')}" class="btn btn-outline-secondary btn-sm">Zurück</a>
   </div>
 """,
             title=f"BBS #{mid}",

@@ -150,10 +150,9 @@
     return !(hideBotReplies && isBotAutoReply(m));
   }
 
-  function outSenderLabel(m, peer) {
-    if (m.source === "web" || peer.short === "Web-Admin") {
-      return "Web-Admin";
-    }
+  function outSenderLabel(_m, _peer) {
+    // Web/Admin und Bot-Aussendungen: kurzer Absender "Hessenbot"
+    // (ältere Einträge hatten "Web-Admin" / "Hessenbot (Meshhessen Web-Admin)").
     return cfg.botName || "Hessenbot";
   }
 

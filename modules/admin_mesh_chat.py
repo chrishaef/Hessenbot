@@ -26,6 +26,17 @@ _RING: deque = deque(maxlen=300)
 _RING_LOCK = threading.Lock()
 _SEND_LOCK = threading.Lock()
 
+# Absender-Label für Web/Admin-Kanalaussungen (kurz halten).
+_WEB_SENDER_SHORT = "Hessenbot"
+# Ältere optimistic/Ring-Einträge und UI-Erkennung.
+_WEB_SENDER_SHORT_LEGACY = frozenset(
+    {
+        "Web-Admin",
+        "Hessenbot Web-Admin",
+        "Hessenbot (Meshhessen Web-Admin)",
+    }
+)
+
 _SEND_DM_TEXT_RE = re.compile(r"Sending DM:\s*(.+?)\s+To:")
 _RECV_DM_TEXT_RE = re.compile(r"(?:Received|Ignoring) DM:\s*(.+?)\s+From:")
 _RECV_DM_MISSING_BANG_RE = re.compile(r"Received DM \(missing !\):\s*(.+?)\s+From:")
@@ -184,10 +195,16 @@ def _outgoing_channel_fingerprints(ev: Dict[str, Any]) -> List[str]:
     return ["|".join(("ch-out", bucket, device, str(ch), text[:160]))]
 
 
+def _is_legacy_web_sender_label(value: Any) -> bool:
+    s = str(value or "").strip()
+    return bool(s) and s in _WEB_SENDER_SHORT_LEGACY
+
+
 def _is_web_admin_send(ev: Dict[str, Any]) -> bool:
-    return ev.get("source") == "web" or (
-        ev.get("kind") != "dm" and ev.get("short") == "Web-Admin"
-    )
+    if ev.get("source") == "web":
+        return True
+    # Legacy channel outs stored short="Web-Admin" without source=web.
+    return ev.get("kind") != "dm" and _is_legacy_web_sender_label(ev.get("short"))
 
 
 def _dest_peer_fields(dest_node: int, interface: int) -> Dict[str, str]:
@@ -445,8 +462,9 @@ def _merge_events(
             elif (
                 field in ("short", "long")
                 and existing.get("kind") == "dm"
-                and cur_val == "Web-Admin"
-                and ev_val != "Web-Admin"
+                and _is_legacy_web_sender_label(cur_val)
+                and not _is_legacy_web_sender_label(ev_val)
+                and str(ev_val).strip() != _WEB_SENDER_SHORT
             ):
                 # Repair older optimistic rows that stored sender as peer
                 existing[field] = ev_val
@@ -454,11 +472,13 @@ def _merge_events(
             existing["transport"] = ev["transport"]
         if _is_web_admin_send(ev):
             existing["source"] = "web"
-            # DM short/long = remote peer; do not overwrite with sender "Web-Admin"
+            # DM short/long = remote peer; do not overwrite with sender label
             if existing.get("kind") != "dm" and ev.get("kind") != "dm":
-                existing["short"] = "Web-Admin"
+                existing["short"] = _WEB_SENDER_SHORT
                 if ev.get("long"):
                     existing["long"] = ev["long"]
+                elif _is_legacy_web_sender_label(existing.get("long")):
+                    existing["long"] = _WEB_SENDER_SHORT
         elif not _is_web_admin_send(existing) and existing.get("source") == "web" and ev.get("source") == "bot":
             existing["source"] = "bot"
         if (
@@ -922,8 +942,8 @@ def send_mesh_message(
             optimistic.update(
                 {
                     "id": "",
-                    "short": "Web-Admin",
-                    "long": "Hessenbot Web-Admin",
+                    "short": _WEB_SENDER_SHORT,
+                    "long": _WEB_SENDER_SHORT,
                 }
             )
         record_optimistic(optimistic)
@@ -940,9 +960,13 @@ def peer_label(entry: Dict[str, Any]) -> str:
     if (
         entry.get("dir") == "out"
         and entry.get("kind") != "dm"
-        and (short == "Web-Admin" or entry.get("source") == "web")
+        and (
+            entry.get("source") == "web"
+            or _is_legacy_web_sender_label(short)
+            or short == _WEB_SENDER_SHORT
+        )
     ):
-        return "Web-Admin"
+        return _WEB_SENDER_SHORT
     if short and long_name and short != long_name:
         return f"{short} · {long_name}"
     if long_name:
