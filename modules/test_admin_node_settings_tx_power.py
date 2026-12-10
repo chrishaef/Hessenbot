@@ -224,7 +224,7 @@ _FORM_SETTINGS = {
 
 def _render(tx_power: int) -> str:
     settings = {**_settings(tx_power), **_FORM_SETTINGS}
-    return ops.build_node_settings_html(settings, iface_id=1, ifaces=[1], form_action="/node-settings")
+    return ops.build_node_settings_html(settings, iface_id=1)
 
 
 def test_form_official_mode_is_minimal(monkeypatch):

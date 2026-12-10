@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-# Node Settings sub-tabs with Meshtastic Companion-app parity: every Config / ModuleConfig
-# section of the local node, owner, canned messages, ringtone and admin actions via Admin API.
+# Node Settings sub-tabs for the local Meshtastic node: radio/module sections the bot
+# actually uses, plus owner, ringtone (Ext. Benachrichtigung) and admin actions via Admin API.
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ import re
 import threading
 import time
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple
 
 from google.protobuf.descriptor import Descriptor, FieldDescriptor
 from google.protobuf.message import Message
@@ -100,37 +100,38 @@ TABS: Tuple[TabSpec, ...] = (
             intro="Owner-Daten der Node (wie Companion → Benutzer)."),
     TabSpec("channels", "Kanäle", "radio", "special"),
     TabSpec("device", "Gerät", "radio", "config", "device"),
+    TabSpec("lora", "LoRa", "radio", "config", "lora"),
     TabSpec("position", "Position", "radio", "config", "position",
             intro="Feste Koordinaten setzt du im Tab Übersicht (Bot ohne GPS)."),
     TabSpec("power", "Energie", "radio", "config", "power"),
-    TabSpec("network", "Netzwerk", "radio", "config", "network", "NETWORK_CONFIG"),
-    TabSpec("display", "Display", "radio", "config", "display"),
-    TabSpec("lora", "LoRa", "radio", "config", "lora"),
-    TabSpec("bluetooth", "Bluetooth", "radio", "config", "bluetooth", "BLUETOOTH_CONFIG"),
     TabSpec("security", "Sicherheit", "radio", "config", "security"),
+    TabSpec("display", "Display", "radio", "config", "display"),
+    TabSpec("bluetooth", "Bluetooth", "radio", "config", "bluetooth", "BLUETOOTH_CONFIG"),
     TabSpec("mqtt", "MQTT", "module", "module", "mqtt", "MQTT_CONFIG"),
-    TabSpec("serial", "Seriell", "module", "module", "serial", "SERIAL_CONFIG"),
     TabSpec("external_notification", "Ext. Benachrichtigung", "module", "module",
             "external_notification", "EXTNOTIF_CONFIG"),
-    TabSpec("store_forward", "Store & Forward", "module", "module", "store_forward", "STOREFORWARD_CONFIG"),
-    TabSpec("range_test", "Range Test", "module", "module", "range_test", "RANGETEST_CONFIG"),
     TabSpec("telemetry", "Telemetrie", "module", "module", "telemetry", "TELEMETRY_CONFIG"),
-    TabSpec("canned_message", "Canned Messages", "module", "module", "canned_message", "CANNEDMSG_CONFIG"),
-    TabSpec("audio", "Audio", "module", "module", "audio", "AUDIO_CONFIG"),
-    TabSpec("remote_hardware", "Remote Hardware", "module", "module", "remote_hardware",
-            "REMOTEHARDWARE_CONFIG"),
     TabSpec("neighbor_info", "Neighbor Info", "module", "module", "neighbor_info", "NEIGHBORINFO_CONFIG"),
-    TabSpec("ambient_lighting", "Umgebungslicht", "module", "module", "ambient_lighting",
-            "AMBIENTLIGHTING_CONFIG"),
-    TabSpec("detection_sensor", "Detection Sensor", "module", "module", "detection_sensor",
-            "DETECTIONSENSOR_CONFIG"),
-    TabSpec("paxcounter", "Paxcounter", "module", "module", "paxcounter", "PAXCOUNTER_CONFIG"),
+    TabSpec("range_test", "Range Test", "module", "module", "range_test", "RANGETEST_CONFIG"),
     TabSpec("statusmessage", "Statusnachricht", "module", "module", "statusmessage"),
     TabSpec("traffic_management", "Traffic Management", "module", "module", "traffic_management"),
     TabSpec("tak", "TAK", "module", "module", "tak"),
     TabSpec("admin", "Administration", "admin", "special",
             intro="Neustart, Herunterfahren, NodeDB- und Werksreset, Uhrzeit."),
 )
+
+# Intentionally omitted from Node Settings (bot has no use); keep out of auto-append too.
+HIDDEN_SECTIONS: frozenset[Tuple[str, str]] = frozenset({
+    ("config", "network"),
+    ("module", "serial"),
+    ("module", "store_forward"),
+    ("module", "canned_message"),
+    ("module", "audio"),
+    ("module", "remote_hardware"),
+    ("module", "ambient_lighting"),
+    ("module", "detection_sensor"),
+    ("module", "paxcounter"),
+})
 
 DEFAULT_TAB = "overview"
 
@@ -168,8 +169,9 @@ def available_tabs() -> List[TabSpec]:
     admin_tab = out.pop()  # keep Administration last
     for kind, names, group in (("config", known_cfg, "radio"), ("module", known_mod, "module")):
         for name in sorted(names):
-            if (kind, name) not in listed:
-                out.append(TabSpec(name, name, group, kind, name))
+            if (kind, name) in listed or (kind, name) in HIDDEN_SECTIONS:
+                continue
+            out.append(TabSpec(name, name, group, kind, name))
     out.append(admin_tab)
     return out
 
@@ -194,7 +196,7 @@ class FieldMeta:
     max: Optional[float] = None
     maxlen: Optional[int] = None
     max_items: Optional[int] = None
-    widget: str = ""  # bitmask | ip | nodelist | b64list | secret | secret_b64 | pins | readonly_b64
+    widget: str = ""  # bitmask | nodelist | b64list | secret | secret_b64 | readonly_b64
     flags_enum: str = ""  # enum path for bitmask widgets
     danger: str = ""
     danger_when: Optional[Callable[[Any, Any], bool]] = None
@@ -311,23 +313,6 @@ FIELD_META: Dict[str, FieldMeta] = {
     "power.device_battery_ina_address": FieldMeta("I²C-Adresse INA-Akkusensor", "0 = keiner", min=0, max=127),
     "power.powermon_enables": FieldMeta("PowerMon-Bitmaske", "Nur für Strommessungs-Entwicklung", min=0,
                                         max=_UINT64_MAX),
-    # Config.NetworkConfig
-    "network.wifi_enabled": FieldMeta("WLAN aktiv", danger=CONNECTION_WARNING, danger_when=_turned_off),
-    "network.wifi_ssid": FieldMeta("WLAN-SSID", maxlen=32),
-    "network.wifi_psk": FieldMeta("WLAN-Passwort", widget="secret", maxlen=64),
-    "network.ntp_server": FieldMeta("NTP-Server", "Standard: meshtastic.pool.ntp.org", maxlen=32),
-    "network.eth_enabled": FieldMeta("Ethernet aktiv", danger=CONNECTION_WARNING, danger_when=_turned_off),
-    "network.address_mode": FieldMeta(
-        "Adressmodus", danger="Falsche statische IP-Daten machen die Node im Netz unerreichbar. " + CONNECTION_WARNING,
-        danger_when=_changed),
-    "network.ipv4_config.ip": FieldMeta("Statische IP", widget="ip"),
-    "network.ipv4_config.gateway": FieldMeta("Gateway", widget="ip"),
-    "network.ipv4_config.subnet": FieldMeta("Subnetz", widget="ip"),
-    "network.ipv4_config.dns": FieldMeta("DNS", widget="ip"),
-    "network.rsyslog_server": FieldMeta("Rsyslog-Server", "host:port", maxlen=32),
-    "network.enabled_protocols": FieldMeta("Netzwerk-Protokolle", "UDP_BROADCAST = Mesh-Pakete per UDP im LAN",
-                                           widget="bitmask", flags_enum="Config.NetworkConfig.ProtocolFlags"),
-    "network.ipv6_enabled": FieldMeta("IPv6"),
     # Config.DisplayConfig
     "display.screen_on_secs": FieldMeta("Bildschirm an", "0 = Standard", S, min=0, max=_UINT32_MAX),
     "display.gps_format": FieldMeta("Koordinatenformat"),
@@ -404,7 +389,7 @@ FIELD_META: Dict[str, FieldMeta] = {
         danger="Im Managed Mode lässt sich die Konfiguration nur noch per Admin-Schlüssel (Remote-Admin) ändern — "
                "Bot und Companion-App können lokal nichts mehr einstellen. Auch die übrigen Admin-Schreibzugriffe "
                "des Bots (Channel-Test speichern, NodeDB-Favoriten, Node Settings) funktionieren nicht mehr, und "
-               "Canned Messages/Klingelton lassen sich nicht mehr lesen.",
+               "der Klingelton lässt sich nicht mehr lesen.",
         danger_when=_turned_on),
     "security.serial_enabled": FieldMeta(
         "Serielle Konsole/API",
@@ -431,17 +416,6 @@ FIELD_META: Dict[str, FieldMeta] = {
     "mqtt.map_report_settings.position_precision": FieldMeta("Map-Report-Positionsgenauigkeit", "Bits, 0–32",
                                                              min=0, max=32),
     "mqtt.map_report_settings.should_report_location": FieldMeta("Standort im Map-Report"),
-    # ModuleConfig.SerialConfig
-    "serial.enabled": FieldMeta("Serial-Modul aktiv"),
-    "serial.echo": FieldMeta("Echo"),
-    "serial.rxd": FieldMeta("RX-GPIO"),
-    "serial.txd": FieldMeta("TX-GPIO"),
-    "serial.baud": FieldMeta("Baudrate"),
-    "serial.timeout": FieldMeta("Timeout", unit=MS, min=0, max=_UINT32_MAX),
-    "serial.mode": FieldMeta("Modus"),
-    "serial.override_console_serial_port": FieldMeta(
-        "Konsolen-Port übernehmen", danger="Übernimmt den seriellen Konsolen-Port. " + CONNECTION_WARNING,
-        danger_when=_turned_on),
     # ModuleConfig.ExternalNotificationConfig
     "external_notification.enabled": FieldMeta("Modul aktiv"),
     "external_notification.output_ms": FieldMeta("Ausgabedauer", unit=MS, min=0, max=_UINT32_MAX),
@@ -458,13 +432,6 @@ FIELD_META: Dict[str, FieldMeta] = {
     "external_notification.use_pwm": FieldMeta("PWM-Buzzer"),
     "external_notification.nag_timeout": FieldMeta("Wiederholen für", unit=S, min=0, max=_UINT32_MAX),
     "external_notification.use_i2s_as_buzzer": FieldMeta("I²S als Buzzer"),
-    # ModuleConfig.StoreForwardConfig
-    "store_forward.enabled": FieldMeta("Modul aktiv"),
-    "store_forward.heartbeat": FieldMeta("Heartbeat senden"),
-    "store_forward.records": FieldMeta("Datensätze", "0 = automatisch", min=0, max=_UINT32_MAX),
-    "store_forward.history_return_max": FieldMeta("Max. Rückgabe", min=0, max=_UINT32_MAX),
-    "store_forward.history_return_window": FieldMeta("Rückgabe-Zeitfenster", unit="min", min=0, max=_UINT32_MAX),
-    "store_forward.is_server": FieldMeta("Als Server"),
     # ModuleConfig.RangeTestConfig
     "range_test.enabled": FieldMeta("Modul aktiv"),
     "range_test.sender": FieldMeta(
@@ -489,63 +456,11 @@ FIELD_META: Dict[str, FieldMeta] = {
     "telemetry.health_screen_enabled": FieldMeta("Gesundheit auf Display"),
     "telemetry.device_telemetry_enabled": FieldMeta("Geräte-Telemetrie ins Mesh senden"),
     "telemetry.air_quality_screen_enabled": FieldMeta("Luftqualität auf Display"),
-    # ModuleConfig.CannedMessageConfig
-    "canned_message.rotary1_enabled": FieldMeta("Drehgeber"),
-    "canned_message.inputbroker_pin_a": FieldMeta("GPIO Pin A"),
-    "canned_message.inputbroker_pin_b": FieldMeta("GPIO Pin B"),
-    "canned_message.inputbroker_pin_press": FieldMeta("GPIO Taster"),
-    "canned_message.inputbroker_event_cw": FieldMeta("Ereignis im Uhrzeigersinn"),
-    "canned_message.inputbroker_event_ccw": FieldMeta("Ereignis gegen Uhrzeigersinn"),
-    "canned_message.inputbroker_event_press": FieldMeta("Ereignis Tastendruck"),
-    "canned_message.updown1_enabled": FieldMeta("Hoch/Runter-Taster"),
-    "canned_message.enabled": FieldMeta("Modul aktiv"),
-    "canned_message.allow_input_source": FieldMeta("Eingabequelle", "z. B. rotEnc1, upDownEnc1, cardkb; leer = alle",
-                                                   maxlen=15),
-    "canned_message.send_bell": FieldMeta("Glocke mitsenden"),
-    # ModuleConfig.AudioConfig
-    "audio.codec2_enabled": FieldMeta("Codec2 aktiv"),
-    "audio.ptt_pin": FieldMeta("PTT-GPIO"),
-    "audio.bitrate": FieldMeta("Bitrate"),
-    "audio.i2s_ws": FieldMeta("I²S WS"),
-    "audio.i2s_sd": FieldMeta("I²S SD"),
-    "audio.i2s_din": FieldMeta("I²S DIN"),
-    "audio.i2s_sck": FieldMeta("I²S SCK"),
-    # ModuleConfig.RemoteHardwareConfig
-    "remote_hardware.enabled": FieldMeta(
-        "Modul aktiv", danger="Erlaubt anderen Nodes, GPIOs dieser Node zu lesen und zu schalten.",
-        danger_when=_turned_on),
-    "remote_hardware.allow_undefined_pin_access": FieldMeta(
-        "Zugriff auf nicht definierte Pins", danger="Erlaubt Zugriff auf beliebige GPIOs — auch kritische.",
-        danger_when=_turned_on),
-    "remote_hardware.available_pins": FieldMeta(
-        "Freigegebene Pins", "Eine Zeile pro Pin: GPIO;Name;Typ (DIGITAL_READ / DIGITAL_WRITE)",
-        widget="pins", max_items=4),
     # ModuleConfig.NeighborInfoConfig
     "neighbor_info.enabled": FieldMeta("Modul aktiv"),
     "neighbor_info.update_interval": FieldMeta("Intervall", "Firmware-Minimum beachten", S, min=0,
                                                max=_UINT32_MAX),
     "neighbor_info.transmit_over_lora": FieldMeta("Über LoRa senden", "Auf dem Standardkanal von der Firmware ignoriert"),
-    # ModuleConfig.AmbientLightingConfig
-    "ambient_lighting.led_state": FieldMeta("LED an"),
-    "ambient_lighting.current": FieldMeta("Strom", unit="mA", min=0, max=_UINT32_MAX),
-    "ambient_lighting.red": FieldMeta("Rot", min=0, max=255),
-    "ambient_lighting.green": FieldMeta("Grün", min=0, max=255),
-    "ambient_lighting.blue": FieldMeta("Blau", min=0, max=255),
-    # ModuleConfig.DetectionSensorConfig
-    "detection_sensor.enabled": FieldMeta("Modul aktiv"),
-    "detection_sensor.minimum_broadcast_secs": FieldMeta("Mindestintervall", unit=S, min=0, max=_UINT32_MAX),
-    "detection_sensor.state_broadcast_secs": FieldMeta("Status-Intervall", "0 = nur bei Änderung", S, min=0,
-                                                       max=_UINT32_MAX),
-    "detection_sensor.send_bell": FieldMeta("Glocke mitsenden"),
-    "detection_sensor.name": FieldMeta("Name", maxlen=19),
-    "detection_sensor.monitor_pin": FieldMeta("Überwachter GPIO"),
-    "detection_sensor.detection_trigger_type": FieldMeta("Auslöser"),
-    "detection_sensor.use_pullup": FieldMeta("Pull-up verwenden"),
-    # ModuleConfig.PaxcounterConfig
-    "paxcounter.enabled": FieldMeta("Modul aktiv"),
-    "paxcounter.paxcounter_update_interval": FieldMeta("Intervall", unit=S, min=0, max=_UINT32_MAX),
-    "paxcounter.wifi_threshold": FieldMeta("WLAN-Schwelle", "RSSI, z. B. -80", "dBm", min=-127, max=0),
-    "paxcounter.ble_threshold": FieldMeta("BLE-Schwelle", "RSSI, z. B. -80", "dBm", min=-127, max=0),
     # ModuleConfig.StatusMessageConfig
     "statusmessage.node_status": FieldMeta("Status-Text", "Wird mit der NodeInfo verteilt", maxlen=80),
     # ModuleConfig.TrafficManagementConfig
@@ -655,22 +570,6 @@ def _enum_type(path: str):
     return obj
 
 
-def int_to_ip(value: int) -> str:
-    """Firmware stores IPv4 as little-endian uint32 (first octet in the lowest byte)."""
-    v = int(value) & _UINT32_MAX
-    return ".".join(str((v >> shift) & 0xFF) for shift in (0, 8, 16, 24))
-
-
-def ip_to_int(text: str) -> int:
-    parts = text.strip().split(".")
-    if len(parts) != 4 or not all(p.isdigit() for p in parts):
-        raise ValueError(text)
-    octets = [int(p) for p in parts]
-    if any(o > 255 for o in octets):
-        raise ValueError(text)
-    return octets[0] | (octets[1] << 8) | (octets[2] << 16) | (octets[3] << 24)
-
-
 def parse_node_num(token: str) -> int:
     t = token.strip()
     if t.startswith("!"):
@@ -768,14 +667,6 @@ def parse_field(ref: FieldRef, meta: FieldMeta, form: Any, current: Any) -> Tupl
                 return None, f"{meta.label}: ungültiger Wert."
         return total, None
 
-    if meta.widget == "ip":
-        if not text:
-            return 0, None
-        try:
-            return ip_to_int(text), None
-        except ValueError:
-            return None, f"{meta.label}: IPv4-Adresse wie 192.168.1.10 erwartet."
-
     if meta.widget in ("secret", "secret_b64"):
         # secret_b64 (private key) has no clear option: current firmware ignores an omitted key.
         if meta.widget == "secret" and _is_checked(form, clear_name(ref.path)):
@@ -825,9 +716,6 @@ def parse_field(ref: FieldRef, meta: FieldMeta, form: Any, current: Any) -> Tupl
             return None, f"{meta.label}: höchstens {meta.max_items} Schlüssel (Firmware-Limit)."
         return keys, None
 
-    if meta.widget == "pins":
-        return _parse_pins(ref, meta, raw)
-
     if fd.type == FieldDescriptor.TYPE_BOOL:
         return _is_checked(form, name), None
 
@@ -874,34 +762,6 @@ def parse_field(ref: FieldRef, meta: FieldMeta, form: Any, current: Any) -> Tupl
         return raw.strip(), None
 
     return current, None
-
-
-def _parse_pins(ref: FieldRef, meta: FieldMeta, raw: str) -> Tuple[Any, Optional[str]]:
-    sub = ref.fd.message_type
-    type_fd = sub.fields_by_name.get("type")
-    rows: List[Tuple[Any, ...]] = []
-    for line in raw.splitlines():
-        if not line.strip():
-            continue
-        parts = [p.strip() for p in line.split(";")]
-        if len(parts) != 3:
-            return None, f"{meta.label}: Zeile „{line.strip()}“ — Format GPIO;Name;Typ."
-        try:
-            gpio = int(parts[0])
-        except ValueError:
-            return None, f"{meta.label}: GPIO „{parts[0]}“ ist keine Zahl."
-        if not 0 <= gpio <= 255:
-            return None, f"{meta.label}: GPIO {gpio} außerhalb 0–255."
-        if len(parts[1].encode("utf-8")) > 14:
-            return None, f"{meta.label}: Pin-Name „{parts[1]}“ zu lang (max. 14 Byte)."
-        enum_val = type_fd.enum_type.values_by_name.get(parts[2].upper()) if type_fd else None
-        if enum_val is None:
-            return None, f"{meta.label}: Typ „{parts[2]}“ — DIGITAL_READ oder DIGITAL_WRITE."
-        values = {"gpio_pin": gpio, "name": parts[1], "type": enum_val.number}
-        rows.append(tuple(values.get(f.name, f.default_value) for f in sub.fields))
-    if meta.max_items is not None and len(rows) > meta.max_items:
-        return None, f"{meta.label}: höchstens {meta.max_items} Pins (Firmware-Limit)."
-    return rows, None
 
 
 # --- Section plan / apply ---
@@ -957,15 +817,11 @@ def plan_section_update(section: str, current: Message, form: Any) -> SectionPla
     return SectionPlan(candidate, changes, errors, unconfirmed)
 
 
-# Deprecated in the protobufs but still used by firmware, so they stay editable.
-DEPRECATED_EDITABLE = {"canned_message.enabled", "canned_message.allow_input_source"}
-
-
 def is_locked(section: str, ref: FieldRef, meta: FieldMeta) -> bool:
     """Read-only fields: explicit readonly metadata or deprecated protobuf fields."""
     if meta.readonly:
         return True
-    return _is_deprecated(ref.fd) and f"{section}.{ref.path}" not in DEPRECATED_EDITABLE
+    return _is_deprecated(ref.fd)
 
 
 def _cross_field_errors(section: str, msg: Message) -> List[str]:
@@ -1025,7 +881,7 @@ def write_section(node: Any, kind: str, section: str, candidate: Message) -> Non
 
 REFRESH_TIMEOUT_S = 3.0
 
-_REQUEST_ENUM_OVERRIDES = {"external_notification": "EXTNOTIF_CONFIG", "canned_message": "CANNEDMSG_CONFIG"}
+_REQUEST_ENUM_OVERRIDES = {"external_notification": "EXTNOTIF_CONFIG"}
 
 
 def admin_request(node: Any, msg: Message, extract: Callable[[Any], Any],
@@ -1247,9 +1103,8 @@ def apply_owner(iface_id: int, form: Any) -> Tuple[bool, str]:
     return True, f"Benutzer gespeichert: {', '.join(changes)}."
 
 
-# --- Canned messages / ringtone (separate admin messages, not part of ModuleConfig) ---
+# --- Ringtone (Ext. Benachrichtigung; separate admin message, not ModuleConfig) ---
 
-CANNED_MESSAGES_MAX = 200
 RINGTONE_MAX = 230
 
 
@@ -1264,40 +1119,11 @@ def request_admin_string(node: Any, request_field: str, response_field: str,
     return (None, err) if err else ((val or ""), None)
 
 
-def plan_canned_messages(form: Any) -> Tuple[Optional[str], Optional[str]]:
-    lines = [ln.strip() for ln in _form_get(form, "canned_messages").replace("\r", "").split("\n")]
-    text = "|".join(ln for ln in lines if ln)
-    if len(text.encode("utf-8")) > CANNED_MESSAGES_MAX:
-        return None, (
-            f"Canned Messages: zusammen maximal {CANNED_MESSAGES_MAX} Byte "
-            f"(aktuell {len(text.encode('utf-8'))}) — bitte kürzen, es wird nichts abgeschnitten."
-        )
-    return text, None
-
-
 def plan_ringtone(form: Any) -> Tuple[Optional[str], Optional[str]]:
     text = _form_get(form, "ringtone").strip()
     if len(text.encode("utf-8")) > RINGTONE_MAX:
         return None, f"Klingelton: maximal {RINGTONE_MAX} Byte (aktuell {len(text.encode('utf-8'))})."
     return text, None
-
-
-def apply_canned_messages(iface_id: int, form: Any) -> Tuple[bool, str]:
-    from meshtastic.protobuf import admin_pb2
-
-    text, err = plan_canned_messages(form)
-    if err:
-        return False, err
-    node, err = _node_for_iface(iface_id)
-    if err:
-        return False, err
-    p = admin_pb2.AdminMessage()
-    p.set_canned_message_module_messages = text or ""
-    try:
-        _send_admin(node, p)
-    except Exception as e:
-        return False, f"Canned Messages konnten nicht gesetzt werden: {e!s}"
-    return True, f"Canned Messages gespeichert ({len((text or '').split('|')) if text else 0} Einträge)."
 
 
 def apply_ringtone(iface_id: int, form: Any) -> Tuple[bool, str]:
@@ -1408,16 +1234,10 @@ def _esc(v: Any) -> str:
     return html.escape(str(v), quote=True)
 
 
-def build_tab_nav_html(current: str, *, iface_id: int, ifaces: Sequence[int], base_url: str,
-                       excluded: Iterable[str] = ()) -> str:
+def build_tab_nav_html(current: str, *, base_url: str, excluded: Iterable[str] = ()) -> str:
     excluded_set = set(excluded)
     sep = "&" if "?" in base_url else "?"
-    iface_links = " ".join(
-        f'<a class="btn btn-sm {"btn-light" if i == iface_id else "btn-outline-secondary"}" '
-        f'href="{_esc(base_url)}{sep}iface={i}&amp;tab={_esc(current)}">IF {i}</a>'
-        for i in ifaces
-    )
-    rows = [f'<p class="small text-muted mb-2">Schnittstelle: {iface_links}</p>']
+    rows: List[str] = []
     tabs = available_tabs()
     for group, label in TAB_GROUP_LABELS.items():
         items = []
@@ -1429,8 +1249,8 @@ def build_tab_nav_html(current: str, *, iface_id: int, ifaces: Sequence[int], ba
             aria = ' aria-current="page"' if active else ""
             muted = ' <span class="badge bg-secondary">n/v</span>' if spec.key in excluded_set else ""
             items.append(
-                f'<li class="nav-item"><a class="{cls}" href="{_esc(base_url)}{sep}iface={iface_id}'
-                f'&amp;tab={_esc(spec.key)}"{aria}>{_esc(spec.label)}{muted}</a></li>'
+                f'<li class="nav-item"><a class="{cls}" href="{_esc(base_url)}{sep}tab={_esc(spec.key)}"'
+                f"{aria}>{_esc(spec.label)}{muted}</a></li>"
             )
         rows.append(
             f'<div class="d-flex flex-wrap align-items-center gap-2 mb-1">'
@@ -1554,10 +1374,6 @@ def _input_html(section: str, ref: FieldRef, meta: FieldMeta, value: Any) -> str
             f"{clear}{help_html}{tech}"
         )
 
-    if meta.widget == "ip":
-        return (f'{label}<input class="form-control form-control-sm font-monospace" id="{fid}" name="{name}" '
-                f'placeholder="0.0.0.0" value="{_esc(int_to_ip(value) if value else "")}">{help_html}{tech}')
-
     if meta.widget == "nodelist":
         txt = ", ".join(f"!{int(n):08x}" for n in value)
         return (f'{label}<input class="form-control form-control-sm font-monospace" id="{fid}" name="{name}" '
@@ -1567,17 +1383,6 @@ def _input_html(section: str, ref: FieldRef, meta: FieldMeta, value: Any) -> str
         txt = "\n".join(_b64(k) for k in value)
         return (f'{label}<textarea class="form-control form-control-sm font-monospace" rows="3" id="{fid}" '
                 f'name="{name}">{_esc(txt)}</textarea>{help_html}{tech}')
-
-    if meta.widget == "pins":
-        sub = fd.message_type
-        type_fd = sub.fields_by_name.get("type")
-        lines = []
-        for row in value:
-            vals = dict(zip([f.name for f in sub.fields], row))
-            tname = type_fd.enum_type.values_by_number[vals["type"]].name if type_fd else ""
-            lines.append(f"{vals.get('gpio_pin', 0)};{vals.get('name', '')};{tname}")
-        return (f'{label}<textarea class="form-control form-control-sm font-monospace" rows="4" id="{fid}" '
-                f'name="{name}">{_esc(chr(10).join(lines))}</textarea>{help_html}{tech}')
 
     if fd.type in _INT_TYPES:
         lo, hi = _INT_TYPES[fd.type]
@@ -1616,7 +1421,7 @@ def build_section_form_html(spec: TabSpec, current: Message, *, iface_id: int, r
         if meta.danger and not locked:
             block += _danger_block(ref.path, meta, repeat=repeat)
             shown_warnings.add(meta.danger)
-        wide = meta.widget in ("bitmask", "b64list", "pins") or (bool(meta.danger) and not repeat and not locked)
+        wide = meta.widget in ("bitmask", "b64list") or (bool(meta.danger) and not repeat and not locked)
         cols.append(
             f'<div class="{"col-12 col-lg-6" if wide else "col-sm-6 col-lg-4"}">'
             f'<div class="p-2 rounded border border-secondary-subtle h-100">{block}</div></div>'
@@ -1636,7 +1441,7 @@ def build_section_form_html(spec: TabSpec, current: Message, *, iface_id: int, r
     source = "gerade von der Node gelesen" if refreshed else "Stand im Bot (beim Verbinden bzw. letzten Speichern gelesen)"
     notes.append(
         f'<p class="small text-muted">Werte: {source}. '
-        f'<a href="?iface={iface_id}&amp;tab={_esc(spec.key)}&amp;refresh=1">Neu von der Node laden</a> · '
+        f'<a href="?tab={_esc(spec.key)}&amp;refresh=1">Neu von der Node laden</a> · '
         "Vor dem Speichern wird der Bereich neu gelesen; hat er sich inzwischen geändert (App, CLI, Firmware), "
         "wird nicht gespeichert.</p>"
     )
@@ -1703,29 +1508,6 @@ def build_user_tab_html(user: Mapping[str, Any], *, iface_id: int) -> str:
   </div>
   <button type="submit" class="btn btn-primary"
           onclick="return confirm('Benutzer auf dem Gerät speichern?');">Benutzer auf Gerät speichern</button>
-</form>
-"""
-
-
-def build_canned_messages_html(text: Optional[str], err: Optional[str], *, iface_id: int,
-                               read_hint: str = "") -> str:
-    lines = "\n".join((text or "").split("|")) if text else ""
-    status = (f'<div class="alert alert-warning small">Aktuelle Nachrichten nicht gelesen: {_esc(err)}</div>'
-              if err else "")
-    if read_hint:
-        status += (f'<p class="small text-muted">Aktuelle Texte noch nicht gelesen: {read_hint}. '
-                   "Speichern ersetzt alle Texte auf der Node.</p>")
-    return f"""
-<hr class="my-4">
-<h5 class="mb-2">Canned-Message-Texte</h5>
-{status}
-<form method="post">
-  <input type="hidden" name="action" value="save_canned_messages">
-  <input type="hidden" name="iface_id" value="{iface_id}">
-  <label class="form-label small" for="cm-text">Eine Nachricht pro Zeile (zusammen max. {CANNED_MESSAGES_MAX} Byte)</label>
-  <textarea class="form-control font-monospace mb-2" rows="6" id="cm-text" name="canned_messages">{_esc(lines)}</textarea>
-  <button type="submit" class="btn btn-outline-primary btn-sm"
-          onclick="return confirm('Canned Messages auf dem Gerät speichern?');">Texte speichern</button>
 </form>
 """
 
@@ -1813,8 +1595,8 @@ def build_admin_tab_html(node: Any, *, iface_id: int) -> str:
 """
 
 
-def _read_link(iface_id: int, tab: str, what: str) -> str:
-    return (f'<a href="?iface={iface_id}&amp;tab={_esc(tab)}&amp;read=1">{_esc(what)} von der Node laden</a> '
+def _read_link(tab: str, what: str) -> str:
+    return (f'<a href="?tab={_esc(tab)}&amp;read=1">{_esc(what)} von der Node laden</a> '
             "(dauert bis zu 3 s)")
 
 
@@ -1832,21 +1614,13 @@ def build_config_tab_html(spec: TabSpec, node: Any, *, iface_id: int, read_strin
     body = build_section_form_html(spec, current, iface_id=iface_id, reported=reported,
                                    excluded=spec.key in excluded_tab_keys(node),
                                    refreshed=refresh and not refresh_err, refresh_err=refresh_err)
-    if spec.section == "canned_message":
-        if read_strings:
-            text, err = request_admin_string(node, "get_canned_message_module_messages_request",
-                                             "get_canned_message_module_messages_response")
-        else:
-            text, err = None, None
-        body += build_canned_messages_html(text, err, iface_id=iface_id,
-                                           read_hint="" if read_strings else _read_link(iface_id, spec.key, "Texte"))
     if spec.section == "external_notification":
         if read_strings:
             text, err = request_admin_string(node, "get_ringtone_request", "get_ringtone_response")
         else:
             text, err = None, None
         body += build_ringtone_html(text, err, iface_id=iface_id,
-                                    read_hint="" if read_strings else _read_link(iface_id, spec.key, "Klingelton"))
+                                    read_hint="" if read_strings else _read_link(spec.key, "Klingelton"))
     return body
 
 
@@ -1876,25 +1650,25 @@ def inject_csrf(html_text: str, token: str) -> str:
     return _FORM_POST_RE.sub(lambda m: m.group(1) + field, html_text)
 
 
-def build_node_settings_tab_page(tab_key: Optional[str], *, iface_id: int, ifaces: Sequence[int],
+def build_node_settings_tab_page(tab_key: Optional[str], *, iface_id: int,
                                  base_url: str, csrf_token: str, refresh: bool = False,
                                  read_strings: bool = False) -> str:
     """Full Node Settings page body; every POST form carries the session CSRF token."""
     return inject_csrf(
-        _build_tab_page(tab_key, iface_id=iface_id, ifaces=ifaces, base_url=base_url, refresh=refresh,
+        _build_tab_page(tab_key, iface_id=iface_id, base_url=base_url, refresh=refresh,
                         read_strings=read_strings),
         csrf_token,
     )
 
 
-def _build_tab_page(tab_key: Optional[str], *, iface_id: int, ifaces: Sequence[int], base_url: str,
+def _build_tab_page(tab_key: Optional[str], *, iface_id: int, base_url: str,
                     refresh: bool, read_strings: bool) -> str:
     from modules import admin_web_ops as ops
 
     spec = tab_by_key(tab_key)
     node, err = _node_for_iface(iface_id)
     excluded = excluded_tab_keys(node) if node is not None else []
-    nav = build_tab_nav_html(spec.key, iface_id=iface_id, ifaces=ifaces, base_url=base_url, excluded=excluded)
+    nav = build_tab_nav_html(spec.key, base_url=base_url, excluded=excluded)
     if err:
         return nav + f'<p class="alert alert-danger">{_esc(err)}</p>'
 
@@ -1902,9 +1676,7 @@ def _build_tab_page(tab_key: Optional[str], *, iface_id: int, ifaces: Sequence[i
         read_err, settings = ops.fetch_local_node_settings(iface_id)
         if read_err or not settings:
             return nav + f'<p class="alert alert-danger">{_esc(read_err or "Unbekannter Fehler")}</p>'
-        return nav + ops.build_node_settings_html(
-            settings, iface_id=iface_id, ifaces=list(ifaces), form_action=base_url, show_iface_selector=False
-        )
+        return nav + ops.build_node_settings_html(settings, iface_id=iface_id)
     if spec.key == "channels":
         ch_err, channels = ops.fetch_local_channels(iface_id)
         if ch_err:
@@ -1933,8 +1705,6 @@ def dispatch_post(iface_id: int, form: Any, session: Any) -> Tuple[bool, str]:
         return apply_section(iface_id, _form_get(form, "section_tab").strip(), form)
     if action == "save_owner":
         return apply_owner(iface_id, form)
-    if action == "save_canned_messages":
-        return apply_canned_messages(iface_id, form)
     if action == "save_ringtone":
         return apply_ringtone(iface_id, form)
     if action == "admin_action":
