@@ -540,7 +540,7 @@ def create_app(
         dash = collect_dashboard(log_dir)
         alerts_html = render_admin_log_alerts_html(dash["log"])
         can_control = bool(
-            getattr(current_user, "can_write", lambda _t: False)("nodesettings")
+            getattr(current_user, "can_write", lambda _t: False)("link_control")
         )
         is_admin = bool(getattr(current_user, "is_bootstrap", False)) or (
             getattr(current_user, "role", "") == awa.ROLE_ADMINISTRATOR
@@ -1444,7 +1444,7 @@ def create_app(
         from modules.link_status import collect_link_status
 
         can_control = bool(
-            getattr(current_user, "can_write", lambda _t: False)("nodesettings")
+            getattr(current_user, "can_write", lambda _t: False)("link_control")
         )
         resp = jsonify(collect_link_status(can_control=can_control))
         resp.headers["Cache-Control"] = "no-store"
@@ -1453,7 +1453,10 @@ def create_app(
     @app.route("/api/admin/link-control", methods=["POST"])
     @login_required
     def api_admin_link_control():
-        denied = awa.check_tab_access("nodesettings", write=True)
+        # ENDPOINT_TAB maps here; keep an explicit write check for the switches.
+        if not bool(getattr(current_user, "can_write", lambda _t: False)("link_control")):
+            return jsonify({"ok": False, "error": "Keine Berechtigung."}), 403
+        denied = awa.check_tab_access("link_control", write=True)
         if denied is not None:
             return denied
         from modules import admin_link_controls as alc

@@ -62,6 +62,12 @@ TAB_ACCESS: Dict[str, Dict[str, Optional[str]]] = {
         ROLE_MANAGER: None,
         ROLE_USER: None,
     },
+    # Übersicht System switches LoRa TX / MQTT (default: administrator only).
+    "link_control": {
+        ROLE_ADMINISTRATOR: ACCESS_RW,
+        ROLE_MANAGER: None,
+        ROLE_USER: None,
+    },
     "dm": {
         ROLE_ADMINISTRATOR: ACCESS_RW,
         ROLE_MANAGER: ACCESS_RW,
@@ -167,6 +173,7 @@ TAB_LABELS_DE: Dict[str, str] = {
     "host_update": "Software Update",
     "host_reboot": "Neustarten",
     "host_poweroff": "Herunterfahren",
+    "link_control": "LoRa TX / MQTT",
     "dm": "Mesh-DM",
     "group_dm": "Group-DM",
     "news": "News",
@@ -195,7 +202,7 @@ ENDPOINT_TAB: Dict[str, Tuple[str, bool]] = {
     "api_admin_host_metrics": ("home", False),
     "api_admin_host_net_reset": ("home", True),
     "api_admin_link_status": ("home", False),
-    "api_admin_link_control": ("nodesettings", True),
+    "api_admin_link_control": ("link_control", True),
     "api_admin_host_poweroff": ("host_poweroff", True),
     "api_admin_host_reboot": ("host_reboot", True),
     "api_admin_host_update": ("host_update", True),

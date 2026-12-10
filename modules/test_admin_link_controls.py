@@ -433,13 +433,15 @@ class AdminOverviewFlaskTests(unittest.TestCase):
         from modules import admin_web_auth as awa
 
         user_store = self.app.config["ACP_USER_STORE"]
-        ok, _msg, _mid = user_store.create_user(
-            username="opsmgr", password="demopass99", role=awa.ROLE_MANAGER
+        uname = f"opsmgr_{os.getpid()}"
+        ok, msg, mid = user_store.create_user(
+            username=uname, password="demopass99", role=awa.ROLE_MANAGER
         )
-        self.assertTrue(ok)
+        self.assertTrue(ok, msg)
+        self.addCleanup(lambda: user_store.delete_user(mid) if mid else None)
         r = self.client.post(
             "/admin",
-            data={"username": "opsmgr", "password": "demopass99"},
+            data={"username": uname, "password": "demopass99"},
             follow_redirects=False,
         )
         self.assertIn(r.status_code, (302, 303))
@@ -494,6 +496,15 @@ class AdminOverviewFlaskTests(unittest.TestCase):
             json={"password": "demopass99", "csrf_token": "x"},
         )
         self.assertEqual(denied.status_code, 403)
+        # LoRa TX / MQTT switches visible but disabled; control API denied.
+        self.assertIn('data-link-control="lora_tx"', body)
+        self.assertIn('data-link-control="mqtt"', body)
+        self.assertGreaterEqual(body.count(" disabled"), 2)
+        link_denied = self.client.post(
+            "/api/admin/link-control",
+            json={"control": "mqtt", "enabled": True},
+        )
+        self.assertEqual(link_denied.status_code, 403)
 
     def test_link_control_mqtt_roundtrip(self):
         self._login()
