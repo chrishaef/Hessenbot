@@ -3147,6 +3147,79 @@ pre.admin-pre {
   min-height: 1.6rem;
 }
 
+.admin-shutdown-btn {
+  font-weight: 600;
+  padding: 0.45rem 1rem;
+  white-space: nowrap;
+}
+
+.admin-shutdown-form {
+  max-width: 28rem;
+}
+
+.host-metric-tile .host-metric-value,
+.host-metric-spark .host-metric-value {
+  font-size: 0.95rem;
+  font-weight: 600;
+  line-height: 1.25;
+  word-break: break-word;
+}
+
+.host-metric-pct {
+  font-size: 0.85rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+}
+
+.host-gauge {
+  position: relative;
+  height: 0.55rem;
+  margin: 0.45rem 0 0.35rem;
+  border-radius: 999px;
+  background: rgba(108, 117, 125, 0.22);
+  overflow: hidden;
+}
+
+.host-gauge-fill {
+  height: 100%;
+  width: 0;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #198754, #20c997);
+  transition: width 0.35s ease;
+}
+
+[data-bs-theme="dark"] .host-gauge {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+[data-bs-theme="dark"] .host-gauge-fill {
+  background: linear-gradient(90deg, #75b798, #3ddc97);
+}
+
+@media (max-width: 767.98px) {
+  .host-metric-tile .host-metric-value,
+  .host-metric-spark .host-metric-value {
+    font-size: 0.85rem;
+  }
+  .host-metric-pct {
+    font-size: 0.78rem;
+  }
+  .admin-link-controls {
+    gap: 0.65rem 0.85rem;
+  }
+  .admin-shutdown-btn {
+    width: 100%;
+  }
+}
+
+@media (max-width: 399.98px) {
+  .host-metric-tile .host-metric-value,
+  .host-metric-spark .host-metric-value {
+    font-size: 0.78rem;
+  }
+}
+
 .admin-link-switch {
   display: flex;
   align-items: center;
@@ -3199,16 +3272,6 @@ pre.admin-pre {
   cursor: not-allowed;
 }
 
-.admin-shutdown-box {
-  border: 1px solid rgba(220, 53, 69, 0.35);
-  border-radius: 0.5rem;
-  padding: 0.85rem 1rem;
-  background: rgba(220, 53, 69, 0.06);
-}
-
-[data-bs-theme="dark"] .admin-shutdown-box {
-  background: rgba(220, 53, 69, 0.12);
-}
 
 .metric-value--status .status-dot {
   width: 11px;

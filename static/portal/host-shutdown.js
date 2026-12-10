@@ -1,5 +1,6 @@
 /**
  * Admin overview: Raspberry Pi poweroff with password re-entry.
+ * Open button may sit in the System action row; form lives under #host-shutdown.
  */
 (function () {
   "use strict";
@@ -8,7 +9,9 @@
   if (!root) return;
 
   var api = root.getAttribute("data-api") || "/api/admin/host-poweroff";
-  var openBtn = root.querySelector("[data-shutdown-open]");
+  var openBtn =
+    document.querySelector("[data-shutdown-open]") ||
+    root.querySelector("[data-shutdown-open]");
   var form = root.querySelector("[data-shutdown-form]");
   var cancelBtn = root.querySelector("[data-shutdown-cancel]");
   var errEl = root.querySelector("[data-shutdown-error]");

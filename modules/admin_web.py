@@ -554,28 +554,18 @@ def create_app(
 {render_dm_delivery_stats_html(dash["dm_delivery_24h"])}
 <hr class="my-3">
 """
-        shutdown_inner = ""
+        shutdown_btn = ""
+        shutdown_form = ""
         if is_admin:
-            helper_note = (
-                ""
-                if host_power.helper_available()
-                else (
-                    '<div class="form-text text-warning mb-0">'
-                    "Host-Power-Helper fehlt — Installer bzw. update.sh ausführen."
-                    "</div>"
-                )
+            helper_ok = host_power.helper_available()
+            shutdown_disabled = "" if helper_ok else " disabled"
+            shutdown_btn = (
+                '<button type="button" class="btn btn-danger admin-shutdown-btn"'
+                f'{shutdown_disabled} data-shutdown-open>System Herunterfahren</button>'
             )
-            shutdown_inner = f"""
-<div class="admin-shutdown-box mb-1" id="host-shutdown" data-api="/api/admin/host-poweroff">
-  <div class="d-flex flex-wrap align-items-start justify-content-between gap-3">
-    <div>
-      <div class="fw-semibold">Raspberry Pi herunterfahren</div>
-      <div class="form-text mb-0">Nur Administrator · Passwort erneut eingeben</div>
-      {helper_note}
-    </div>
-    <button type="button" class="btn btn-outline-danger btn-sm" data-shutdown-open>Herunterfahren…</button>
-  </div>
-  <form class="mt-3" data-shutdown-form hidden>
+            shutdown_form = f"""
+<div id="host-shutdown" data-api="/api/admin/host-poweroff">
+  <form class="admin-shutdown-form mt-2" data-shutdown-form hidden>
     <label class="form-label small" for="hostShutdownPw">Passwort bestätigen</label>
     <div class="input-group input-group-sm" style="max-width:360px">
       <input type="password" class="form-control" id="hostShutdownPw" name="password"
@@ -586,13 +576,18 @@ def create_app(
     <div class="form-text text-danger mb-0 mt-1" data-shutdown-error hidden></div>
   </form>
 </div>
-<script src="/static/portal/host-shutdown.js?v=1"></script>
+<script src="/static/portal/host-shutdown.js?v=2"></script>
 """
+        link_controls_html = render_system_link_controls_html(
+            can_control=can_control,
+            control_api="/api/admin/link-control",
+            extra_actions_html=shutdown_btn,
+        )
         system_block = f"""
 <hr class="my-3">
 <h3 class="h6 section-title mb-2"><i class="bi bi-power me-2 text-danger"></i>System</h3>
-{render_system_link_controls_html(can_control=can_control, control_api="/api/admin/link-control")}
-{shutdown_inner}
+{link_controls_html}
+{shutdown_form}
 """
         host_block = f"""
 <h3 class="h6 section-title mb-2"><i class="bi bi-activity me-2 text-success"></i>Verbindung</h3>
