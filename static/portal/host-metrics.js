@@ -51,8 +51,9 @@
     var net = data.net || {};
     var month = root.querySelector('[data-host="net_month"]');
     if (month) month.textContent = net.month_label || "";
+    var totalRates = root.querySelector('[data-host="net_total_rates"]');
+    if (totalRates) totalRates.textContent = net.total_label || "";
     var total = root.querySelector('[data-host="net_total"]');
-    if (total) total.textContent = net.total_label || "";
     var onlineWrap = root.querySelector('[data-host="net_online"]');
     var onlineText = root.querySelector('[data-host="net_online_text"]');
     if (onlineWrap) {

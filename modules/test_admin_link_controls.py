@@ -227,9 +227,9 @@ class LinkStatusAdminRenderTests(unittest.TestCase):
         html = ls.render_link_controls_bar(
             {"lora_tx_enabled": False, "mqtt_enabled": False},
             can_control=True,
-            extra_html='<button type="button" class="btn btn-danger">System Herunterfahren</button>',
+            extra_html='<button type="button" class="btn btn-danger">Herunterfahren</button>',
         )
-        self.assertIn("System Herunterfahren", html)
+        self.assertIn("Herunterfahren", html)
         self.assertNotIn(" checked", html)
 
     def test_unknown_control_state_not_checked(self):
@@ -262,7 +262,7 @@ class HostMetricsRenderTests(unittest.TestCase):
         self.assertIn('data-host="memory_pct"', html)
         self.assertIn('data-host="disk_pct"', html)
         self.assertIn("host-metric-value", html)
-        self.assertIn("host-metrics.js?v=4", html)
+        self.assertIn("host-metrics.js?v=5", html)
         # Prefer full host-telemetry layout tests in test_host_telemetry.py
 
 

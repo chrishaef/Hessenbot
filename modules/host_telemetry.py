@@ -312,8 +312,9 @@ def sample_net_counters() -> Dict[str, Any]:
         "month_down": format_bytes(month_rx),
         "total_up": format_bytes(total_tx),
         "total_down": format_bytes(total_rx),
-        "month_label": f"Monat ↑ {format_bytes(month_tx)} · ↓ {format_bytes(month_rx)}",
-        "total_label": f"Gesamt ↑ {format_bytes(total_tx)} · ↓ {format_bytes(total_rx)}",
+        # Compact single-line rates (label sits separately in the tile).
+        "month_label": f"↑ {format_bytes(month_tx)} · ↓ {format_bytes(month_rx)}",
+        "total_label": f"↑ {format_bytes(total_tx)} · ↓ {format_bytes(total_rx)}",
     }
 
 
@@ -337,10 +338,10 @@ def reset_net_total() -> Dict[str, Any]:
             "total_up": format_bytes(0),
             "total_down": format_bytes(0),
             "month_label": (
-                f"Monat ↑ {format_bytes(state.get('month_tx') or 0)} · "
+                f"↑ {format_bytes(state.get('month_tx') or 0)} · "
                 f"↓ {format_bytes(state.get('month_rx') or 0)}"
             ),
-            "total_label": f"Gesamt ↑ {format_bytes(0)} · ↓ {format_bytes(0)}",
+            "total_label": f"↑ {format_bytes(0)} · ↓ {format_bytes(0)}",
         }
 
 

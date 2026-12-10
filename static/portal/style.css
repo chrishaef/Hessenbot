@@ -3159,6 +3159,8 @@ pre.admin-pre {
   font-weight: 600;
   padding: 0.45rem 1rem;
   white-space: nowrap;
+  min-width: 10.5rem;
+  text-align: center;
 }
 
 .admin-shutdown-form {
@@ -3192,22 +3194,26 @@ pre.admin-pre {
   color: var(--text-primary);
 }
 
-.host-metric-net .host-net-month,
+.host-metric-net .host-net-line,
 .host-metric-net .host-net-total {
-  margin-top: 0.3rem;
-  font-size: 0.7rem;
+  margin-top: 0.28rem;
+  font-size: 0.68rem;
   font-weight: 600;
-  line-height: 1.2;
+  line-height: 1.25;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
   max-width: 100%;
 }
 
+.host-metric-net .host-net-k {
+  font-weight: 500;
+  color: #6c757d;
+  margin-right: 0.2rem;
+}
+
 .host-metric-net .host-net-total {
-  margin-top: 0.12rem;
-  font-size: 0.65rem;
+  margin-top: 0.1rem;
+  font-size: 0.62rem;
   font-weight: 500;
   color: #6c757d;
 }
@@ -3298,11 +3304,10 @@ pre.admin-pre {
   .host-metric-pct {
     font-size: 0.78rem;
   }
-  .host-metric-net .host-net-month {
-    font-size: 0.62rem;
-  }
+  .host-metric-net .host-net-line,
   .host-metric-net .host-net-total {
     font-size: 0.58rem;
+    white-space: nowrap;
   }
   .host-net-online {
     font-size: 0.7rem;
@@ -3325,9 +3330,7 @@ pre.admin-pre {
   .host-metric-spark .host-metric-value {
     font-size: 0.78rem;
   }
-  .host-metric-net .host-net-month {
-    font-size: 0.56rem;
-  }
+  .host-metric-net .host-net-line,
   .host-metric-net .host-net-total {
     font-size: 0.52rem;
   }

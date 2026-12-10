@@ -14,7 +14,7 @@ Notable changes for Hessenbot (Meshhessen). Format inspired by [Keep a Changelog
 
 ### Changed
 
-- **Admin Übersicht Host**: Uptime kompakt (`6d 4h 30m`); **Netz**-Kachel (Monat/Gesamt, Persistenz über Reboots, Gesamt-Reset nur Admin+CSRF); Online-Check via `[webAdmin] hostNetCheckTarget` (Default `1.1.1.1:443`); Pi-Throttle-Badges in CPU-Auslastung; Host-Kacheln gleiche Höhe; Netz-Schrift kleiner ohne Umbruch; Cache-Bust `style.css?v=28`, `host-metrics.js?v=4`, `host-shutdown.js?v=3`
+- **Admin Übersicht Host**: Uptime kompakt (`6d 4h 30m`); **Netz**-Kachel (Monat/Gesamt mit kompakten ↑/↓-Raten, Persistenz über Reboots, Gesamt-Reset nur Admin+CSRF); Online-Check via `[webAdmin] hostNetCheckTarget` (Default `1.1.1.1:443`); Pi-Throttle-Badges in CPU-Auslastung; Host-Kacheln gleiche Höhe; Netz-Schrift kleiner ohne Wert-Umbruch; Cache-Bust `style.css?v=30`, `host-metrics.js?v=5`, `host-shutdown.js?v=3`
 - **Admin Übersicht System**: Buttons **Herunterfahren** / **Neustarten** (Passwort, CSRF, Rate-Limit, Host-Power-Helper `poweroff`/`reboot`)
 - **Admin Übersicht System**: LoRa-TX-/MQTT-Schalter nach vollständigem DOM-Parse gebunden (vorher kein API-Aufruf, Zustand ging beim Reload verloren); Schreibpfad über Node-Settings-`write_section` inkl. Session-Key; Shutdown als großer roter Button **System Herunterfahren** in derselben Aktionszeile; Host-Kacheln Uptime/RAM/Disk kleinere Schrift + RAM/Disk-Balken mit Prozent; Cache-Bust `style.css?v=25`, `link-status.js?v=6`, `host-metrics.js?v=2`, `host-shutdown.js?v=2`
 - **Admin Group-DM Härtung**: CSRF auf mutierenden APIs; Rate-Limit Preset/Cancel/Delete; `api_mesh_nodes` auch mit Group-DM-Recht; Text `maxlength` 480; Preset-Buttons lesbar; JSON-Config gegen `</script>` abgesichert

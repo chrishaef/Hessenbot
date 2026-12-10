@@ -105,8 +105,8 @@ class RenderBadgeTests(unittest.TestCase):
             },
             "net": {
                 "online": True,
-                "month_label": "Monat ↑ 1.0 GB · ↓ 2.0 GB",
-                "total_label": "Gesamt ↑ 3.0 GB · ↓ 4.0 GB",
+                "month_label": "↑ 1.0 GB · ↓ 2.0 GB",
+                "total_label": "↑ 3.0 GB · ↓ 4.0 GB",
             },
         }
         with mock.patch.object(wd, "ensure_host_metrics_sampler"):
@@ -114,12 +114,13 @@ class RenderBadgeTests(unittest.TestCase):
                 html = wd.render_host_metrics_html(csrf_token="tok", can_reset_net=True)
         self.assertIn("6d 4h 30m", html)
         self.assertIn("host-metric-net", html)
-        self.assertIn("Monat ↑", html)
-        self.assertIn("Gesamt ↑", html)
+        self.assertIn("Monat", html)
+        self.assertIn("Gesamt", html)
+        self.assertIn("↑ 1.0 GB", html)
         self.assertIn("host-net-total--resettable", html)
         self.assertIn("Unterspannung", html)
         self.assertIn("Freq. begrenzt · seit Boot", html)
-        self.assertIn("host-metrics.js?v=4", html)
+        self.assertIn("host-metrics.js?v=5", html)
         self.assertIn("host-metrics-top", html)
 
 

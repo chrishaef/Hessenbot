@@ -2298,8 +2298,8 @@ def render_host_metrics_html(
           <div class="metric-label mb-0">Netz</div>
           {online_html}
         </div>
-        <div class="host-net-month" data-host="net_month">{net_month}</div>
-        <div class="{total_cls}" data-host="net_total" {"role=\"button\" tabindex=\"0\"" if can_reset_net else ""}>{net_total}</div>
+        <div class="host-net-line"><span class="host-net-k">Monat</span> <span data-host="net_month">{net_month}</span></div>
+        <div class="{total_cls}" data-host="net_total" {"role=\"button\" tabindex=\"0\"" if can_reset_net else ""}><span class="host-net-k">Gesamt</span> <span data-host="net_total_rates">{net_total}</span></div>
         <div class="host-net-reset" data-host-net-reset hidden>
           <button type="button" class="btn btn-sm btn-outline-danger" data-net-reset-confirm>Zurücksetzen</button>
           <button type="button" class="btn btn-sm btn-link" data-net-reset-cancel>Abbrechen</button>
@@ -2329,7 +2329,7 @@ def render_host_metrics_html(
     </div>
   </div>
 </div>
-<script src="/static/portal/host-metrics.js?v=4"></script>
+<script src="/static/portal/host-metrics.js?v=5"></script>
 """
 
 
