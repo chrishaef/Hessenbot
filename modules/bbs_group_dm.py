@@ -25,16 +25,16 @@ from modules.bbstools import (
     _bbs_ack_settings,
     _bbs_mail_from_label,
     _dm_now,
-    bbs_dm_record_ui_message,
-    bbs_dm_record_ui_status,
     node_known_in_nodedb,
 )
 from modules.mesh_alert import with_mesh_alert_bell
+from modules.settings import MESSAGE_CHUNK_SIZE
 
 logger = logging.getLogger("MeshBot")
 
 GROUP_DM_PATH = "data/bbs_group_dm.pkl"
 GROUP_PRESETS_PATH = "data/bbs_group_presets.pkl"
+GROUP_DM_MAX_CHARS = 3 * MESSAGE_CHUNK_SIZE
 
 PARENT_OPEN = "open"
 PARENT_DONE = "done"
@@ -171,30 +171,70 @@ def migrate_preset(raw: Any) -> dict[str, Any]:
     return p
 
 
+def _atomic_pickle_dump(path: str, payload: Any) -> None:
+    os.makedirs(os.path.dirname(path) or "data", exist_ok=True)
+    tmp = f"{path}.tmp.{os.getpid()}"
+    try:
+        with open(tmp, "wb") as f:
+            pickle.dump(payload, f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _backup_corrupt(path: str) -> None:
+    try:
+        if os.path.isfile(path) and os.path.getsize(path) > 0:
+            bak = f"{path}.bak"
+            os.replace(path, bak)
+            logger.warning(f"System: Corrupt {path} moved to {bak}")
+    except Exception as e:
+        logger.warning(f"System: Could not backup corrupt {path}: {e}")
+
+
 def save_group_dms() -> None:
-    os.makedirs(os.path.dirname(GROUP_DM_PATH) or "data", exist_ok=True)
-    with open(GROUP_DM_PATH, "wb") as f:
-        pickle.dump(group_dms, f)
+    payload = {
+        "last_global_send_at": float(_last_global_send_at or 0.0),
+        "groups": list(group_dms),
+    }
+    _atomic_pickle_dump(GROUP_DM_PATH, payload)
 
 
 def save_group_presets() -> None:
-    os.makedirs(os.path.dirname(GROUP_PRESETS_PATH) or "data", exist_ok=True)
-    with open(GROUP_PRESETS_PATH, "wb") as f:
-        pickle.dump(group_presets, f)
+    _atomic_pickle_dump(GROUP_PRESETS_PATH, list(group_presets))
 
 
 def load_group_dms() -> None:
-    global group_dms
+    global group_dms, _last_global_send_at
     try:
         with open(GROUP_DM_PATH, "rb") as f:
             raw = pickle.load(f)
         if isinstance(raw, list):
             group_dms = [migrate_group_dm(x) for x in raw]
             return
+        if isinstance(raw, dict):
+            try:
+                _last_global_send_at = float(raw.get("last_global_send_at") or 0.0)
+            except (TypeError, ValueError):
+                _last_global_send_at = 0.0
+            items = raw.get("groups")
+            if isinstance(items, list):
+                group_dms = [migrate_group_dm(x) for x in items]
+                return
+        logger.warning(f"System: Unexpected shape in {GROUP_DM_PATH}; starting empty")
+        _backup_corrupt(GROUP_DM_PATH)
     except FileNotFoundError:
         pass
     except Exception as e:
-        logger.debug(f"System: Creating new {GROUP_DM_PATH} ({e})")
+        logger.warning(f"System: Failed loading {GROUP_DM_PATH} ({e}); starting empty")
+        _backup_corrupt(GROUP_DM_PATH)
     group_dms = []
 
 
@@ -206,21 +246,23 @@ def load_group_presets() -> None:
         if isinstance(raw, list):
             group_presets = [migrate_preset(x) for x in raw]
             return
+        logger.warning(f"System: Unexpected shape in {GROUP_PRESETS_PATH}; starting empty")
+        _backup_corrupt(GROUP_PRESETS_PATH)
     except FileNotFoundError:
         pass
     except Exception as e:
-        logger.debug(f"System: Creating new {GROUP_PRESETS_PATH} ({e})")
+        logger.warning(f"System: Failed loading {GROUP_PRESETS_PATH} ({e}); starting empty")
+        _backup_corrupt(GROUP_PRESETS_PATH)
     group_presets = []
 
 
-def _alloc_group_msg_id() -> str:
+def _collect_existing_msg_ids() -> set[str]:
     existing: set[str] = set()
     for g in group_dms:
         for r in g.get("recipients") or []:
             mid = str(r.get("msg_id") or "")
             if mid:
                 existing.add(mid.lower())
-    # Avoid colliding with 1:1 BBS-DM ids when possible.
     try:
         from modules import bbstools as bbs
 
@@ -229,11 +271,23 @@ def _alloc_group_msg_id() -> str:
                 existing.add(str(e["msg_id"]).lower())
     except Exception:
         pass
+    return existing
+
+
+def _alloc_group_msg_id(used: Optional[set[str]] = None) -> str:
+    existing = _collect_existing_msg_ids()
+    if used:
+        existing |= {str(x).lower() for x in used if x}
     for _ in range(48):
         mid = secrets.token_hex(2)
         if mid.lower() not in existing:
+            if used is not None:
+                used.add(mid.lower())
             return mid
-    return secrets.token_hex(3)
+    mid = secrets.token_hex(3)
+    if used is not None:
+        used.add(mid.lower())
+    return mid
 
 
 def _refresh_parent_state(g: dict[str, Any]) -> None:
@@ -300,6 +354,8 @@ def bbs_post_group_dm(
     body = str(message or "").strip()
     if not body:
         return False, "Nachricht darf nicht leer sein.", None
+    if len(body) > GROUP_DM_MAX_CHARS:
+        return False, f"Nachricht zu lang, max. {GROUP_DM_MAX_CHARS} Zeichen.", None
 
     nodes: list[int] = []
     for n in dest_nodes or []:
@@ -324,33 +380,36 @@ def bbs_post_group_dm(
 
     now = _dm_now()
     recipients = []
-    for to_n in nodes:
-        rec = migrate_recipient(
+    used_ids: set[str] = set()
+    with _lock:
+        for to_n in nodes:
+            rec = migrate_recipient(
+                {
+                    "to": to_n,
+                    "state": DM_STATE_QUEUED,
+                    "created_at": now,
+                    "status_changed_at": now,
+                    "msg_id": _alloc_group_msg_id(used_ids) if want_ack else "",
+                    "history": [
+                        {"at": now, "state": DM_STATE_QUEUED, "note": "Eingereiht"}
+                    ],
+                }
+            )
+            recipients.append(rec)
+
+        g = migrate_group_dm(
             {
-                "to": to_n,
-                "state": DM_STATE_QUEUED,
+                "id": uuid.uuid4().hex[:10],
                 "created_at": now,
-                "status_changed_at": now,
-                "msg_id": _alloc_group_msg_id() if want_ack else "",
-                "history": [{"at": now, "state": DM_STATE_QUEUED, "note": "Eingereiht"}],
+                "from": int(from_node or 0),
+                "body": body,
+                "require_user_ack": want_ack,
+                "public": bool(public),
+                "alert_bell": bool(alert_bell),
+                "state": PARENT_OPEN,
+                "recipients": recipients,
             }
         )
-        recipients.append(rec)
-
-    g = migrate_group_dm(
-        {
-            "id": uuid.uuid4().hex[:10],
-            "created_at": now,
-            "from": int(from_node or 0),
-            "body": body,
-            "require_user_ack": want_ack,
-            "public": bool(public),
-            "alert_bell": bool(alert_bell),
-            "state": PARENT_OPEN,
-            "recipients": recipients,
-        }
-    )
-    with _lock:
         group_dms.append(g)
         save_group_dms()
 
@@ -358,27 +417,6 @@ def bbs_post_group_dm(
         f"System: BBS Group-DM Queued: id={g['id']} n={len(recipients)} "
         f"ack={want_ack} public={bool(public)}"
     )
-
-    # UI: record wire for first recipient shape; status aggregate.
-    try:
-        ui_iface = 1
-        from modules.admin_mesh_chat import default_mesh_interface
-
-        ui_iface = default_mesh_interface()
-    except Exception:
-        ui_iface = 1
-    sample = recipients[0]
-    wire = format_group_mail_body(g, sample, ui_iface)
-    # Show once on first peer for feed visibility; PR-B will bind to group feed.
-    bbs_dm_record_ui_message(int(sample["to"]), wire, device_id=ui_iface)
-    bbs_dm_record_ui_status(
-        int(sample["to"]),
-        f"Group-DM eingereicht ({len(recipients)} Empfänger)",
-        ui_iface,
-        stage=True,
-        stage_tone="ok",
-    )
-
     return True, f"Group-DM gespeichert ({len(recipients)} Empfänger). ID {g['id']}", g
 
 
@@ -466,7 +504,7 @@ def deliver_group_recipient(
     *,
     force: bool = False,
 ) -> str:
-    """Deliver one recipient of a group DM. Updates global send clock on attempt."""
+    """Deliver one recipient of a group DM. Radio TX runs outside ``_lock``."""
     global _last_global_send_at
     with _lock:
         if g.get("state") == PARENT_CANCELLED:
@@ -476,7 +514,12 @@ def deliver_group_recipient(
             return "terminal"
         want_ack = bool(g.get("require_user_ack"))
         now = _dm_now()
-        if want_ack and not force and st == DM_STATE_AWAITING_USER_ACK and not _retry_due(rec, now):
+        if (
+            want_ack
+            and not force
+            and st == DM_STATE_AWAITING_USER_ACK
+            and not _retry_due(rec, now)
+        ):
             return "retry_wait"
         if want_ack and _is_expired(rec, now):
             _history_append(rec, DM_STATE_EXPIRED, "Abgelaufen")
@@ -487,20 +530,21 @@ def deliver_group_recipient(
         _history_append(rec, DM_STATE_DELIVERING, "Zustellversuch")
         rec["attempt_count"] = int(rec.get("attempt_count") or 0) + 1
         rec["last_attempt_at"] = now
-        attempt = rec["attempt_count"]
+        to_n = int(rec["to"])
         save_group_dms()
 
-        to_n = int(rec["to"])
-        bbs_dm_record_ui_status(to_n, f"Zustellversuch {attempt}", device_id)
-        ok = _send_recipient(g, rec, device_id, channel)
+    # Radio send outside the RLock so Admin Cancel/List stay responsive.
+    ok = _send_recipient(g, rec, device_id, channel)
+
+    with _lock:
         _last_global_send_at = _dm_now()
+        if g.get("state") == PARENT_CANCELLED or str(rec.get("state")) == RECIPIENT_CANCELLED:
+            save_group_dms()
+            return "cancelled"
 
         if not want_ack:
             if ok:
                 _history_append(rec, RECIPIENT_DELIVERED, "Zugestellt")
-                bbs_dm_record_ui_status(
-                    to_n, "Zugestellt", device_id, stage=True, stage_tone="ok"
-                )
                 logger.info(
                     f"System: BBS Group-DM Delivery: id={g.get('id')} to={to_n} "
                     f"ack=False public={bool(g.get('public', True))}"
@@ -514,16 +558,10 @@ def deliver_group_recipient(
 
         if ok:
             _history_append(rec, DM_STATE_AWAITING_USER_ACK, "Warte auf Nutzer-ACK")
-            bbs_dm_record_ui_status(
-                to_n,
-                "Zugestellt - noch nicht bestätigt",
-                device_id,
-                stage=True,
-                stage_tone="pending",
-            )
             logger.info(
                 f"System: BBS Group-DM Delivery (ACK pending): id={g.get('id')} "
-                f"to={to_n} msg_id={rec.get('msg_id')} public={bool(g.get('public', True))}"
+                f"to={to_n} msg_id={rec.get('msg_id')} "
+                f"public={bool(g.get('public', True))}"
             )
             _refresh_parent_state(g)
             save_group_dms()
@@ -535,15 +573,17 @@ def deliver_group_recipient(
 
 
 def group_dm_maintenance_tick(device_id: int = 1) -> None:
-    """Periodic: expire ACK recipients; send next queued recipient if gap elapsed."""
-    global _last_global_send_at
+    """Periodic: expire ACK recipients; retry ACK-pending only (like 1:1).
+
+    Queued Non-ACK deliveries wait for ``group_dm_try_deliver_for_node`` (heard).
+    """
     with _lock:
         if not group_dms:
             return
         _max_n, gap = _group_settings()
         now = _dm_now()
-        # Expire ACK-required first
         ack_enabled, _, _, _, _ = _bbs_ack_settings()
+        dirty = False
         for g in group_dms:
             if g.get("state") == PARENT_CANCELLED:
                 continue
@@ -555,26 +595,25 @@ def group_dm_maintenance_tick(device_id: int = 1) -> None:
                     continue
                 if _is_expired(rec, now):
                     _history_append(rec, DM_STATE_EXPIRED, "Abgelaufen")
+                    dirty = True
             _refresh_parent_state(g)
-        save_group_dms()
+        if dirty:
+            save_group_dms()
 
-        if (_last_global_send_at and (now - _last_global_send_at) < gap):
+        if _last_global_send_at and (now - _last_global_send_at) < gap:
             return
 
-        # Next eligible queued / retry recipient across open groups (FIFO by created_at).
+        # ACK-retry only (Non-ACK queued stays packet/heard-triggered).
         candidates: list[tuple[dict, dict]] = []
         for g in sorted(group_dms, key=lambda x: float(x.get("created_at") or 0)):
             if g.get("state") != PARENT_OPEN:
                 continue
+            if not g.get("require_user_ack"):
+                continue
             for rec in g.get("recipients") or []:
                 st = str(rec.get("state") or "")
-                if st == DM_STATE_QUEUED:
-                    if node_known_in_nodedb(int(rec.get("to") or 0)):
-                        candidates.append((g, rec))
-                        break
-                elif (
+                if (
                     st == DM_STATE_AWAITING_USER_ACK
-                    and g.get("require_user_ack")
                     and _retry_due(rec, now)
                     and node_known_in_nodedb(int(rec.get("to") or 0))
                 ):
@@ -583,16 +622,17 @@ def group_dm_maintenance_tick(device_id: int = 1) -> None:
         if not candidates:
             return
         g, rec = candidates[0]
-        deliver_group_recipient(g, rec, device_id=device_id)
+    # deliver_group_recipient manages its own locking / radio TX.
+    deliver_group_recipient(g, rec, device_id=device_id)
 
 
 def group_dm_try_deliver_for_node(to_node: int, device_id: int = 1, channel: int = 0) -> Optional[str]:
     """When a node is heard: deliver its queued group-DM if send gap allows."""
-    global _last_global_send_at
     try:
         target = int(to_node)
     except (TypeError, ValueError):
         return None
+    pair: Optional[tuple[dict, dict]] = None
     with _lock:
         _max_n, gap = _group_settings()
         now = _dm_now()
@@ -606,14 +646,20 @@ def group_dm_try_deliver_for_node(to_node: int, device_id: int = 1, channel: int
                     continue
                 st = str(rec.get("state") or "")
                 if st == DM_STATE_QUEUED:
-                    return deliver_group_recipient(g, rec, device_id, channel)
+                    pair = (g, rec)
+                    break
                 if (
                     st == DM_STATE_AWAITING_USER_ACK
                     and g.get("require_user_ack")
                     and _retry_due(rec, now)
                 ):
-                    return deliver_group_recipient(g, rec, device_id, channel)
+                    pair = (g, rec)
+                    break
+            if pair:
+                break
+    if not pair:
         return None
+    return deliver_group_recipient(pair[0], pair[1], device_id, channel)
 
 
 def group_dm_pending_acks_for(node_id: int) -> list[tuple[dict, dict]]:
@@ -665,9 +711,6 @@ def group_dm_handle_user_ack(
         rec["user_acked"] = True
         _history_append(rec, DM_STATE_ACKED, "Bestätigt")
         mid_ok = str(rec.get("msg_id") or "?")
-        bbs_dm_record_ui_status(
-            from_node, "Bestätigt", device_id, stage=True, stage_tone="ok"
-        )
         _refresh_parent_state(g)
         save_group_dms()
         logger.info(
@@ -675,6 +718,64 @@ def group_dm_handle_user_ack(
             f"group={g.get('id')}"
         )
         return f"Danke — Lesebestätigung für ID {mid_ok} gespeichert."
+
+
+def _mesh_request_ids_equal(stored: Any, incoming: Any) -> bool:
+    if stored is None or incoming is None:
+        return False
+    try:
+        return int(stored) == int(incoming)
+    except (TypeError, ValueError):
+        return str(stored) == str(incoming)
+
+
+def group_dm_on_mesh_delivery_result(
+    dest_node: int,
+    success: bool,
+    device_id: int = 1,
+    request_id: Any = None,
+) -> None:
+    """Mesh/wantAck callback for Group-DM recipients (correlate by requestId)."""
+    del device_id  # reserved for future sender notify parity with 1:1
+    with _lock:
+        try:
+            target = int(dest_node)
+        except (TypeError, ValueError):
+            return
+        for g in group_dms:
+            if not g.get("require_user_ack"):
+                continue
+            if g.get("state") == PARENT_CANCELLED:
+                continue
+            for rec in g.get("recipients") or []:
+                if int(rec.get("to") or 0) != target:
+                    continue
+                st = str(rec.get("state") or "")
+                if st not in (DM_STATE_AWAITING_USER_ACK, DM_STATE_DELIVERING):
+                    continue
+                stored_rid = rec.get("mesh_request_id")
+                if request_id is not None:
+                    if stored_rid is None or not _mesh_request_ids_equal(
+                        stored_rid, request_id
+                    ):
+                        continue
+                elif stored_rid is not None:
+                    continue
+                prev = rec.get("mesh_acked")
+                new_val = bool(success)
+                if prev is not None and bool(prev) == new_val:
+                    return
+                rec["mesh_acked"] = new_val
+                note = "Node empfangen" if success else "Node-Empfang fehlgeschlagen"
+                hist = list(rec.get("history") or [])
+                hist.append({"at": _dm_now(), "state": st, "note": note})
+                rec["history"] = hist[-20:]
+                save_group_dms()
+                logger.info(
+                    f"System: BBS Group-DM mesh-ACK id={g.get('id')} to={target} "
+                    f"ok={success} msg_id={rec.get('msg_id')}"
+                )
+                return
 
 
 # --- Presets ---

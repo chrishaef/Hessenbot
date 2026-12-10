@@ -1934,6 +1934,17 @@ def _log_dm_delivery_result(packet, dest_node, device_id):
             from modules.bbstools import bbs_on_mesh_delivery_result
 
             bbs_on_mesh_delivery_result(dest_node, mesh_ok, device_id, request_id=request_id)
+            try:
+                from modules.bbs_group_dm import group_dm_on_mesh_delivery_result
+
+                group_dm_on_mesh_delivery_result(
+                    dest_node,
+                    mesh_ok,
+                    device_id,
+                    request_id=request_id,
+                )
+            except Exception as ge:
+                logger.debug(f"System: BBS Group-DM mesh-ACK hook failed: {ge}")
     except Exception as e:
         logger.debug(f"System: BBS mesh-ACK hook failed: {e}")
 
