@@ -193,6 +193,28 @@ class GlobalAlertFetchTest(unittest.TestCase):
         self.assertNotIn("Hinweis auf", detail)
         self.assertFalse(detail.startswith("Es besteht"))
 
+    def test_compact_warning_detail_keeps_exposed_wind_speeds(self):
+        item = ga._dwd_item_to_dashboard(
+            "106631000",
+            {
+                "headline": "Amtliche WARNUNG vor WINDBÖEN",
+                "description": (
+                    "Es treten Windböen mit Geschwindigkeiten bis 60 km/h "
+                    "(17 m/s, 33 kn, Bft 7) aus nordwestlicher Richtung auf. "
+                    "In exponierten Lagen muss mit Sturmböen bis 70 km/h "
+                    "(20 m/s, 38 kn, Bft 8) gerechnet werden."
+                ),
+                "instruction": "Handlungsempfehlungen:\nlose Gegenstände sichern",
+                "start": 1,
+                "end": 2,
+            },
+        )
+        detail = ga._compact_warning_detail(item)
+        self.assertIn("60 km/h", detail)
+        self.assertIn("70 km/h", detail)
+        self.assertIn("nordwestlicher Richtung", detail)
+        self.assertNotIn("…", detail)
+
     @patch("modules.globalalert._fetch_warning_items")
     def test_build_warning_messages_omits_gps_note_and_packs(self, mock_items):
         mock_items.return_value = [

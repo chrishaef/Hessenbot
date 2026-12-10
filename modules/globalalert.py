@@ -613,11 +613,12 @@ def _warning_location_line(lat, lon, from_gps=None, *, source=None, label=None) 
     return ""
 
 
-def _compact_warning_detail(item: dict, *, max_len: int = 110) -> str:
+def _compact_warning_detail(item: dict, *, max_len: int = 120) -> str:
     """
     Short DM detail: description only, drop Hinweis-/Handlungs-boilerplate.
 
-    Keeps altitude/speed facts; truncates to fit mesh packing.
+    Keeps altitude/speed facts; prefers a fact-dense rewrite when the raw
+    DWD sentence would otherwise truncate mid-way (e.g. Windböen + exponiert).
     """
     raw = _fetch_warning_description(item) or ""
     # Payload often joins description + "ℹ️ …" + instruction.
@@ -656,11 +657,33 @@ def _compact_warning_detail(item: dict, *, max_len: int = 110) -> str:
             if raw:
                 raw = raw[0].upper() + raw[1:]
             break
-    if len(raw) > max_len:
-        cut = raw.rfind(" ", 0, max_len - 1)
-        if cut < max_len // 2:
-            cut = max_len - 1
-        raw = raw[:cut].rstrip(" ,;") + "…"
+
+    # Fact-dense rewrite for wind: keep both base and exposed gust speeds.
+    speeds = re.findall(r"(\d+)\s*km/h", raw, flags=re.IGNORECASE)
+    direction = ""
+    mdir = re.search(
+        r"aus\s+([a-zäöüß\-]+(?:\s+[a-zäöüß\-]+)?)\s+Richtung",
+        raw,
+        flags=re.IGNORECASE,
+    )
+    if mdir:
+        direction = mdir.group(1).strip()
+    if len(speeds) >= 2 and re.search(r"böen|sturm", raw, flags=re.IGNORECASE):
+        dense = f"Böen bis {speeds[0]} km/h"
+        if direction:
+            dense += f" aus {direction} Richtung"
+        dense += f", exponiert bis {speeds[1]} km/h"
+        raw = dense
+    elif len(raw) > max_len:
+        # Prefer ending on a full sentence when possible.
+        sentence_end = max(raw.rfind(". ", 0, max_len), raw.rfind("; ", 0, max_len))
+        if sentence_end >= max_len // 3:
+            raw = raw[: sentence_end + 1].strip()
+        else:
+            cut = raw.rfind(" ", 0, max_len - 1)
+            if cut < max_len // 2:
+                cut = max_len - 1
+            raw = raw[:cut].rstrip(" ,;") + "…"
     return raw
 
 
