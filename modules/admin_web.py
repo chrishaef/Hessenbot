@@ -570,10 +570,14 @@ def create_app(
             shutdown_disabled = "" if helper_ok else " disabled"
             host_power_csrf = awa.ensure_csrf_token(session)
             # Button only with host_update right + helper + origin/main ahead (or running).
+            # force=True: do not keep a stale "not ahead" cache after fresh GitHub merges.
             show_update_btn = (
                 can_host_update
                 and update_helper_ok
-                and (host_update.update_available() or host_update.update_running())
+                and (
+                    host_update.update_available(force=True)
+                    or host_update.update_running()
+                )
             )
             update_btn = ""
             if show_update_btn:
@@ -1573,7 +1577,15 @@ def create_app(
 
         st = host_update.read_status() or {}
         host_update.maybe_invalidate_available_cache(st)
-        return jsonify({"ok": True, "status": st})
+        return jsonify(
+            {
+                "ok": True,
+                "status": st,
+                "update_available": host_update.update_available(),
+                "update_running": host_update.update_running(),
+                "helper_available": host_update.helper_available(),
+            }
+        )
 
     @app.route("/api/admin/host-update/log")
     @login_required

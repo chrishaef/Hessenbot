@@ -83,7 +83,19 @@ class HostUpdateHelperTests(unittest.TestCase):
                 self.assertTrue(host_update.update_available(cache_ttl=3600))
         host_update.reset_update_available_cache()
         with patch.object(host_update, "_check_origin_main_ahead", side_effect=OSError):
-            self.assertFalse(host_update.update_available(cache_ttl=1))
+            self.assertFalse(host_update.update_available(cache_ttl=15))
+
+    def test_negative_cache_expires_quickly_and_force_bypasses(self):
+        host_update.reset_update_available_cache()
+        with patch.object(host_update, "_check_origin_main_ahead", return_value=False):
+            self.assertFalse(host_update.update_available())
+        with patch.object(host_update, "_check_origin_main_ahead", return_value=True) as check:
+            # Within negative TTL → still cached False
+            self.assertFalse(host_update.update_available())
+            check.assert_not_called()
+            # force rechecks immediately
+            self.assertTrue(host_update.update_available(force=True))
+            check.assert_called_once()
 
     def test_update_running_and_cache_invalidate(self):
         host_update.reset_update_available_cache()
@@ -97,6 +109,25 @@ class HostUpdateHelperTests(unittest.TestCase):
         with patch.object(host_update, "_check_origin_main_ahead", return_value=False):
             self.assertFalse(host_update.update_available(cache_ttl=3600))
 
+    def test_github_https_heads_url(self):
+        self.assertEqual(
+            host_update.github_https_heads_url("git@github.com:chrishaef/Hessenbot.git"),
+            "https://github.com/chrishaef/Hessenbot.git",
+        )
+        self.assertEqual(
+            host_update.github_https_heads_url(
+                "https://github.com/chrishaef/Hessenbot.git"
+            ),
+            "https://github.com/chrishaef/Hessenbot.git",
+        )
+        self.assertEqual(
+            host_update.github_https_heads_url(
+                "ssh://git@github.com/chrishaef/Hessenbot.git"
+            ),
+            "https://github.com/chrishaef/Hessenbot.git",
+        )
+        self.assertEqual(host_update.github_https_heads_url("https://example.com/x.git"), "")
+
     def test_check_origin_main_ahead_compares_revs(self):
         import types
 
@@ -108,20 +139,60 @@ class HostUpdateHelperTests(unittest.TestCase):
 
             def fake_run(cmd, **kwargs):
                 calls.append(list(cmd))
-                if "fetch" in cmd:
-                    return types.SimpleNamespace(returncode=0, stdout="")
-                if "rev-parse" in cmd and "origin/main" in cmd:
-                    return types.SimpleNamespace(returncode=0, stdout="aaaa\n")
+                if "ls-remote" in cmd and "origin" in cmd:
+                    return types.SimpleNamespace(
+                        returncode=0, stdout="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\trefs/heads/main\n"
+                    )
                 if "rev-parse" in cmd and "HEAD" in cmd:
-                    return types.SimpleNamespace(returncode=0, stdout="bbbb\n")
-                if "rev-list" in cmd:
-                    return types.SimpleNamespace(returncode=0, stdout="2\n")
+                    return types.SimpleNamespace(
+                        returncode=0, stdout="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n"
+                    )
+                if "merge-base" in cmd:
+                    return types.SimpleNamespace(returncode=0, stdout="")
                 return types.SimpleNamespace(returncode=1, stdout="")
 
             with patch.object(host_update, "repo_root", return_value=tmp):
                 with patch("modules.host_update.subprocess.run", side_effect=fake_run):
                     self.assertTrue(host_update._check_origin_main_ahead())
-            self.assertTrue(any("fetch" in c for c in calls))
+            self.assertTrue(any("ls-remote" in c for c in calls))
+            self.assertTrue(any("merge-base" in c for c in calls))
+
+    def test_check_falls_back_to_https_ls_remote(self):
+        import types
+
+        with tempfile.TemporaryDirectory() as tmp:
+            os.makedirs(os.path.join(tmp, ".git"))
+            calls: list[list[str]] = []
+
+            def fake_run(cmd, **kwargs):
+                calls.append(list(cmd))
+                if "ls-remote" in cmd and "origin" in cmd and "https://" not in " ".join(cmd):
+                    return types.SimpleNamespace(returncode=1, stdout="")
+                if "remote" in cmd and "get-url" in cmd:
+                    return types.SimpleNamespace(
+                        returncode=0, stdout="git@github.com:chrishaef/Hessenbot.git\n"
+                    )
+                if "ls-remote" in cmd and "https://github.com/chrishaef/Hessenbot.git" in cmd:
+                    return types.SimpleNamespace(
+                        returncode=0, stdout="cccccccccccccccccccccccccccccccccccccccc\trefs/heads/main\n"
+                    )
+                if "rev-parse" in cmd and "HEAD" in cmd:
+                    return types.SimpleNamespace(
+                        returncode=0, stdout="dddddddddddddddddddddddddddddddddddddddd\n"
+                    )
+                if "merge-base" in cmd:
+                    return types.SimpleNamespace(returncode=0, stdout="")
+                return types.SimpleNamespace(returncode=1, stdout="")
+
+            with patch.object(host_update, "repo_root", return_value=tmp):
+                with patch("modules.host_update.subprocess.run", side_effect=fake_run):
+                    self.assertTrue(host_update._check_origin_main_ahead())
+            https_calls = [
+                c
+                for c in calls
+                if "ls-remote" in c and "https://github.com/chrishaef/Hessenbot.git" in c
+            ]
+            self.assertTrue(https_calls)
 
 
 class HostUpdateInstallScriptTests(unittest.TestCase):
