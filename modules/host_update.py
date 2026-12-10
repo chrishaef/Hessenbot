@@ -142,6 +142,12 @@ def request_update(timeout: float = 15.0, poll: float = 0.25) -> Tuple[bool, str
     return True, "Update ausgelöst (Status folgt).", nonce
 
 
+def update_running() -> bool:
+    """True when the helper status file says an update is in progress."""
+    st = read_status() or {}
+    return str(st.get("state") or "") == "running"
+
+
 def update_available(*, cache_ttl: float = _DEFAULT_CACHE_TTL) -> bool:
     """True when origin/main is ahead of HEAD. Cached; failures are silent."""
     now = time.monotonic()
@@ -157,6 +163,14 @@ def update_available(*, cache_ttl: float = _DEFAULT_CACHE_TTL) -> bool:
     _CACHE["checked_at"] = now
     _CACHE["available"] = available
     return available
+
+
+def maybe_invalidate_available_cache(status: Optional[dict]) -> None:
+    """Drop cache after a finished helper run so the button re-checks git."""
+    if not status:
+        return
+    if str(status.get("state") or "") in ("ok", "fail"):
+        reset_update_available_cache()
 
 
 def _check_origin_main_ahead() -> bool:
@@ -201,6 +215,6 @@ def _git_out(root: str, args: list[str]) -> str:
 
 
 def reset_update_available_cache() -> None:
-    """Test helper."""
+    """Clear cached origin/main ahead result (tests + after update finishes)."""
     _CACHE["checked_at"] = None
     _CACHE["available"] = False

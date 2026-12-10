@@ -63,7 +63,6 @@
   var submitBtn = root.querySelector("[data-update-submit]");
   var logEl = root.querySelector("[data-update-log]");
   var stateEl = root.querySelector("[data-update-state]");
-  var actionBtns = document.querySelector("[data-host-action-btns]");
   var shutdownPanel = document.querySelector("[data-shutdown-panel]");
   var STORAGE_KEY = "hbHostUpdateNonce";
   var pollTimer = null;
@@ -112,14 +111,9 @@
     pollTimer = setTimeout(tick, ms != null ? ms : pollDelay);
   }
 
-  function setActionButtonsHidden(hidden) {
-    if (actionBtns) actionBtns.hidden = !!hidden;
-    if (openBtn) openBtn.hidden = !!hidden;
-  }
-
   function openForm() {
     if (shutdownPanel) shutdownPanel.hidden = true;
-    setActionButtonsHidden(true);
+    // Keep toolbar buttons visible so switches/actions do not reflow.
     if (panel) panel.hidden = false;
     if (form) form.hidden = false;
     setError("");
@@ -134,7 +128,6 @@
   function closeForm() {
     if (activeNonce) return;
     if (panel) panel.hidden = true;
-    setActionButtonsHidden(false);
     setError("");
     setState("");
     showLog(false);
@@ -274,7 +267,6 @@
       submitBtn.textContent = "Läuft…";
     }
     if (form) form.hidden = true;
-    setActionButtonsHidden(true);
     schedulePoll(800);
   }
 
@@ -337,7 +329,6 @@
     pollDelay = 800;
     if (panel) panel.hidden = false;
     showLog(true);
-    setActionButtonsHidden(true);
     if (form) form.hidden = true;
     setState("Update läuft…");
     schedulePoll(500);

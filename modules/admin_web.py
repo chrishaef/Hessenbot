@@ -564,30 +564,28 @@ def create_app(
             update_helper_ok = host_update.helper_available()
             shutdown_disabled = "" if helper_ok else " disabled"
             host_power_csrf = awa.ensure_csrf_token(session)
-            update_badge = ""
-            if update_helper_ok and host_update.update_available():
-                update_badge = (
-                    '<span class="admin-update-badge" title="Update verfügbar">Update</span>'
-                )
+            # Button only when origin/main is ahead (or an update is already running).
+            show_update_btn = update_helper_ok and (
+                host_update.update_available() or host_update.update_running()
+            )
             update_btn = ""
-            if update_helper_ok:
+            if show_update_btn:
                 update_btn = (
                     '<button type="button" '
                     'class="btn btn-outline-primary btn-sm admin-update-btn"'
-                    ' data-host-update-open>Aktualisieren'
-                    f"{update_badge}</button>"
+                    ' data-host-update-open>Software Update</button>'
                 )
             shutdown_btn = (
                 '<div class="admin-host-power-btns" data-host-action-btns>'
                 f"{update_btn}"
                 '<button type="button" '
-                'class="btn btn-outline-danger btn-sm admin-shutdown-btn"'
-                f'{shutdown_disabled} data-host-power-open="poweroff">'
-                "Herunterfahren…</button>"
-                '<button type="button" '
                 'class="btn btn-outline-danger btn-sm admin-reboot-btn"'
                 f'{shutdown_disabled} data-host-power-open="reboot">'
                 "Neustarten…</button>"
+                '<button type="button" '
+                'class="btn btn-outline-danger btn-sm admin-shutdown-btn"'
+                f'{shutdown_disabled} data-host-power-open="poweroff">'
+                "Herunterfahren…</button>"
                 "</div>"
             )
             if update_helper_ok:
@@ -612,7 +610,7 @@ def create_app(
     <div class="small text-body-secondary mt-1" data-update-state hidden></div>
   </div>
 </div>
-<script src="/static/portal/host-update.js?v=3"></script>
+<script src="/static/portal/host-update.js?v=5"></script>
 """
             shutdown_form = f"""
 <div id="host-shutdown"
@@ -632,19 +630,18 @@ def create_app(
     </form>
   </div>
 </div>
-<script src="/static/portal/host-shutdown.js?v=4"></script>
+<script src="/static/portal/host-shutdown.js?v=5"></script>
 """
         link_controls_html = render_system_link_controls_html(
             can_control=can_control,
             control_api="/api/admin/link-control",
             extra_actions_html=shutdown_btn,
+            action_panels_html=f"{update_form}{shutdown_form}",
         )
         system_block = f"""
 <hr class="my-3">
 <h3 class="h6 section-title mb-2"><i class="bi bi-power me-2 text-danger"></i>System</h3>
 {link_controls_html}
-{update_form}
-{shutdown_form}
 """
         host_csrf = awa.ensure_csrf_token(session)
         host_metrics = render_host_metrics_html(
@@ -1558,6 +1555,7 @@ def create_app(
         from modules import host_update
 
         st = host_update.read_status() or {}
+        host_update.maybe_invalidate_available_cache(st)
         return jsonify({"ok": True, "status": st})
 
     @app.route("/api/admin/host-update/log")

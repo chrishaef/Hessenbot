@@ -19,8 +19,6 @@
   var errEl = root.querySelector("[data-shutdown-error]");
   var pw = root.querySelector("#hostShutdownPw");
   var submitBtn = root.querySelector("[data-shutdown-submit]");
-  var actionBtns = document.querySelector("[data-host-action-btns]");
-  var updateOpen = document.querySelector("[data-host-update-open]");
   var updatePanel = document.querySelector("[data-update-panel]");
   var pendingAction = "poweroff";
 
@@ -28,14 +26,6 @@
     if (!errEl) return;
     errEl.textContent = msg || "";
     errEl.hidden = !msg;
-  }
-
-  function setActionButtonsHidden(hidden) {
-    if (actionBtns) actionBtns.hidden = !!hidden;
-    openBtns.forEach(function (btn) {
-      btn.hidden = !!hidden;
-    });
-    if (updateOpen) updateOpen.hidden = !!hidden;
   }
 
   function submitLabel() {
@@ -55,7 +45,7 @@
   function openFor(action) {
     pendingAction = action === "reboot" ? "reboot" : "poweroff";
     if (updatePanel) updatePanel.hidden = true;
-    setActionButtonsHidden(true);
+    // Keep toolbar buttons visible so switches/actions do not reflow.
     if (panel) panel.hidden = false;
     if (form) form.hidden = false;
     if (submitBtn) submitBtn.textContent = submitLabel();
@@ -68,7 +58,6 @@
 
   function closeForm() {
     if (panel) panel.hidden = true;
-    setActionButtonsHidden(false);
     setError("");
     if (pw) pw.value = "";
     if (submitBtn) submitBtn.textContent = submitLabel();

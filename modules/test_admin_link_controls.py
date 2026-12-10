@@ -219,6 +219,7 @@ class LinkStatusAdminRenderTests(unittest.TestCase):
         self.assertIn('data-link-control="lora_tx"', html)
         self.assertIn('data-link-control="mqtt"', html)
         self.assertIn("admin-link-controls", html)
+        self.assertIn("admin-link-switches", html)
         self.assertEqual(html.count("link-control-switch"), 2)
         self.assertIn("checked", html)  # LoRa TX on
         self.assertEqual(html.count(" checked"), 1)
@@ -345,17 +346,27 @@ class AdminOverviewFlaskTests(unittest.TestCase):
                                     r = self.client.get("/choose")
         self.assertEqual(r.status_code, 200)
         body = r.get_data(as_text=True)
-        self.assertIn("Aktualisieren", body)
-        self.assertIn("admin-update-badge", body)
-        self.assertIn(">Update</span>", body)
+        self.assertIn("Software Update", body)
+        self.assertNotIn("admin-update-badge", body)
         self.assertIn("/api/admin/host-update", body)
-        self.assertIn("host-update.js?v=3", body)
-        self.assertIn("host-shutdown.js?v=4", body)
+        self.assertIn("host-update.js?v=5", body)
+        self.assertIn("host-shutdown.js?v=5", body)
+        self.assertIn("admin-system-block", body)
+        self.assertIn("admin-system-action-slot", body)
         self.assertIn("btn-outline-danger btn-sm admin-shutdown-btn", body)
         self.assertIn("btn-outline-danger btn-sm admin-reboot-btn", body)
         self.assertIn("btn-outline-primary btn-sm admin-update-btn", body)
-        self.assertIn(">Herunterfahren…</button>", body)
         self.assertIn(">Neustarten…</button>", body)
+        self.assertIn(">Herunterfahren…</button>", body)
+        self.assertLess(
+            body.index("Software Update"),
+            body.index(">Neustarten…</button>"),
+        )
+        self.assertLess(
+            body.index(">Neustarten…</button>"),
+            body.index(">Herunterfahren…</button>"),
+        )
+        self.assertIn("admin-link-switches", body)
         self.assertNotIn("System Herunterfahren", body)
         self.assertIn("admin-link-controls", body)
         self.assertIn('data-link-control="mqtt"', body)
@@ -365,6 +376,57 @@ class AdminOverviewFlaskTests(unittest.TestCase):
         self.assertNotIn("admin-shutdown-box", body)
         self.assertIn("data-update-panel", body)
         self.assertIn("data-shutdown-panel", body)
+
+    def test_software_update_button_hidden_when_current(self):
+        self._login()
+        fake_dash = {
+            "log": {"errors": [], "warnings": []},
+            "want_ack_on_dm": False,
+            "dm_delivery_24h": None,
+        }
+        with patch("modules.host_power.helper_available", return_value=True):
+            with patch("modules.host_update.helper_available", return_value=True):
+                with patch(
+                    "modules.host_update.update_available", return_value=False
+                ):
+                    with patch(
+                        "modules.host_update.update_running", return_value=False
+                    ):
+                        with patch(
+                            "modules.web_dashboard.collect_dashboard",
+                            return_value=fake_dash,
+                        ):
+                            with patch(
+                                "modules.web_dashboard.render_admin_log_alerts_html",
+                                return_value="<div></div>",
+                            ):
+                                with patch(
+                                    "modules.web_dashboard.render_host_metrics_html",
+                                    return_value='<div id="host-metrics"></div>',
+                                ):
+                                    with patch(
+                                        "modules.link_status.collect_link_status",
+                                        return_value={
+                                            "html": "<div>kpi</div>",
+                                            "controls": {
+                                                "lora_tx_enabled": True,
+                                                "mqtt_enabled": False,
+                                            },
+                                            "hardware": [],
+                                            "mqtt": {},
+                                            "rates": {},
+                                            "can_control": True,
+                                            "ts": 0,
+                                        },
+                                    ):
+                                        r = self.client.get("/choose")
+        self.assertEqual(r.status_code, 200)
+        body = r.get_data(as_text=True)
+        self.assertNotIn("Software Update", body)
+        self.assertNotIn("admin-update-btn", body)
+        self.assertIn("host-update.js?v=5", body)
+        self.assertIn("admin-system-action-slot", body)
+        self.assertIn(">Herunterfahren…</button>", body)
 
     def test_link_control_mqtt_roundtrip(self):
         self._login()

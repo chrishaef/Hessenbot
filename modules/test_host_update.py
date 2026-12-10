@@ -85,6 +85,44 @@ class HostUpdateHelperTests(unittest.TestCase):
         with patch.object(host_update, "_check_origin_main_ahead", side_effect=OSError):
             self.assertFalse(host_update.update_available(cache_ttl=1))
 
+    def test_update_running_and_cache_invalidate(self):
+        host_update.reset_update_available_cache()
+        with patch.object(host_update, "read_status", return_value={"state": "running"}):
+            self.assertTrue(host_update.update_running())
+        with patch.object(host_update, "read_status", return_value={"state": "ok"}):
+            self.assertFalse(host_update.update_running())
+        with patch.object(host_update, "_check_origin_main_ahead", return_value=True):
+            self.assertTrue(host_update.update_available(cache_ttl=3600))
+        host_update.maybe_invalidate_available_cache({"state": "ok"})
+        with patch.object(host_update, "_check_origin_main_ahead", return_value=False):
+            self.assertFalse(host_update.update_available(cache_ttl=3600))
+
+    def test_check_origin_main_ahead_compares_revs(self):
+        import types
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(host_update, "repo_root", return_value=tmp):
+                self.assertFalse(host_update._check_origin_main_ahead())
+            os.makedirs(os.path.join(tmp, ".git"))
+            calls: list[list[str]] = []
+
+            def fake_run(cmd, **kwargs):
+                calls.append(list(cmd))
+                if "fetch" in cmd:
+                    return types.SimpleNamespace(returncode=0, stdout="")
+                if "rev-parse" in cmd and "origin/main" in cmd:
+                    return types.SimpleNamespace(returncode=0, stdout="aaaa\n")
+                if "rev-parse" in cmd and "HEAD" in cmd:
+                    return types.SimpleNamespace(returncode=0, stdout="bbbb\n")
+                if "rev-list" in cmd:
+                    return types.SimpleNamespace(returncode=0, stdout="2\n")
+                return types.SimpleNamespace(returncode=1, stdout="")
+
+            with patch.object(host_update, "repo_root", return_value=tmp):
+                with patch("modules.host_update.subprocess.run", side_effect=fake_run):
+                    self.assertTrue(host_update._check_origin_main_ahead())
+            self.assertTrue(any("fetch" in c for c in calls))
+
 
 class HostUpdateInstallScriptTests(unittest.TestCase):
     def _env(self, tmp: str, repo: str) -> dict:
