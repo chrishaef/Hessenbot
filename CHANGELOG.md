@@ -7,7 +7,9 @@ Notable changes for Hessenbot (Meshhessen). Format inspired by [Keep a Changelog
 ### Changed
 
 - **Admin Mesh-DM / Kanal Compose**: Eingabefeld breit/mehrzeilig, Senden als kompakter Icon-Button (auch mobil); gleiche Korrektur im Kanal-Tab
-- **Admin Mesh-DM Verlauf**: zeigt den vollen Wire-Text (`Mail: … From: …` inkl. ACK-Hinweis); BBS-Status als schlanke Systemzeile statt Nachrichtenkachel
+- **Admin Mesh-DM Verlauf**: zeigt den vollen Wire-Text (`Mail: … From: …` inkl. ACK-Hinweis); BBS-Status als schlanke Systemzeile statt Nachrichtenkachel; bei ACK-Pflicht „Zugestellt - noch nicht bestätigt“ (gelb), „Bestätigt“ grün
+- **Admin BBS**: BBS-DM-Warteschlange inkl. Löschen direkt auf der BBS-Seite
+- **Öffentliches Portal BBS-DM**: zugestellte DMs bleiben ~24 h sichtbar (Delivery-Log); Static-Assets mit Cache-Bust (`style.css?v=21`, `mesh-chat.js?v=21`)
 - **Admin Mesh-DM / Kanal**: Interface-/Radio-Auswahl entfernt — Versand nutzt das einzige verbundene Interface; BBS-DM-Checkbox-Texte „(Zustellung sobald Node erreichbar)“ und Lesebestätigung „(erfordert ACK Antwort durch Empfänger)“
 - **Admin Mesh-DM BBS-Status**: Verlauf zeigt die Nachricht einmal (kein doppeltes Mail-Log); Stufen hervorgehoben: ohne ACK „Eingereicht“/„Zugestellt“, mit ACK zusätzlich „Bestätigt“; Zwischenstatus (Warten/Zustellversuch) bleiben. Mail-From nutzt Bot-Kurzname + Node-ID statt `!00000000`
 - **Öffentliches/Admin-BBS**: Zeitstempel wieder sichtbar (`load_bbsdb` behält `when`; Anzeige `DD.MM.YYYY HH:MM`, Europe/Berlin)

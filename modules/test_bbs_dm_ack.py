@@ -182,9 +182,10 @@ class BbsDmAckTests(unittest.TestCase):
         self.assertTrue(
             any("Node-Empfang bestätigt" in str(c) for c in self._notify_mock.call_args_list)
         )
-        self.assertTrue(
+        # Yellow pending stage is recorded at send time, not again on mesh ACK.
+        self.assertFalse(
             any(
-                c.args and c.args[1] == "Zugestellt"
+                c.args and "Zugestellt" in str(c.args[1])
                 for c in self._ui_status_mock.call_args_list
             )
         )
@@ -203,19 +204,19 @@ class BbsDmAckTests(unittest.TestCase):
         with mock.patch.object(self.bbs, "node_known_in_nodedb", return_value=True), mock.patch.object(
             self.bbs, "_send_dm_to_recipient", return_value=True
         ):
-            self.bbs.bbs_deliver_entry(entry, device_id=1)
+            self.assertEqual(self.bbs.bbs_deliver_entry(entry, device_id=1), "awaiting_user_ack")
         self.assertTrue(
             any(
                 c.args and str(c.args[1]).startswith("Zustellversuch ")
                 for c in self._ui_status_mock.call_args_list
             )
         )
-        entry["state"] = self.bbs.DM_STATE_AWAITING_USER_ACK
-        self._ui_status_mock.reset_mock()
-        self.bbs.bbs_on_mesh_delivery_result(77, True, device_id=1)
         self.assertTrue(
             any(
-                c.args and c.args[1] == "Zugestellt" and c.kwargs.get("stage")
+                c.args
+                and c.args[1] == "Zugestellt - noch nicht bestätigt"
+                and c.kwargs.get("stage")
+                and c.kwargs.get("stage_tone") == "pending"
                 for c in self._ui_status_mock.call_args_list
             )
         )

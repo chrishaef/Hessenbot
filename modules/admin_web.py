@@ -1028,7 +1028,7 @@ def create_app(
 </div>
 <script type="application/json" id="mesh-chat-config">{json.dumps(cfg_json)}</script>
 <script>window.__MESH_CHAT__ = JSON.parse(document.getElementById('mesh-chat-config').textContent);</script>
-<script src="/static/portal/mesh-chat.js?v=20"></script>
+<script src="/static/portal/mesh-chat.js?v=21"></script>
 """
         else:
             inner = f"""
@@ -1044,7 +1044,7 @@ def create_app(
 </div>
 <script type="application/json" id="mesh-chat-config">{json.dumps(cfg_json)}</script>
 <script>window.__MESH_CHAT__ = JSON.parse(document.getElementById('mesh-chat-config').textContent);</script>
-<script src="/static/portal/mesh-chat.js?v=20"></script>
+<script src="/static/portal/mesh-chat.js?v=21"></script>
 """
         return _render_admin_template(
             inner,
@@ -1160,6 +1160,9 @@ def create_app(
                 row["bbs_dm"] = True
             if m.get("bbs_stage"):
                 row["bbs_stage"] = True
+            tone = str(m.get("bbs_stage_tone") or "").strip().lower()
+            if tone in ("pending", "ok", "info"):
+                row["bbs_stage_tone"] = tone
             transport = m.get("transport")
             if transport in ("mqtt", "radio", "radio+mqtt"):
                 row["transport"] = transport
@@ -2697,14 +2700,52 @@ def create_app(
             )
         table = "".join(rows_html) if rows_html else '<tr><td colspan="6">Keine Nachrichten.</td></tr>'
 
+        # Compact BBS-DM section on the same Admin BBS page (with delete).
+        dm_rows: list[str] = []
+        for idx, dm in enumerate(bbs.bbs_dm):
+            if idx == 0 or bbs.is_placeholder_dm(dm, idx):
+                continue
+            to_h = html_escape(bbs.bbs_party_display_label(bbs.dm_to(dm)))
+            from_h = html_escape(bbs.bbs_party_display_label(bbs.dm_from(dm)))
+            body_txt = bbs.dm_body(dm)
+            preview = html_escape(body_txt[:80] + ("…" if len(body_txt) > 80 else ""))
+            status = html_escape(bbs.bbs_dm_status_label(dm))
+            want_ack = "ja" if bbs.dm_require_user_ack(dm) else "nein"
+            del_dm = (
+                f'<form method="post" action="{url_for("bbs_dm_delete", idx=idx)}" style="display:inline" '
+                f'onsubmit="return confirm(\'BBS-DM #{idx} wirklich löschen?\');">'
+                '<button type="submit" class="btn btn-sm btn-danger">Löschen</button></form>'
+            )
+            dm_rows.append(
+                "<tr>"
+                f"<td><code>{idx}</code></td>"
+                f"<td><code>{from_h}</code></td>"
+                f"<td><code>{to_h}</code></td>"
+                f"<td>{status}</td>"
+                f"<td>{want_ack}</td>"
+                f'<td class="cell-dm-text">{preview}</td>'
+                f"<td>{del_dm}</td>"
+                "</tr>"
+            )
+        dm_table = (
+            "".join(dm_rows) if dm_rows else '<tr><td colspan="7">Keine BBS-DMs in der Warteschlange.</td></tr>'
+        )
+
         body = (
             hint
-            + f'<p><a class="btn btn-success mb-3" href="{url_for("bbs_new")}">Neue Nachricht</a></p>'
-            + '<div class="table-scroll"><table class="nodes-table table-dark table-bordered">'
+            + f'<p><a class="btn btn-success mb-3" href="{url_for("bbs_new")}">Neue Nachricht</a> '
+            + f'<a class="btn btn-outline-success mb-3" href="{url_for("bbs_dm_new")}">Neue BBS-DM</a> '
+            + f'<a class="btn btn-outline-secondary mb-3" href="{url_for("bbs_dm_index")}">BBS-DM Details</a></p>'
+            + '<h3 class="h6 section-title mb-2"><i class="bi bi-inboxes me-2 text-success"></i>Öffentliche BBS-Nachrichten</h3>'
+            + '<div class="table-scroll mb-4"><table class="nodes-table table-dark table-bordered">'
             + "<thead><tr><th>#</th><th>Betreff</th><th>Vorschau</th><th>Von (Node)</th><th>Zeit</th><th></th></tr></thead>"
             + f"<tbody>{table}</tbody></table></div>"
-            + f'<p class="small text-muted">Speicher: <code>{html_escape(st.bbsdb)}</code> · '
-            + f'<a href="{url_for("bbs_dm_index")}">BBS-DMs verwalten</a></p>'
+            + '<h3 class="h6 section-title mb-2"><i class="bi bi-envelope-paper me-2 text-success"></i>BBS-DMs (Warteschlange)</h3>'
+            + '<div class="table-scroll"><table class="nodes-table table-dark table-bordered table-bbs-dm">'
+            + "<thead><tr><th>#</th><th>Von</th><th>An</th><th>Status</th><th>ACK</th><th>Text</th><th></th></tr></thead>"
+            + f"<tbody>{dm_table}</tbody></table></div>"
+            + f'<p class="small text-muted mt-2">Speicher: <code>{html_escape(st.bbsdb)}</code> · '
+            + f'DMs: <code>data/bbsdm.pkl</code></p>'
         )
 
         return _render_admin_template("""

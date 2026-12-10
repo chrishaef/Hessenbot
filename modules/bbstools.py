@@ -415,10 +415,12 @@ def bbs_dm_record_ui_status(
     device_id: int = 1,
     *,
     stage: bool = False,
+    stage_tone: str = "",
 ) -> None:
     """Push a BBS-DM system line into the Admin Mesh-DM feed (polling ring).
 
-    ``stage=True`` marks the main milestones Eingereicht / Zugestellt / Bestätigt.
+    ``stage=True`` marks milestones. ``stage_tone``: ``ok`` (green),
+    ``pending`` (yellow, e.g. Zugestellt waiting for user ACK), or empty.
     """
     try:
         to_i = int(to_node)
@@ -441,6 +443,9 @@ def bbs_dm_record_ui_status(
         except (TypeError, ValueError):
             iface = default_mesh_interface()
         now = datetime.now()
+        tone = str(stage_tone or "").strip().lower()
+        if tone not in ("ok", "pending", "info"):
+            tone = "ok" if stage else ""
         ev: dict[str, Any] = {
             "time": now.isoformat(timespec="milliseconds"),
             "time_short": now.strftime("%H:%M:%S"),
@@ -453,6 +458,8 @@ def bbs_dm_record_ui_status(
             "source": "bbs-status",
             "bbs_stage": bool(stage),
         }
+        if tone:
+            ev["bbs_stage_tone"] = tone
         ev.update(_dest_peer_fields(to_i, iface))
         record_optimistic(ev)
     except Exception as e:
@@ -806,7 +813,7 @@ def bbs_post_dm(toNode, message, fromNode, require_user_ack: bool = False):
         except Exception:
             ui_iface = 1
         bbs_dm_record_ui_message(to_i, _format_mail_body(entry, ui_iface), device_id=ui_iface)
-        bbs_dm_record_ui_status(to_i, "Eingereicht", stage=True)
+        bbs_dm_record_ui_status(to_i, "Eingereicht", stage=True, stage_tone="ok")
         bbs_dm_record_ui_status(to_i, "Warten auf Empfänger-Aktivität")
 
         if not node_known_in_nodedb(to_i):
@@ -1056,7 +1063,13 @@ def bbs_deliver_entry(entry: dict, device_id: int = 1, channel: int = 0, *, forc
                     pass
                 save_bbsdm()
                 _notify_sender(entry, f"BBS-DM zugestellt an {to_n}", device_id)
-                bbs_dm_record_ui_status(to_n, "Zugestellt", device_id, stage=True)
+                logger.info(
+                    f"System: BBS DM Delivery: from={dm_from(entry)} to={to_n} "
+                    f"ack=False msg_id=-"
+                )
+                bbs_dm_record_ui_status(
+                    to_n, "Zugestellt", device_id, stage=True, stage_tone="ok"
+                )
                 return "delivered"
             # Keep in queue for the next live packet trigger (do not drop on send fail).
             entry["state"] = DM_STATE_QUEUED
@@ -1070,6 +1083,15 @@ def bbs_deliver_entry(entry: dict, device_id: int = 1, channel: int = 0, *, forc
             f"System: BBS DM Delivery (ACK pending): from={dm_from(entry)} to={to_n} "
             f"msg_id={mid} attempt={attempt} mesh_req={entry.get('mesh_request_id')}"
         )
+        if ok:
+            # Mesh send succeeded; user-ACK still open → yellow pending stage.
+            bbs_dm_record_ui_status(
+                to_n,
+                "Zugestellt - noch nicht bestätigt",
+                device_id,
+                stage=True,
+                stage_tone="pending",
+            )
         return "awaiting_user_ack" if ok else "send_failed"
 
 
@@ -1174,7 +1196,9 @@ def bbs_handle_user_ack(from_node: int, msg_id: Optional[str] = None, device_id:
             f"Nutzer bestätigt: ID {mid_ok} von Empfänger {from_node}",
             device_id,
         )
-        bbs_dm_record_ui_status(from_node, "Bestätigt", device_id, stage=True)
+        bbs_dm_record_ui_status(
+            from_node, "Bestätigt", device_id, stage=True, stage_tone="ok"
+        )
         try:
             bbs_dm.remove(target)
         except ValueError:
@@ -1249,7 +1273,7 @@ def bbs_on_mesh_delivery_result(
             mid = dm_msg_id(msg) or "?"
             if success and prev is not True:
                 _notify_sender(msg, f"Node-Empfang bestätigt (ID {mid})", device_id)
-                bbs_dm_record_ui_status(target, "Zugestellt", device_id, stage=True)
+                # UI stage already set at send time as yellow pending user-ACK.
             elif not success and prev is not False:
                 _notify_sender(msg, f"Node-Empfang fehlgeschlagen/offen (ID {mid})", device_id)
             break

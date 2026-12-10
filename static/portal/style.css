@@ -2248,10 +2248,18 @@ pre.admin-pre {
 }
 
 .mesh-sys-line--stage {
-  border-left-color: rgba(25, 135, 84, 0.85);
   background: transparent;
   color: var(--text-primary, #212529);
   font-weight: 600;
+}
+
+.mesh-sys-line--ok {
+  border-left-color: rgba(25, 135, 84, 0.85);
+}
+
+.mesh-sys-line--pending {
+  border-left-color: rgba(196, 150, 20, 0.95);
+  color: #8a6d0b;
 }
 
 .mesh-sys-line-time {
@@ -2278,6 +2286,11 @@ pre.admin-pre {
 .mesh-sys-line-badge--stage {
   background: rgba(25, 135, 84, 0.2);
   color: #146c43;
+}
+
+.mesh-sys-line-badge--pending {
+  background: rgba(255, 193, 7, 0.28);
+  color: #9a7400;
 }
 
 .mesh-sys-line-text {
@@ -2433,9 +2446,17 @@ pre.admin-pre {
 }
 
 [data-bs-theme="dark"] .mesh-sys-line--stage {
-  border-left-color: rgba(110, 200, 150, 0.85);
   background: transparent;
   color: #e8f5ee;
+}
+
+[data-bs-theme="dark"] .mesh-sys-line--ok {
+  border-left-color: rgba(110, 200, 150, 0.85);
+}
+
+[data-bs-theme="dark"] .mesh-sys-line--pending {
+  border-left-color: rgba(255, 193, 7, 0.85);
+  color: #ffd666;
 }
 
 [data-bs-theme="dark"] .mesh-sys-line-badge {
@@ -2446,6 +2467,11 @@ pre.admin-pre {
 [data-bs-theme="dark"] .mesh-sys-line-badge--stage {
   background: rgba(110, 200, 150, 0.22);
   color: #a8e6c3;
+}
+
+[data-bs-theme="dark"] .mesh-sys-line-badge--pending {
+  background: rgba(255, 193, 7, 0.25);
+  color: #ffd666;
 }
 
 [data-bs-theme="dark"] .mesh-msg-badge--stage {

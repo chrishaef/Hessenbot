@@ -593,9 +593,11 @@ def _parse_meshbot_log_uncached(log_path: str, max_lines: int = 25000) -> Dict[s
 
     for line in lines:
         plain = _strip_ansi(line)
-        timestamp_match = re.match(r"(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}),\d+", line)
-        if timestamp_match:
-            timestamp = _parse_ts_from_log_line(line)
+        # Accept "YYYY-MM-DD HH:MM:SS" with or without ",mmm" fractional seconds.
+        # Older/manual lines without ms must still count for BBS-DM 24h retention.
+        ts = _parse_ts_from_log_line(plain) or _parse_ts_from_log_line(line)
+        if ts is not None:
+            timestamp = ts
         in_window = timestamp is not None and timestamp >= cutoff_24h
 
         if in_window and ("Bot detected Commands" in line or "LLM Query:" in line):
@@ -1127,13 +1129,28 @@ def _render_bbs_dm_queue_html(
         except Exception:
             # Never let one bad queue row blank the whole public dashboard.
             continue
-    for entry in reversed(delivered[-15:]):
+    # Live queue keys — avoid double-listing ACK-pending rows that also hit the
+    # "BBS DM Delivery" log while still awaiting user ACK.
+    live_keys = set()
+    for row in queue:
+        try:
+            if is_placeholder_dm(row, -1):
+                continue
+            fi, ti = _bbs_dm_row_ids(row)
+            live_keys.add((str(fi or ""), str(ti or "")))
+        except Exception:
+            continue
+
+    for entry in reversed(delivered[-25:]):
         try:
             to_id = entry.get("to_id") or ""
             from_id = entry.get("from_id") or ""
             received = str(entry.get("time") or "")
             if not to_id and entry.get("to"):
                 to_id = str(entry.get("to"))
+            key = (str(from_id or ""), str(to_id or ""))
+            if key in live_keys and key != ("", ""):
+                continue
             sent = _lookup_dm_sent_time(
                 queued_log, from_id, to_id, before=received
             )
@@ -2798,15 +2815,50 @@ def _stats_sections(data: Dict[str, Any], *, messages_channel: Optional[int] = N
     }
 
 
+def _bbs_dm_public_badge_count(
+    queue: List[Any], delivered: List[Dict[str, Any]]
+) -> int:
+    """Match visible public BBS-DM rows: live queue + delivered (deduped, 24h)."""
+    try:
+        from modules.bbstools import is_placeholder_dm
+    except Exception:
+        is_placeholder_dm = lambda _row, _idx=-1: False  # noqa: E731
+    live_keys: set[tuple[str, str]] = set()
+    n = 0
+    for row in queue:
+        try:
+            if is_placeholder_dm(row, -1):
+                continue
+            fi, ti = _bbs_dm_row_ids(row)
+            live_keys.add((str(fi or ""), str(ti or "")))
+            n += 1
+        except Exception:
+            continue
+    for entry in delivered[-25:]:
+        try:
+            to_id = entry.get("to_id") or entry.get("to") or ""
+            from_id = entry.get("from_id") or ""
+            key = (str(from_id or ""), str(to_id or ""))
+            if key in live_keys and key != ("", ""):
+                continue
+            if not to_id and not from_id:
+                continue
+            n += 1
+        except Exception:
+            continue
+    return n
+
+
 def _bbs_sections(data: Dict[str, Any]) -> Dict[str, str]:
     log = data["log"]
     rt = data["runtime"]
     bbs_public = rt.get("bbs_public_messages") or []
     bbs_dm_queue = rt.get("bbs_dm_queue") or []
+    bbs_dm_delivered = log.get("bbs_dm_delivered") or []
     try:
         bbs_dm_html = _render_bbs_dm_queue_html(
             bbs_dm_queue,
-            log.get("bbs_dm_delivered") or [],
+            bbs_dm_delivered,
             log.get("bbs_dm_queued") or [],
             enabled=bool(rt.get("bbs_enabled")),
         )
@@ -2817,6 +2869,7 @@ def _bbs_sections(data: Dict[str, Any]) -> Dict[str, str]:
             '<p class="alert alert-warning mb-0">BBS-DMs konnten nicht geladen '
             f"werden ({html_escape(type(e).__name__)}).</p>"
         )
+    dm_badge = _bbs_dm_public_badge_count(bbs_dm_queue, bbs_dm_delivered)
     return {
         "bbs_public": _section_html(
             "inboxes",
@@ -2825,7 +2878,9 @@ def _bbs_sections(data: Dict[str, Any]) -> Dict[str, str]:
             intro='<p class="small text-muted mb-2">Absender, Zeit, Betreff und Text · neueste zuerst</p>',
             badge=len(bbs_public),
         ),
-        "bbs_dm": _section_html("envelope-paper", "BBS-DM Warteschlange", bbs_dm_html, badge=len(bbs_dm_queue)),
+        "bbs_dm": _section_html(
+            "envelope-paper", "BBS-DM Warteschlange", bbs_dm_html, badge=dm_badge
+        ),
     }
 
 

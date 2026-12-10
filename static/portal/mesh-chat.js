@@ -245,17 +245,31 @@
     const text = (m.text || "").trim() || "—";
     const time = m.time_short || "";
     const stage = !!m.bbs_stage;
+    let tone = String(m.bbs_stage_tone || "").toLowerCase();
+    if (stage && !tone) {
+      // Backward-compatible: detect pending ACK wording.
+      tone = /noch nicht bestätigt/i.test(text) ? "pending" : "ok";
+    }
     const line = document.createElement("div");
-    line.className = "mesh-sys-line" + (stage ? " mesh-sys-line--stage" : "");
+    let cls = "mesh-sys-line";
+    if (stage) {
+      cls += " mesh-sys-line--stage";
+      if (tone === "pending") cls += " mesh-sys-line--pending";
+      else cls += " mesh-sys-line--ok";
+    }
+    line.className = cls;
     line.dataset.mid = m.mid || "";
+    line.setAttribute("role", "status");
 
     const timeEl = document.createElement("time");
     timeEl.className = "mesh-sys-line-time";
     timeEl.textContent = time;
 
     const badgeEl = document.createElement("span");
-    badgeEl.className =
-      "mesh-sys-line-badge" + (stage ? " mesh-sys-line-badge--stage" : "");
+    let badgeCls = "mesh-sys-line-badge";
+    if (stage && tone === "pending") badgeCls += " mesh-sys-line-badge--pending";
+    else if (stage) badgeCls += " mesh-sys-line-badge--stage";
+    badgeEl.className = badgeCls;
     badgeEl.textContent = stage ? "Status" : "System";
 
     const textEl = document.createElement("span");
