@@ -6,6 +6,7 @@ Notable changes for Hessenbot (Meshhessen). Format inspired by [Keep a Changelog
 
 ### Fixed
 
+- **`!warning`**: kompaktere Mesh-Antworten — kein „Standort bekannt“, keine Handlungs-/Hinweis-Wände; Details als kurze Klausel; weniger Chunks; korrekte Reihenfolge
 - **Admin Software Update**: Button bleibt sichtbar mit Helper + Recht (Ahead nur Hinweis); Remote-Tip ohne lokale Objekte zählt als ahead (`ls-remote` ohne Fetch) — kein dauerhaftes Verstecken mehr
 - **`!warning` / `!dealert`**: Wenn das NINA-Kreis-Dashboard leer ist, obwohl DWD-Wetterwarnungen aktiv sind, ergänzt der Bot DWD-Warnzellen aus dem dokumentierten WarnWetter-Feed ([dwd.api.bund.dev](https://dwd.api.bund.dev/) CDN `warnings.json`, Fallback JSONP) für denselben Kreis — NINA/Katwarn/MoWaS bleiben Primärquelle
 - **`!dealert`**: gilt fest für **ganz Hessen** (alle Kreise ARS `06…`), nicht mehr `myRegionalKeysDE` / Bot-Position; gleiche Titel werden zu Gebiets-Counts zusammengefasst; Portal `/befehle` + FAQ + README/Admin-Labels angepasst

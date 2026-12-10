@@ -617,11 +617,14 @@ def handle_warning(message_from_id, deviceID, channel_number, isDM, message=""):
         )
         if not parts:
             return WARNING_NONE_MSG
+        # Send chunks in order here; returning only parts[0] after sending the
+        # rest first used to reverse the mesh order (Standort last, etc.).
         dest = message_from_id if my_settings.useDMForResponse or isDM else 0
-        for extra in parts[1:]:
-            time.sleep(my_settings.splitDelay)
-            send_message(extra, channel_number, dest, deviceID)
-        return parts[0]
+        for i, part in enumerate(parts):
+            if i:
+                time.sleep(my_settings.splitDelay)
+            send_message(part, channel_number, dest, deviceID)
+        return ""
 
     resolved = _resolve_cmd_location(
         message, message_from_id, deviceID, ("warning", "dealert"),

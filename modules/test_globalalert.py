@@ -175,6 +175,72 @@ class GlobalAlertFetchTest(unittest.TestCase):
         self.assertIn("FROST", text)
         self.assertIn("Fulda", text)
 
+    def test_compact_warning_detail_strips_boilerplate(self):
+        item = ga._dwd_item_to_dashboard(
+            "106631000",
+            {
+                "headline": "Amtliche WARNUNG vor GLÄTTE",
+                "regionName": "Kreis Fulda",
+                "description": "Es besteht oberhalb 600 m Glättegefahr.",
+                "instruction": "Hinweis auf: Rutschgefahr.\nHandlungsempfehlungen:\nVorsichtig fahren",
+                "start": 1,
+                "end": 2,
+            },
+        )
+        detail = ga._compact_warning_detail(item)
+        self.assertIn("600 m", detail)
+        self.assertNotIn("Handlungsempfehlungen", detail)
+        self.assertNotIn("Hinweis auf", detail)
+        self.assertFalse(detail.startswith("Es besteht"))
+
+    @patch("modules.globalalert._fetch_warning_items")
+    def test_build_warning_messages_omits_gps_note_and_packs(self, mock_items):
+        mock_items.return_value = [
+            ga._dwd_item_to_dashboard(
+                "106631000",
+                {
+                    "headline": "Amtliche WARNUNG vor GLÄTTE",
+                    "description": "Es besteht oberhalb 600 m Glättegefahr.",
+                    "instruction": "Handlungsempfehlungen:\nVorsichtig fahren",
+                    "start": 1,
+                    "end": 2,
+                },
+            ),
+            ga._dwd_item_to_dashboard(
+                "106631000",
+                {
+                    "headline": "Amtliche WARNUNG vor FROST",
+                    "description": "Es tritt oberhalb 600 m leichter Frost bis -1 °C auf.",
+                    "instruction": "",
+                    "start": 3,
+                    "end": 4,
+                },
+                index=1,
+            ),
+        ]
+        parts = ga.build_warning_messages(
+            50.5, 9.2, from_gps=True, include_detail=True, source="gps"
+        )
+        blob = "\n".join(parts)
+        self.assertNotIn("Standort bekannt", blob)
+        self.assertIn("GLÄTTE", blob)
+        self.assertIn("FROST", blob)
+        self.assertLessEqual(len(parts), 2)
+        channel = ga.build_warning_messages(
+            50.5, 9.2, from_gps=True, include_detail=False, source="gps"
+        )
+        self.assertEqual(len(channel), 1)
+        self.assertIn("GLÄTTE", channel[0])
+        place = ga.build_warning_messages(
+            50.5,
+            9.2,
+            from_gps=False,
+            include_detail=False,
+            source="arg-place",
+            label="Fulda",
+        )
+        self.assertTrue(place[0].startswith("📍 Standort: Fulda"))
+
 
 if __name__ == "__main__":
     unittest.main()
