@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Hessenbot installer: systemd units (single source for mesh_bot.service) and reporting timer.
+# Hessenbot installer: systemd unit for mesh_bot.service.
 # Also sourced by etc/install_service.sh.
 # shellcheck shell=bash disable=SC2034,SC2015,SC2153
 
@@ -45,56 +45,28 @@ WantedBy=multi-user.target
 EOF
 }
 
-render_reporting_units() {
-    local user="$1" group="$2" path="$3" py="$4" out_dir="$5"
-    cat >"$out_dir/mesh_bot_reporting.service" <<EOF
-[Unit]
-Description=Hessenbot reporting
-After=network.target
-
-[Service]
-Type=oneshot
-User=$user
-Group=$group
-WorkingDirectory=$path
-ExecStart=$py etc/report_generator5.py
-Environment=PYTHONUNBUFFERED=1
-
-[Install]
-WantedBy=timers.target
-EOF
-    cat >"$out_dir/mesh_bot_reporting.timer" <<EOF
-[Unit]
-Description=Hessenbot reporting task
-
-[Timer]
-OnCalendar=*-*-* 04:20:00
-Persistent=true
-Unit=mesh_bot_reporting.service
-
-[Install]
-WantedBy=timers.target
-EOF
+remove_legacy_reporting_units() {
+    # Old static HTML report timer (replaced by Flask portal). Safe if absent.
+    for unit in mesh_bot_reporting.timer mesh_bot_reporting.service; do
+        if systemctl cat "$unit" &>/dev/null; then
+            run systemctl disable --now "$unit" || true
+            rm -f "/etc/systemd/system/$unit"
+        fi
+    done
+    run systemctl daemon-reload || true
 }
 
 install_hessenbot_services() {
     CURRENT_PHASE="services"
-    step "systemd: mesh_bot.service + Reporting-Timer"
+    step "systemd: mesh_bot.service"
     render_mesh_bot_unit "$HB_USER" "$HB_USER" "$HB_DIR" "/usr/bin/bash $HB_DIR/launch.sh mesh" 1 1 |
         write_file /etc/systemd/system/mesh_bot.service 644 root:root
 
-    local tmp
-    tmp="$(mktemp -d)"
-    render_reporting_units "$HB_USER" "$HB_USER" "$HB_DIR" "$HB_VENV/bin/python" "$tmp"
-    write_file /etc/systemd/system/mesh_bot_reporting.service 644 root:root <"$tmp/mesh_bot_reporting.service"
-    write_file /etc/systemd/system/mesh_bot_reporting.timer 644 root:root <"$tmp/mesh_bot_reporting.timer"
-    rm -rf "$tmp"
+    remove_legacy_reporting_units
 
     run systemctl daemon-reload
     run systemctl enable mesh_bot.service
-    run systemctl enable --now mesh_bot_reporting.timer
     manifest_add "UNIT	mesh_bot.service"
-    manifest_add "UNIT	mesh_bot_reporting.timer"
 }
 
 start_hessenbot() {

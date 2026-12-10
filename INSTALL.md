@@ -267,25 +267,17 @@ On Pi installs with systemd, the same `update.sh` can be started from the Admin 
 
 ### Purpose
 
-`launch.sh` is a convenience script for starting Hessenbot or generating reports within the Python virtual environment. It ensures the correct environment is activated and the appropriate script is run.
+`launch.sh` starts Hessenbot (or a small utility) inside the project Python virtual environment. Public statistics and dashboards are served by the **Flask web portal** (`[webAdmin]`), not by static HTML report scripts.
 
 ### How to Use
 
-From your project root, run one of the following commands:
+From your project root:
 
-- Launch Hessenbot (mesh_bot):  
+- Launch Hessenbot (`mesh_bot.py`):  
   ```sh
   bash launch.sh mesh
   ```
-- Generate HTML report:  
-  ```sh
-  bash launch.sh html
-  ```
-- Generate HTML5 report:  
-  ```sh
-  bash launch.sh html5
-  ```
-- Add a favorite (calls `script/addFav.py`):  
+- Add a favorite node (`script/addFav.py`):  
   ```sh
   bash launch.sh add
   ```
@@ -295,14 +287,13 @@ From your project root, run one of the following commands:
 - Ensures you are in the project directory.
 - Copies `config.template` to `config.ini` if no config exists.
 - Activates the Python virtual environment (`venv`).
-- Runs the selected Python script based on your argument.
-- Deactivates the virtual environment when done.
+- Runs the selected script, then deactivates the venv.
 
 ### Note
 
-- The script requires a Python virtual environment (`venv`) to be present in the project directory.
-- If `venv` is missing, the script will exit with an error message.
-- Always provide an argument (`mesh`, `html`, `html5`, or `add`) to specify what you want to launch.
+- Requires `./venv` in the project directory.
+- Legacy `html` / `html5` report modes and `mesh_bot_reporting.timer` were removed; use the portal instead (`enabled = True` under `[webAdmin]`, default port 5000).
+- On `./update.sh`, any leftover reporting systemd units are disabled and deleted.
 
 ## Troubleshooting
 

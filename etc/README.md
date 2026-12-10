@@ -3,8 +3,8 @@
 Supporting files and resources for Hessenbot:
 
 - **Custom Scripts**: Example or utility scripts (e.g. `custom_scheduler.template` for scheduled tasks).
-- **Service templates**: `mesh_bot.tmp`, `mesh_bot_reporting.tmp` — used by `install.sh`.
-- **Reports**: `report_generator.py` / `report_generator5.py` — static HTML from logs (output: `etc/report_output/`).
+- **Service template**: `mesh_bot.tmp` — used by `install.sh` (systemd `mesh_bot.service`).
+- **Statistics**: live Flask portal (`modules/web_dashboard.py` / `[webAdmin]`); legacy static HTML report generators were removed.
 
 ## db_admin.py
 
