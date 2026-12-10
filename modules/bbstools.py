@@ -926,17 +926,25 @@ def _bot_node_num(device_id: int = 1) -> int:
     return 0
 
 
-def _bbs_mail_from_label(from_n: int, device_id: int = 1) -> str:
-    """Mail From: Kurzname + !hex. Web-Admin (0) → Bot-Radio-Identität."""
+def _node_short_name(node_id: int, device_id: int = 1) -> str:
+    """Meshtastic short name for ``node_id``, or empty string."""
     try:
         import modules.system as sm
 
+        return str(sm.get_name_from_number(int(node_id), "short", device_id) or "").strip()
+    except Exception:
+        return ""
+
+
+def _bbs_mail_from_label(from_n: int, device_id: int = 1) -> str:
+    """Mail From: Kurzname + !hex. Web-Admin (0) → Bot-Radio-Identität."""
+    try:
         node_id = int(from_n)
         if node_id <= 0:
             node_id = _bot_node_num(device_id)
             if node_id <= 0:
                 return "Hessenbot"
-        short = str(sm.get_name_from_number(node_id, "short", device_id) or "").strip()
+        short = _node_short_name(node_id, device_id)
         hex_id = f"!{int(node_id):08x}"
         if short and short.lower() != hex_id.lower() and not short.startswith("!"):
             return f"{short} {hex_id}"

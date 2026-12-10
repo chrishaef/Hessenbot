@@ -248,13 +248,10 @@ class BbsDmAckTests(unittest.TestCase):
         entry = self.bbs.migrate_dm_entry(
             {"to": 1, "body": "hi", "from": 0, "require_user_ack": True, "msg_id": "ab12"}
         )
-        import types
-        import sys
-
-        fake = types.ModuleType("modules.system")
-        fake.get_name_from_number = lambda *a, **k: "MHH"
-        with mock.patch.object(self.bbs, "_bot_node_num", return_value=0xA1B2C3D4), mock.patch.dict(
-            sys.modules, {"modules.system": fake}
+        # Patch helpers on the bbstools module — do not rely on sys.modules swaps
+        # for modules.system (fragile under CI import order).
+        with mock.patch.object(self.bbs, "_bot_node_num", return_value=0xA1B2C3D4), mock.patch.object(
+            self.bbs, "_node_short_name", return_value="MHH"
         ):
             label = self.bbs._bbs_mail_from_label(0, device_id=1)
             body = self.bbs._format_mail_body(entry, device_id=1)
