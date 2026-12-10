@@ -12,8 +12,13 @@ from typing import Any, Optional, Tuple
 from modules.paths import repo_root
 
 _CACHE: dict[str, Any] = {"checked_at": None, "available": False}
-_DEFAULT_CACHE_TTL = 3600.0
+# Positive hits stay longer; negative results expire quickly so new GitHub merges
+# show the Admin "Software Update" button after a short wait / page reload.
+_POSITIVE_CACHE_TTL = 900.0
+_NEGATIVE_CACHE_TTL = 45.0
+_DEFAULT_CACHE_TTL = _POSITIVE_CACHE_TTL
 _FETCH_TIMEOUT = 8.0
+_LS_REMOTE_TIMEOUT = 5.0
 _LOG_MAX = 64_000
 
 
@@ -148,13 +153,26 @@ def update_running() -> bool:
     return str(st.get("state") or "") == "running"
 
 
-def update_available(*, cache_ttl: float = _DEFAULT_CACHE_TTL) -> bool:
-    """True when origin/main is ahead of HEAD. Cached; failures are silent."""
+def update_available(
+    *,
+    cache_ttl: Optional[float] = None,
+    force: bool = False,
+) -> bool:
+    """True when origin/main is ahead of HEAD. Cached; failures are silent.
+
+    Negative results use a short TTL so freshly merged commits on GitHub can
+    surface the Software Update button without waiting a full hour.
+    """
     now = time.monotonic()
-    ttl = max(60.0, float(cache_ttl or _DEFAULT_CACHE_TTL))
     checked = _CACHE.get("checked_at")
-    if checked is not None and (now - float(checked)) < ttl:
-        return bool(_CACHE.get("available"))
+    cached_available = bool(_CACHE.get("available"))
+    if not force and checked is not None:
+        if cache_ttl is not None:
+            ttl = max(15.0, float(cache_ttl))
+        else:
+            ttl = _POSITIVE_CACHE_TTL if cached_available else _NEGATIVE_CACHE_TTL
+        if (now - float(checked)) < ttl:
+            return cached_available
     available = False
     try:
         available = _check_origin_main_ahead()
@@ -173,11 +191,72 @@ def maybe_invalidate_available_cache(status: Optional[dict]) -> None:
         reset_update_available_cache()
 
 
-def _check_origin_main_ahead() -> bool:
-    root = repo_root()
-    if not os.path.isdir(os.path.join(root, ".git")):
-        return False
-    # Refresh remote tip lightly; ignore network/auth failures.
+def github_https_heads_url(remote_url: str) -> str:
+    """Map a GitHub origin URL to anonymous HTTPS for ``ls-remote``.
+
+    Bot users often lack SSH keys for ``git@github.com:…`` while public HTTPS
+    ``ls-remote`` still works — without this the Update button stays hidden
+    even when main has new merges.
+    """
+    raw = (remote_url or "").strip()
+    if not raw:
+        return ""
+    owner = ""
+    repo = ""
+    if raw.startswith("git@github.com:"):
+        path = raw[len("git@github.com:") :]
+        parts = path.split("/")
+        if len(parts) >= 2:
+            owner, repo = parts[0], parts[1]
+    elif "github.com/" in raw:
+        path = raw.split("github.com/", 1)[1]
+        parts = path.split("/")
+        if len(parts) >= 2:
+            owner, repo = parts[0], parts[1]
+    elif raw.startswith("ssh://git@github.com/"):
+        path = raw[len("ssh://git@github.com/") :]
+        parts = path.split("/")
+        if len(parts) >= 2:
+            owner, repo = parts[0], parts[1]
+    repo = repo.removesuffix(".git")
+    owner = owner.strip()
+    repo = repo.strip()
+    if not owner or not repo:
+        return ""
+    return f"https://github.com/{owner}/{repo}.git"
+
+
+def _parse_ls_remote_sha(output: str) -> str:
+    line = (output or "").strip().splitlines()
+    if not line:
+        return ""
+    return (line[0].split() or [""])[0].strip()
+
+
+def _remote_main_tip(root: str) -> str:
+    """Resolve current origin/main tip without requiring a successful local fetch."""
+    tip = _parse_ls_remote_sha(
+        _git_out(
+            root,
+            ["ls-remote", "--heads", "origin", "refs/heads/main"],
+            timeout=_LS_REMOTE_TIMEOUT,
+        )
+    )
+    if tip:
+        return tip
+    origin_url = _git_out(root, ["remote", "get-url", "origin"])
+    https = github_https_heads_url(origin_url)
+    if https:
+        tip = _parse_ls_remote_sha(
+            _git_out(
+                root,
+                ["ls-remote", "--heads", https, "refs/heads/main"],
+                timeout=_LS_REMOTE_TIMEOUT,
+            )
+        )
+        if tip:
+            return tip
+    # Last resort: refresh local origin/main (needs credentials for SSH remotes).
     try:
         subprocess.run(
             ["git", "-C", root, "fetch", "--quiet", "origin", "main"],
@@ -187,23 +266,42 @@ def _check_origin_main_ahead() -> bool:
         )
     except (OSError, subprocess.TimeoutExpired):
         pass
-    tip = _git_out(root, ["rev-parse", "--verify", "origin/main"])
+    return _git_out(root, ["rev-parse", "--verify", "origin/main"])
+
+
+def _check_origin_main_ahead() -> bool:
+    root = repo_root()
+    if not os.path.isdir(os.path.join(root, ".git")):
+        return False
     head = _git_out(root, ["rev-parse", "--verify", "HEAD"])
+    tip = _remote_main_tip(root)
     if not tip or not head or tip == head:
         return False
-    count = _git_out(root, ["rev-list", "--count", "HEAD..origin/main"])
+    # tip is strictly ahead when HEAD is an ancestor of tip.
     try:
-        return int(count or "0") > 0
-    except ValueError:
+        proc = subprocess.run(
+            ["git", "-C", root, "merge-base", "--is-ancestor", head, tip],
+            check=False,
+            timeout=5.0,
+            capture_output=True,
+            text=True,
+        )
+    except (OSError, subprocess.TimeoutExpired):
         return False
+    if proc.returncode == 0:
+        return True
+    # Diverged histories: still offer update (update.sh resets to origin/main).
+    if proc.returncode == 1:
+        return True
+    return False
 
 
-def _git_out(root: str, args: list[str]) -> str:
+def _git_out(root: str, args: list[str], *, timeout: float = 5.0) -> str:
     try:
         proc = subprocess.run(
             ["git", "-C", root, *args],
             check=False,
-            timeout=5.0,
+            timeout=max(1.0, float(timeout)),
             capture_output=True,
             text=True,
         )

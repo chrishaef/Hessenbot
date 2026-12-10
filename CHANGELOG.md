@@ -6,6 +6,7 @@ Notable changes for Hessenbot (Meshhessen). Format inspired by [Keep a Changelog
 
 ### Fixed
 
+- **Admin Software Update**: Ahead-Erkennung robust gegen SSH-ohne-Key (`ls-remote` + HTTPS-Fallback auf github.com); Negativ-Cache nur ~45 s; Übersicht prüft bei jedem Laden neu — Button erscheint wieder, wenn `origin/main` neue Merges hat
 - **Admin BBS Beitragsansicht**: „Zurück“-Link zeigte unausgewertetes `{ url_for('bbs_index') }` statt `/bbs` (f-String mit zu wenigen geschweiften Klammern); CI prüft gerendertes HTML und Quell-Muster
 - **Web/Admin-Absender**: Anzeige und Labels für Aussendungen/Beiträge nur noch **Hessenbot** (nicht mehr „Hessenbot (Meshhessen Web-Admin)“ / „Web-Admin“); alte Labels bleiben erkannt; Cache-Bust `mesh-chat.js?v=23`
 
