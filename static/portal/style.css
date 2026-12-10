@@ -2266,7 +2266,7 @@ pre.admin-pre {
 }
 
 .mesh-via-logo--lora {
-  --via-logo-glow: 0, 174, 239;
+  --via-logo-glow: 0, 180, 170;
 }
 
 .mesh-via-logo--mqtt {
@@ -2722,7 +2722,7 @@ pre.admin-pre {
 }
 
 .metric-logo--lora {
-  --logo-glow: 0, 174, 239;
+  --logo-glow: 0, 180, 170;
 }
 
 .metric-logo--mqtt {
