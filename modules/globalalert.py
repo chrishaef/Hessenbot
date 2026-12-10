@@ -401,13 +401,27 @@ def _alert_title(item: dict) -> str:
 
 def _alert_provider(item: dict) -> str:
     payload = item.get("payload") if isinstance(item.get("payload"), dict) else {}
+    data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
+    provider_field = str(data.get("provider") or "").strip().upper()
     alert_id = str(payload.get("id") or item.get("id") or "").lower()
-    if "katwarn" in alert_id:
-        return "Katwarn"
-    if alert_id.startswith("dwd") or ".dwd." in alert_id:
-        return "DWD"
-    if "mowas" in alert_id:
+    if (
+        provider_field == "MOWAS"
+        or alert_id.startswith("mow.")
+        or "mowas" in alert_id
+    ):
         return "MoWaS"
+    if provider_field == "KATWARN" or "katwarn" in alert_id:
+        return "Katwarn"
+    if provider_field == "BIWAPP" or "biwapp" in alert_id:
+        return "BIWAPP"
+    if provider_field == "LHP" or alert_id.startswith("lhp."):
+        return "LHP"
+    if (
+        provider_field in ("DWD", "DWD.ALERT")
+        or alert_id.startswith("dwd")
+        or ".dwd." in alert_id
+    ):
+        return "DWD"
     return "NINA"
 
 
@@ -525,7 +539,39 @@ def _short_coord(lat, lon, digits: int = 2) -> str:
     return f"{float(lat):.{digits}f},{float(lon):.{digits}f}"
 
 
-def _short_alert_title(title: str, max_len: int = 72) -> str:
+def _split_event_and_place(title: str) -> tuple[str, str]:
+    """Split MoWaS/Katwarn headlines ``Event - Ort`` into event + place."""
+    text = (title or "").strip()
+    if " - " not in text:
+        return text, ""
+    left, right = text.split(" - ", 1)
+    left, right = left.strip(), right.strip()
+    # Avoid splitting weather titles that use dashes for other reasons.
+    if len(left) < 3 or len(right) < 2:
+        return text, ""
+    return left, right
+
+
+def _shorten_regional_event(title: str) -> str:
+    """Compress long MoWaS/Katwarn event names without dropping the topic."""
+    text = (title or "").strip()
+    text = re.sub(r"^\d+\.\s*AKTUALISIERUNG:\s*", "", text, flags=re.IGNORECASE)
+    replacements = (
+        (r"\bwegen einer Verunreinigung des Trinkwassers\b", "Trinkwasser"),
+        (r"\bwegen Verunreinigung des Trinkwassers\b", "Trinkwasser"),
+        (r"\bfür die zentrale Trinkwasserversorgung\b", "Trinkwasser"),
+        (r"\bBakteriologische Beeinträchtigung des Trinkwassers\b", "Trinkwasser"),
+        (r"\bKampfmittelbeseitigung\b", "Kampfmittelbeseitigung"),
+        (r"\bBombenfund\b", "Bombenfund"),
+        (r"\bStromausfall\b", "Stromausfall"),
+    )
+    for pattern, repl in replacements:
+        text = re.sub(pattern, repl, text, flags=re.IGNORECASE)
+    text = re.sub(r"\s{2,}", " ", text).strip(" -:")
+    return text
+
+
+def _short_alert_title(title: str, max_len: int = 52) -> str:
     for prefix in (
         "Amtliche WARNUNG vor ",
         "Amtliche UNWETTERWARNUNG vor ",
@@ -540,6 +586,7 @@ def _short_alert_title(title: str, max_len: int = 72) -> str:
         if title.startswith(prefix):
             title = title[len(prefix):]
             break
+    title = _shorten_regional_event(title)
     title = title.strip()
     if len(title) > max_len:
         return title[: max_len - 1] + "…"
@@ -674,29 +721,57 @@ def _compact_warning_detail(item: dict, *, max_len: int = 120) -> str:
             dense += f" aus {direction} Richtung"
         dense += f", exponiert bis {speeds[1]} km/h"
         raw = dense
-    elif len(raw) > max_len:
-        # Prefer ending on a full sentence when possible.
-        sentence_end = max(raw.rfind(". ", 0, max_len), raw.rfind("; ", 0, max_len))
-        if sentence_end >= max_len // 3:
-            raw = raw[: sentence_end + 1].strip()
+    else:
+        # Regional MoWaS/Katwarn: prefer the actionable clause.
+        low = raw.casefold()
+        if re.search(r"ab\w*koch", low):
+            raw = "Leitungswasser vor Verzehr abkochen"
+        elif "stromausfall" in low or "keine stromversorgung" in low:
+            raw = "Keine Stromversorgung — Angaben vor Ort beachten"
+        elif (
+            "kampfmittel" in low
+            or "bombenfund" in low
+            or "blindgänger" in low
+            or "spreng" in low
+        ):
+            raw = "Sperrgebiet meiden bis Freigabe"
+        elif "evaku" in low:
+            raw = "Evakuierungshinweise beachten"
         else:
-            cut = raw.rfind(" ", 0, max_len - 1)
-            if cut < max_len // 2:
-                cut = max_len - 1
-            raw = raw[:cut].rstrip(" ,;") + "…"
+            # Drop leading bullet noise; keep first sentence.
+            raw = re.sub(r"^(?:[-•*]\s*)+", "", raw)
+            sentence_end = raw.find(". ")
+            if sentence_end > 20:
+                raw = raw[: sentence_end + 1].strip()
+        if len(raw) > max_len:
+            sentence_end = max(raw.rfind(". ", 0, max_len), raw.rfind("; ", 0, max_len))
+            if sentence_end >= max_len // 3:
+                raw = raw[: sentence_end + 1].strip()
+            else:
+                cut = raw.rfind(" ", 0, max_len - 1)
+                if cut < max_len // 2:
+                    cut = max_len - 1
+                raw = raw[:cut].rstrip(" ,;") + "…"
     return raw
 
 
 def _format_warning_block(item: dict, *, include_detail: bool) -> str:
     provider = _alert_provider(item)
-    title = _short_alert_title(_alert_title(item))
-    area = (_fetch_warning_area(item) or "").strip()
+    full_title = _alert_title(item)
+    event, place = _split_event_and_place(full_title)
+    title = _short_alert_title(event)
+    area = (_fetch_warning_area(item) or place or "").strip()
+    if len(area) > 48:
+        area = area[:47] + "…"
     head = f"🚨 {provider}: {title}"
     if not include_detail:
         if area:
             return f"{head} · {area}"
         return head
     detail = _compact_warning_detail(item)
+    # Regional alerts: keep place visible; weather usually has empty area.
+    if area and detail:
+        return f"{head}\n📍 {area} — {detail}"
     if detail:
         return f"{head} — {detail}"
     if area:

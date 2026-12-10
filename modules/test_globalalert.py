@@ -215,6 +215,77 @@ class GlobalAlertFetchTest(unittest.TestCase):
         self.assertIn("nordwestlicher Richtung", detail)
         self.assertNotIn("…", detail)
 
+    def test_mowas_regional_alert_compacts_title_place_and_action(self):
+        item = {
+            "id": "mow.DE-HE-MR-W190-20261127-000",
+            "i18nTitle": {
+                "de": (
+                    "Abkochempfehlung wegen einer Verunreinigung des Trinkwassers "
+                    "- Biedenkopf-Dexbach und Engelbach"
+                )
+            },
+            "payload": {
+                "id": "mow.DE-HE-MR-W190-20261127-000",
+                "data": {
+                    "provider": "MOWAS",
+                    "area": "Biedenkopf-Dexbach und Engelbach",
+                    "description": (
+                        "Aufgrund einer Störung ist das Trinkwasser verunreinigt, "
+                        "deshalb wird empfohlen, das Wasser vor Verzehr abzukochen:\n"
+                        "- Leitungswasser nur im abgekochten Zustand trinken!"
+                    ),
+                    "instruction": "Trinken Sie kein Leitungswasser.",
+                },
+            },
+        }
+        self.assertEqual(ga._alert_provider(item), "MoWaS")
+        block = ga._format_warning_block(item, include_detail=True)
+        self.assertIn("MoWaS", block)
+        self.assertIn("Abkochempfehlung", block)
+        self.assertIn("Trinkwasser", block)
+        self.assertIn("Biedenkopf", block)
+        self.assertIn("abkochen", block.casefold())
+        self.assertNotIn("Verunreinigung des Trinkwassers - Biedenkopf", block)
+        channel = ga._format_warning_block(item, include_detail=False)
+        self.assertIn("·", channel)
+        self.assertLessEqual(len(channel), 160)
+
+    def test_bomb_and_outage_titles_stay_readable(self):
+        bomb = {
+            "id": "mow.DE-HE-X-1",
+            "i18nTitle": {"de": "Kampfmittelbeseitigung - Musterstadt Nord"},
+            "payload": {
+                "id": "mow.DE-HE-X-1",
+                "data": {
+                    "provider": "MOWAS",
+                    "area": "Musterstadt Nord",
+                    "description": (
+                        "Wegen Bombenfund ist ein Sperrgebiet eingerichtet. "
+                        "Bitte meiden Sie den Bereich bis zur Freigabe."
+                    ),
+                },
+            },
+        }
+        outage = {
+            "id": "katwarn.demo.1",
+            "i18nTitle": {"de": "Stromausfall - Ortsteil West"},
+            "payload": {
+                "id": "katwarn.demo.1",
+                "data": {
+                    "provider": "KATWARN",
+                    "description": "In Ortsteil West besteht derzeit keine Stromversorgung.",
+                },
+            },
+        }
+        bomb_block = ga._format_warning_block(bomb, include_detail=True)
+        outage_block = ga._format_warning_block(outage, include_detail=True)
+        self.assertIn("Kampfmittelbeseitigung", bomb_block)
+        self.assertIn("Musterstadt", bomb_block)
+        self.assertIn("Sperrgebiet", bomb_block)
+        self.assertEqual(ga._alert_provider(outage), "Katwarn")
+        self.assertIn("Stromausfall", outage_block)
+        self.assertIn("Stromversorgung", outage_block)
+
     @patch("modules.globalalert._fetch_warning_items")
     def test_build_warning_messages_omits_gps_note_and_packs(self, mock_items):
         mock_items.return_value = [
