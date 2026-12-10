@@ -701,7 +701,7 @@ def render_link_status_html(*, can_control: bool = False, control_api: str = "")
   <div data-link-rows>{rows}</div>
   <div class="form-text text-danger mb-0" data-link-error hidden></div>
 </div>
-<script src="/static/portal/link-status.js?v=6"></script>
+<script src="/static/portal/link-status.js?v=7"></script>
 """
 
 

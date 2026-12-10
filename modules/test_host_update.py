@@ -5,8 +5,10 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from modules import host_update
@@ -171,6 +173,25 @@ class HostUpdateInstallScriptTests(unittest.TestCase):
             with open(status_path, encoding="utf-8") as sf:
                 status2 = json.loads(sf.read())
             self.assertEqual(status2.get("state"), "fail")
+
+
+class HostUpdateUiPollTests(unittest.TestCase):
+    def test_reconnect_poll_helpers(self):
+        root = Path(__file__).resolve().parents[1]
+        script = root / "modules" / "test_host_update_ui_node.js"
+        proc = subprocess.run(
+            ["node", str(script)],
+            cwd=str(root),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(
+            proc.returncode,
+            0,
+            f"stdout={proc.stdout!r} stderr={proc.stderr!r}",
+        )
+        self.assertIn("ok", proc.stdout)
 
 
 if __name__ == "__main__":

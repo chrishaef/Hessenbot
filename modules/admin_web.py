@@ -612,7 +612,7 @@ def create_app(
     <div class="small text-body-secondary mt-1" data-update-state hidden></div>
   </div>
 </div>
-<script src="/static/portal/host-update.js?v=2"></script>
+<script src="/static/portal/host-update.js?v=3"></script>
 """
             shutdown_form = f"""
 <div id="host-shutdown"
