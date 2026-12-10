@@ -1,17 +1,13 @@
-# Funk / „Lora“ tile logo drafts (not live)
+# Funk / „LoRa“ tile logo drafts (not live)
 
-Three original wordmarks to replace the trademarked LoRa Alliance mark in KPI tiles and message transport badges.
+Chris brief (A2):
+- Wordmark **LoRa** (L, o, R, a) — no ®
+- Green Funkwellen exactly centered on the **a** glyph bbox (font metrics)
+- Even kerning via single `<text>LoRa</text>`
+- B/C discarded
 
-Chris brief:
-- Wordmark **Lora** (not LoRa Alliance styling)
-- Green Funkwellen around the **a** (not the o)
-- No ® / trademark symbol
-- Distinct type + wave form from the Alliance logo
-
-| Option | Motif | Files |
+| Option | Status | Files |
 | --- | --- | --- |
-| A | Soft arcs above+below **a** (Cantarell) | `option-a-{light,dark}.svg` |
-| B | Asymmetric arcs above **a** only (JetBrains Mono) | `option-b-{light,dark}.svg` |
-| C | Angular chevron pulses around **a** (Liberation Sans) | `option-c-{light,dark}.svg` |
-
-Not used in production until Chris picks one.
+| A2 | Current candidate | `option-a2-{light,dark}.svg` |
+| A | Superseded (uneven spacing) | `option-a-*.svg` |
+| B/C | Discarded | `option-b-*.svg`, `option-c-*.svg` |

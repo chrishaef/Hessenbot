@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 146 90" role="img" aria-label="LoRa">
+  <!-- A2: LoRa wordmark; green waves centered on a glyph bbox (Cantarell Bold metrics); no ® -->
+  <text x="10" y="58"
+        font-family="Cantarell, 'DejaVu Sans', sans-serif"
+        font-size="52" font-weight="700" fill="#F0F2F4">LoRa</text>
+  <g fill="none" stroke="#10b981" stroke-width="3.2" stroke-linecap="round">
+    <path d="M102.54 34.31 C109.28 26.95 120.33 26.95 127.08 34.31"/>
+    <path d="M97.41 29.05 C106.98 16.42 122.64 16.42 132.21 29.05"/>
+    <path d="M102.54 56.42 C109.28 63.78 120.33 63.78 127.08 56.42"/>
+    <path d="M97.41 61.68 C106.98 74.31 122.64 74.31 132.21 61.68"/>
+  </g>
+</svg>

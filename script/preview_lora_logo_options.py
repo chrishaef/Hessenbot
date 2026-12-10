@@ -32,9 +32,7 @@ DRAFTS = ROOT / "static" / "portal" / "logo-drafts"
 STATIC_PREVIEW = OUT / "static" / "portal"
 
 OPTIONS = {
-    "a": "A · Weiche Bögen am a (Cantarell)",
-    "b": "B · Nur oben am a (JetBrains Mono)",
-    "c": "C · Winkel-Pulse am a (Liberation)",
+    "a2": "A2 · LoRa, Wellen am a (Cantarell, metrikgemessen)",
 }
 
 # Green glow for Funk mark (overrides cyan Alliance glow in preview CSS).
