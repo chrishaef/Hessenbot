@@ -212,8 +212,10 @@ def _sections() -> List[CommandSection]:
         CommandSection(
             "Wetter & Warnungen (DE/EU)",
             "bi-cloud-lightning-rain",
-            "Wetter über Open-Meteo. Warnungen über warnung.bund.de (NINA/Katwarn/DWD). "
-            "Ohne Ort-Angabe: GPS der Node, sonst Positionsanfrage (siehe Abschnitt Knoten & Position). "
+            "Wetter über Open-Meteo. Warnungen über NINA/Katwarn (warnung.bund.de) und DWD WarnWetter. "
+            "<strong>!warning</strong> = Standort der Node bzw. optional Ort/Coords "
+            "(sonst Positionsanfrage). "
+            "<strong>!dealert</strong> = immer ganz Hessen, ohne GPS/Bot-Position. "
             "Blitzwatch: !blitzwatch (Status), !blitzwatch? (Einstellen), "
             "!blitzwatch web / set (Web-Code per DM). "
             'Ausführliche Erklärung: <a href="/mein-blitzwatch#blitzwatch">'
@@ -298,12 +300,24 @@ def _sections() -> List[CommandSection]:
                 ),
                 _cmd(
                     f"{p}warning",
-                    "Aktive NINA-Warnungen. Optional: !warning Friedberg · !warning 50.34 8.76 · !warning JO40AA",
+                    "Aktive NINA/Katwarn/DWD-Warnungen für deinen Standort (Kreis). "
+                    "Optional Ort/Coords/Grid: !warning Friedberg · !warning 50.34 8.76 · !warning JO40AA",
+                    enabled=lambda: getattr(st, "enableDEalerts", False),
+                ),
+                _cmd(
+                    f"{p}warning?",
+                    "Kurzhilfe zu !warning (Standort vs. Ort-Angabe).",
                     enabled=lambda: getattr(st, "enableDEalerts", False),
                 ),
                 _cmd(
                     f"{p}dealert",
-                    "Warnungen für konfigurierte Regionen (Broadcast).",
+                    "Aktive NINA/Katwarn/DWD-Warnungen für ganz Hessen (alle Kreise), "
+                    "ohne Node-GPS und ohne Bot-Position. Gleiche Titel werden zusammengefasst.",
+                    enabled=lambda: getattr(st, "enableDEalerts", False),
+                ),
+                _cmd(
+                    f"{p}dealert?",
+                    "Kurzhilfe zu !dealert (Scope: Bundesland Hessen).",
                     enabled=lambda: getattr(st, "enableDEalerts", False),
                 ),
             ),
