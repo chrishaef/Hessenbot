@@ -2763,7 +2763,7 @@ def compileFavoriteList(getInterfaceIDs=True):
                                 logger.debug(f"System:compileFavoriteList Favorite Node {fav}")
     return fav_list
 
-def displayNodeTelemetry(nodeID=0, rxNode=0, userRequested=False):
+def displayNodeTelemetry(nodeID=0, rxNode=0, userRequested=False, include_packets=True):
     interface = globals()[f'interface{rxNode}']
     myNodeNum = globals().get(f'myNodeNum{rxNode}')
     global localTelemetryData
@@ -2798,8 +2798,12 @@ def displayNodeTelemetry(nodeID=0, rxNode=0, userRequested=False):
     
     dataResponse = f"Telemetry:{rxNode}"
 
-    # packet info telemetry
-    dataResponse += f" numPacketsRx:{numPacketsRx} numPacketsRxErr:{numPacketsRxErr} numPacketsTx:{numPacketsTx} numPacketsTxErr:{numPacketsTxErr}"
+    # packet counters stay in internal logs; mesh !sysinfo omits them
+    if include_packets:
+        dataResponse += (
+            f" numPacketsRx:{numPacketsRx} numPacketsRxErr:{numPacketsRxErr}"
+            f" numPacketsTx:{numPacketsTx} numPacketsTxErr:{numPacketsTxErr}"
+        )
 
     # Channel utilization and airUtilTx
     dataResponse += " ChUtil%:" + str(round(chutil, 2)) + " AirTx%:" + str(round(airUtilTx, 2))
@@ -4133,14 +4137,28 @@ def get_mesh_leaderboard(msg, fromID, deviceID):
 
 def get_sysinfo(nodeID=0, deviceID=1):
     # Get the system telemetry data for return on the sysinfo command
-    sysinfo = ''
-    stats = str(displayNodeTelemetry(nodeID, deviceID, userRequested=True)) + " 🤖👀" + str(len(seenNodes))
-    if "numPacketsTx:0" in stats or stats == -1:
+    raw = displayNodeTelemetry(
+        nodeID, deviceID, userRequested=True, include_packets=False
+    )
+    if raw == -1:
         return "Telemetrie wird gesammelt — bitte gleich erneut versuchen ⏳"
-    # replace Telemetry with Int in string
-    stats = stats.replace("Telemetry", "Int")
-    sysinfo += f"📊{stats}"
-    return sysinfo
+    # No LocalStats yet → same wait message as before (was keyed off numPacketsTx:0).
+    if int(localTelemetryData[deviceID].get("numPacketsTx", 0) or 0) == 0:
+        return "Telemetrie wird gesammelt — bitte gleich erneut versuchen ⏳"
+    stats = str(raw).replace("Telemetry", "Int") + " 🤖👀" + str(len(seenNodes))
+    return f"📊{stats}"
+
+
+def format_sysinfo_portal_line() -> str:
+    """Optional Portal line for !sysinfo from [webAdmin] publicUrl."""
+    try:
+        import modules.settings as st
+    except Exception:
+        return ""
+    base = (getattr(st, "web_admin_public_url", "") or "").strip().rstrip("/")
+    if not base:
+        return ""
+    return f"Portal: {base}"
 
 async def handleSignalWatcher():
     from modules.radio import signalWatcher

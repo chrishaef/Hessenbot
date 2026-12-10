@@ -4,6 +4,10 @@ Notable changes for Hessenbot (Meshhessen). Format inspired by [Keep a Changelog
 
 ## [Unreleased]
 
+### Changed
+
+- **`!sysinfo`**: ohne Packet-Counter; Host-Temperatur nur °C; statt Public IP die Portal-URL aus `[webAdmin] publicUrl` (z. B. `https://bot.chrishaef.de`); Local IP weiter nur Admin-DM
+
 ### Fixed
 
 - **`!warning`**: kompaktere Mesh-Antworten — kein „Standort bekannt“, keine Handlungs-/Hinweis-Wände; Details als kurze Klausel; weniger Chunks; korrekte Reihenfolge; MoWaS/Katwarn (z. B. Abkochen, Stromausfall, Kampfmittel) mit Kurz-Titel, Ort und Handlungs-Kern

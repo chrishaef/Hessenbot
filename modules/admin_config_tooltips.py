@@ -281,7 +281,7 @@ BEHAVIOR: Dict[TooltipKey, str] = {
     ("webAdmin", "alert_file"): "Optional anderer Pfad für alert.txt im Admin-Editor.",
     ("webAdmin", "news_file"): "Optional anderer Pfad für news.txt im Admin-Editor.",
     ("webAdmin", "log_dir"): "Ordner für Log-Anzeige im Admin; leer = logs/ im Bot-Verzeichnis.",
-    ("webAdmin", "publicUrl"): "Öffentliche Basis-URL des Portals ohne Slash (z. B. https://bot.example.de). Wird in !blitzwatch web / set als Link zur Code-Eingabe genannt.",
+    ("webAdmin", "publicUrl"): "Öffentliche Basis-URL des Portals ohne Slash (z. B. https://bot.chrishaef.de). Erscheint in !sysinfo als Portal-Zeile und in !blitzwatch web / set sowie im DM-Hinweis auf /befehle.",
     ("webAdmin", "hostNetCheckTarget"): "TCP-Ziel host:port für die Host-Kachel Online (Standard 1.1.1.1:443). Kurzer Connect-Test mit Cache; ändert nichts am Mesh.",
     ("webAdmin", "impressumOperator"): "Name bzw. Bezeichnung des Verantwortlichen für das öffentliche Portal (/impressum).",
     ("webAdmin", "impressumAddress"): "Postanschrift für das Impressum (Straße, PLZ Ort).",
