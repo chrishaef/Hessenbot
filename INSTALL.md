@@ -239,23 +239,27 @@ chmod +x update.sh
 ### What it does
 
 - Stops running Mesh Bot services to prevent conflicts during update.
-- Fetches and pulls the latest changes from the GitHub repository (using `git pull --rebase`).
-- Handles git conflicts, offering to reset to the latest remote version if needed.
+- Fetches and pulls the latest changes from the GitHub repository (`git pull --ff-only`, with merge fallback).
+- Refreshes root helpers used by the Admin CP (fullpower, host poweroff/reboot, **host update**).
+- Updates Python deps in `./venv` when present.
 - Copies a custom scheduler template if not already present.
-- Backs up the `data/` directory (and `custom_scheduler.py` if present) to a compressed archive.
-- Merges your existing configuration with new defaults using `script/configMerge.py`, and logs the process.
-- Restarts services if they were stopped for the update.
-- Provides status messages and logs for troubleshooting.
+- **Config merge** via `script/configMerge.py`: additively inserts missing keys/sections from `config.template` into `config.ini` (keeps all existing values/comments/custom keys; backup `config.ini.bak` / timestamped; atomic write; on error leaves `config.ini` untouched). Also writes `config_new.ini` as a reference. Skip with `./update.sh --no-merge`.
+- Restarts enabled systemd units (`mesh_bot.service`, reporting timer) — no full system reboot.
+- Provides status messages and logs for troubleshooting (`ini_merge_log.txt`).
+
+### Admin CP
+
+On Pi installs with systemd, the same `update.sh` can be started from the Admin overview (**System → Aktualisieren**). The installer and `update.sh` install/refresh `/usr/local/sbin/hessenbot-hostupdate` plus a path unit so the bot process (which runs with `NoNewPrivileges`) does not have to stop itself mid-request.
 
 ### When to use
 
 - To update your Mesh Bot installation to the latest version.
-- Before making significant changes or troubleshooting, as it creates a backup of your data.
+- Before making significant changes or troubleshooting.
 
 ### Note
 
-- Review `ini_merge_log.txt` and `config_new.ini` after running for any configuration changes or errors.
-- You may be prompted if git conflicts are detected.
+- After a merge, check `ini_merge_log.txt` (and optionally `config_new.ini`) for added keys.
+- Git conflicts still need a manual fix on the host.
 
 ---
 

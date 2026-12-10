@@ -312,33 +312,43 @@ class AdminOverviewFlaskTests(unittest.TestCase):
             "dm_delivery_24h": None,
         }
         with patch("modules.host_power.helper_available", return_value=True):
-            with patch("modules.web_dashboard.collect_dashboard", return_value=fake_dash):
+            with patch("modules.host_update.helper_available", return_value=True):
                 with patch(
-                    "modules.web_dashboard.render_admin_log_alerts_html",
-                    return_value="<div></div>",
+                    "modules.host_update.update_available", return_value=True
                 ):
                     with patch(
-                        "modules.web_dashboard.render_host_metrics_html",
-                        return_value='<div id="host-metrics"><div class="host-gauge"></div></div>',
+                        "modules.web_dashboard.collect_dashboard", return_value=fake_dash
                     ):
                         with patch(
-                            "modules.link_status.collect_link_status",
-                            return_value={
-                                "html": "<div>kpi</div>",
-                                "controls": {
-                                    "lora_tx_enabled": True,
-                                    "mqtt_enabled": False,
-                                },
-                                "hardware": [],
-                                "mqtt": {},
-                                "rates": {},
-                                "can_control": True,
-                                "ts": 0,
-                            },
+                            "modules.web_dashboard.render_admin_log_alerts_html",
+                            return_value="<div></div>",
                         ):
-                            r = self.client.get("/choose")
+                            with patch(
+                                "modules.web_dashboard.render_host_metrics_html",
+                                return_value='<div id="host-metrics"><div class="host-gauge"></div></div>',
+                            ):
+                                with patch(
+                                    "modules.link_status.collect_link_status",
+                                    return_value={
+                                        "html": "<div>kpi</div>",
+                                        "controls": {
+                                            "lora_tx_enabled": True,
+                                            "mqtt_enabled": False,
+                                        },
+                                        "hardware": [],
+                                        "mqtt": {},
+                                        "rates": {},
+                                        "can_control": True,
+                                        "ts": 0,
+                                    },
+                                ):
+                                    r = self.client.get("/choose")
         self.assertEqual(r.status_code, 200)
         body = r.get_data(as_text=True)
+        self.assertIn("Aktualisieren", body)
+        self.assertIn("Update verfügbar", body)
+        self.assertIn("/api/admin/host-update", body)
+        self.assertIn("host-update.js?v=1", body)
         self.assertIn(">Herunterfahren</button>", body)
         self.assertIn(">Neustarten</button>", body)
         self.assertNotIn("System Herunterfahren", body)

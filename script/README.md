@@ -54,19 +54,12 @@ python3 script/configMerge.py
 ```
 
 **What it does:**  
-- Backs up your current `config.ini` to `config.bak`.
-- Merges new or updated settings from `config.template` into your `config.ini`.
-- Saves the merged result as `config_new.ini`.
-- Shows a summary of changes between your config and the merged version.
+- Writes a reference merge to `config_new.ini` (template + your overrides).
+- **Additively** updates `config.ini`: only missing keys/sections from `config.template` are appended (with template default value and preceding comment). Existing values, comments, and custom keys are never changed or removed.
+- Backs up to `config.ini.bak` and `config.ini.bak.<UTC-timestamp>` before writing; writes are atomic (UTF-8). On failure `config.ini` stays untouched.
+- Logs added keys without dumping secret-looking values.
 
-**Note:**  
-After reviewing the changes, you can replace your `config.ini` with the merged version:
-
-```sh
-cp config_new.ini config.ini
-```
-
-This script is useful for safely updating your configuration when new options are added upstream.
+`update.sh` calls this by default; `./update.sh --no-merge` skips it.
 
 ## script/addFav.py
 

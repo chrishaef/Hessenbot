@@ -3155,7 +3155,8 @@ pre.admin-pre {
 }
 
 .admin-shutdown-btn,
-.admin-reboot-btn {
+.admin-reboot-btn,
+.admin-update-btn {
   font-weight: 600;
   padding: 0.45rem 1rem;
   white-space: nowrap;
@@ -3163,8 +3164,28 @@ pre.admin-pre {
   text-align: center;
 }
 
-.admin-shutdown-form {
+.admin-update-btn .badge {
+  font-weight: 600;
+  margin-left: 0.25rem;
+}
+
+.admin-shutdown-form,
+.admin-update-form {
   max-width: 28rem;
+}
+
+.admin-update-log {
+  max-width: 48rem;
+  max-height: 16rem;
+  overflow: auto;
+  font-size: 0.75rem;
+  line-height: 1.35;
+  padding: 0.65rem 0.75rem;
+  border: 1px solid var(--card-border, rgba(255, 255, 255, 0.12));
+  border-radius: 0.35rem;
+  background: rgba(0, 0, 0, 0.2);
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
 .host-metrics-top > [class*="col-"] {
@@ -3319,7 +3340,8 @@ pre.admin-pre {
     width: 100%;
   }
   .admin-shutdown-btn,
-  .admin-reboot-btn {
+  .admin-reboot-btn,
+  .admin-update-btn {
     flex: 1 1 calc(50% - 0.25rem);
     min-width: 8.5rem;
   }

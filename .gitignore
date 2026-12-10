@@ -1,5 +1,8 @@
 # config
 config.ini
+config.ini.bak
+config.ini.bak.*
+config.bak
 config_new.ini
 ini_merge_log.txt
 install_notes.txt
