@@ -569,22 +569,38 @@ def create_app(
             update_helper_ok = host_update.helper_available()
             shutdown_disabled = "" if helper_ok else " disabled"
             host_power_csrf = awa.ensure_csrf_token(session)
-            # Button only with host_update right + helper + origin/main ahead (or running).
-            # force=True: do not keep a stale "not ahead" cache after fresh GitHub merges.
-            show_update_btn = (
-                can_host_update
-                and update_helper_ok
-                and (
-                    host_update.update_available(force=True)
-                    or host_update.update_running()
-                )
-            )
+            # Always show when right + helper exist. Ahead-check is advisory only:
+            # false negatives (SSH without fetch, unknown remote tip) used to hide
+            # the button permanently (chicken/egg). update.sh is safe if already current.
+            update_ahead = False
+            if can_host_update and update_helper_ok:
+                try:
+                    update_ahead = bool(
+                        host_update.update_available(force=True)
+                        or host_update.update_running()
+                    )
+                except Exception:
+                    update_ahead = True
+            show_update_btn = can_host_update and update_helper_ok
             update_btn = ""
             if show_update_btn:
+                tip = (
+                    "Neues Update auf origin/main verfügbar"
+                    if update_ahead
+                    else "Software aktualisieren (prüft origin/main)"
+                )
                 update_btn = (
                     '<button type="button" '
                     'class="btn btn-outline-primary btn-sm admin-update-btn"'
+                    f' title="{html_escape(tip, quote=True)}"'
                     ' data-host-update-open>Software Update</button>'
+                )
+            elif can_host_update and not update_helper_ok:
+                update_btn = (
+                    '<button type="button" '
+                    'class="btn btn-outline-secondary btn-sm admin-update-btn" disabled '
+                    'title="Update-Helper fehlt — einmal manuell: sudo ./update.sh '
+                    'im Bot-Verzeichnis (legt Helper an)">Software Update</button>'
                 )
             reboot_btn = ""
             if can_host_reboot:

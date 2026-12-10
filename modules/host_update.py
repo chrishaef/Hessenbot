@@ -269,6 +269,23 @@ def _remote_main_tip(root: str) -> str:
     return _git_out(root, ["rev-parse", "--verify", "origin/main"])
 
 
+def _commit_known_locally(root: str, sha: str) -> bool:
+    """True when ``sha`` resolves to a local commit object (not only a remote tip)."""
+    if not sha:
+        return False
+    try:
+        proc = subprocess.run(
+            ["git", "-C", root, "cat-file", "-e", f"{sha}^{{commit}}"],
+            check=False,
+            timeout=5.0,
+            capture_output=True,
+            text=True,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return proc.returncode == 0
+
+
 def _check_origin_main_ahead() -> bool:
     root = repo_root()
     if not os.path.isdir(os.path.join(root, ".git")):
@@ -277,6 +294,10 @@ def _check_origin_main_ahead() -> bool:
     tip = _remote_main_tip(root)
     if not tip or not head or tip == head:
         return False
+    # ls-remote can return a tip SHA that is not in the local object DB (no fetch).
+    # merge-base then fails with 128 and used to hide the Update button forever.
+    if not _commit_known_locally(root, tip):
+        return True
     # tip is strictly ahead when HEAD is an ancestor of tip.
     try:
         proc = subprocess.run(
@@ -287,13 +308,15 @@ def _check_origin_main_ahead() -> bool:
             text=True,
         )
     except (OSError, subprocess.TimeoutExpired):
-        return False
+        # Cannot prove ancestry, but SHAs differ → offer update.
+        return True
     if proc.returncode == 0:
         return True
     # Diverged histories: still offer update (update.sh resets to origin/main).
     if proc.returncode == 1:
         return True
-    return False
+    # Unknown git error with unequal SHAs → still offer update.
+    return True
 
 
 def _git_out(root: str, args: list[str], *, timeout: float = 5.0) -> str:
