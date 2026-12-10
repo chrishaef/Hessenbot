@@ -486,7 +486,7 @@ def _sections() -> List[CommandSection]:
             (
                 _cmd(
                     f"{p}sysinfo",
-                    "Systeminfos zum Bot-Host.",
+                    "Kompakte Systeminfos (ChUtil, Host, Portal-URL).",
                     enabled=lambda: getattr(st, "sitrep_enabled", False),
                 ),
                 _cmd(

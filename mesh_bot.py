@@ -873,6 +873,9 @@ def sysinfo(message, message_from_id, deviceID, isDM):
     if "?" in message:
         return "sysinfo — System- und Telemetrie-Infos von Hessenbot."
     else:
+        from modules.system import format_sysinfo_portal_line
+
+        parts = [get_sysinfo(message_from_id, deviceID)]
         if enable_runShellCmd and file_monitor_enabled:
             # get the system information from the shell script
             # this is an example of how to run a shell script and return the data
@@ -881,14 +884,16 @@ def sysinfo(message, message_from_id, deviceID, isDM):
             if shellData == "" or shellData == None:
                 # no data returned from the script
                 shellData = "Shell-Skript lieferte keine Daten"
-            # if not an admin remove any line in the shellData that had 'IP:' in it
+            # Local IP only for admin DMs (Public IP removed; portal URL comes from config)
             if (str(message_from_id) not in bbs_admin_list) or (not isDM):
                 shell_lines = shellData.splitlines()
                 filtered_lines = [line for line in shell_lines if 'IP:' not in line]
                 shellData = "\n".join(filtered_lines)
-            return get_sysinfo(message_from_id, deviceID) + "\n" + shellData.rstrip()
-        else:
-            return get_sysinfo(message_from_id, deviceID)
+            parts.append(shellData.rstrip())
+        portal = format_sysinfo_portal_line()
+        if portal:
+            parts.append(portal)
+        return "\n".join(p for p in parts if p)
 
 def handle_lheard(message, nodeid, deviceID, isDM):
     if  "?" in message and isDM:

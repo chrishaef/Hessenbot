@@ -13,18 +13,15 @@ ram_free=$(echo "scale=2; 100 - $ram_usage" | bc)
 # if command vcgencmd is found, part of raspberrypi tools, use it to get temperature
 if command -v vcgencmd &> /dev/null
 then
-    # get temperature
+    # get temperature (°C only)
     temp=$(vcgencmd measure_temp | sed "s/temp=//" | sed "s/'C//")
-    # temp in fahrenheit
-    tempf=$(echo "scale=2; $temp * 9 / 5 + 32" | bc)
 else
     # get temperature from thermal zone
     temp=$(paste <(cat /sys/class/thermal/thermal_zone*/type) <(cat /sys/class/thermal/thermal_zone*/temp) | grep "temp" | awk '{print $2/1000}' | awk '{s+=$1} END {print s/NR}')
-    tempf=$(echo "scale=2; $temp * 9 / 5 + 32" | bc)
 fi
 
 # print telemetry data rounded to 2 decimal places
-printf "Disk:%s RAM:%.2f%% CPU:%.2f%% CPU-T:%.2f°C (%.2f°F)\n" "$free_space" "$ram_usage" "$cpu_usage" "$temp" "$tempf"
+printf "Disk:%s RAM:%.2f%% CPU:%.2f%% CPU-T:%.2f°C\n" "$free_space" "$ram_usage" "$cpu_usage" "$temp"
 
 # attempt check for updates
 if command -v git &> /dev/null
@@ -43,14 +40,9 @@ then
     fi
 fi
 
-# Get public and local IP addresses
-public_ip=$(curl -s https://ifconfig.me 2>/dev/null)
-public_ip=${public_ip:-""}
+# Local IP only (public portal URL comes from [webAdmin] publicUrl in Python)
 local_ip=$(hostname -I 2>/dev/null | awk '{print $1}')
 local_ip=${local_ip:-""}
-if [ -n "$public_ip" ]; then
-    echo "Public IP: $public_ip"
-fi
 if [ -n "$local_ip" ]; then
     echo "Local IP: $local_ip"
 fi

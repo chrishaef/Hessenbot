@@ -565,8 +565,8 @@ alert_file =
 news_file =
 # empty = logs/ under repo root (/opt/Hessenbot/logs); absolute path also allowed
 log_dir =
-# Öffentliche Basis-URL des Portals (ohne Slash), z. B. https://bot.example.de
-# erscheint im DM-Text von !blitzwatch web / set
+# Öffentliche Basis-URL des Portals (ohne Slash), z. B. https://bot.chrishaef.de
+# erscheint in !sysinfo, !blitzwatch web / set und im DM-Hinweis auf /befehle
 publicUrl =
 # TCP-Ziel für Host-Kachel „Online“ (host:port). Default 1.1.1.1:443; Timeout/Cache im Bot.
 hostNetCheckTarget = 1.1.1.1:443
