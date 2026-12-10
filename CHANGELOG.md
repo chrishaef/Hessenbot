@@ -9,6 +9,8 @@ Notable changes for Hessenbot (Meshhessen). Format inspired by [Keep a Changelog
 - **BBS Group-DM (Backend)**: Fan-out an bis zu N Empfänger (Default 20) mit Pause zwischen Sends (Default 5 s, Config `bbsGroupDmMaxRecipients` / `bbsGroupDmSendGapSeconds`); immer BBS-Zustellung; optional Lesebestätigung/Alarmglocke/Öffentlich; speicherbare Gruppen-Presets; Persistenz `data/bbs_group_dm.pkl` / `data/bbs_group_presets.pkl`
 - **BBS Group-DM Mesh-ACK**: `mesh_request_id`/`mesh_acked` wie 1:1 verdrahtet (Routing-Callback → Verlauf „Node empfangen“)
 - **Admin-Tab Group-DM**: Mehrfachauswahl mit Suche/Chips, Presets wählen/anlegen/umbenennen/löschen/Nodes aktualisieren, Compose (ACK/Öffentlich/Alarmglocke), Verlauf mit Abbrechen/Löschen
+- **Admin BBS Group-DM**: Kategorie mit Übersicht, Details je Group (Node/Status/Statuswechsel), Empfänger-Verlauf, Abbrechen/Löschen
+- **Öffentliches Portal Group-DM**: öffentliche Group-DMs mit Empfängerliste (Kurzname + Status je Node); Cache-Bust `style.css?v=24`
 
 ### Changed
 

@@ -2184,6 +2184,8 @@ def collect_runtime_stats() -> Dict[str, Any]:
         "bbs_public_messages": [],
         "bbs_dm_count": 0,
         "bbs_dm_queue": [],
+        "bbs_group_dm": [],
+        "bbs_group_dm_count": 0,
         "mesh_leaderboard": {},
         "node_summary": [],
         "node_tables": [],
@@ -2201,11 +2203,22 @@ def collect_runtime_stats() -> Dict[str, Any]:
         dm_queue = _load_bbs_dm_queue()
         out["bbs_dm_queue"] = dm_queue
         out["bbs_dm_count"] = len(dm_queue)
+        try:
+            from modules import bbs_group_dm as gdm
+
+            groups = gdm.list_public_group_dms()
+            out["bbs_group_dm"] = groups
+            out["bbs_group_dm_count"] = len(groups)
+        except Exception:
+            out["bbs_group_dm"] = []
+            out["bbs_group_dm_count"] = 0
     except Exception:
         out["bbs_public_messages"] = _load_bbs_public_messages()
         out["bbs_public_count"] = len(out["bbs_public_messages"])
         out["bbs_dm_queue"] = _load_bbs_dm_queue()
         out["bbs_dm_count"] = len(out["bbs_dm_queue"])
+        out["bbs_group_dm"] = []
+        out["bbs_group_dm_count"] = 0
 
     out["mesh_leaderboard"] = _load_mesh_leaderboard()
 
@@ -2865,12 +2878,61 @@ def _bbs_dm_public_badge_count(
     return n
 
 
+def _render_bbs_group_dm_public_html(groups: List[Any], *, enabled: bool) -> str:
+    if not enabled:
+        return '<p class="text-muted small mb-0">Mesh-BBS ist deaktiviert.</p>'
+    if not groups:
+        return '<p class="text-muted small mb-0">Keine öffentlichen Group-DMs.</p>'
+    try:
+        from modules import bbs_group_dm as gdm
+        from modules.bbstools import bbs_party_display_label
+    except Exception:
+        return '<p class="text-muted small mb-0">Group-DMs nicht verfügbar.</p>'
+    items: List[str] = []
+    for g in groups[:25]:
+        if not isinstance(g, dict):
+            continue
+        body = html_escape(str(g.get("body") or "")[:160])
+        agg = html_escape(gdm.parent_aggregate_label(g))
+        created = html_escape(gdm.format_status_changed_display(g.get("created_at")))
+        rec_bits = []
+        for r in g.get("recipients") or []:
+            name = html_escape(bbs_party_display_label(r.get("to")))
+            st = html_escape(gdm.recipient_status_label(str(r.get("state") or "")))
+            rec_bits.append(f"<li><span class=\"dash-dm-v\">{name}</span> · {st}</li>")
+        rec_html = (
+            f'<ul class="dash-list dash-list--compact mb-0">{"".join(rec_bits)}</ul>'
+            if rec_bits
+            else ""
+        )
+        items.append(
+            f'<li class="dash-dm-item dash-dm-item--waiting">'
+            f'<div class="dash-dm-body">'
+            f'<div class="dash-dm-row"><span class="dash-dm-k">Text</span>'
+            f'<span class="dash-dm-v">{body}</span></div>'
+            f'<div class="dash-dm-row"><span class="dash-dm-k">Status</span>'
+            f'<span class="dash-dm-v">{agg}</span></div>'
+            f"{rec_html}"
+            f"</div>"
+            f'<div class="dash-dm-aside">'
+            f'<div class="dash-dm-time"><span class="dash-dm-time-k">Eingereicht</span>'
+            f'<span class="dash-dm-time-v">{created}</span></div>'
+            f"</div></li>"
+        )
+    return (
+        '<ul class="dash-list dash-list--dm dash-scroll dash-scroll--dm mb-0">'
+        + "".join(items)
+        + "</ul>"
+    )
+
+
 def _bbs_sections(data: Dict[str, Any]) -> Dict[str, str]:
     log = data["log"]
     rt = data["runtime"]
     bbs_public = rt.get("bbs_public_messages") or []
     bbs_dm_queue = rt.get("bbs_dm_queue") or []
     bbs_dm_delivered = log.get("bbs_dm_delivered") or []
+    bbs_group = rt.get("bbs_group_dm") or []
     try:
         bbs_dm_html = _render_bbs_dm_queue_html(
             bbs_dm_queue,
@@ -2885,6 +2947,15 @@ def _bbs_sections(data: Dict[str, Any]) -> Dict[str, str]:
             '<p class="alert alert-warning mb-0">BBS-DMs konnten nicht geladen '
             f"werden ({html_escape(type(e).__name__)}).</p>"
         )
+    try:
+        bbs_group_html = _render_bbs_group_dm_public_html(
+            bbs_group, enabled=bool(rt.get("bbs_enabled"))
+        )
+    except Exception as e:
+        bbs_group_html = (
+            '<p class="alert alert-warning mb-0">Group-DMs konnten nicht geladen '
+            f"werden ({html_escape(type(e).__name__)}).</p>"
+        )
     dm_badge = _bbs_dm_public_badge_count(bbs_dm_queue, bbs_dm_delivered)
     return {
         "bbs_public": _section_html(
@@ -2896,6 +2967,12 @@ def _bbs_sections(data: Dict[str, Any]) -> Dict[str, str]:
         ),
         "bbs_dm": _section_html(
             "envelope-paper", "BBS-DM Warteschlange", bbs_dm_html, badge=dm_badge
+        ),
+        "bbs_group_dm": _section_html(
+            "people",
+            "Group-DM",
+            bbs_group_html,
+            badge=len(bbs_group),
         ),
     }
 
@@ -3030,6 +3107,8 @@ def render_dashboard_page(data: Dict[str, Any]) -> str:
 <div class="section-card mb-4" data-live-section="bbs_public">{bbs["bbs_public"]}</div>
 
 <div class="section-card mb-4" data-live-section="bbs_dm">{bbs["bbs_dm"]}</div>
+
+<div class="section-card mb-4" data-live-section="bbs_group_dm">{bbs["bbs_group_dm"]}</div>
 </div>
 
 <div data-dash-panel="nodedb" hidden>
@@ -3042,7 +3121,7 @@ def render_dashboard_page(data: Dict[str, Any]) -> str:
 <script type="application/json" id="dash-chart-data">{chart_data_json}</script>
 <script src="/static/portal/chart.umd.min.js"></script>
 <script src="/static/portal/dashboard-charts.js?v=6"></script>
-<script src="/static/portal/dashboard-live.js?v=4"></script>
-<script src="/static/portal/dashboard-views.js?v=4"></script>
+<script src="/static/portal/dashboard-live.js?v=5"></script>
+<script src="/static/portal/dashboard-views.js?v=5"></script>
 """
 

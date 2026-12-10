@@ -3025,21 +3025,52 @@ def create_app(
             "".join(dm_rows) if dm_rows else '<tr><td colspan="7">Keine BBS-DMs in der Warteschlange.</td></tr>'
         )
 
+        from modules import bbs_group_dm as gdm
+
+        g_rows: list[str] = []
+        for g in gdm.list_group_dms():
+            gid = html_escape(str(g.get("id") or ""))
+            preview = html_escape(str(g.get("body") or "")[:80])
+            agg = html_escape(gdm.parent_aggregate_label(g))
+            n_rec = len(g.get("recipients") or [])
+            pub = "ja" if g.get("public", True) else "nein"
+            created = html_escape(gdm.format_status_changed_display(g.get("created_at")))
+            g_rows.append(
+                "<tr>"
+                f"<td><code>{gid}</code></td>"
+                f"<td>{n_rec}</td>"
+                f"<td>{agg}</td>"
+                f"<td>{pub}</td>"
+                f"<td>{created}</td>"
+                f'<td class="cell-dm-text">{preview}</td>'
+                f'<td><a class="btn btn-sm btn-outline-info" href="{url_for("bbs_group_dm_detail", gid=g.get("id"))}">'
+                "Details</a></td>"
+                "</tr>"
+            )
+        g_table = (
+            "".join(g_rows) if g_rows else '<tr><td colspan="7">Keine Group-DMs.</td></tr>'
+        )
+
         body = (
             hint
             + f'<p><a class="btn btn-success mb-3" href="{url_for("bbs_new")}">Neue Nachricht</a> '
             + f'<a class="btn btn-outline-success mb-3" href="{url_for("bbs_dm_new")}">Neue BBS-DM</a> '
+            + f'<a class="btn btn-outline-success mb-3" href="{url_for("group_dm_index")}">Group-DM</a> '
             + f'<a class="btn btn-outline-secondary mb-3" href="{url_for("bbs_dm_index")}">BBS-DM Details</a></p>'
             + '<h3 class="h6 section-title mb-2"><i class="bi bi-inboxes me-2 text-success"></i>Öffentliche BBS-Nachrichten</h3>'
             + '<div class="table-scroll mb-4"><table class="nodes-table table-dark table-bordered">'
             + "<thead><tr><th>#</th><th>Betreff</th><th>Vorschau</th><th>Von (Node)</th><th>Zeit</th><th></th></tr></thead>"
             + f"<tbody>{table}</tbody></table></div>"
             + '<h3 class="h6 section-title mb-2"><i class="bi bi-envelope-paper me-2 text-success"></i>BBS-DMs (Warteschlange)</h3>'
-            + '<div class="table-scroll"><table class="nodes-table table-dark table-bordered table-bbs-dm">'
+            + '<div class="table-scroll mb-4"><table class="nodes-table table-dark table-bordered table-bbs-dm">'
             + "<thead><tr><th>#</th><th>Von</th><th>An</th><th>Status</th><th>ACK</th><th>Text</th><th></th></tr></thead>"
             + f"<tbody>{dm_table}</tbody></table></div>"
+            + '<h3 class="h6 section-title mb-2"><i class="bi bi-people me-2 text-success"></i>Group-DM</h3>'
+            + '<div class="table-scroll"><table class="nodes-table table-dark table-bordered">'
+            + "<thead><tr><th>ID</th><th>Empfänger</th><th>Status</th><th>Öffentlich</th><th>Erstellt</th><th>Text</th><th></th></tr></thead>"
+            + f"<tbody>{g_table}</tbody></table></div>"
             + f'<p class="small text-muted mt-2">Speicher: <code>{html_escape(st.bbsdb)}</code> · '
-            + f'DMs: <code>data/bbsdm.pkl</code></p>'
+            + f'DMs: <code>data/bbsdm.pkl</code> · Group: <code>data/bbs_group_dm.pkl</code></p>'
         )
 
         return _render_admin_template("""
@@ -3050,6 +3081,130 @@ def create_app(
             active_tab="bbs",
             body=Markup(body),
         )
+
+    @app.route("/bbs/group-dm/<gid>")
+    @login_required
+    def bbs_group_dm_detail(gid):
+        from modules import bbs_group_dm as gdm
+        import modules.bbstools as bbs
+
+        g = gdm.get_group_dm(gid)
+        if not g:
+            flash("Group-DM nicht gefunden.", "error")
+            return redirect(url_for("bbs_index"))
+        rows = []
+        for r in g.get("recipients") or []:
+            to_n = int(r.get("to") or 0)
+            node_h = html_escape(bbs.bbs_party_display_label(to_n))
+            st_l = html_escape(gdm.recipient_status_label(str(r.get("state") or "")))
+            changed = html_escape(gdm.format_status_changed_display(r.get("status_changed_at")))
+            rows.append(
+                "<tr>"
+                f"<td><code>{node_h}</code></td>"
+                f"<td>{st_l}</td>"
+                f"<td>{changed}</td>"
+                f'<td><a class="btn btn-sm btn-outline-info" '
+                f'href="{url_for("bbs_group_dm_node_detail", gid=gid, node_id=to_n)}">'
+                "Details</a></td>"
+                "</tr>"
+            )
+        table = "".join(rows) if rows else '<tr><td colspan="4">Keine Empfänger.</td></tr>'
+        body_txt = html_escape(str(g.get("body") or ""))
+        actions = (
+            f'<form method="post" action="{url_for("bbs_group_dm_cancel", gid=gid)}" style="display:inline" '
+            f'onsubmit="return confirm(\'Group-DM abbrechen?\');">'
+            '<button type="submit" class="btn btn-sm btn-warning">Abbrechen</button></form> '
+            f'<form method="post" action="{url_for("bbs_group_dm_delete", gid=gid)}" style="display:inline" '
+            f'onsubmit="return confirm(\'Group-DM löschen?\');">'
+            '<button type="submit" class="btn btn-sm btn-danger">Löschen</button></form>'
+        )
+        return _render_admin_template(
+            f"""
+  <p class="small text-muted">ID <code>{html_escape(str(gid))}</code> ·
+  Status <code>{html_escape(str(g.get("state") or ""))}</code> ·
+  Öffentlich: {"ja" if g.get("public", True) else "nein"} ·
+  ACK: {"ja" if g.get("require_user_ack") else "nein"}</p>
+  <pre class="admin-pre">{body_txt}</pre>
+  <div class="mb-3">{actions}</div>
+  <div class="table-scroll"><table class="nodes-table table-dark table-bordered">
+  <thead><tr><th>Node</th><th>Status</th><th>Letzter Statuswechsel</th><th></th></tr></thead>
+  <tbody>{table}</tbody></table></div>
+  <div class="text-center mt-3">
+    <a href="{{{{ url_for('bbs_index') }}}}" class="btn btn-outline-secondary btn-sm">Zurück</a>
+  </div>
+""",
+            title="Group-DM Details",
+            active_tab="bbs",
+        )
+
+    @app.route("/bbs/group-dm/<gid>/node/<int:node_id>")
+    @login_required
+    def bbs_group_dm_node_detail(gid, node_id):
+        from modules import bbs_group_dm as gdm
+        import modules.bbstools as bbs
+
+        g = gdm.get_group_dm(gid)
+        if not g:
+            flash("Group-DM nicht gefunden.", "error")
+            return redirect(url_for("bbs_index"))
+        rec = None
+        for r in g.get("recipients") or []:
+            try:
+                if int(r.get("to") or 0) == int(node_id):
+                    rec = r
+                    break
+            except (TypeError, ValueError):
+                continue
+        if not rec:
+            flash("Empfänger nicht gefunden.", "error")
+            return redirect(url_for("bbs_group_dm_detail", gid=gid))
+        node_h = html_escape(bbs.bbs_party_display_label(node_id))
+        st_l = html_escape(gdm.recipient_status_label(str(rec.get("state") or "")))
+        changed = html_escape(gdm.format_status_changed_display(rec.get("status_changed_at")))
+        hist_rows = []
+        for h in reversed(list(rec.get("history") or [])):
+            at_h = html_escape(gdm.format_status_changed_display(h.get("at")))
+            state_h = html_escape(gdm.recipient_status_label(str(h.get("state") or "")))
+            note_h = html_escape(str(h.get("note") or "") or "—")
+            hist_rows.append(
+                f"<tr><td>{at_h}</td><td>{state_h}</td><td class=\"small\">{note_h}</td></tr>"
+            )
+        hist_table = (
+            "".join(hist_rows) if hist_rows else '<tr><td colspan="3">Kein Verlauf.</td></tr>'
+        )
+        return _render_admin_template(
+            f"""
+  <p class="small text-muted">Group <code>{html_escape(str(gid))}</code> ·
+  Node <code>{node_h}</code> · Status <code>{st_l}</code> ·
+  Letzter Wechsel {changed}</p>
+  <div class="table-scroll"><table class="nodes-table table-dark table-bordered">
+  <thead><tr><th>Zeit</th><th>Status</th><th>Details</th></tr></thead>
+  <tbody>{hist_table}</tbody></table></div>
+  <div class="text-center mt-3">
+    <a href="{url_for("bbs_group_dm_detail", gid=gid)}" class="btn btn-outline-secondary btn-sm">Zurück</a>
+  </div>
+""",
+            title="Group-DM Empfänger",
+            active_tab="bbs",
+        )
+
+    @app.route("/bbs/group-dm/<gid>/cancel", methods=["POST"])
+    @login_required
+    def bbs_group_dm_cancel(gid):
+        from modules import bbs_group_dm as gdm
+
+        ok, msg = gdm.cancel_group_dm(gid)
+        flash(msg, "success" if ok else "error")
+        return redirect(url_for("bbs_group_dm_detail", gid=gid))
+
+    @app.route("/bbs/group-dm/<gid>/delete", methods=["POST"])
+    @login_required
+    def bbs_group_dm_delete(gid):
+        from modules import bbs_group_dm as gdm
+
+        ok, msg = gdm.delete_group_dm(gid)
+        flash(msg, "success" if ok else "error")
+        return redirect(url_for("bbs_index"))
 
     @app.route("/bbs/read/<int:mid>")
     @login_required
