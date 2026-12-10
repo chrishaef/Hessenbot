@@ -213,6 +213,9 @@ class AcpAuthzTests(unittest.TestCase):
         self.assertEqual(page.status_code, 200)
         html = page.get_data(as_text=True)
         self.assertIn('id="mesh-chat-bbs-dm"', html)
+        self.assertIn("als BBS-DM (Zustellung sobald Node erreichbar)", html)
+        self.assertNotIn("mesh-chat-iface", html)
+        self.assertNotIn("als BBS-DM (<code>bbspost</code>)", html)
         self.assertIn("BBS-DM-Warteschlange", html)
         self.assertIn('"canBbsDm": true', html)
 
@@ -233,6 +236,23 @@ class AcpAuthzTests(unittest.TestCase):
         html = page.get_data(as_text=True)
         self.assertNotIn('id="mesh-chat-bbs-dm"', html)
         self.assertIn('"canBbsDm": false', html)
+        self.assertNotIn("mesh-chat-iface", html)
+
+    def test_channel_compose_has_no_interface_select(self):
+        from unittest import mock
+
+        self._login("admin", "boot-secret")
+        with mock.patch("modules.admin_mesh_chat.default_mesh_interface", return_value=1), mock.patch(
+            "modules.admin_mesh_chat.default_mesh_channel", return_value=1
+        ), mock.patch(
+            "modules.admin_web_ops.list_radio_channels",
+            return_value=[{"number": 1, "label": "MeshHessen"}],
+        ):
+            page = self.client.get("/live/messages")
+        self.assertEqual(page.status_code, 200)
+        html = page.get_data(as_text=True)
+        self.assertIn('id="mesh-chat-channel"', html)
+        self.assertNotIn("mesh-chat-iface", html)
 
     def test_user_bbs_dm_via_mesh_send_403(self):
         from unittest import mock

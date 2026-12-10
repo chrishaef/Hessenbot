@@ -31,11 +31,17 @@ class BbsDmAckTests(unittest.TestCase):
         self._ack_patch.start()
         self._notify = mock.patch.object(self.bbs, "_notify_sender")
         self._notify_mock = self._notify.start()
+        self._ui_status = mock.patch.object(self.bbs, "bbs_dm_record_ui_status")
+        self._ui_status_mock = self._ui_status.start()
+        self._ui_msg = mock.patch.object(self.bbs, "bbs_dm_record_ui_message")
+        self._ui_msg_mock = self._ui_msg.start()
         self._known = mock.patch.object(self.bbs, "node_known_in_nodedb", return_value=False)
         self._known.start()
 
     def tearDown(self):
         self._known.stop()
+        self._ui_msg.stop()
+        self._ui_status.stop()
         self._notify.stop()
         self._ack_patch.stop()
         os.chdir(self._cwd)
@@ -170,10 +176,162 @@ class BbsDmAckTests(unittest.TestCase):
         entry = self.bbs.bbs_dm[1]
         entry["state"] = self.bbs.DM_STATE_AWAITING_USER_ACK
         self._notify_mock.reset_mock()
+        self._ui_status_mock.reset_mock()
         self.bbs.bbs_on_mesh_delivery_result(55, True)
         self.assertTrue(entry["mesh_acked"] is True)
         self.assertTrue(
             any("Node-Empfang bestätigt" in str(c) for c in self._notify_mock.call_args_list)
+        )
+        self.assertTrue(
+            any(
+                c.args and c.args[1] == "Zugestellt"
+                for c in self._ui_status_mock.call_args_list
+            )
+        )
+
+    def test_ui_status_on_post_deliver_and_user_ack(self):
+        self.bbs.bbs_post_dm(77, "ui-mail", 88, require_user_ack=True)
+        self._ui_msg_mock.assert_called()
+        texts = [c.args[1] for c in self._ui_status_mock.call_args_list if c.args]
+        self.assertIn("Eingereicht", texts)
+        self.assertIn("Warten auf Empfänger-Aktivität", texts)
+        self.assertTrue(
+            any(c.kwargs.get("stage") for c in self._ui_status_mock.call_args_list if c.args and c.args[1] == "Eingereicht")
+        )
+        entry = self.bbs.bbs_dm[1]
+        self._ui_status_mock.reset_mock()
+        with mock.patch.object(self.bbs, "node_known_in_nodedb", return_value=True), mock.patch.object(
+            self.bbs, "_send_dm_to_recipient", return_value=True
+        ):
+            self.bbs.bbs_deliver_entry(entry, device_id=1)
+        self.assertTrue(
+            any(
+                c.args and str(c.args[1]).startswith("Zustellversuch ")
+                for c in self._ui_status_mock.call_args_list
+            )
+        )
+        entry["state"] = self.bbs.DM_STATE_AWAITING_USER_ACK
+        self._ui_status_mock.reset_mock()
+        self.bbs.bbs_on_mesh_delivery_result(77, True, device_id=1)
+        self.assertTrue(
+            any(
+                c.args and c.args[1] == "Zugestellt" and c.kwargs.get("stage")
+                for c in self._ui_status_mock.call_args_list
+            )
+        )
+        self._ui_status_mock.reset_mock()
+        reply = self.bbs.bbs_handle_user_ack(77, entry.get("msg_id"), device_id=1)
+        self.assertIn("Danke", reply or "")
+        self.assertTrue(
+            any(
+                c.args and c.args[1] == "Bestätigt" and c.kwargs.get("stage")
+                for c in self._ui_status_mock.call_args_list
+            )
+        )
+
+    def test_ui_status_without_ack_has_zugestellt(self):
+        self.bbs.bbs_post_dm(91, "plain", 92, require_user_ack=False)
+        entry = self.bbs.bbs_dm[1]
+        self._ui_status_mock.reset_mock()
+        with mock.patch.object(self.bbs, "node_known_in_nodedb", return_value=True), mock.patch.object(
+            self.bbs, "_send_dm_to_recipient", return_value=True
+        ):
+            self.assertEqual(self.bbs.bbs_deliver_entry(entry, device_id=1), "delivered")
+        self.assertTrue(
+            any(
+                c.args and c.args[1] == "Zugestellt" and c.kwargs.get("stage")
+                for c in self._ui_status_mock.call_args_list
+            )
+        )
+
+    def test_mail_from_uses_bot_short_and_hex_for_web_sender(self):
+        entry = self.bbs.migrate_dm_entry(
+            {"to": 1, "body": "hi", "from": 0, "require_user_ack": True, "msg_id": "ab12"}
+        )
+        # Patch helpers on the bbstools module — do not rely on sys.modules swaps
+        # for modules.system (fragile under CI import order).
+        with mock.patch.object(self.bbs, "_bot_node_num", return_value=0xA1B2C3D4), mock.patch.object(
+            self.bbs, "_node_short_name", return_value="MHH"
+        ):
+            label = self.bbs._bbs_mail_from_label(0, device_id=1)
+            body = self.bbs._format_mail_body(entry, device_id=1)
+        self.assertEqual(label, "MHH !a1b2c3d4")
+        self.assertIn("From: MHH !a1b2c3d4", body)
+        self.assertNotIn("!00000000", body)
+
+    def test_public_bbs_dm_queue_uses_created_at_timestamp(self):
+        from modules.web_dashboard import _render_bbs_dm_queue_html
+
+        created = time.time() - 120
+        attempted = time.time() - 30
+        ack_row = self.bbs.migrate_dm_entry(
+            {
+                "to": 2002,
+                "body": "ack mail",
+                "from": 0,
+                "require_user_ack": True,
+                "state": self.bbs.DM_STATE_AWAITING_USER_ACK,
+                "msg_id": "c0de",
+                "created_at": created,
+                "last_attempt_at": attempted,
+                "attempt_count": 1,
+                "placeholder": False,
+            }
+        )
+        plain_row = self.bbs.migrate_dm_entry(
+            {
+                "to": 3003,
+                "body": "plain mail",
+                "from": 0,
+                "require_user_ack": False,
+                "state": self.bbs.DM_STATE_QUEUED,
+                "created_at": created,
+                "last_attempt_at": None,
+                "attempt_count": 0,
+                "placeholder": False,
+            }
+        )
+        html = _render_bbs_dm_queue_html(
+            [self.bbs.make_placeholder_dm(), ack_row, plain_row],
+            [],
+            [],
+            enabled=True,
+        )
+        self.assertIn("Eingereicht", html)
+        self.assertRegex(html, r"\d{2}\.\d{2}\.\d{4} \d{2}:\d{2}")
+        self.assertIn("Weitergeleitet", html)
+        self.assertIn("warte auf ACK", html)
+        self.assertIn("wartend", html)
+        # Placeholder sentinel must not render; every Eingereicht uses created_at.
+        self.assertEqual(html.count('class="dash-dm-item '), 2)
+        self.assertEqual(html.count("Eingereicht"), 2)
+        self.assertNotIn(
+            'Eingereicht</span><span class="dash-dm-time-v">—</span>',
+            html,
+        )
+        # ACK row shows Weitergeleitet from last_attempt_at; plain stays —
+        self.assertIn(
+            'Weitergeleitet</span><span class="dash-dm-time-v">—</span>',
+            html,
+        )
+        self.assertRegex(
+            html,
+            r"Weitergeleitet</span><span class=\"dash-dm-time-v\">\d{2}\.\d{2}\.\d{4}",
+        )
+
+    def test_load_bbsdb_preserves_timestamp(self):
+        import pickle
+
+        row = [1, "Betreff", "Text", 99, "2026-12-10 15:20:00", 0, 0]
+        with open("data/bbsdb.pkl", "wb") as f:
+            pickle.dump([row], f)
+        self.bbs.bbs_messages = []
+        self.assertTrue(self.bbs.load_bbsdb())
+        self.assertEqual(len(self.bbs.bbs_messages), 1)
+        self.assertEqual(self.bbs.bbs_messages[0][4], "2026-12-10 15:20:00")
+        self.assertEqual(
+            self.bbs.format_bbs_timestamp_display(self.bbs.bbs_messages[0][4]),
+            "10.12.2026 15:20",
         )
 
     def test_load_migrates_and_saves(self):

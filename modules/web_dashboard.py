@@ -814,22 +814,34 @@ def _load_bbs_public_messages() -> List[List[Any]]:
 
 
 def _format_bbs_public_timestamp(when_raw: str) -> str:
-    if not when_raw:
-        return "—"
     try:
-        return datetime.strptime(when_raw[:19], "%Y-%m-%d %H:%M:%S").strftime(
-            "%d.%m.%Y %H:%M"
-        )
-    except ValueError:
-        return when_raw[:16] if len(when_raw) >= 16 else when_raw
+        from modules.bbstools import format_bbs_timestamp_display
+
+        return format_bbs_timestamp_display(when_raw)
+    except Exception:
+        if not when_raw:
+            return "—"
+        try:
+            return datetime.strptime(str(when_raw)[:19], "%Y-%m-%d %H:%M:%S").strftime(
+                "%d.%m.%Y %H:%M"
+            )
+        except ValueError:
+            raw = str(when_raw)
+            return raw[:16] if len(raw) >= 16 else raw
 
 
 def _render_bbs_public_item_html(entry: List[Any]) -> str:
-    mid = entry[0] if entry else "?"
-    subject = str(entry[1]).strip() if len(entry) > 1 else "—"
-    body = str(entry[2]).strip() if len(entry) > 2 else ""
-    from_id = entry[3] if len(entry) > 3 else 0
-    when_raw = str(entry[4]) if len(entry) > 4 else ""
+    try:
+        from modules.bbstools import normalize_bbs_public_entry
+
+        row = normalize_bbs_public_entry(entry)
+    except Exception:
+        row = list(entry) if isinstance(entry, (list, tuple)) else []
+    mid = row[0] if row else "?"
+    subject = str(row[1]).strip() if len(row) > 1 else "—"
+    body = str(row[2]).strip() if len(row) > 2 else ""
+    from_id = row[3] if len(row) > 3 else 0
+    when_raw = str(row[4]) if len(row) > 4 else ""
 
     sender = html_escape(_bbs_dm_party_label(from_id))
     when_disp = html_escape(_format_bbs_public_timestamp(when_raw))
@@ -916,9 +928,37 @@ def _format_dm_timestamp(iso_time: str) -> str:
     if not iso_time:
         return "—"
     try:
-        return datetime.fromisoformat(iso_time).strftime("%d.%m.%Y %H:%M")
-    except ValueError:
-        return iso_time[:16] if len(iso_time) >= 16 else iso_time
+        from modules.bbstools import format_bbs_timestamp_display
+
+        # Accept ISO with T or space; format like public BBS (DD.MM.YYYY HH:MM).
+        raw = str(iso_time).replace("T", " ")
+        return format_bbs_timestamp_display(raw)
+    except Exception:
+        try:
+            return datetime.fromisoformat(iso_time).strftime("%d.%m.%Y %H:%M")
+        except ValueError:
+            return iso_time[:16] if len(iso_time) >= 16 else iso_time
+
+
+def _epoch_to_iso_berlin(epoch: Any) -> str:
+    """Unix epoch → ISO local wall clock in Europe/Berlin (for BBS-DM queue rows)."""
+    try:
+        ts = float(epoch)
+    except (TypeError, ValueError):
+        return ""
+    if ts <= 0:
+        return ""
+    try:
+        from zoneinfo import ZoneInfo
+
+        return datetime.fromtimestamp(ts, ZoneInfo("Europe/Berlin")).strftime(
+            "%Y-%m-%d %H:%M:%S"
+        )
+    except Exception:
+        try:
+            return datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M:%S")
+        except (OverflowError, OSError, ValueError):
+            return ""
 
 
 def _bbs_dm_party_label(node_id: Any) -> str:
@@ -947,6 +987,40 @@ def _lookup_dm_sent_time(
         if t >= best:
             best = t
     return best
+
+
+def _bbs_dm_row_times(
+    row: Any,
+    queued_log: List[Dict[str, Any]],
+) -> tuple[str, str]:
+    """(Eingereicht, Weitergeleitet) ISO strings for a live queue row.
+
+    Prefer ``created_at`` / ``last_attempt_at`` on Issue #9 dicts so web-admin
+    posts show times without depending on meshbot.log parse matches.
+    """
+    from_id, to_id = _bbs_dm_row_ids(row)
+    sent = ""
+    received = ""
+    if isinstance(row, dict):
+        sent = _epoch_to_iso_berlin(row.get("created_at"))
+        attempts = int(row.get("attempt_count") or 0)
+        last = row.get("last_attempt_at")
+        state = str(row.get("state") or "")
+        if last and (
+            attempts > 0
+            or state
+            in (
+                "awaiting_user_ack",
+                "delivering",
+                "acked",
+                "expired",
+                "failed",
+            )
+        ):
+            received = _epoch_to_iso_berlin(last)
+    if not sent:
+        sent = _lookup_dm_sent_time(queued_log, from_id, to_id)
+    return sent, received
 
 
 def _bbs_dm_status_badge(status: str) -> str:
@@ -1027,16 +1101,26 @@ def _render_bbs_dm_queue_html(
     if not enabled:
         return '<p class="text-muted small mb-0">Mesh-BBS ist deaktiviert.</p>'
     items: List[str] = []
+    try:
+        from modules.bbstools import is_placeholder_dm
+    except Exception:
+        is_placeholder_dm = lambda _row, _idx=-1: False  # noqa: E731
     for row in reversed(queue[-25:]):
         try:
+            # Defensive: queue from _load_bbs_dm_queue is already filtered, but
+            # callers may pass a raw bbs_dm list including the sentinel.
+            # Pass index=-1 so only explicit placeholders are skipped (index 0
+            # alone would treat every first reversed row as a sentinel).
+            if is_placeholder_dm(row, -1):
+                continue
             from_id, to_id = _bbs_dm_row_ids(row)
-            sent = _lookup_dm_sent_time(queued_log, from_id, to_id)
+            sent, received = _bbs_dm_row_times(row, queued_log)
             items.append(
                 _render_bbs_dm_item_html(
                     from_id=from_id,
                     to_id=to_id,
                     sent=sent,
-                    received="",
+                    received=received,
                     status=_bbs_dm_row_status(row),
                 )
             )
