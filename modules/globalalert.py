@@ -33,10 +33,14 @@ trap_list_location_de = ("dealert", "warning")
 # Official NINA API (nina.api.proxy.bund.dev no longer resolves).
 NINA_API_BASE = "https://warnung.bund.de/api31"
 GEMEINDEN_JSON_URL = "https://warnung.bund.de/assets/json/converted_gemeinden.json"
-# DWD WarnWetter JSONP — used when NINA Kreis-dashboard omits active weather alerts.
+# DWD weather warnings (documented at https://dwd.api.bund.dev/) — same WarnWetter cells
+# as the app CDN. Used when the NINA Kreis-dashboard omits active weather alerts.
+DWD_API_WARNINGS_URL = (
+    "https://s3.eu-central-1.amazonaws.com/app-prod-static.warnwetter.de/v16/warnings.json"
+)
+# Legacy JSONP mirror (same cell map); fallback if the CDN JSON is unavailable.
 DWD_WARNAPP_URL = "https://www.dwd.de/DWD/warnungen/warnapp/json/warnings.json"
 DWD_WARNAPP_CACHE_TTL_SEC = 180
-# DWD intermittently 403s bare Python-urllib/requests UAs.
 _HTTP_HEADERS = {
     "User-Agent": "Hessenbot/1.0 (+https://github.com/chrishaef/Hessenbot; Meshtastic)",
     "Accept": "application/json,text/javascript,*/*;q=0.8",
@@ -45,7 +49,7 @@ _HTTP_HEADERS = {
 _gemeinden_points = None  # type: Optional[list]
 # warning_id -> {"area": str, "description": str}
 _warning_detail_cache: dict = {}
-# Cached DWD warnapp payload: {"ts": float, "warnings": dict}
+# Cached DWD warnings payload: {"ts": float, "warnings": dict}
 _dwd_warnapp_cache: dict = {"ts": 0.0, "warnings": {}}
 
 
@@ -162,55 +166,84 @@ def dwd_cell_ids_for_ars(ars: str) -> list[str]:
     return [f"1{kreis}000", f"9{kreis}999"]
 
 
-def _parse_dwd_warnapp_payload(raw: str) -> dict:
-    """Parse DWD warnWetter JSONP (`warnWetter.loadWarnings({...});`) into a dict."""
+def _parse_dwd_warnings_payload(raw: str) -> dict:
+    """Parse DWD warnings JSON or legacy warnWetter JSONP into a dict."""
     text = (raw or "").strip()
     prefix = "warnWetter.loadWarnings("
     if text.startswith(prefix):
         text = text[len(prefix) :]
-    if text.endswith(");"):
-        text = text[:-2]
-    elif text.endswith(")"):
-        text = text[:-1]
+        if text.endswith(");"):
+            text = text[:-2]
+        elif text.endswith(")"):
+            text = text[:-1]
     data = json.loads(text)
     if not isinstance(data, dict):
-        raise ValueError(f"unexpected DWD warnapp type {type(data).__name__}")
+        raise ValueError(f"unexpected DWD warnings type {type(data).__name__}")
     return data
+
+
+def _extract_dwd_warnings_map(data: dict) -> dict:
+    warnings = data.get("warnings") or {}
+    if not isinstance(warnings, dict):
+        raise ValueError(f"unexpected DWD warnings map type {type(warnings).__name__}")
+    return warnings
+
+
+def _fetch_dwd_warnings_from_url(url: str) -> dict:
+    response = requests.get(url, timeout=urlTimeoutSeconds, headers=_HTTP_HEADERS)
+    response.raise_for_status()
+    return _extract_dwd_warnings_map(_parse_dwd_warnings_payload(response.text))
 
 
 def fetch_dwd_warnapp_warnings(force_refresh: bool = False) -> dict:
     """
-    Return ``warnings`` map from DWD warnapp (cell_id -> list[dict]).
+    Return ``warnings`` map (cell_id -> list[dict]) from the DWD WarnWetter feed.
 
-    Cached briefly to avoid re-downloading the full JSONP on every ARS lookup.
+    Prefers the documented CDN JSON (https://dwd.api.bund.dev/), falls back to the
+    legacy JSONP mirror. Cached briefly across ARS lookups.
     """
     now = time.monotonic()
     cached = _dwd_warnapp_cache.get("warnings") or {}
     ts = float(_dwd_warnapp_cache.get("ts") or 0.0)
     if not force_refresh and cached and (now - ts) < DWD_WARNAPP_CACHE_TTL_SEC:
         return cached
-    response = requests.get(
-        DWD_WARNAPP_URL, timeout=urlTimeoutSeconds, headers=_HTTP_HEADERS
-    )
-    response.raise_for_status()
-    data = _parse_dwd_warnapp_payload(response.text)
-    warnings = data.get("warnings") or {}
-    if not isinstance(warnings, dict):
-        raise ValueError(f"unexpected DWD warnings type {type(warnings).__name__}")
+
+    errors: list[str] = []
+    warnings: dict = {}
+    for url in (DWD_API_WARNINGS_URL, DWD_WARNAPP_URL):
+        try:
+            warnings = _fetch_dwd_warnings_from_url(url)
+            break
+        except Exception as exc:
+            errors.append(f"{url}: {exc}")
+            warnings = {}
+    if not warnings and errors:
+        raise RuntimeError("; ".join(errors))
+
     _dwd_warnapp_cache["warnings"] = warnings
     _dwd_warnapp_cache["ts"] = now
     return warnings
 
 
 def _dwd_item_to_dashboard(cell_id: str, item: dict, index: int = 0) -> dict:
-    """Normalize a DWD warnapp entry into the NINA dashboard item shape."""
-    headline = str(item.get("headline") or item.get("event") or "DWD Warnung").strip()
+    """Normalize a DWD WarnWetter entry into the NINA dashboard item shape."""
+    headline = str(
+        item.get("headline")
+        or item.get("headLine")
+        or item.get("event")
+        or "DWD Warnung"
+    ).strip()
     region = str(item.get("regionName") or "").strip()
-    desc = _clean_html(str(item.get("description") or ""))
+    desc = _clean_html(
+        str(item.get("description") or item.get("descriptionText") or "")
+    )
     instr = _clean_html(str(item.get("instruction") or ""))
     start = item.get("start")
     end = item.get("end")
-    warning_id = f"dwd.warnapp.{cell_id}.{start}.{end}.{index}"
+    warn_id = str(item.get("warnId") or "").strip()
+    warning_id = warn_id or f"dwd.warnapp.{cell_id}.{start}.{end}.{index}"
+    if warn_id and not warning_id.lower().startswith("dwd"):
+        warning_id = f"dwd.{warning_id}"
     return {
         "id": warning_id,
         "i18nTitle": {"de": headline},
@@ -235,7 +268,7 @@ def fetch_dwd_alerts_for_ars(ars: str) -> list[dict]:
     try:
         warnings = fetch_dwd_warnapp_warnings()
     except Exception as exc:
-        logger.warning(f"DWD warnapp fetch failed for ARS {ars}: {exc}")
+        logger.warning(f"DWD warnings fetch failed for ARS {ars}: {exc}")
         return []
 
     kreis = kreis_code_from_ars(ars)

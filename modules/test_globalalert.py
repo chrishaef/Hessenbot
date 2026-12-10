@@ -14,11 +14,31 @@ class GlobalAlertHelpersTest(unittest.TestCase):
         self.assertEqual(ga.kreis_code_from_ars("066310009009"), "06631")
         self.assertEqual(ga.dwd_cell_ids_for_ars("066310009009"), ["106631000", "906631999"])
 
-    def test_parse_dwd_warnapp_payload(self):
-        raw = 'warnWetter.loadWarnings({"warnings":{"106631000":[{"headline":"X"}]}});'
-        data = ga._parse_dwd_warnapp_payload(raw)
-        self.assertIn("warnings", data)
+    def test_parse_dwd_warnings_payload_json_and_jsonp(self):
+        plain = '{"warnings":{"106631000":[{"headline":"X"}]}}'
+        data = ga._parse_dwd_warnings_payload(plain)
         self.assertEqual(data["warnings"]["106631000"][0]["headline"], "X")
+        raw = 'warnWetter.loadWarnings({"warnings":{"106631000":[{"headline":"Y"}]}});'
+        data = ga._parse_dwd_warnings_payload(raw)
+        self.assertEqual(data["warnings"]["106631000"][0]["headline"], "Y")
+
+    @patch("modules.globalalert.requests.get")
+    def test_fetch_prefers_documented_cdn_json(self, mock_get):
+        class _Resp:
+            def __init__(self, text):
+                self.text = text
+
+            def raise_for_status(self):
+                return None
+
+        mock_get.return_value = _Resp(
+            '{"warnings":{"106631000":[{"headline":"CDN","start":1,"end":2}]}}'
+        )
+        ga._dwd_warnapp_cache["ts"] = 0.0
+        ga._dwd_warnapp_cache["warnings"] = {}
+        warnings = ga.fetch_dwd_warnapp_warnings(force_refresh=True)
+        self.assertIn("106631000", warnings)
+        self.assertEqual(mock_get.call_args.args[0], ga.DWD_API_WARNINGS_URL)
 
     def test_merge_prefers_nina_then_dwd(self):
         nina = [
