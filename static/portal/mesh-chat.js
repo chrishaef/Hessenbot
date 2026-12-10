@@ -14,20 +14,46 @@
   const statusEl = document.getElementById("mesh-chat-status");
   const channelSelect = document.getElementById("mesh-chat-channel");
   const sendBtn = document.getElementById("mesh-chat-send");
+  const alertBtn = document.getElementById("mesh-chat-alert");
   const bbsDmEl = document.getElementById("mesh-chat-bbs-dm");
   const bbsAckEl = document.getElementById("mesh-chat-bbs-ack");
   const bbsAckWrapEl = document.getElementById("mesh-chat-bbs-ack-wrap");
   const bbsAckHintEl = document.getElementById("mesh-chat-bbs-ack-hint");
+  const bbsPublicEl = document.getElementById("mesh-chat-bbs-public");
+  const bbsPublicWrapEl = document.getElementById("mesh-chat-bbs-public-wrap");
 
   const userListEl = document.getElementById("mesh-dm-user-list");
   const userSearchEl = document.getElementById("mesh-dm-user-search");
   const activeLabelEl = document.getElementById("mesh-dm-active-label");
 
+  function alertBellOn() {
+    return !!(alertBtn && alertBtn.getAttribute("aria-pressed") === "true");
+  }
+
+  function setAlertBell(on) {
+    if (!alertBtn) return;
+    alertBtn.setAttribute("aria-pressed", on ? "true" : "false");
+    alertBtn.classList.toggle("is-active", !!on);
+  }
+
+  if (alertBtn) {
+    alertBtn.addEventListener("click", function () {
+      setAlertBell(!alertBellOn());
+    });
+  }
+
+  /** Show ASCII BEL (\x07) as a bell glyph in the feed. */
+  function displayMeshText(t) {
+    return String(t || "").replace(/\u0007/g, "🔔");
+  }
+
   function syncBbsAckVisibility() {
     const on = !!(bbsDmEl && bbsDmEl.checked);
     if (bbsAckWrapEl) bbsAckWrapEl.hidden = !on;
     if (bbsAckHintEl) bbsAckHintEl.hidden = !on;
+    if (bbsPublicWrapEl) bbsPublicWrapEl.hidden = !on;
     if (!on && bbsAckEl) bbsAckEl.checked = false;
+    if (!on && bbsPublicEl) bbsPublicEl.checked = true;
   }
 
   if (bbsDmEl) {
@@ -245,22 +271,36 @@
     const text = (m.text || "").trim() || "—";
     const time = m.time_short || "";
     const stage = !!m.bbs_stage;
+    let tone = String(m.bbs_stage_tone || "").toLowerCase();
+    if (stage && !tone) {
+      // Backward-compatible: detect pending ACK wording.
+      tone = /noch nicht bestätigt/i.test(text) ? "pending" : "ok";
+    }
     const line = document.createElement("div");
-    line.className = "mesh-sys-line" + (stage ? " mesh-sys-line--stage" : "");
+    let cls = "mesh-sys-line";
+    if (stage) {
+      cls += " mesh-sys-line--stage";
+      if (tone === "pending") cls += " mesh-sys-line--pending";
+      else cls += " mesh-sys-line--ok";
+    }
+    line.className = cls;
     line.dataset.mid = m.mid || "";
+    line.setAttribute("role", "status");
 
     const timeEl = document.createElement("time");
     timeEl.className = "mesh-sys-line-time";
     timeEl.textContent = time;
 
     const badgeEl = document.createElement("span");
-    badgeEl.className =
-      "mesh-sys-line-badge" + (stage ? " mesh-sys-line-badge--stage" : "");
+    let badgeCls = "mesh-sys-line-badge";
+    if (stage && tone === "pending") badgeCls += " mesh-sys-line-badge--pending";
+    else if (stage) badgeCls += " mesh-sys-line-badge--stage";
+    badgeEl.className = badgeCls;
     badgeEl.textContent = stage ? "Status" : "System";
 
     const textEl = document.createElement("span");
     textEl.className = "mesh-sys-line-text";
-    textEl.textContent = text;
+    textEl.textContent = displayMeshText(text);
 
     line.appendChild(timeEl);
     line.appendChild(badgeEl);
@@ -276,7 +316,7 @@
     const out = m.dir === "out";
     const kind = m.kind || "channel";
     const peer = splitPeer(m.peer);
-    const text = (m.text || "").trim();
+    const text = displayMeshText((m.text || "").trim());
     const time = m.time_short || "";
 
     const badge = out ? "Gesendet" : "Empfangen";
@@ -504,7 +544,7 @@
           label: label.indexOf("web-admin") !== -1 && nodeNum ? "#" + nodeNum : label,
           time: m.time || "",
           timeShort: m.time_short || "",
-          preview: (m.text || "").trim().slice(0, 72),
+          preview: displayMeshText((m.text || "").trim()).slice(0, 72),
           source: "chat",
         };
       } else if (m.peer_num && !cur.nodeNum) {
@@ -914,7 +954,11 @@
           if (bbsAckEl && bbsAckEl.checked && cfg.bbsAckEnabled) {
             body.set("require_user_ack", "1");
           }
+          body.set("public", bbsPublicEl && !bbsPublicEl.checked ? "0" : "1");
         }
+      }
+      if (alertBellOn()) {
+        body.set("alert_bell", "1");
       }
       fetch(cfg.apiSend, {
         method: "POST",

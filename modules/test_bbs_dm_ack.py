@@ -182,9 +182,10 @@ class BbsDmAckTests(unittest.TestCase):
         self.assertTrue(
             any("Node-Empfang bestätigt" in str(c) for c in self._notify_mock.call_args_list)
         )
-        self.assertTrue(
+        # Yellow pending stage is recorded at send time, not again on mesh ACK.
+        self.assertFalse(
             any(
-                c.args and c.args[1] == "Zugestellt"
+                c.args and "Zugestellt" in str(c.args[1])
                 for c in self._ui_status_mock.call_args_list
             )
         )
@@ -203,19 +204,19 @@ class BbsDmAckTests(unittest.TestCase):
         with mock.patch.object(self.bbs, "node_known_in_nodedb", return_value=True), mock.patch.object(
             self.bbs, "_send_dm_to_recipient", return_value=True
         ):
-            self.bbs.bbs_deliver_entry(entry, device_id=1)
+            self.assertEqual(self.bbs.bbs_deliver_entry(entry, device_id=1), "awaiting_user_ack")
         self.assertTrue(
             any(
                 c.args and str(c.args[1]).startswith("Zustellversuch ")
                 for c in self._ui_status_mock.call_args_list
             )
         )
-        entry["state"] = self.bbs.DM_STATE_AWAITING_USER_ACK
-        self._ui_status_mock.reset_mock()
-        self.bbs.bbs_on_mesh_delivery_result(77, True, device_id=1)
         self.assertTrue(
             any(
-                c.args and c.args[1] == "Zugestellt" and c.kwargs.get("stage")
+                c.args
+                and c.args[1] == "Zugestellt - noch nicht bestätigt"
+                and c.kwargs.get("stage")
+                and c.kwargs.get("stage_tone") == "pending"
                 for c in self._ui_status_mock.call_args_list
             )
         )
@@ -520,6 +521,51 @@ class BbsDmAckTests(unittest.TestCase):
         )
         self.assertNotIn("Dashboard:", page)
         self.assertIn("dash-dm-item", page)
+
+    def test_migrate_defaults_public_true(self):
+        entry = self.bbs.migrate_dm_entry([10, "hi", 20])
+        self.assertTrue(entry["public"])
+        self.assertFalse(entry["alert_bell"])
+        self.assertTrue(self.bbs.dm_is_public(entry))
+
+    def test_post_private_not_in_public_queue_loader(self):
+        from modules.web_dashboard import _load_bbs_dm_queue
+
+        self.bbs.bbs_post_dm(55, "secret", 0, public=False)
+        self.bbs.bbs_post_dm(56, "open", 0, public=True)
+        with mock.patch.object(self.bbs, "bbs_dm", self.bbs.bbs_dm):
+            # Loader imports bbstools.bbs_dm live — ensure our list is used.
+            pass
+        rows = _load_bbs_dm_queue()
+        bodies = [self.bbs.dm_body(r) for r in rows]
+        self.assertIn("open", bodies)
+        self.assertNotIn("secret", bodies)
+
+    def test_alert_bell_in_wire_mail_body(self):
+        from modules.mesh_alert import MESH_ALERT_BELL
+
+        entry = self.bbs.migrate_dm_entry(
+            {
+                "to": 9,
+                "body": "ping",
+                "from": 0,
+                "alert_bell": True,
+                "require_user_ack": False,
+            }
+        )
+        with mock.patch.object(self.bbs, "_bot_node_num", return_value=0xA1B2C3D4), mock.patch.object(
+            self.bbs, "_node_short_name", return_value="MHH"
+        ):
+            wire = self.bbs._format_mail_body(entry, device_id=1)
+        self.assertTrue(wire.startswith(MESH_ALERT_BELL))
+        self.assertIn("Mail: ping", wire)
+
+    def test_bbs_dm_log_public_flag_parser(self):
+        from modules.web_dashboard import _bbs_dm_log_is_public
+
+        self.assertTrue(_bbs_dm_log_is_public("BBS DM Delivery: from=1 to=2 ack=False"))
+        self.assertTrue(_bbs_dm_log_is_public("… public=True"))
+        self.assertFalse(_bbs_dm_log_is_public("… public=False msg_id=-"))
 
 
 if __name__ == "__main__":

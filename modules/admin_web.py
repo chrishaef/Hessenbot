@@ -909,7 +909,11 @@ def create_app(
         <textarea id="mesh-chat-input" class="form-control mesh-chat-input" rows="3" maxlength="500"
           placeholder="Text eingeben …" required></textarea>
       </div>
-      <div class="mesh-chat-field mesh-chat-field--send">
+      <div class="mesh-chat-field mesh-chat-field--actions">
+        <button type="button" id="mesh-chat-alert" class="btn mesh-chat-alert-btn"
+          aria-label="Alarmglocke" title="Alarmglocke" aria-pressed="false">
+          <i class="bi bi-bell-fill" aria-hidden="true"></i>
+        </button>
         <button type="submit" id="mesh-chat-send" class="btn btn-success mesh-chat-send-btn"
           aria-label="Senden" title="Senden">
           <i class="bi bi-send-fill" aria-hidden="true"></i>
@@ -973,6 +977,12 @@ def create_app(
                 "</span>"
                 "</label>"
                 f"{ack_box}"
+                '<label class="form-check form-check-inline mb-0 mesh-chat-bbs-public-wrap" '
+                'id="mesh-chat-bbs-public-wrap" hidden>'
+                '<input type="checkbox" class="form-check-input" id="mesh-chat-bbs-public" '
+                'value="1" checked>'
+                '<span class="form-check-label">Öffentlich</span>'
+                "</label>"
                 f'<a class="small" href="{url_for("bbs_dm_index")}">BBS-DM-Warteschlange</a>'
                 "</div>"
             )
@@ -1028,7 +1038,7 @@ def create_app(
 </div>
 <script type="application/json" id="mesh-chat-config">{json.dumps(cfg_json)}</script>
 <script>window.__MESH_CHAT__ = JSON.parse(document.getElementById('mesh-chat-config').textContent);</script>
-<script src="/static/portal/mesh-chat.js?v=20"></script>
+<script src="/static/portal/mesh-chat.js?v=22"></script>
 """
         else:
             inner = f"""
@@ -1044,7 +1054,7 @@ def create_app(
 </div>
 <script type="application/json" id="mesh-chat-config">{json.dumps(cfg_json)}</script>
 <script>window.__MESH_CHAT__ = JSON.parse(document.getElementById('mesh-chat-config').textContent);</script>
-<script src="/static/portal/mesh-chat.js?v=20"></script>
+<script src="/static/portal/mesh-chat.js?v=22"></script>
 """
         return _render_admin_template(
             inner,
@@ -1160,6 +1170,9 @@ def create_app(
                 row["bbs_dm"] = True
             if m.get("bbs_stage"):
                 row["bbs_stage"] = True
+            tone = str(m.get("bbs_stage_tone") or "").strip().lower()
+            if tone in ("pending", "ok", "info"):
+                row["bbs_stage_tone"] = tone
             transport = m.get("transport")
             if transport in ("mqtt", "radio", "radio+mqtt"):
                 row["transport"] = transport
@@ -1197,6 +1210,15 @@ def create_app(
             "yes",
             "on",
         )
+        # Opt-out: missing/empty → public. Only explicit 0/false/off hides from portal.
+        public_raw = (request.form.get("public") or "1").strip().lower()
+        is_public = public_raw not in ("0", "false", "no", "off")
+        alert_bell = (request.form.get("alert_bell") or "").strip().lower() in (
+            "1",
+            "true",
+            "yes",
+            "on",
+        )
 
         if kind == "dm" or dest_raw or as_bbs_dm:
             dest_node, resolve_err = chat.resolve_dest_node(dest_raw, interface)
@@ -1224,6 +1246,8 @@ def create_app(
                     body,
                     0,
                     require_user_ack=require_user_ack,
+                    public=is_public,
+                    alert_bell=alert_bell,
                 )
             except Exception as e:
                 return jsonify({"ok": False, "message": f"Speichern fehlgeschlagen: {e!s}"}), 400
@@ -1237,6 +1261,7 @@ def create_app(
             channel=channel,
             interface=interface,
             dest_node=dest_node,
+            alert_bell=alert_bell,
         )
         return jsonify({"ok": ok, "message": msg}), (200 if ok else 400)
 
@@ -2697,14 +2722,52 @@ def create_app(
             )
         table = "".join(rows_html) if rows_html else '<tr><td colspan="6">Keine Nachrichten.</td></tr>'
 
+        # Compact BBS-DM section on the same Admin BBS page (with delete).
+        dm_rows: list[str] = []
+        for idx, dm in enumerate(bbs.bbs_dm):
+            if idx == 0 or bbs.is_placeholder_dm(dm, idx):
+                continue
+            to_h = html_escape(bbs.bbs_party_display_label(bbs.dm_to(dm)))
+            from_h = html_escape(bbs.bbs_party_display_label(bbs.dm_from(dm)))
+            body_txt = bbs.dm_body(dm)
+            preview = html_escape(body_txt[:80] + ("…" if len(body_txt) > 80 else ""))
+            status = html_escape(bbs.bbs_dm_status_label(dm))
+            want_ack = "ja" if bbs.dm_require_user_ack(dm) else "nein"
+            del_dm = (
+                f'<form method="post" action="{url_for("bbs_dm_delete", idx=idx)}" style="display:inline" '
+                f'onsubmit="return confirm(\'BBS-DM #{idx} wirklich löschen?\');">'
+                '<button type="submit" class="btn btn-sm btn-danger">Löschen</button></form>'
+            )
+            dm_rows.append(
+                "<tr>"
+                f"<td><code>{idx}</code></td>"
+                f"<td><code>{from_h}</code></td>"
+                f"<td><code>{to_h}</code></td>"
+                f"<td>{status}</td>"
+                f"<td>{want_ack}</td>"
+                f'<td class="cell-dm-text">{preview}</td>'
+                f"<td>{del_dm}</td>"
+                "</tr>"
+            )
+        dm_table = (
+            "".join(dm_rows) if dm_rows else '<tr><td colspan="7">Keine BBS-DMs in der Warteschlange.</td></tr>'
+        )
+
         body = (
             hint
-            + f'<p><a class="btn btn-success mb-3" href="{url_for("bbs_new")}">Neue Nachricht</a></p>'
-            + '<div class="table-scroll"><table class="nodes-table table-dark table-bordered">'
+            + f'<p><a class="btn btn-success mb-3" href="{url_for("bbs_new")}">Neue Nachricht</a> '
+            + f'<a class="btn btn-outline-success mb-3" href="{url_for("bbs_dm_new")}">Neue BBS-DM</a> '
+            + f'<a class="btn btn-outline-secondary mb-3" href="{url_for("bbs_dm_index")}">BBS-DM Details</a></p>'
+            + '<h3 class="h6 section-title mb-2"><i class="bi bi-inboxes me-2 text-success"></i>Öffentliche BBS-Nachrichten</h3>'
+            + '<div class="table-scroll mb-4"><table class="nodes-table table-dark table-bordered">'
             + "<thead><tr><th>#</th><th>Betreff</th><th>Vorschau</th><th>Von (Node)</th><th>Zeit</th><th></th></tr></thead>"
             + f"<tbody>{table}</tbody></table></div>"
-            + f'<p class="small text-muted">Speicher: <code>{html_escape(st.bbsdb)}</code> · '
-            + f'<a href="{url_for("bbs_dm_index")}">BBS-DMs verwalten</a></p>'
+            + '<h3 class="h6 section-title mb-2"><i class="bi bi-envelope-paper me-2 text-success"></i>BBS-DMs (Warteschlange)</h3>'
+            + '<div class="table-scroll"><table class="nodes-table table-dark table-bordered table-bbs-dm">'
+            + "<thead><tr><th>#</th><th>Von</th><th>An</th><th>Status</th><th>ACK</th><th>Text</th><th></th></tr></thead>"
+            + f"<tbody>{dm_table}</tbody></table></div>"
+            + f'<p class="small text-muted mt-2">Speicher: <code>{html_escape(st.bbsdb)}</code> · '
+            + f'DMs: <code>data/bbsdm.pkl</code></p>'
         )
 
         return _render_admin_template("""
@@ -2946,6 +3009,9 @@ def create_app(
             body_txt = request.form.get("body") or ""
             raw_from = (request.form.get("from_node") or "").strip() or "0"
             require_ack = request.form.get("require_user_ack") == "1"
+            # HTML checkbox: absent when unchecked → private.
+            is_public = request.form.get("public") == "1"
+            alert_bell = request.form.get("alert_bell") == "1"
 
             to_node = 0
             if raw_to.startswith("!") and len(raw_to) >= 2:
@@ -2976,6 +3042,8 @@ def create_app(
                             body_txt.strip(),
                             from_node,
                             require_user_ack=require_ack,
+                            public=is_public,
+                            alert_bell=alert_bell,
                         ),
                         "success",
                     )
@@ -3011,6 +3079,14 @@ def create_app(
     <label>Nachricht</label>
     <textarea name="body" rows="10" class="form-control mb-3" required></textarea>
     {ack_box}
+    <div class="form-check mb-2">
+      <input class="form-check-input" type="checkbox" name="public" value="1" id="bbs_dm_public" checked>
+      <label class="form-check-label" for="bbs_dm_public">Öffentlich</label>
+    </div>
+    <div class="form-check mb-3">
+      <input class="form-check-input" type="checkbox" name="alert_bell" value="1" id="bbs_dm_alert">
+      <label class="form-check-label" for="bbs_dm_alert">Alarmglocke</label>
+    </div>
     <input type="submit" value="Absenden" class="btn btn-success w-100">
   </form>
   <div class="text-center mt-3">

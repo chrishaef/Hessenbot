@@ -1939,12 +1939,69 @@ pre.admin-pre {
   min-width: 0;
 }
 
-.mesh-chat-field--send {
+.mesh-chat-field--send,
+.mesh-chat-field--actions {
   flex: 0 0 auto;
   align-self: flex-end;
   /* Align icon button with textarea (below the Nachricht label). */
   padding-bottom: 0;
   margin-bottom: 0;
+}
+
+.mesh-chat-field--actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.mesh-chat-alert-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.75rem;
+  height: 2.75rem;
+  min-width: 2.75rem;
+  min-height: 2.75rem;
+  padding: 0;
+  flex-shrink: 0;
+  border: 1px solid rgba(108, 117, 125, 0.45);
+  background: transparent;
+  color: rgba(108, 117, 125, 0.95);
+  border-radius: 0.4rem;
+}
+
+.mesh-chat-alert-btn .bi {
+  font-size: 1.05rem;
+  line-height: 1;
+}
+
+.mesh-chat-alert-btn:hover {
+  border-color: rgba(220, 53, 69, 0.55);
+  color: #dc3545;
+}
+
+.mesh-chat-alert-btn.is-active,
+.mesh-chat-alert-btn[aria-pressed="true"] {
+  background: #dc3545;
+  border-color: #dc3545;
+  color: #fff;
+}
+
+[data-bs-theme="dark"] .mesh-chat-alert-btn {
+  border-color: rgba(173, 181, 189, 0.4);
+  color: rgba(173, 181, 189, 0.95);
+}
+
+[data-bs-theme="dark"] .mesh-chat-alert-btn:hover {
+  border-color: rgba(255, 120, 130, 0.7);
+  color: #ff8a94;
+}
+
+[data-bs-theme="dark"] .mesh-chat-alert-btn.is-active,
+[data-bs-theme="dark"] .mesh-chat-alert-btn[aria-pressed="true"] {
+  background: #dc3545;
+  border-color: #dc3545;
+  color: #fff;
 }
 
 @media (max-width: 900px) {
@@ -2248,10 +2305,18 @@ pre.admin-pre {
 }
 
 .mesh-sys-line--stage {
-  border-left-color: rgba(25, 135, 84, 0.85);
   background: transparent;
   color: var(--text-primary, #212529);
   font-weight: 600;
+}
+
+.mesh-sys-line--ok {
+  border-left-color: rgba(25, 135, 84, 0.85);
+}
+
+.mesh-sys-line--pending {
+  border-left-color: rgba(196, 150, 20, 0.95);
+  color: #8a6d0b;
 }
 
 .mesh-sys-line-time {
@@ -2278,6 +2343,11 @@ pre.admin-pre {
 .mesh-sys-line-badge--stage {
   background: rgba(25, 135, 84, 0.2);
   color: #146c43;
+}
+
+.mesh-sys-line-badge--pending {
+  background: rgba(255, 193, 7, 0.28);
+  color: #9a7400;
 }
 
 .mesh-sys-line-text {
@@ -2433,9 +2503,17 @@ pre.admin-pre {
 }
 
 [data-bs-theme="dark"] .mesh-sys-line--stage {
-  border-left-color: rgba(110, 200, 150, 0.85);
   background: transparent;
   color: #e8f5ee;
+}
+
+[data-bs-theme="dark"] .mesh-sys-line--ok {
+  border-left-color: rgba(110, 200, 150, 0.85);
+}
+
+[data-bs-theme="dark"] .mesh-sys-line--pending {
+  border-left-color: rgba(255, 193, 7, 0.85);
+  color: #ffd666;
 }
 
 [data-bs-theme="dark"] .mesh-sys-line-badge {
@@ -2446,6 +2524,11 @@ pre.admin-pre {
 [data-bs-theme="dark"] .mesh-sys-line-badge--stage {
   background: rgba(110, 200, 150, 0.22);
   color: #a8e6c3;
+}
+
+[data-bs-theme="dark"] .mesh-sys-line-badge--pending {
+  background: rgba(255, 193, 7, 0.25);
+  color: #ffd666;
 }
 
 [data-bs-theme="dark"] .mesh-msg-badge--stage {
@@ -2464,7 +2547,8 @@ pre.admin-pre {
     min-width: 0;
   }
 
-  .mesh-chat-field--send {
+  .mesh-chat-field--send,
+  .mesh-chat-field--actions {
     flex: 0 0 auto;
   }
 

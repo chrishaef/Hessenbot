@@ -872,6 +872,7 @@ def send_mesh_message(
     channel: int,
     interface: int,
     dest_node: int = 0,
+    alert_bell: bool = False,
 ) -> Tuple[bool, str]:
     text = (text or "").strip()
     if not text:
@@ -885,7 +886,10 @@ def send_mesh_message(
     if interface not in ifaces:
         return False, f"Interface {interface} ist nicht verbunden."
 
+    from modules.mesh_alert import with_mesh_alert_bell
     import modules.system as sm
+
+    text = with_mesh_alert_bell(text, alert_bell)
 
     if dest_node:
         try:
