@@ -27,6 +27,9 @@ class CapabilityMatrixTests(unittest.TestCase):
         self.assertEqual(awa.tab_access_for(awa.ROLE_MANAGER, "nodes"), awa.ACCESS_RO)
         self.assertIsNone(awa.tab_access_for(awa.ROLE_MANAGER, "users"))
         self.assertIsNone(awa.tab_access_for(awa.ROLE_MANAGER, "settings"))
+        self.assertIsNone(awa.tab_access_for(awa.ROLE_MANAGER, "host_update"))
+        self.assertIsNone(awa.tab_access_for(awa.ROLE_MANAGER, "host_reboot"))
+        self.assertIsNone(awa.tab_access_for(awa.ROLE_MANAGER, "host_poweroff"))
         self.assertTrue(awa.can_write_tab(awa.ROLE_MANAGER, "bbs"))
         self.assertFalse(awa.can_write_tab(awa.ROLE_MANAGER, "banlist"))
 
@@ -36,7 +39,47 @@ class CapabilityMatrixTests(unittest.TestCase):
         self.assertEqual(awa.tab_access_for(awa.ROLE_USER, "nodes"), awa.ACCESS_RO)
         self.assertIsNone(awa.tab_access_for(awa.ROLE_USER, "news"))
         self.assertIsNone(awa.tab_access_for(awa.ROLE_USER, "banlist"))
+        self.assertIsNone(awa.tab_access_for(awa.ROLE_USER, "host_update"))
+        self.assertIsNone(awa.tab_access_for(awa.ROLE_USER, "host_reboot"))
+        self.assertIsNone(awa.tab_access_for(awa.ROLE_USER, "host_poweroff"))
         self.assertFalse(awa.can_write_tab(awa.ROLE_USER, "nodes"))
+
+    def test_host_action_tabs_in_matrix(self):
+        for tab_id, label in (
+            ("host_update", "Software Update"),
+            ("host_reboot", "Neustarten"),
+            ("host_poweroff", "Herunterfahren"),
+        ):
+            self.assertIn(tab_id, awa.DELEGABLE_TABS)
+            self.assertEqual(awa.TAB_LABELS_DE[tab_id], label)
+            self.assertEqual(
+                awa.tab_access_for(awa.ROLE_ADMINISTRATOR, tab_id), awa.ACCESS_RW
+            )
+            self.assertTrue(awa.can_write_tab(awa.ROLE_ADMINISTRATOR, tab_id))
+            # Existing non-admins keep no host rights unless explicitly overridden.
+            self.assertFalse(awa.can_write_tab(awa.ROLE_MANAGER, tab_id))
+            self.assertFalse(awa.can_write_tab(awa.ROLE_USER, tab_id))
+        self.assertEqual(
+            awa.ENDPOINT_TAB["api_admin_host_update"], ("host_update", True)
+        )
+        self.assertEqual(
+            awa.ENDPOINT_TAB["api_admin_host_reboot"], ("host_reboot", True)
+        )
+        self.assertEqual(
+            awa.ENDPOINT_TAB["api_admin_host_poweroff"], ("host_poweroff", True)
+        )
+        self.assertEqual(
+            awa.ENDPOINT_TAB["api_admin_host_update_status"], ("host_update", False)
+        )
+        self.assertEqual(
+            awa.ENDPOINT_TAB["api_admin_host_update_log"], ("host_update", False)
+        )
+
+    def test_host_rights_can_be_delegated_via_override(self):
+        ov = {"host_reboot": awa.ACCESS_RW}
+        self.assertTrue(awa.can_write_tab(awa.ROLE_MANAGER, "host_reboot", ov))
+        self.assertFalse(awa.can_write_tab(awa.ROLE_MANAGER, "host_poweroff", ov))
+        self.assertIsNone(awa.effective_tab_access(awa.ROLE_MANAGER, "host_update", ov))
 
     def test_unknown_tab_admin_only(self):
         self.assertEqual(

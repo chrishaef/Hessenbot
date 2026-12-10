@@ -428,6 +428,73 @@ class AdminOverviewFlaskTests(unittest.TestCase):
         self.assertIn("admin-system-action-slot", body)
         self.assertIn(">Herunterfahren…</button>", body)
 
+    def test_manager_without_host_rights_hides_host_buttons(self):
+        """Non-admins keep no Software Update / Neustarten / Herunterfahren by default."""
+        from modules import admin_web_auth as awa
+
+        user_store = self.app.config["ACP_USER_STORE"]
+        ok, _msg, _mid = user_store.create_user(
+            username="opsmgr", password="demopass99", role=awa.ROLE_MANAGER
+        )
+        self.assertTrue(ok)
+        r = self.client.post(
+            "/admin",
+            data={"username": "opsmgr", "password": "demopass99"},
+            follow_redirects=False,
+        )
+        self.assertIn(r.status_code, (302, 303))
+        fake_dash = {
+            "log": {"errors": [], "warnings": []},
+            "want_ack_on_dm": False,
+            "dm_delivery_24h": None,
+        }
+        with patch("modules.host_power.helper_available", return_value=True):
+            with patch("modules.host_update.helper_available", return_value=True):
+                with patch(
+                    "modules.host_update.update_available", return_value=True
+                ):
+                    with patch(
+                        "modules.web_dashboard.collect_dashboard",
+                        return_value=fake_dash,
+                    ):
+                        with patch(
+                            "modules.web_dashboard.render_admin_log_alerts_html",
+                            return_value="<div></div>",
+                        ):
+                            with patch(
+                                "modules.web_dashboard.render_host_metrics_html",
+                                return_value='<div id="host-metrics"></div>',
+                            ):
+                                with patch(
+                                    "modules.link_status.collect_link_status",
+                                    return_value={
+                                        "html": "<div>kpi</div>",
+                                        "controls": {
+                                            "lora_tx_enabled": True,
+                                            "mqtt_enabled": False,
+                                        },
+                                        "hardware": [],
+                                        "mqtt": {},
+                                        "rates": {},
+                                        "can_control": False,
+                                        "ts": 0,
+                                    },
+                                ):
+                                    page = self.client.get("/choose")
+        self.assertEqual(page.status_code, 200)
+        body = page.get_data(as_text=True)
+        self.assertNotIn("Software Update", body)
+        self.assertNotIn("admin-update-btn", body)
+        self.assertNotIn("admin-reboot-btn", body)
+        self.assertNotIn("admin-shutdown-btn", body)
+        self.assertNotIn(">Neustarten…</button>", body)
+        self.assertNotIn(">Herunterfahren…</button>", body)
+        denied = self.client.post(
+            "/api/admin/host-reboot",
+            json={"password": "demopass99", "csrf_token": "x"},
+        )
+        self.assertEqual(denied.status_code, 403)
+
     def test_link_control_mqtt_roundtrip(self):
         self._login()
         calls = []
