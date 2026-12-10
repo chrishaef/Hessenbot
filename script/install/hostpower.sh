@@ -5,8 +5,8 @@
 #   sudo bash script/install/hostpower.sh uninstall-helper
 #   sudo bash script/install/hostpower.sh apply-request   (systemd oneshot)
 #
-# Web admin: bot user writes "poweroff <nonce>" into the request dir; a root
-# path unit runs this helper and executes systemctl poweroff.
+# Web admin: bot user writes "poweroff <nonce>" or "reboot <nonce>" into the
+# request dir; a root path unit runs this helper and executes systemctl.
 set -Eeuo pipefail
 
 HB_USER="${HB_USER:-meshbot}"
@@ -113,16 +113,32 @@ cmd_apply_request() {
     action="${line%% *}"
     nonce="${line#* }"
     [[ "$nonce" != "$line" ]] || nonce=""
-    if [[ "$action" != "poweroff" || ! "$nonce" =~ ^[A-Za-z0-9]{1,32}$ ]]; then
+    if [[ ! "$nonce" =~ ^[A-Za-z0-9]{1,32}$ ]]; then
         write_result "invalid" "" false "Ungueltige Anfrage"
         exit 0
     fi
-    write_result poweroff "$nonce" true "Herunterfahren gestartet"
-    if have_systemd; then
-        systemctl poweroff
-    else
-        /sbin/poweroff || /sbin/shutdown -h now
-    fi
+    case "$action" in
+        poweroff)
+            write_result poweroff "$nonce" true "Herunterfahren gestartet"
+            if have_systemd; then
+                systemctl poweroff
+            else
+                /sbin/poweroff || /sbin/shutdown -h now
+            fi
+            ;;
+        reboot)
+            write_result reboot "$nonce" true "Neustart gestartet"
+            if have_systemd; then
+                systemctl reboot
+            else
+                /sbin/reboot || /sbin/shutdown -r now
+            fi
+            ;;
+        *)
+            write_result "invalid" "" false "Ungueltige Anfrage"
+            exit 0
+            ;;
+    esac
 }
 
 main() {

@@ -1,4 +1,4 @@
-# Raspberry Pi / host poweroff via root helper (NoNewPrivileges-safe), like fullpower.
+# Raspberry Pi / host poweroff+reboot via root helper (NoNewPrivileges-safe).
 
 from __future__ import annotations
 
@@ -7,6 +7,11 @@ import os
 import secrets
 import time
 from typing import Optional, Tuple
+
+_ACTIONS = {
+    "poweroff": "Herunterfahren",
+    "reboot": "Neustart",
+}
 
 
 def _request_dir() -> str:
@@ -43,8 +48,14 @@ def _read_result() -> Optional[dict]:
         return None
 
 
-def request_poweroff(timeout: float = 15.0, poll: float = 0.25) -> Tuple[bool, str]:
-    """Ask the root helper to power off the host; waits briefly for ack before power dies."""
+def request_action(
+    action: str, timeout: float = 15.0, poll: float = 0.25
+) -> Tuple[bool, str]:
+    """Ask the root helper for poweroff or reboot; waits briefly for ack."""
+    key = str(action or "").strip().lower()
+    if key not in _ACTIONS:
+        return False, "Unbekannte Aktion."
+    label = _ACTIONS[key]
     if not helper_available():
         return (
             False,
@@ -55,7 +66,7 @@ def request_poweroff(timeout: float = 15.0, poll: float = 0.25) -> Tuple[bool, s
     tmp_path = os.path.join(_request_dir(), f".request.{nonce}")
     try:
         with open(tmp_path, "w", encoding="utf-8") as fh:
-            fh.write(f"poweroff {nonce}\n")
+            fh.write(f"{key} {nonce}\n")
         os.replace(tmp_path, request_path)
     except OSError as e:
         return False, f"Anfrage konnte nicht geschrieben werden: {e!s}"
@@ -65,5 +76,13 @@ def request_poweroff(timeout: float = 15.0, poll: float = 0.25) -> Tuple[bool, s
         if result and result.get("nonce") == nonce:
             return bool(result.get("ok")), str(result.get("message") or "")
         time.sleep(poll)
-    # Helper may have started poweroff before writing a result.
-    return True, "Herunterfahren ausgelöst (keine weitere Bestätigung erwartet)."
+    # Helper may have started before writing a result.
+    return True, f"{label} ausgelöst (keine weitere Bestätigung erwartet)."
+
+
+def request_poweroff(timeout: float = 15.0, poll: float = 0.25) -> Tuple[bool, str]:
+    return request_action("poweroff", timeout=timeout, poll=poll)
+
+
+def request_reboot(timeout: float = 15.0, poll: float = 0.25) -> Tuple[bool, str]:
+    return request_action("reboot", timeout=timeout, poll=poll)

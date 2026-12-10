@@ -3147,7 +3147,15 @@ pre.admin-pre {
   min-height: 1.6rem;
 }
 
-.admin-shutdown-btn {
+.admin-host-power-btns {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.admin-shutdown-btn,
+.admin-reboot-btn {
   font-weight: 600;
   padding: 0.45rem 1rem;
   white-space: nowrap;
@@ -3302,8 +3310,13 @@ pre.admin-pre {
   .admin-link-controls {
     gap: 0.65rem 0.85rem;
   }
-  .admin-shutdown-btn {
+  .admin-host-power-btns {
     width: 100%;
+  }
+  .admin-shutdown-btn,
+  .admin-reboot-btn {
+    flex: 1 1 calc(50% - 0.25rem);
+    min-width: 8.5rem;
   }
 }
 
