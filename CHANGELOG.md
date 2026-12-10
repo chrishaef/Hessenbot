@@ -14,6 +14,7 @@ Notable changes for Hessenbot (Meshhessen). Format inspired by [Keep a Changelog
 
 ### Changed
 
+- **Admin Übersicht System**: LoRa-TX-/MQTT-Schalter nach vollständigem DOM-Parse gebunden (vorher kein API-Aufruf, Zustand ging beim Reload verloren); Schreibpfad über Node-Settings-`write_section` inkl. Session-Key; Shutdown als großer roter Button **System Herunterfahren** in derselben Aktionszeile; Host-Kacheln Uptime/RAM/Disk kleinere Schrift + RAM/Disk-Balken mit Prozent; Cache-Bust `style.css?v=25`, `link-status.js?v=6`, `host-metrics.js?v=2`, `host-shutdown.js?v=2`
 - **Admin Group-DM Härtung**: CSRF auf mutierenden APIs; Rate-Limit Preset/Cancel/Delete; `api_mesh_nodes` auch mit Group-DM-Recht; Text `maxlength` 480; Preset-Buttons lesbar; JSON-Config gegen `</script>` abgesichert
 - **BBS Group-DM Härtung**: Textlimit wie 1:1 (480); msg_id eindeutig im Batch; Radio-TX außerhalb RLock; Non-ACK nur bei Heard-Trigger; kein Doppel-TX mit 1:1 im selben Packet; atomares pkl + `.bak` bei Corrupt; Gap-Clock persistent; ACK-Fallback auch bei „Mehrere wartende…“; kein Mesh-DM-Feed-Eintrag; CI führt `test_bbs_group_dm` aus
 - **Admin Mesh-DM BBS**: Checkbox „Öffentlich“ (Standard an); aus → nur Admin-CP, nicht öffentliches Portal

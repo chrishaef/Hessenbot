@@ -25,47 +25,66 @@ def _first_connected_iface_id(system_mod: Any = None) -> Tuple[Optional[int], Op
     return None, "Kein verbundenes Interface."
 
 
-def set_lora_tx_enabled(enabled: bool, *, iface_id: Optional[int] = None) -> Tuple[bool, str]:
-    """Write config.lora.tx_enabled on the local node (blocks all LoRa TX / PA RF)."""
+def _write_bool_field(
+    *,
+    iface_id: int,
+    kind: str,
+    section: str,
+    field: str,
+    enabled: bool,
+    label: str,
+) -> Tuple[bool, str]:
+    """Clone section, set one bool, write via Node-Settings admin path (session key)."""
+    from modules.admin_node_config import write_section
     from modules.admin_web_ops import _local_node_for_iface
 
+    node, err = _local_node_for_iface(iface_id)
+    if err:
+        return False, err
+    store = node.localConfig if kind == "config" else node.moduleConfig
+    if store is None:
+        return False, "Konfiguration der Node wurde noch nicht gelesen."
+    try:
+        current = getattr(store, section)
+        candidate = current.__class__()
+        candidate.CopyFrom(current)
+        setattr(candidate, field, bool(enabled))
+        write_section(node, kind, section, candidate)
+    except Exception as exc:
+        return False, f"{label} konnte nicht gesetzt werden: {exc!s}"
+    state = "an" if enabled else "aus"
+    return True, f"{label} {state} (Interface {iface_id})."
+
+
+def set_lora_tx_enabled(enabled: bool, *, iface_id: Optional[int] = None) -> Tuple[bool, str]:
+    """Write config.lora.tx_enabled on the local node (blocks all LoRa TX / PA RF)."""
     if iface_id is None:
         iface_id, err = _first_connected_iface_id()
         if err:
             return False, err
     assert iface_id is not None
-    node, err = _local_node_for_iface(iface_id)
-    if err:
-        return False, err
-    try:
-        node.localConfig.lora.tx_enabled = bool(enabled)
-        node.writeConfig("lora")
-    except Exception as exc:
-        return False, f"LoRa TX konnte nicht gesetzt werden: {exc!s}"
-    state = "an" if enabled else "aus"
-    return True, f"LoRa TX {state} (Interface {iface_id})."
+    return _write_bool_field(
+        iface_id=iface_id,
+        kind="config",
+        section="lora",
+        field="tx_enabled",
+        enabled=enabled,
+        label="LoRa TX",
+    )
 
 
 def set_mqtt_enabled(enabled: bool, *, iface_id: Optional[int] = None) -> Tuple[bool, str]:
     """Write moduleConfig.mqtt.enabled on the local node."""
-    from modules.admin_web_ops import _local_node_for_iface
-
     if iface_id is None:
         iface_id, err = _first_connected_iface_id()
         if err:
             return False, err
     assert iface_id is not None
-    node, err = _local_node_for_iface(iface_id)
-    if err:
-        return False, err
-    try:
-        has = getattr(node.moduleConfig, "HasField", None)
-        if callable(has) and not has("mqtt"):
-            # Ensure mqtt section exists in local cache before write.
-            _ = node.moduleConfig.mqtt
-        node.moduleConfig.mqtt.enabled = bool(enabled)
-        node.writeConfig("mqtt")
-    except Exception as exc:
-        return False, f"MQTT konnte nicht gesetzt werden: {exc!s}"
-    state = "an" if enabled else "aus"
-    return True, f"MQTT {state} (Interface {iface_id})."
+    return _write_bool_field(
+        iface_id=iface_id,
+        kind="module",
+        section="mqtt",
+        field="enabled",
+        enabled=enabled,
+        label="MQTT",
+    )

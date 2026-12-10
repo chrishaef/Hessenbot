@@ -2004,11 +2004,17 @@ def _host_info() -> Dict[str, str]:
 
 
 def collect_host_snapshot(*, include_cpu: bool = True) -> Dict[str, Any]:
-    """Current host metrics (strings + optional numeric CPU fields)."""
+    """Current host metrics (strings + optional numeric CPU/RAM/disk fields)."""
     out: Dict[str, Any] = {
         "uptime": "—",
         "memory": "—",
         "disk": "—",
+        "memory_used_mb": None,
+        "memory_total_mb": None,
+        "memory_pct": None,
+        "disk_used_bytes": None,
+        "disk_total_bytes": None,
+        "disk_pct": None,
         "cpu_pct": None,
         "cpu_temp_c": None,
         "ts": time.time(),
@@ -2024,12 +2030,33 @@ def collect_host_snapshot(*, include_cpu: bool = True) -> Dict[str, Any]:
                 )
 
             out["uptime"] = run("uptime -p") or "—"
-            mem_free = run("free -m | awk '/Mem:/ {print $7}'")
+            mem_used = run("free -m | awk '/Mem:/ {print $3}'")
             mem_total = run("free -m | awk '/Mem:/ {print $2}'")
+            mem_free = run("free -m | awk '/Mem:/ {print $7}'")
             out["memory"] = f"{mem_free} / {mem_total} MB frei"
+            try:
+                used_mb = int(mem_used)
+                total_mb = int(mem_total)
+                out["memory_used_mb"] = used_mb
+                out["memory_total_mb"] = total_mb
+                if total_mb > 0:
+                    out["memory_pct"] = round(100.0 * used_mb / total_mb, 1)
+            except (TypeError, ValueError):
+                pass
             disk_free = run("df -h / | awk 'NR==2 {print $4}'")
             disk_total = run("df -h / | awk 'NR==2 {print $2}'")
             out["disk"] = f"{disk_free} frei von {disk_total}"
+            disk_nums = run("df -B1 / | awk 'NR==2 {print $3 \" \" $2}'").split()
+            if len(disk_nums) == 2:
+                try:
+                    used_b = int(disk_nums[0])
+                    total_b = int(disk_nums[1])
+                    out["disk_used_bytes"] = used_b
+                    out["disk_total_bytes"] = total_b
+                    if total_b > 0:
+                        out["disk_pct"] = round(100.0 * used_b / total_b, 1)
+                except (TypeError, ValueError):
+                    pass
         except Exception:
             pass
     if include_cpu:
@@ -2089,11 +2116,34 @@ def get_host_metrics_payload() -> Dict[str, Any]:
         "uptime": snap["uptime"],
         "memory": snap["memory"],
         "disk": snap["disk"],
+        "memory_used_mb": snap.get("memory_used_mb"),
+        "memory_total_mb": snap.get("memory_total_mb"),
+        "memory_pct": snap.get("memory_pct"),
+        "disk_used_bytes": snap.get("disk_used_bytes"),
+        "disk_total_bytes": snap.get("disk_total_bytes"),
+        "disk_pct": snap.get("disk_pct"),
         "cpu_pct": snap["cpu_pct"],
         "cpu_temp_c": snap["cpu_temp_c"],
         "history": hist,
         "sample_sec": _HOST_SAMPLE_SEC,
     }
+
+
+def _host_gauge_bar(pct: Any) -> str:
+    try:
+        value = max(0.0, min(100.0, float(pct)))
+    except (TypeError, ValueError):
+        value = 0.0
+        pct_attr = ""
+    else:
+        pct_attr = f"{value:.1f}"
+    width = f"{value:.1f}"
+    return (
+        f'<div class="host-gauge" role="meter" aria-valuemin="0" aria-valuemax="100"'
+        f' aria-valuenow="{html_escape(pct_attr or "0")}" data-host-gauge>'
+        f'<div class="host-gauge-fill" data-host-gauge-fill style="width:{width}%"></div>'
+        f"</div>"
+    )
 
 
 def render_host_metrics_html() -> str:
@@ -2104,27 +2154,39 @@ def render_host_metrics_html() -> str:
     temp = data.get("cpu_temp_c")
     cpu_s = "—" if cpu is None else f"{cpu:.1f} %"
     temp_s = "—" if temp is None else f"{temp:.1f} °C"
+    mem_pct = data.get("memory_pct")
+    disk_pct = data.get("disk_pct")
+    mem_pct_s = "—" if mem_pct is None else f"{mem_pct:.0f} %"
+    disk_pct_s = "—" if disk_pct is None else f"{disk_pct:.0f} %"
     payload = json.dumps(data, separators=(",", ":")).replace("<", "\\u003c")
     return f"""
 <div id="host-metrics" data-api="/api/admin/host-metrics">
   <script type="application/json" id="host-metrics-bootstrap">{payload}</script>
-  <div class="row g-2 mb-2">
+  <div class="row g-2 mb-2 host-metrics-top">
     <div class="col-md-4">
-      <div class="metric-card">
+      <div class="metric-card host-metric-tile">
         <div class="metric-label">Uptime</div>
-        <div class="metric-value small" data-host="uptime">{html_escape(str(data["uptime"]))}</div>
+        <div class="metric-value host-metric-value" data-host="uptime">{html_escape(str(data["uptime"]))}</div>
       </div>
     </div>
     <div class="col-md-4">
-      <div class="metric-card">
-        <div class="metric-label">RAM</div>
-        <div class="metric-value small" data-host="memory">{html_escape(str(data["memory"]))}</div>
+      <div class="metric-card host-metric-tile">
+        <div class="d-flex justify-content-between align-items-baseline gap-2">
+          <div class="metric-label mb-0">RAM</div>
+          <div class="host-metric-pct" data-host="memory_pct">{html_escape(mem_pct_s)}</div>
+        </div>
+        {_host_gauge_bar(mem_pct)}
+        <div class="metric-value host-metric-value" data-host="memory">{html_escape(str(data["memory"]))}</div>
       </div>
     </div>
     <div class="col-md-4">
-      <div class="metric-card">
-        <div class="metric-label">Disk</div>
-        <div class="metric-value small" data-host="disk">{html_escape(str(data["disk"]))}</div>
+      <div class="metric-card host-metric-tile">
+        <div class="d-flex justify-content-between align-items-baseline gap-2">
+          <div class="metric-label mb-0">Disk</div>
+          <div class="host-metric-pct" data-host="disk_pct">{html_escape(disk_pct_s)}</div>
+        </div>
+        {_host_gauge_bar(disk_pct)}
+        <div class="metric-value host-metric-value" data-host="disk">{html_escape(str(data["disk"]))}</div>
       </div>
     </div>
   </div>
@@ -2133,7 +2195,7 @@ def render_host_metrics_html() -> str:
       <div class="metric-card host-metric-spark">
         <div class="d-flex justify-content-between align-items-baseline gap-2">
           <div class="metric-label mb-0">CPU-Auslastung</div>
-          <div class="metric-value small mb-0" data-host="cpu_pct">{html_escape(cpu_s)}</div>
+          <div class="metric-value host-metric-value mb-0" data-host="cpu_pct">{html_escape(cpu_s)}</div>
         </div>
         <canvas class="host-sparkline" data-spark="cpu_pct" width="320" height="48" aria-hidden="true"></canvas>
       </div>
@@ -2142,14 +2204,14 @@ def render_host_metrics_html() -> str:
       <div class="metric-card host-metric-spark">
         <div class="d-flex justify-content-between align-items-baseline gap-2">
           <div class="metric-label mb-0">CPU-Temperatur</div>
-          <div class="metric-value small mb-0" data-host="cpu_temp_c">{html_escape(temp_s)}</div>
+          <div class="metric-value host-metric-value mb-0" data-host="cpu_temp_c">{html_escape(temp_s)}</div>
         </div>
         <canvas class="host-sparkline" data-spark="cpu_temp_c" width="320" height="48" aria-hidden="true"></canvas>
       </div>
     </div>
   </div>
 </div>
-<script src="/static/portal/host-metrics.js?v=1"></script>
+<script src="/static/portal/host-metrics.js?v=2"></script>
 """
 
 

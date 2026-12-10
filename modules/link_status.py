@@ -636,7 +636,7 @@ def collect_link_status(
 
 
 def _switch_item(label: str, kind: str, enabled: Optional[bool], *, can_control: bool) -> str:
-    checked = " checked" if enabled is not False else ""
+    checked = " checked" if enabled is True else ""
     disabled = "" if can_control and enabled is not None else " disabled"
     return (
         f'<div class="admin-link-switch" data-link-head="{html_escape(kind)}">'
@@ -653,6 +653,7 @@ def render_link_controls_bar(
     controls: Optional[Dict[str, Any]] = None,
     *,
     can_control: bool = False,
+    extra_html: str = "",
 ) -> str:
     """Compact LoRa TX / MQTT switches for the System section (not above the tiles)."""
     ctrl = controls if isinstance(controls, dict) else {}
@@ -660,6 +661,7 @@ def render_link_controls_bar(
         '<div class="admin-link-controls" data-link-controls>'
         + _switch_item("LoRa TX", "lora_tx", ctrl.get("lora_tx_enabled"), can_control=can_control)
         + _switch_item("MQTT", "mqtt", ctrl.get("mqtt_enabled"), can_control=can_control)
+        + (extra_html or "")
         + "</div>"
     )
 
@@ -699,7 +701,7 @@ def render_link_status_html(*, can_control: bool = False, control_api: str = "")
   <div data-link-rows>{rows}</div>
   <div class="form-text text-danger mb-0" data-link-error hidden></div>
 </div>
-<script src="/static/portal/link-status.js?v=5"></script>
+<script src="/static/portal/link-status.js?v=6"></script>
 """
 
 
@@ -707,6 +709,7 @@ def render_system_link_controls_html(
     *,
     can_control: bool = False,
     control_api: str = "/api/admin/link-control",
+    extra_actions_html: str = "",
 ) -> str:
     """System-section switches; state refreshed by link-status.js via the shared API."""
     try:
@@ -714,7 +717,9 @@ def render_system_link_controls_html(
         controls = data.get("controls") or {}
     except Exception:
         controls = {}
-    bar = render_link_controls_bar(controls, can_control=can_control)
+    bar = render_link_controls_bar(
+        controls, can_control=can_control, extra_html=extra_actions_html
+    )
     ctrl = f' data-control-api="{html_escape(control_api)}"' if control_api else ""
     can = "1" if can_control else "0"
     return f"""

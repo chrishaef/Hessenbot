@@ -1,5 +1,6 @@
 /**
  * Admin overview: host CPU % / temp sparklines + live refresh.
+ * RAM/Disk show a current-use gauge (no history).
  */
 (function () {
   "use strict";
@@ -18,12 +19,35 @@
   function fmtTemp(v) {
     return v == null || v === "" ? "—" : Number(v).toFixed(1) + " °C";
   }
+  function fmtPct(v) {
+    if (v == null || v === "") return "—";
+    var n = Number(v);
+    if (isNaN(n)) return "—";
+    return Math.round(n) + " %";
+  }
+
+  function applyGauge(kind, pct) {
+    var cards = root.querySelectorAll(".host-metric-tile");
+    var card = null;
+    cards.forEach(function (el) {
+      if (el.querySelector('[data-host="' + kind + '"]')) card = el;
+    });
+    if (!card) return;
+    var fill = card.querySelector("[data-host-gauge-fill]");
+    var meter = card.querySelector("[data-host-gauge]");
+    var n = pct == null || pct === "" ? null : Number(pct);
+    var width = n == null || isNaN(n) ? 0 : Math.max(0, Math.min(100, n));
+    if (fill) fill.style.width = width.toFixed(1) + "%";
+    if (meter) meter.setAttribute("aria-valuenow", width.toFixed(1));
+  }
 
   function applyText(data) {
     var map = {
       uptime: data.uptime,
       memory: data.memory,
       disk: data.disk,
+      memory_pct: fmtPct(data.memory_pct),
+      disk_pct: fmtPct(data.disk_pct),
       cpu_pct: fmtCpu(data.cpu_pct),
       cpu_temp_c: fmtTemp(data.cpu_temp_c),
     };
@@ -31,6 +55,8 @@
       var el = root.querySelector('[data-host="' + key + '"]');
       if (el && map[key] != null) el.textContent = map[key];
     });
+    applyGauge("memory", data.memory_pct);
+    applyGauge("disk", data.disk_pct);
   }
 
   function sparkColor() {
