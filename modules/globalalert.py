@@ -4,6 +4,7 @@
 import json
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Optional
 import requests
 import bs4 as bs
@@ -11,7 +12,6 @@ from modules.log import logger
 from modules.settings import (
     urlTimeoutSeconds,
     NO_ALERTS,
-    myRegionalKeysDE,
     MESSAGE_CHUNK_SIZE,
 )
 
@@ -45,6 +45,40 @@ _HTTP_HEADERS = {
     "User-Agent": "Hessenbot/1.0 (+https://github.com/chrishaef/Hessenbot; Meshtastic)",
     "Accept": "application/json,text/javascript,*/*;q=0.8",
 }
+
+# Amtlicher Regionalschlüssel Kreise/kreisfreie Städte in Hessen (Bundesland 06).
+# !dealert aggregates NINA + DWD for this fixed set — not bot GPS / myRegionalKeysDE.
+HESSEN_KREIS_CODES: tuple[str, ...] = (
+    "06411",  # Darmstadt
+    "06412",  # Frankfurt am Main
+    "06413",  # Offenbach am Main
+    "06414",  # Wiesbaden
+    "06431",  # Bergstraße
+    "06432",  # Darmstadt-Dieburg
+    "06433",  # Groß-Gerau
+    "06434",  # Hochtaunuskreis
+    "06435",  # Main-Kinzig-Kreis
+    "06436",  # Main-Taunus-Kreis
+    "06437",  # Odenwaldkreis
+    "06438",  # Offenbach
+    "06439",  # Rheingau-Taunus-Kreis
+    "06440",  # Wetteraukreis
+    "06531",  # Gießen
+    "06532",  # Lahn-Dill-Kreis
+    "06533",  # Limburg-Weilburg
+    "06534",  # Marburg-Biedenkopf
+    "06535",  # Vogelsbergkreis
+    "06611",  # Kassel (Stadt)
+    "06631",  # Fulda
+    "06632",  # Hersfeld-Rotenburg
+    "06633",  # Kassel (Land)
+    "06634",  # Schwalm-Eder-Kreis
+    "06635",  # Waldeck-Frankenberg
+    "06636",  # Werra-Meißner-Kreis
+)
+HESSEN_KREIS_ARS: tuple[str, ...] = tuple(f"{code}0000000" for code in HESSEN_KREIS_CODES)
+HESSEN_DEALERT_MAX_GROUPS = 8
+HESSEN_DEALERT_FETCH_WORKERS = 8
 
 _gemeinden_points = None  # type: Optional[list]
 # warning_id -> {"area": str, "description": str}
@@ -108,12 +142,18 @@ def _description_from_payload(item: dict) -> str:
     return desc or instr
 
 
+def _is_dwd_sourced_warning_id(warning_id: str) -> bool:
+    wid = (warning_id or "").lower()
+    return wid.startswith("dwd") or ".dwd." in wid
+
+
 def _fetch_warning_area(item: dict) -> str:
     """Return short areaDesc (max 60 chars). Uses payload.data first, detail API as fallback."""
     area = _area_from_payload(item)
     if not area:
         warning_id = _warning_id_from_item(item)
-        if warning_id:
+        # DWD CDN/warnapp IDs are not NINA detail documents — skip the 404 round-trip.
+        if warning_id and not _is_dwd_sourced_warning_id(warning_id):
             area = _load_warning_detail(warning_id).get("area", "")
     if len(area) > 60:
         area = area[:59] + "…"
@@ -125,7 +165,7 @@ def _fetch_warning_description(item: dict) -> str:
     desc = _description_from_payload(item)
     if not desc:
         warning_id = _warning_id_from_item(item)
-        if warning_id:
+        if warning_id and not _is_dwd_sourced_warning_id(warning_id):
             desc = _load_warning_detail(warning_id).get("description", "")
     return desc
 
@@ -164,6 +204,14 @@ def dwd_cell_ids_for_ars(ars: str) -> list[str]:
     if len(kreis) != 5:
         return []
     return [f"1{kreis}000", f"9{kreis}999"]
+
+
+def is_hessen_dwd_cell(cell_id: str) -> bool:
+    """True if a DWD warn-cell ID belongs to Bundesland Hessen (AGS 06)."""
+    cid = str(cell_id or "").strip()
+    if len(cid) < 6 or cid[0] not in "19":
+        return False
+    return cid[1:3] == "06"
 
 
 def _parse_dwd_warnings_payload(raw: str) -> dict:
@@ -576,36 +624,110 @@ def build_warning_messages(
     return messages
 
 
-def get_nina_alerts():
-    """Alerts for configured ``myRegionalKeysDE`` zones (used by !dealert / broadcast)."""
-    alerts = []
-    seen_ars: set[str] = set()
-    seen_keys: set[str] = set()  # deduplicate across ARS regions
+def format_hessen_alert_summary(
+    items: list[dict],
+    *,
+    max_groups: int = HESSEN_DEALERT_MAX_GROUPS,
+    max_chars: int = 400,
+) -> str:
+    """
+    Mesh-friendly statewide summary: group identical headlines across Kreise.
+
+    Example::
+        ⚠️ Hessen:
+        🚨 DWD: WARNUNG vor WINDBÖEN (18 Gebiete)
+        🚨 DWD: WARNUNG vor GLÄTTE (8 Gebiete)
+    """
+    groups: dict[tuple[str, str], dict] = {}
+    order: list[tuple[str, str]] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        provider = _alert_provider(item)
+        title = _short_alert_title(_alert_title(item))
+        key = (provider, title.casefold())
+        if key not in groups:
+            groups[key] = {
+                "provider": provider,
+                "title": title,
+                "areas": [],
+                "count": 0,
+            }
+            order.append(key)
+        groups[key]["count"] += 1
+        area = (_fetch_warning_area(item) or "").strip()
+        if area and area not in groups[key]["areas"]:
+            groups[key]["areas"].append(area)
+
+    if not order:
+        return NO_ALERTS
+
+    lines: list[str] = ["⚠️ Hessen:"]
+    shown = 0
+    for key in order:
+        if shown >= max_groups:
+            lines.append(f"+{len(order) - max_groups} weitere")
+            break
+        g = groups[key]
+        n_areas = len(g["areas"])
+        n = max(g["count"], n_areas, 1)
+        if n > 1:
+            lines.append(f"🚨 {g['provider']}: {g['title']} ({n} Gebiete)")
+        else:
+            line = f"🚨 {g['provider']}: {g['title']}"
+            if n_areas == 1:
+                line += f"\n📍 {g['areas'][0]}"
+            lines.append(line)
+        shown += 1
+
+    text = "\n".join(lines)
+    if len(text) > max_chars:
+        text = text[: max_chars - 1].rstrip() + "…"
+    return text
+
+
+def fetch_hessen_alert_items() -> list[dict]:
+    """NINA + DWD alerts for every Hessen Kreis.
+
+    Keeps one row per (warning, Kreis) so statewide grouping can show Gebiet counts.
+    Identical copies inside the same Kreis still collapse.
+    """
+    # Warm DWD cache once before parallel NINA dashboard fetches.
     try:
-        for regional_key in myRegionalKeysDE:
-            raw = (regional_key or "").strip()
-            if not raw:
+        fetch_dwd_warnapp_warnings()
+    except Exception as exc:
+        logger.warning(f"DWD Hessen pre-fetch failed: {exc}")
+
+    items: list[dict] = []
+    seen: set[str] = set()
+    with ThreadPoolExecutor(max_workers=HESSEN_DEALERT_FETCH_WORKERS) as pool:
+        futures = {
+            pool.submit(fetch_alerts_for_ars, ars): ars for ars in HESSEN_KREIS_ARS
+        }
+        for fut in as_completed(futures):
+            ars = futures[fut]
+            try:
+                batch = fut.result()
+            except Exception as exc:
+                logger.warning(f"Hessen alert fetch failed for {ars}: {exc}")
                 continue
-            ars = normalize_nina_ars(raw)
-            if ars in seen_ars:
-                continue
-            seen_ars.add(ars)
-            data = fetch_alerts_for_ars(ars)
-            for item in data:
-                key = _alert_dedupe_key(item)
-                if key in seen_keys:
+            for item in batch:
+                # Per-Kreis instance key: same DWD event in Fulda + Frankfurt counts twice.
+                key = f"{_alert_dedupe_key(item)}|{ars}"
+                if key in seen:
                     continue
-                seen_keys.add(key)
-                provider = _alert_provider(item)
-                title = _alert_title(item)
-                area = _fetch_warning_area(item)
-                line = f"🚨 {provider}: {title}"
-                if area:
-                    line += f"\n📍 {area}"
-                alerts.append(line)
-        return "\n".join(alerts) if alerts else NO_ALERTS
+                seen.add(key)
+                items.append(item)
+    return items
+
+
+def get_nina_alerts():
+    """Statewide Hessen alerts for !dealert / auto-broadcast (not bot GPS)."""
+    try:
+        items = fetch_hessen_alert_items()
+        return format_hessen_alert_summary(items)
     except Exception as e:
-        logger.warning("Error getting NINA DE alerts: " + str(e))
+        logger.warning("Error getting Hessen DE alerts: " + str(e))
         return NO_ALERTS
 
 def get_wxUKgov():

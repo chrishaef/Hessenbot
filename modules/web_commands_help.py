@@ -303,7 +303,7 @@ def _sections() -> List[CommandSection]:
                 ),
                 _cmd(
                     f"{p}dealert",
-                    "Warnungen nur für konfigurierte ARS-Zonen (myRegionalKeysDE), nicht Node-GPS.",
+                    "Warnungen für ganz Hessen (NINA/Katwarn/DWD), nicht Node-GPS / Bot-Position.",
                     enabled=lambda: getattr(st, "enableDEalerts", False),
                 ),
             ),

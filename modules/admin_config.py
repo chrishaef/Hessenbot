@@ -60,7 +60,7 @@ SECTION_TITLES = {
 FIELD_LABELS = {
     ("location", "enableDEalerts"): "NINA/Katwarn/DWD aktiv (!warning, !dealert)",
     ("location", "deAlertAutoBroadcast"): "Automatisch in Kanäle senden",
-    ("location", "myRegionalKeysDE"): "ARS-Regionen (!dealert / Auto-Broadcast)",
+    ("location", "myRegionalKeysDE"): "Legacy (ungenutzt; !dealert = Hessen)",
     ("location", "eAlertBroadcastCh"): "Zusätzliche Kanäle (kommagetrennt)",
     ("location", "alertDuration"): "Abfrage-Intervall (Minuten)",
     ("location", "metar_enabled"): "METAR !metar (nächster Flugplatz)",

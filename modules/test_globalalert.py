@@ -106,43 +106,74 @@ class GlobalAlertFetchTest(unittest.TestCase):
         self.assertIn("GLÄTTE", ga._alert_title(items[0]))
         self.assertEqual(ga._fetch_warning_area(items[0]), "Kreis Fulda")
 
-    @patch("modules.globalalert.fetch_dwd_warnapp_warnings")
-    @patch("modules.globalalert.fetch_nina_dashboard")
-    def test_get_nina_alerts_reads_configured_zones_only(self, mock_nina, mock_dwd):
-        mock_nina.return_value = []
-        mock_dwd.return_value = {
-            "106631000": [
+    def test_is_hessen_dwd_cell(self):
+        self.assertTrue(ga.is_hessen_dwd_cell("106631000"))
+        self.assertTrue(ga.is_hessen_dwd_cell("906633999"))
+        self.assertFalse(ga.is_hessen_dwd_cell("107132000"))
+        self.assertEqual(len(ga.HESSEN_KREIS_ARS), 26)
+
+    def test_format_hessen_alert_summary_groups_titles(self):
+        items = [
+            ga._dwd_item_to_dashboard(
+                "106631000",
                 {
                     "headline": "Amtliche WARNUNG vor GLÄTTE",
                     "regionName": "Kreis Fulda",
-                    "description": "Glätte",
+                    "description": "a",
                     "instruction": "",
                     "start": 1,
                     "end": 2,
-                }
-            ],
-            "106412000": [
+                },
+            ),
+            ga._dwd_item_to_dashboard(
+                "106535000",
+                {
+                    "headline": "Amtliche WARNUNG vor GLÄTTE",
+                    "regionName": "Vogelsbergkreis",
+                    "description": "b",
+                    "instruction": "",
+                    "start": 1,
+                    "end": 2,
+                },
+            ),
+            ga._dwd_item_to_dashboard(
+                "106412000",
                 {
                     "headline": "Amtliche WARNUNG vor WINDBÖEN",
                     "regionName": "Stadt Frankfurt am Main",
-                    "description": "Wind",
+                    "description": "c",
                     "instruction": "",
                     "start": 3,
                     "end": 4,
-                }
-            ],
-        }
-        with patch.object(
-            ga,
-            "myRegionalKeysDE",
-            ["066310009009", "066310008008", "064120000000"],
-        ):
-            text = ga.get_nina_alerts()
-        self.assertNotEqual(text, ga.NO_ALERTS)
+                },
+            ),
+        ]
+        text = ga.format_hessen_alert_summary(items)
+        self.assertIn("⚠️ Hessen:", text)
         self.assertIn("GLÄTTE", text)
+        self.assertIn("2 Gebiete", text)
         self.assertIn("WINDBÖEN", text)
-        # Duplicate Fulda Gemeinde keys collapse to one Kreis query + one alert line.
-        self.assertEqual(text.count("GLÄTTE"), 1)
+        self.assertIn("Frankfurt", text)
+
+    @patch("modules.globalalert.fetch_hessen_alert_items")
+    def test_get_nina_alerts_is_hessen_summary(self, mock_items):
+        mock_items.return_value = [
+            ga._dwd_item_to_dashboard(
+                "106631000",
+                {
+                    "headline": "Amtliche WARNUNG vor FROST",
+                    "regionName": "Kreis Fulda",
+                    "description": "Frost",
+                    "instruction": "",
+                    "start": 1,
+                    "end": 2,
+                },
+            )
+        ]
+        text = ga.get_nina_alerts()
+        self.assertIn("Hessen", text)
+        self.assertIn("FROST", text)
+        self.assertIn("Fulda", text)
 
 
 if __name__ == "__main__":

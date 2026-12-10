@@ -206,7 +206,7 @@ cp config.template config.ini
 | `!ack` | Wie Ping; bei wartender ACK-DM: Nutzer-Lesebestätigung (`ack <id>`) |
 | `!bbspost ack @Node #Text` | BBS-DM mit Lesebestätigung (Config `bbsDmUserAckEnabled`) |
 | `!warning` / `!warning Fulda` | NINA/Katwarn/DWD für Standort oder angegebenen Ort |
-| `!dealert` | Nur konfigurierte Zonen (`myRegionalKeysDE`), kein Node-GPS |
+| `!dealert` | Warnungen für ganz Hessen (kein Node-GPS) |
 | `!wx` / `!wx Fulda` / `!wx JO40AA` | Wetter (Open-Meteo); ohne Ort: Node-GPS bzw. Positionsanfrage |
 | `!uv` / `!regen` / `!blitz` | UV, Regen, Blitz — optional Ort/Koordinaten; sonst wie `!wx` |
 | `!blitzwatch` / `?` / `on` / `off` / `home` / `add` / `del` | Blitz-Nähe: Home + bis 3 Zusatzorte |

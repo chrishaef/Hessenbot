@@ -283,13 +283,11 @@ blitzwatch_db = data/blitzwatch.db
 enableDEalerts = True
 # True = Bot sendet NINA/Katwarn/DWD periodisch in Kanäle; False = nur !warning / !dealert auf Anfrage
 deAlertAutoBroadcast = False
-# Comma-separated Amtlicher Regionalschlüssel (ARS) for !dealert and optional auto-broadcast only.
-# !dealert does NOT use node GPS — only these keys (Kreise). !warning uses GPS/Ort/Coords.
+# Legacy / unused for !dealert (kept for config-merge compatibility).
+# !dealert always covers Bundesland Hessen (all Kreise, ARS 06…); !warning uses GPS/Ort/Coords.
 # Sources: NINA Kreis-dashboard (Katwarn/MoWaS/…) plus DWD WarnWetter cells
 # (https://dwd.api.bund.dev/ CDN warnings.json) when the NINA dashboard omits weather alerts.
-# Keys are normalized to Kreisebene (last 7 digits -> 0000000); Gemeinde-IDs are OK.
-# Lookup: https://www.xrepository.de/api/xrepository/urn:de:bund:destatis:bevoelkerungsstatistik:schluessel:rs_2021-07-31/download/Regionalschl_ssel_2021-07-31.json
-myRegionalKeysDE = 066310009009,066310008008,066110000000,064120000000 
+myRegionalKeysDE = 066310009009,066310008008,066110000000,064120000000
 
 # Alerts are sent to the emergency_handler interface and channel duplicate messages are send here if set
 eAlertBroadcastCh = 

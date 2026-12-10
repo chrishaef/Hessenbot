@@ -7,6 +7,7 @@ Notable changes for Hessenbot (Meshhessen). Format inspired by [Keep a Changelog
 ### Fixed
 
 - **`!warning` / `!dealert`**: Wenn das NINA-Kreis-Dashboard leer ist, obwohl DWD-Wetterwarnungen aktiv sind, ergänzt der Bot DWD-Warnzellen aus dem dokumentierten WarnWetter-Feed ([dwd.api.bund.dev](https://dwd.api.bund.dev/) CDN `warnings.json`, Fallback JSONP) für denselben Kreis — NINA/Katwarn/MoWaS bleiben Primärquelle
+- **`!dealert`**: gilt fest für **ganz Hessen** (alle Kreise ARS `06…`), nicht mehr `myRegionalKeysDE` / Bot-Position; gleiche Titel werden zu Gebiets-Counts zusammengefasst
 - **Admin Software Update**: Ahead-Erkennung robust gegen SSH-ohne-Key (`ls-remote` + HTTPS-Fallback auf github.com); Negativ-Cache nur ~45 s; Übersicht prüft bei jedem Laden neu — Button erscheint wieder, wenn `origin/main` neue Merges hat
 - **Admin BBS Beitragsansicht**: „Zurück“-Link zeigte unausgewertetes `{ url_for('bbs_index') }` statt `/bbs` (f-String mit zu wenigen geschweiften Klammern); CI prüft gerendertes HTML und Quell-Muster
 - **Web/Admin-Absender**: Anzeige und Labels für Aussendungen/Beiträge nur noch **Hessenbot** (nicht mehr „Hessenbot (Meshhessen Web-Admin)“ / „Web-Admin“); alte Labels bleiben erkannt; Cache-Bust `mesh-chat.js?v=23`

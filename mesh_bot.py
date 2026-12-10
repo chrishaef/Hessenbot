@@ -108,7 +108,7 @@ def auto_response(message, snr, rssi, hop, pkiStatus, message_from_id, channel_n
     "warning": lambda: handle_warning(
         message_from_id, deviceID, channel_number, isDM, message=message
     ),
-    "dealert": lambda: handle_dealert(message_from_id, deviceID),
+    "dealert": lambda: handle_dealert(message_from_id, deviceID, message=message),
     "whereami": lambda: handle_whereami(message_from_id, deviceID, channel_number),
     "loc": lambda: handle_loc(message, message_from_id, deviceID, channel_number),
     "whoami": lambda: handle_whoami(message_from_id, deviceID, hop, snr, rssi, pkiStatus),
@@ -395,7 +395,13 @@ def handle_echo(message, message_from_id, deviceID, isDM, channel_number):
             return "Bitte Text angeben. Beispiel: echo Hallo Welt"
     return "🐬echo.."
 
-def handle_dealert(message_from_id, deviceID):
+def handle_dealert(message_from_id, deviceID, message=""):
+    if "?" in (message or ""):
+        return (
+            "🤖 !dealert — aktive NINA/Katwarn/DWD-Warnungen für ganz Hessen.\n"
+            "Kein GPS / keine Bot-Position — immer Bundesland Hessen.\n"
+            "Verwandt: !warning (Warnungen für Standort/Ort)"
+        )
     if my_settings.enableDEalerts:
         return get_nina_alerts()
     return "🤖NINA/Warnung Bund ist in der Konfiguration deaktiviert."
@@ -599,7 +605,7 @@ def handle_warning(message_from_id, deviceID, channel_number, isDM, message=""):
         return (
             "🤖 !warning — NINA/Katwarn/DWD-Warnungen für den Standort.\n"
             "Optional: !warning Friedberg · !warning 50.34 8.76 · !warning JO40AA\n"
-            "Verwandt: !dealert (nur konfigurierte ARS-Zonen, kein GPS)"
+            "Verwandt: !dealert (ganz Hessen, kein GPS)"
         )
     if not my_settings.enableDEalerts:
         return "🤖NINA/Warnung Bund ist in der Konfiguration deaktiviert."
@@ -1340,9 +1346,7 @@ def handle_boot(mesh=True):
             if my_settings.bee_enabled:
                 logger.debug("System: File Monitor Bee Monitor Enabled for 🐝bee.txt")
             if my_settings.enableDEalerts:
-                logger.debug(f"System: NINA Alerts Enabled with counties {my_settings.myRegionalKeysDE}")
-            if my_settings.enableDEalerts:
-                logger.debug(f"System: NINA Alerts Enabled with counties {my_settings.myRegionalKeysDE}")
+                logger.debug("System: NINA/DWD alerts enabled (!warning=Standort, !dealert=Hessen)")
             if my_settings.emergency_responder_enabled:
                 logger.debug(f"System: Emergency Responder Enabled on channels {my_settings.emergency_responder_alert_channel}")
             
