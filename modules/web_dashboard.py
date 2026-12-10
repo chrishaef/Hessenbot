@@ -1013,8 +1013,8 @@ def _bbs_dm_row_times(
 ) -> tuple[str, str]:
     """(Eingereicht, Weitergeleitet) ISO strings for a live queue row.
 
-    Prefer ``created_at`` / ``last_attempt_at`` on Issue #9 dicts so web-admin
-    posts show times without depending on meshbot.log parse matches.
+    Prefer ``created_at`` / delivery-or-ACK epochs on Issue #9 dicts so
+    web-admin posts show times without depending on meshbot.log parse matches.
     """
     from_id, to_id = _bbs_dm_row_ids(row)
     sent = ""
@@ -1022,27 +1022,32 @@ def _bbs_dm_row_times(
     if isinstance(row, dict):
         sent = _epoch_to_iso_berlin(row.get("created_at"))
         attempts = int(row.get("attempt_count") or 0)
-        last = row.get("last_attempt_at")
         state = str(row.get("state") or "")
-        if last and (
-            attempts > 0
-            or state
-            in (
+        # Prefer confirmation / delivery timestamp for the second column.
+        for key in ("user_acked_at", "delivered_at", "status_changed_at", "last_attempt_at"):
+            if key == "status_changed_at" and state in ("queued",):
+                continue
+            if key == "last_attempt_at" and attempts <= 0 and state not in (
                 "awaiting_user_ack",
                 "delivering",
+                "delivered",
                 "acked",
                 "expired",
                 "failed",
-            )
-        ):
-            received = _epoch_to_iso_berlin(last)
+            ):
+                continue
+            received = _epoch_to_iso_berlin(row.get(key))
+            if received:
+                break
     if not sent:
         sent = _lookup_dm_sent_time(queued_log, from_id, to_id)
     return sent, received
 
 
 def _bbs_dm_status_badge(status: str) -> str:
-    if status in ("delivered", "acked"):
+    if status == "acked":
+        return '<span class="badge text-bg-success dash-dm-badge">bestätigt</span>'
+    if status == "delivered":
         return '<span class="badge text-bg-success dash-dm-badge">zugestellt</span>'
     if status == "awaiting_user_ack":
         return (
@@ -1066,8 +1071,8 @@ def _bbs_dm_row_ids(row: Any) -> tuple[Any, Any]:
 def _bbs_dm_row_status(row: Any) -> str:
     if isinstance(row, dict):
         st = str(row.get("state") or "queued")
-        if st in ("acked",):
-            return "acked"
+        if st in ("acked", "delivered"):
+            return st
         if st in ("awaiting_user_ack", "expired", "failed", "delivering"):
             return st
         return "waiting"
@@ -1115,7 +1120,12 @@ def _render_bbs_dm_queue_html(
     *,
     enabled: bool,
 ) -> str:
-    """Render pending + delivered BBS DMs. Tolerates dict and list queue rows."""
+    """Render BBS DMs from ``bbsdm.pkl`` only (same source as Admin).
+
+    ``delivered`` / log rows are ignored so Admin delete and 24h retention stay
+    in sync with the public portal. Parameter kept for call-site compatibility.
+    """
+    del delivered  # log-based ghosts diverged from Admin; pickle is canonical
     if not enabled:
         return '<p class="text-muted small mb-0">Mesh-BBS ist deaktiviert.</p>'
     items: List[str] = []
@@ -1144,42 +1154,6 @@ def _render_bbs_dm_queue_html(
             )
         except Exception:
             # Never let one bad queue row blank the whole public dashboard.
-            continue
-    # Live queue keys — avoid double-listing ACK-pending rows that also hit the
-    # "BBS DM Delivery" log while still awaiting user ACK.
-    live_keys = set()
-    for row in queue:
-        try:
-            if is_placeholder_dm(row, -1):
-                continue
-            fi, ti = _bbs_dm_row_ids(row)
-            live_keys.add((str(fi or ""), str(ti or "")))
-        except Exception:
-            continue
-
-    for entry in reversed(delivered[-25:]):
-        try:
-            to_id = entry.get("to_id") or ""
-            from_id = entry.get("from_id") or ""
-            received = str(entry.get("time") or "")
-            if not to_id and entry.get("to"):
-                to_id = str(entry.get("to"))
-            key = (str(from_id or ""), str(to_id or ""))
-            if key in live_keys and key != ("", ""):
-                continue
-            sent = _lookup_dm_sent_time(
-                queued_log, from_id, to_id, before=received
-            )
-            items.append(
-                _render_bbs_dm_item_html(
-                    from_id=from_id or "—",
-                    to_id=to_id or "—",
-                    sent=sent,
-                    received=received,
-                    status="delivered",
-                )
-            )
-        except Exception:
             continue
     if not items:
         return '<p class="text-muted small mb-0">Keine BBS-DMs.</p>'
@@ -3027,30 +3001,16 @@ def _stats_sections(data: Dict[str, Any], *, messages_channel: Optional[int] = N
 def _bbs_dm_public_badge_count(
     queue: List[Any], delivered: List[Dict[str, Any]]
 ) -> int:
-    """Match visible public BBS-DM rows: live queue + delivered (deduped, 24h)."""
+    """Count visible public BBS-DM rows from the pickle queue (Admin parity)."""
+    del delivered
     try:
         from modules.bbstools import is_placeholder_dm
     except Exception:
         is_placeholder_dm = lambda _row, _idx=-1: False  # noqa: E731
-    live_keys: set[tuple[str, str]] = set()
     n = 0
     for row in queue:
         try:
             if is_placeholder_dm(row, -1):
-                continue
-            fi, ti = _bbs_dm_row_ids(row)
-            live_keys.add((str(fi or ""), str(ti or "")))
-            n += 1
-        except Exception:
-            continue
-    for entry in delivered[-25:]:
-        try:
-            to_id = entry.get("to_id") or entry.get("to") or ""
-            from_id = entry.get("from_id") or ""
-            key = (str(from_id or ""), str(to_id or ""))
-            if key in live_keys and key != ("", ""):
-                continue
-            if not to_id and not from_id:
                 continue
             n += 1
         except Exception:
@@ -3078,7 +3038,9 @@ def _render_bbs_group_dm_public_html(groups: List[Any], *, enabled: bool) -> str
         rec_bits = []
         for r in g.get("recipients") or []:
             name = html_escape(bbs_party_display_label(r.get("to")))
-            st = html_escape(gdm.recipient_status_label(str(r.get("state") or "")))
+            st = html_escape(
+                gdm.recipient_status_label(str(r.get("state") or ""), r if isinstance(r, dict) else None)
+            )
             rec_bits.append(f"<li><span class=\"dash-dm-v\">{name}</span> · {st}</li>")
         rec_html = (
             f'<ul class="dash-list dash-list--compact mb-0">{"".join(rec_bits)}</ul>'

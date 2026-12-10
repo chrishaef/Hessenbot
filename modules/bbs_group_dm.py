@@ -16,6 +16,7 @@ import uuid
 from typing import Any, Optional
 
 from modules.bbstools import (
+    BBS_DM_RETENTION_SECONDS,
     DM_STATE_ACKED,
     DM_STATE_AWAITING_USER_ACK,
     DM_STATE_DELIVERING,
@@ -108,6 +109,7 @@ def migrate_recipient(raw: Any) -> dict[str, Any]:
         rec["mesh_acked"] = None
     rec.setdefault("user_acked", False)
     rec["user_acked"] = bool(rec.get("user_acked"))
+    rec.setdefault("user_acked_at", None)
     rec.setdefault("msg_id", "")
     rec.setdefault("mesh_request_id", None)
     rec.setdefault("status_changed_at", rec.get("created_at") or _dm_now())
@@ -441,6 +443,76 @@ def list_public_group_dms() -> list[dict[str, Any]]:
     return [g for g in list_group_dms() if bool(g.get("public", True))]
 
 
+def _recipient_completion_epoch(rec: dict[str, Any]) -> float:
+    """When a terminal recipient finished (ACK/delivery), not last TX attempt."""
+    st = str(rec.get("state") or "")
+    if st not in _TERMINAL:
+        return 0.0
+    keys = ("user_acked_at", "status_changed_at") if st == DM_STATE_ACKED else (
+        "status_changed_at",
+        "last_attempt_at",
+    )
+    for key in keys:
+        raw = rec.get(key)
+        if raw is None:
+            continue
+        try:
+            val = float(raw)
+        except (TypeError, ValueError):
+            continue
+        if val > 0:
+            return val
+    return 0.0
+
+
+def _group_retention_anchor(g: dict[str, Any]) -> float:
+    """Latest terminal recipient completion time; fallback group created_at."""
+    best = 0.0
+    for rec in g.get("recipients") or []:
+        if not isinstance(rec, dict):
+            continue
+        val = _recipient_completion_epoch(rec)
+        if val > best:
+            best = val
+    if best > 0:
+        return best
+    try:
+        return float(g.get("created_at") or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def group_dm_retention_expired(g: dict[str, Any], now: Optional[float] = None) -> bool:
+    """True when a finished/cancelled group is older than the shared 24h TTL."""
+    st = str(g.get("state") or "")
+    if st not in (PARENT_DONE, PARENT_CANCELLED):
+        return False
+    now = _dm_now() if now is None else now
+    anchor = _group_retention_anchor(g)
+    if anchor <= 0:
+        return True
+    return (now - anchor) >= BBS_DM_RETENTION_SECONDS
+
+
+def purge_retained_group_dms(now: Optional[float] = None) -> int:
+    """Remove done/cancelled groups past 24h retention. Returns count removed."""
+    global group_dms
+    with _lock:
+        now = _dm_now() if now is None else now
+        keep: list[dict[str, Any]] = []
+        removed = 0
+        for g in group_dms:
+            if group_dm_retention_expired(g, now):
+                removed += 1
+                continue
+            keep.append(g)
+        if removed:
+            group_dms = keep
+            save_group_dms()
+            logger.info(f"System: BBS Group-DM retention purged {removed} group(s)")
+        return removed
+
+
 def cancel_group_dm(group_id: str) -> tuple[bool, str]:
     with _lock:
         g = get_group_dm(group_id)
@@ -573,10 +645,11 @@ def deliver_group_recipient(
 
 
 def group_dm_maintenance_tick(device_id: int = 1) -> None:
-    """Periodic: expire ACK recipients; retry ACK-pending only (like 1:1).
+    """Periodic: 24h purge, expire ACK recipients; retry ACK-pending only (like 1:1).
 
     Queued Non-ACK deliveries wait for ``group_dm_try_deliver_for_node`` (heard).
     """
+    purge_retained_group_dms()
     with _lock:
         if not group_dms:
             return
@@ -709,6 +782,7 @@ def group_dm_handle_user_ack(
 
         g, rec = target
         rec["user_acked"] = True
+        rec["user_acked_at"] = _dm_now()
         _history_append(rec, DM_STATE_ACKED, "Bestätigt")
         mid_ok = str(rec.get("msg_id") or "?")
         _refresh_parent_state(g)
@@ -868,9 +942,9 @@ def delete_preset(preset_id: str) -> tuple[bool, str]:
         return True, "Gruppe gelöscht."
 
 
-def recipient_status_label(state: str) -> str:
+def recipient_status_label(state: str, rec: Optional[dict[str, Any]] = None) -> str:
     st = str(state or "")
-    return {
+    label = {
         DM_STATE_QUEUED: "wartend",
         DM_STATE_DELIVERING: "wird zugestellt",
         RECIPIENT_DELIVERED: "zugestellt",
@@ -880,6 +954,12 @@ def recipient_status_label(state: str) -> str:
         DM_STATE_FAILED: "fehlgeschlagen",
         RECIPIENT_CANCELLED: "abgebrochen",
     }.get(st, st or "—")
+    if st == DM_STATE_ACKED and isinstance(rec, dict):
+        when = rec.get("user_acked_at") or rec.get("status_changed_at")
+        stamp = format_status_changed_display(when)
+        if stamp != "—":
+            return f"{label} · {stamp}"
+    return label
 
 
 def format_status_changed_display(ts: Any) -> str:

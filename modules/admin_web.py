@@ -858,7 +858,10 @@ def create_app(
                     {
                         "to": r.get("to"),
                         "state": r.get("state"),
-                        "label": gdm.recipient_status_label(str(r.get("state") or "")),
+                        "label": gdm.recipient_status_label(
+                            str(r.get("state") or ""),
+                            r if isinstance(r, dict) else None,
+                        ),
                         "status_changed_at": r.get("status_changed_at"),
                         "msg_id": r.get("msg_id") or "",
                     }
@@ -3250,7 +3253,7 @@ def create_app(
         for r in g.get("recipients") or []:
             to_n = int(r.get("to") or 0)
             node_h = html_escape(bbs.bbs_party_display_label(to_n))
-            st_l = html_escape(gdm.recipient_status_label(str(r.get("state") or "")))
+            st_l = html_escape(gdm.recipient_status_label(str(r.get("state") or ""), r))
             changed = html_escape(gdm.format_status_changed_display(r.get("status_changed_at")))
             rows.append(
                 "<tr>"
@@ -3313,7 +3316,7 @@ def create_app(
             flash("Empfänger nicht gefunden.", "error")
             return redirect(url_for("bbs_group_dm_detail", gid=gid))
         node_h = html_escape(bbs.bbs_party_display_label(node_id))
-        st_l = html_escape(gdm.recipient_status_label(str(rec.get("state") or "")))
+        st_l = html_escape(gdm.recipient_status_label(str(rec.get("state") or ""), rec))
         changed = html_escape(gdm.format_status_changed_display(rec.get("status_changed_at")))
         hist_rows = []
         for h in reversed(list(rec.get("history") or [])):
