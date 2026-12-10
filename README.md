@@ -143,6 +143,7 @@ cp config.template config.ini
 ### Admin Mesh-Chat (DM & Kanal)
 
 - **Mesh-DM**: Feed scrollt nur nach unten, wenn du schon unten bist, der Peer gewechselt wird oder du selbst sendest — Hochscrollen bleibt stehen. Suche findet bisherige Chats **und** Nodes aus der NodeDB (neue DM starten). Manager/Administrator können optional als BBS-DM (Zustellung sobald Node erreichbar, optional Lesebestätigung) einreihen — gleiche Warteschlange wie unter BBS → DMs; Verlauf zeigt die Nachricht und BBS-Systemstatus (Polling). Keine Interface-Auswahl (ein Radio).
+- **Group-DM** (Admin-Tab): eine Nachricht an mehrere Nodes (Default max. 20, Pause 5 s, Config `bbsGroupDmMaxRecipients` / `bbsGroupDmSendGapSeconds`); immer BBS-Zustellung, optional Lesebestätigung/Alarmglocke/Öffentlich; speicherbare Gruppen-Presets; Status je Empfänger unter BBS und (wenn öffentlich) im Portal mit Kurzname+Status.
 - **Kanal**: Dropdown mit allen Kanälen der verbundenen Meshtastic-Instanz (`get_channels_with_hash` beim Bot-Start, Refresh beim Öffnen der Seite); Umschalten von Feed und Sendeziel; Startkanal = `messagesChannel` (typisch `#1 MeshHessen`, `#0` oft ShortSlow). Keine Interface-Auswahl (ein Radio).
 
 ### Web-UI (Flask)

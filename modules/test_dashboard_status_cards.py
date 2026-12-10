@@ -248,7 +248,7 @@ class DashboardStatusCardTests(unittest.TestCase):
             {"motd", "activity", "cmd_chart", "dm_delivery", "messages", "leaderboard", "recent_cmds", "recent_msgs"},
         )
         self.assertIn("cmdLabels", stats["charts"])
-        self.assertEqual(set(bbs["sections"]), {"bbs_public", "bbs_dm"})
+        self.assertEqual(set(bbs["sections"]), {"bbs_public", "bbs_dm", "bbs_group_dm"})
         self.assertEqual(set(nodedb["sections"]), {"nodedb"})
         self.assertNotIn("<script", nodedb["sections"]["nodedb"])
         self.assertEqual(fallback["view"], "stats")
@@ -264,7 +264,7 @@ class DashboardStatusCardTests(unittest.TestCase):
         self.assertIn('data-api="/api/public/dashboard-live"', page)
         for key in (
             "motd", "activity", "cmd_chart", "dm_delivery", "messages", "leaderboard",
-            "recent_cmds", "recent_msgs", "bbs_public", "bbs_dm", "nodedb",
+            "recent_cmds", "recent_msgs", "bbs_public", "bbs_dm", "bbs_group_dm", "nodedb",
         ):
             self.assertIn(f'data-live-section="{key}"', page)
 

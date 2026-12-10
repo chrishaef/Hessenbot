@@ -882,6 +882,24 @@ def recipient_status_label(state: str) -> str:
     }.get(st, st or "—")
 
 
+def format_status_changed_display(ts: Any) -> str:
+    """Epoch seconds → DD.MM.YYYY HH:MM local."""
+    try:
+        from datetime import datetime
+
+        return datetime.fromtimestamp(float(ts)).strftime("%d.%m.%Y %H:%M")
+    except Exception:
+        return "—"
+
+
+def parent_aggregate_label(g: dict[str, Any]) -> str:
+    recs = g.get("recipients") or []
+    if not recs:
+        return str(g.get("state") or "—")
+    done = sum(1 for r in recs if str(r.get("state")) in _TERMINAL)
+    return f"{done}/{len(recs)} fertig · {g.get('state') or '—'}"
+
+
 # Load on import (same pattern as bbstools.load_bbsdm).
 load_group_dms()
 load_group_presets()

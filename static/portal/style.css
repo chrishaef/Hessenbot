@@ -1466,7 +1466,7 @@ body.page-login {
 
 .dash-dm-row {
   display: grid;
-  grid-template-columns: 2.25rem minmax(0, 1fr);
+  grid-template-columns: 3.25rem minmax(0, 1fr);
   gap: 0.45rem;
   align-items: baseline;
   font-size: 0.82rem;
@@ -1478,6 +1478,7 @@ body.page-login {
   text-transform: uppercase;
   letter-spacing: 0.04em;
   font-weight: 600;
+  white-space: nowrap;
 }
 
 .dash-dm-v {
