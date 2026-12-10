@@ -377,7 +377,8 @@ class AdminOverviewFlaskTests(unittest.TestCase):
         self.assertIn("data-update-panel", body)
         self.assertIn("data-shutdown-panel", body)
 
-    def test_software_update_button_hidden_when_current(self):
+    def test_software_update_button_visible_when_current(self):
+        """Helper + right → button stays visible even if ahead-check says current."""
         self._login()
         fake_dash = {
             "log": {"errors": [], "warnings": []},
@@ -422,11 +423,57 @@ class AdminOverviewFlaskTests(unittest.TestCase):
                                         r = self.client.get("/choose")
         self.assertEqual(r.status_code, 200)
         body = r.get_data(as_text=True)
-        self.assertNotIn("Software Update", body)
-        self.assertNotIn("admin-update-btn", body)
+        self.assertIn("Software Update", body)
+        self.assertIn("admin-update-btn", body)
+        self.assertIn("prüft origin/main", body)
+        self.assertNotIn("disabled", body.split("admin-update-btn", 1)[1][:120])
         self.assertIn("host-update.js?v=5", body)
         self.assertIn("admin-system-action-slot", body)
         self.assertIn(">Herunterfahren…</button>", body)
+
+    def test_software_update_button_disabled_without_helper(self):
+        self._login()
+        fake_dash = {
+            "log": {"errors": [], "warnings": []},
+            "want_ack_on_dm": False,
+            "dm_delivery_24h": None,
+        }
+        with patch("modules.host_power.helper_available", return_value=True):
+            with patch("modules.host_update.helper_available", return_value=False):
+                with patch(
+                    "modules.web_dashboard.collect_dashboard",
+                    return_value=fake_dash,
+                ):
+                    with patch(
+                        "modules.web_dashboard.render_admin_log_alerts_html",
+                        return_value="<div></div>",
+                    ):
+                        with patch(
+                            "modules.web_dashboard.render_host_metrics_html",
+                            return_value='<div id="host-metrics"></div>',
+                        ):
+                            with patch(
+                                "modules.link_status.collect_link_status",
+                                return_value={
+                                    "html": "<div>kpi</div>",
+                                    "controls": {
+                                        "lora_tx_enabled": True,
+                                        "mqtt_enabled": False,
+                                    },
+                                    "hardware": [],
+                                    "mqtt": {},
+                                    "rates": {},
+                                    "can_control": True,
+                                    "ts": 0,
+                                },
+                            ):
+                                r = self.client.get("/choose")
+        self.assertEqual(r.status_code, 200)
+        body = r.get_data(as_text=True)
+        self.assertIn("Software Update", body)
+        self.assertIn("admin-update-btn", body)
+        self.assertIn("Update-Helper fehlt", body)
+        self.assertIn('admin-update-btn" disabled', body)
 
     def test_manager_without_host_rights_hides_host_buttons(self):
         """Non-admins keep no Software Update / Neustarten / Herunterfahren by default."""
