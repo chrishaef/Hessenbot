@@ -18,7 +18,7 @@ Python-Module für `mesh_bot.py` und das Flask-Web-Portal. Konfiguration über `
 
 | Modul | Aufgabe |
 |-------|---------|
-| `globalalert.py` | NINA/Katwarn/DWD — `!warning`, `!dealert` |
+| `globalalert.py` | NINA/Katwarn/DWD — `!warning` (Standort), `!dealert` (ganz Hessen) |
 | `wx_meteo.py` | Open-Meteo — `!wx` |
 | `wx_extra.py` | `!uv`, `!regen`, `!blitz` |
 | `blitzwatch.py` | Nähe-Warnung — Home + Zusatzorte, Mesh + Web-PIN |

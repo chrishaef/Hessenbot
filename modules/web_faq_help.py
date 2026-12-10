@@ -151,6 +151,17 @@ def _sections() -> List[FaqSection]:
                         '<a href="/mein-blitzwatch#blitzwatch">so funktioniert’s</a>.'
                     ),
                 ),
+                FaqEntry(
+                    "!warning vs. !dealert",
+                    (
+                        "<code>!warning</code> zeigt NINA/Katwarn/DWD für "
+                        "<strong>deinen Standort</strong> (Node-GPS oder Ort/Coords in der Nachricht), "
+                        "z. B. <code>!warning Fulda</code>. "
+                        "<code>!dealert</code> fasst aktive Warnungen für "
+                        "<strong>ganz Hessen</strong> zusammen — ohne GPS und ohne Bot-Position. "
+                        "Details: <a href=\"/befehle\">Befehle</a>."
+                    ),
+                ),
             ),
         ),
         FaqSection(

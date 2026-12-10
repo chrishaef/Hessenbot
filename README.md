@@ -95,16 +95,16 @@ cp config.template config.ini
 ### Meshhessen / Deutschland
 
 - Betrieb im regionalen Kanal **1**; `defaultChannel` (oft 0 = ShortSlow) wird typischerweise **nicht** bedient (`ignoreDefaultChannel = True` in `config.template`)
-- **NINA / Katwarn / DWD** über [warnung.bund.de](https://warnung.bund.de): `!warning`, `!dealert`, optional Broadcast
+- **NINA / Katwarn / DWD**: `!warning` für den **Standort** (Node-GPS oder Ort/Coords); `!dealert` für **ganz Hessen** (kein GPS). Quellen: [warnung.bund.de](https://warnung.bund.de) + DWD WarnWetter ([dwd.api.bund.dev](https://dwd.api.bund.dev/)); optional Auto-Broadcast
 - **Wetter** über **Open-Meteo**: `!wx`, `!wxc`, `!uv`, `!regen`, `!blitz`
 - **METAR** (`!metar`, optional ICAO): nächstgelegener Flughafen
 - **Standort**: `!whereami`, `!loc` (mit Höhe), `!howfar`, `!map`, Repeater (`!rlist`)
-- **Standort-Auflösung** (für Wetter, Warnungen, Blitz, METAR ohne ICAO, …):
+- **Standort-Auflösung** (für Wetter, `!warning`, Blitz, METAR ohne ICAO, … — **nicht** für `!dealert`):
   1. Ort / Koordinaten / Maidenhead in der Nachricht (z. B. `!wx Fulda`)
   2. sonst frische NodeDB-Position (≤ 24 h) oder [Mesh-Karte](https://map.meshhessen.de)
   3. fehlt alles → **Positionsanfrage** an die Node (`Standort angefragt – kurz warten…`); bei Erfolg wird der Befehl automatisch nachgeholt
   4. Timeout → Hinweis, Ort/Koordinaten mitzuschicken (z. B. `!wx 50.34 8.76`) — **kein** stiller Bot-Standort-Fallback
-- **Optional Ort/Koordinaten/Maidenhead-Grid**: z. B. `!wx Fulda`, `!blitz Friedberg`, `!regen 50.55 9.68` (auch `50,55 9,68`), `!wx JO40AA`. Ohne Angabe: NodeDB/Karte bzw. Positionsanfrage. Ausnahme: `!metar EDDF` (ICAO), `!loc` (andere Node)
+- **Optional Ort/Koordinaten/Maidenhead-Grid**: z. B. `!wx Fulda`, `!blitz Friedberg`, `!regen 50.55 9.68` (auch `50,55 9,68`), `!wx JO40AA`, `!warning Fulda`. Ohne Angabe: NodeDB/Karte bzw. Positionsanfrage. Ausnahme: `!metar EDDF` (ICAO), `!loc` (andere Node), `!dealert` (immer Hessen)
 - **Befehle per DM**: mit oder ohne `!`, wenn der Befehl das erste Wort ist (`ping`, `wx`, …). Im **Kanal** nur mit `!` (Ausnahme Channel-Test: nacktes `test`/`Test`)
 
 ### Ping, Trace & DM-Zustellung
