@@ -100,6 +100,8 @@ FIELD_LABELS = {
     ("messagingSettings", "cmdExpensiveCooldownSec"): "Cooldown teure Befehle (Sekunden)",
     ("messagingSettings", "cmdExpensiveCommands"): "Teure Befehle (Komma-Liste)",
     ("general", "sysloglevel"): "Syslog-Level",
+    ("bbs", "bbsGroupDmMaxRecipients"): "Group-DM Max. Empfänger",
+    ("bbs", "bbsGroupDmSendGapSeconds"): "Group-DM Sendepause (Sekunden)",
 }
 
 # Explicit <select> options for known enum-like config keys (value == label).

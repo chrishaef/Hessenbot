@@ -111,6 +111,8 @@ BEHAVIOR: Dict[TooltipKey, str] = {
     ("bbs", "bbsDmAckMaxAttempts"): "Maximale Zustellversuche für ACK-pflichtige BBS-DMs (Default 5).",
     ("bbs", "bbsDmAckExpireSeconds"): "Nach so vielen Sekunden ohne Nutzer-ACK gilt die DM als abgelaufen (Default 7200 = 2 h).",
     ("bbs", "bbsDmNotifySender"): "True: Absender erhält Status-DMs (eingereiht, Versuch, Node-Empfang, Nutzer-ACK, Ablauf).",
+    ("bbs", "bbsGroupDmMaxRecipients"): "Maximale Empfängerzahl einer Group-DM (Default 20).",
+    ("bbs", "bbsGroupDmSendGapSeconds"): "Pause in Sekunden zwischen den Einzelzustellungen einer Group-DM (Default 5).",
     # ── polls ──
     ("polls", "enabled"): "True: Umfragen mit !poll im Mesh; Ergebnis im Admin unter Umfragen.",
     ("polls", "max_options"): "Maximal so viele Antwortoptionen pro Umfrage.",

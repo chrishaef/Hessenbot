@@ -4,7 +4,15 @@ Notable changes for Hessenbot (Meshhessen). Format inspired by [Keep a Changelog
 
 ## [Unreleased]
 
+### Added
+
+- **BBS Group-DM (Backend)**: Fan-out an bis zu N Empfänger (Default 20) mit Pause zwischen Sends (Default 5 s, Config `bbsGroupDmMaxRecipients` / `bbsGroupDmSendGapSeconds`); immer BBS-Zustellung; optional Lesebestätigung/Alarmglocke/Öffentlich; speicherbare Gruppen-Presets; Persistenz `data/bbs_group_dm.pkl` / `data/bbs_group_presets.pkl`
+- **BBS Group-DM Mesh-ACK**: `mesh_request_id`/`mesh_acked` wie 1:1 verdrahtet (Routing-Callback → Verlauf „Node empfangen“)
+
 ### Changed
+
+- **BBS Group-DM Härtung**: Textlimit wie 1:1 (480); msg_id eindeutig im Batch; Radio-TX außerhalb RLock; Non-ACK nur bei Heard-Trigger; kein Doppel-TX mit 1:1 im selben Packet; atomares pkl + `.bak` bei Corrupt; Gap-Clock persistent; ACK-Fallback auch bei „Mehrere wartende…“; kein Mesh-DM-Feed-Eintrag; CI führt `test_bbs_group_dm` aus
+
 
 - **Admin Mesh-DM BBS**: Checkbox „Öffentlich“ (Standard an); aus → nur Admin-CP, nicht öffentliches Portal
 - **Admin Mesh-DM / Kanal**: Alarmglocken-Schalter (ASCII BEL `\x07`) neben Senden — aktiv rot mit Glocken-Icon; Wire-Text/Verlauf inkl. BEL
