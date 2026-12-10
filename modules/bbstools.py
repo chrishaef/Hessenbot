@@ -38,9 +38,14 @@ BBS_WEB_ADMIN_NODE_ID = 0
 DM_STATE_QUEUED = "queued"
 DM_STATE_DELIVERING = "delivering"
 DM_STATE_AWAITING_USER_ACK = "awaiting_user_ack"
+DM_STATE_DELIVERED = "delivered"
 DM_STATE_ACKED = "acked"
 DM_STATE_EXPIRED = "expired"
 DM_STATE_FAILED = "failed"
+
+# Delivered / confirmed rows stay in bbsdm.pkl for portal+admin until delete or TTL.
+BBS_DM_RETENTION_SECONDS = 24 * 3600
+_DM_RETENTION_STATES = frozenset({DM_STATE_DELIVERED, DM_STATE_ACKED})
 
 _PLACEHOLDER_TO = 1234567890
 _PLACEHOLDER_FROM = 1234567890
@@ -283,6 +288,9 @@ def migrate_dm_entry(raw: Any) -> dict:
     entry.setdefault("notified_unknown_target", False)
     entry.setdefault("placeholder", False)
     entry.setdefault("mesh_request_id", None)
+    entry.setdefault("delivered_at", None)
+    entry.setdefault("user_acked_at", None)
+    entry.setdefault("status_changed_at", entry.get("created_at") or _dm_now())
     return entry
 
 
@@ -305,6 +313,9 @@ def make_placeholder_dm() -> dict:
         "notified_unknown_target": False,
         "placeholder": True,
         "mesh_request_id": None,
+        "delivered_at": None,
+        "user_acked_at": None,
+        "status_changed_at": 0.0,
     }
 
 
@@ -405,6 +416,52 @@ def dm_msg_id(entry: Any) -> str:
     if isinstance(entry, dict):
         return str(entry.get("msg_id") or "")
     return ""
+
+
+def dm_is_retention_complete(entry: Any) -> bool:
+    """True when delivery/ACK finished and the row is kept for portal/admin TTL."""
+    return dm_state(entry) in _DM_RETENTION_STATES
+
+
+def dm_retention_anchor(entry: Any) -> float:
+    """Epoch used for 24h retention (ACK time, else delivery, else last change)."""
+    if not isinstance(entry, dict):
+        return 0.0
+    for key in ("user_acked_at", "delivered_at", "status_changed_at", "last_attempt_at", "created_at"):
+        raw = entry.get(key)
+        if raw is None:
+            continue
+        try:
+            val = float(raw)
+        except (TypeError, ValueError):
+            continue
+        if val > 0:
+            return val
+    return 0.0
+
+
+def dm_retention_expired(entry: Any, now: Optional[float] = None) -> bool:
+    if not dm_is_retention_complete(entry):
+        return False
+    now = _dm_now() if now is None else now
+    anchor = dm_retention_anchor(entry)
+    if anchor <= 0:
+        return True
+    return (now - anchor) >= BBS_DM_RETENTION_SECONDS
+
+
+def _mark_dm_status(entry: dict, state: str, *, now: Optional[float] = None) -> None:
+    """Set terminal/progress state and retention timestamps without removing the row."""
+    ts = _dm_now() if now is None else now
+    entry["state"] = state
+    entry["status_changed_at"] = ts
+    if state == DM_STATE_DELIVERED:
+        entry["delivered_at"] = ts
+    elif state == DM_STATE_ACKED:
+        entry["user_acked"] = True
+        entry["user_acked_at"] = ts
+        if not entry.get("delivered_at"):
+            entry["delivered_at"] = ts
 
 
 def node_known_in_nodedb(node_id: int) -> bool:
@@ -571,6 +628,9 @@ def _ensure_dm_list_normalized() -> None:
             raw.setdefault("mesh_acked", None)
             raw.setdefault("user_acked", False)
             raw.setdefault("mesh_request_id", None)
+            raw.setdefault("delivered_at", None)
+            raw.setdefault("user_acked_at", None)
+            raw.setdefault("status_changed_at", raw.get("created_at") or _dm_now())
             continue
         if _is_explicit_placeholder(raw):
             bbs_dm[idx] = make_placeholder_dm()
@@ -601,6 +661,34 @@ def _expire_and_remove_dm(entry: dict, device_id: int = 1) -> None:
     except ValueError:
         pass
     save_bbsdm()
+
+
+def bbs_purge_retained_dms(now: Optional[float] = None) -> int:
+    """Drop delivered/acked rows older than BBS_DM_RETENTION_SECONDS. Returns count removed."""
+    global bbs_dm
+    with _bbs_dm_lock:
+        _ensure_dm_list_normalized()
+        now = _dm_now() if now is None else now
+        removed = 0
+        for idx, msg in list(enumerate(bbs_dm)):
+            if is_placeholder_dm(msg, idx):
+                continue
+            if not isinstance(msg, dict):
+                continue
+            if not dm_retention_expired(msg, now):
+                continue
+            try:
+                bbs_dm.remove(msg)
+            except ValueError:
+                continue
+            removed += 1
+        if removed:
+            if len(bbs_dm) == 0:
+                bbs_dm.append(make_placeholder_dm())
+            _ensure_dm_list_normalized()
+            save_bbsdm()
+            logger.info(f"System: BBS DM retention purged {removed} row(s)")
+        return removed
 
 
 def bbs_list_messages():
@@ -797,6 +885,8 @@ def bbs_post_dm(
         want_bell = bool(alert_bell)
 
         for msg in bbs_dm[1:]:
+            if dm_is_retention_complete(msg):
+                continue
             if dm_to(msg) == to_i and dm_body(msg).strip().lower() == body.strip().lower():
                 if want_ack and not dm_require_user_ack(msg):
                     continue
@@ -807,6 +897,7 @@ def bbs_post_dm(
                     return f"BBS-DM (ACK) für Knoten {to_i} bereits gespeichert. ID {mid}"
                 return "DM für Knoten " + str(to_i) + " gespeichert."
 
+        created = _dm_now()
         entry = migrate_dm_entry({
             "to": to_i,
             "body": body,
@@ -815,7 +906,7 @@ def bbs_post_dm(
             "public": is_public,
             "alert_bell": want_bell,
             "state": DM_STATE_QUEUED,
-            "created_at": _dm_now(),
+            "created_at": created,
             "last_attempt_at": None,
             "attempt_count": 0,
             "mesh_acked": None,
@@ -825,6 +916,9 @@ def bbs_post_dm(
             "notified_unknown_target": False,
             "placeholder": False,
             "mesh_request_id": None,
+            "delivered_at": None,
+            "user_acked_at": None,
+            "status_changed_at": created,
         })
         bbs_dm.append(entry)
         save_bbsdm()
@@ -867,7 +961,13 @@ def bbs_post_dm(
 def get_bbs_stats():
     global bbs_messages, bbs_dm
     _ensure_dm_list_normalized()
-    pending = max(0, len(bbs_dm) - 1)
+    pending = 0
+    for idx, msg in enumerate(bbs_dm):
+        if is_placeholder_dm(msg, idx):
+            continue
+        if dm_is_retention_complete(msg):
+            continue
+        pending += 1
     return f"📡 BBS: {len(bbs_messages)} Nachrichten.\n✉️ Wartende DMs: {pending}"
 
 
@@ -889,6 +989,8 @@ def bbs_check_dm(toNode):
         if dm_to(msg) != target:
             continue
         state = dm_state(msg)
+        if state in _DM_RETENTION_STATES:
+            continue
         if state == DM_STATE_QUEUED:
             return msg
         if state == DM_STATE_AWAITING_USER_ACK and dm_require_user_ack(msg):
@@ -1048,7 +1150,11 @@ def _send_dm_to_recipient(entry: dict, device_id: int, channel: int = 0) -> bool
 
 
 def bbs_deliver_entry(entry: dict, device_id: int = 1, channel: int = 0, *, force: bool = False) -> str:
-    """Deliver one DM entry. ACK-mails stay queued; normal mails are removed after successful send."""
+    """Deliver one DM entry.
+
+    Non-ACK success → state ``delivered`` (kept 24h). ACK mails stay until user
+    ACK / expiry; confirmed rows stay as ``acked`` for the same retention window.
+    """
     global bbs_dm
     with _bbs_dm_lock:
         try:
@@ -1057,6 +1163,8 @@ def bbs_deliver_entry(entry: dict, device_id: int = 1, channel: int = 0, *, forc
             return "not_found"
         if is_placeholder_dm(entry, idx):
             return "placeholder"
+        if dm_is_retention_complete(entry) and not force:
+            return "already_complete"
 
         now = _dm_now()
         to_n = dm_to(entry)
@@ -1078,6 +1186,7 @@ def bbs_deliver_entry(entry: dict, device_id: int = 1, channel: int = 0, *, forc
             return "unknown_target"
 
         entry["state"] = DM_STATE_DELIVERING
+        entry["status_changed_at"] = now
         entry["attempt_count"] = int(entry.get("attempt_count") or 0) + 1
         entry["last_attempt_at"] = now
         entry["mesh_request_id"] = None
@@ -1100,10 +1209,7 @@ def bbs_deliver_entry(entry: dict, device_id: int = 1, channel: int = 0, *, forc
         ok = _send_dm_to_recipient(entry, device_id, channel)
         if not want_ack:
             if ok:
-                try:
-                    bbs_dm.remove(entry)
-                except ValueError:
-                    pass
+                _mark_dm_status(entry, DM_STATE_DELIVERED, now=now)
                 save_bbsdm()
                 _notify_sender(entry, f"BBS-DM zugestellt an {to_n}", device_id)
                 logger.info(
@@ -1116,10 +1222,12 @@ def bbs_deliver_entry(entry: dict, device_id: int = 1, channel: int = 0, *, forc
                 return "delivered"
             # Keep in queue for the next live packet trigger (do not drop on send fail).
             entry["state"] = DM_STATE_QUEUED
+            entry["status_changed_at"] = now
             save_bbsdm()
             return "send_failed"
 
         entry["state"] = DM_STATE_AWAITING_USER_ACK
+        entry["status_changed_at"] = now
         # mesh_acked stays None until mesh callback; unknown is fine
         save_bbsdm()
         logger.info(
@@ -1152,6 +1260,8 @@ def bbs_try_deliver_for_node(to_node: int, device_id: int = 1, channel: int = 0)
             if dm_to(msg) != target:
                 continue
             state = dm_state(msg)
+            if state in _DM_RETENTION_STATES:
+                continue
             if state == DM_STATE_QUEUED:
                 return bbs_deliver_entry(msg, device_id, channel)
             if state == DM_STATE_AWAITING_USER_ACK and dm_require_user_ack(msg) and _retry_due(msg):
@@ -1160,10 +1270,11 @@ def bbs_try_deliver_for_node(to_node: int, device_id: int = 1, channel: int = 0)
 
 
 def bbs_ack_maintenance_tick(device_id: int = 1) -> None:
-    """Periodic: expire/retry ACK-mails only. Non-ACK DMs wait for a live packet trigger."""
+    """Periodic: purge 24h retention, expire/retry ACK-mails. Non-ACK wait for heard."""
     with _bbs_dm_lock:
         if not bbs_dm:
             return
+        bbs_purge_retained_dms()
         ack_enabled, _, _, _, _ = _bbs_ack_settings()
         if not ack_enabled:
             return
@@ -1173,6 +1284,8 @@ def bbs_ack_maintenance_tick(device_id: int = 1) -> None:
             if is_placeholder_dm(msg, idx):
                 continue
             if not isinstance(msg, dict):
+                continue
+            if dm_is_retention_complete(msg):
                 continue
             if not dm_require_user_ack(msg):
                 continue
@@ -1232,8 +1345,7 @@ def bbs_handle_user_ack(from_node: int, msg_id: Optional[str] = None, device_id:
                 return f"Mehrere wartende Mails — bitte ack <id> angeben ({ids})."
             target = pending[0]
 
-        target["user_acked"] = True
-        target["state"] = DM_STATE_ACKED
+        _mark_dm_status(target, DM_STATE_ACKED)
         mid_ok = dm_msg_id(target) or "?"
         _notify_sender(
             target,
@@ -1243,10 +1355,6 @@ def bbs_handle_user_ack(from_node: int, msg_id: Optional[str] = None, device_id:
         bbs_dm_record_ui_status(
             from_node, "Bestätigt", device_id, stage=True, stage_tone="ok"
         )
-        try:
-            bbs_dm.remove(target)
-        except ValueError:
-            pass
         save_bbsdm()
         logger.info(f"System: BBS DM user-ACK from={from_node} msg_id={mid_ok}")
         return f"Danke — Lesebestätigung für ID {mid_ok} gespeichert."
@@ -1344,12 +1452,8 @@ def bbs_admin_mark_done(index: int, device_id: int = 1) -> tuple[bool, str]:
             return False, "Eintrag nicht gefunden."
         entry = bbs_dm[index]
         mid = dm_msg_id(entry) or "?"
-        entry["state"] = DM_STATE_ACKED
-        entry["user_acked"] = True
+        _mark_dm_status(entry, DM_STATE_ACKED)
         _notify_sender(entry, f"BBS-DM manuell erledigt: ID {mid}", device_id)
-        bbs_dm.pop(index)
-        if len(bbs_dm) == 0:
-            bbs_dm.append(make_placeholder_dm())
         save_bbsdm()
         return True, f"DM ID {mid} als erledigt markiert."
 
@@ -1362,11 +1466,29 @@ def bbs_dm_status_label(entry: Any) -> str:
         DM_STATE_QUEUED: "wartend",
         DM_STATE_DELIVERING: "zustellung",
         DM_STATE_AWAITING_USER_ACK: "warte auf Nutzer-ACK",
+        DM_STATE_DELIVERED: "zugestellt",
         DM_STATE_ACKED: "bestätigt",
         DM_STATE_EXPIRED: "abgelaufen",
         DM_STATE_FAILED: "fehlgeschlagen",
     }
-    return labels.get(st, st)
+    label = labels.get(st, st)
+    if st == DM_STATE_ACKED:
+        when = entry.get("user_acked_at") or entry.get("status_changed_at")
+        if when:
+            try:
+                from zoneinfo import ZoneInfo
+
+                stamp = datetime.fromtimestamp(float(when), ZoneInfo("Europe/Berlin")).strftime(
+                    "%d.%m.%Y %H:%M"
+                )
+                return f"{label} · {stamp}"
+            except Exception:
+                try:
+                    stamp = datetime.fromtimestamp(float(when)).strftime("%d.%m.%Y %H:%M")
+                    return f"{label} · {stamp}"
+                except (OverflowError, OSError, TypeError, ValueError):
+                    pass
+    return label
 
 
 def compress_data(data_to_compress):

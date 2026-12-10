@@ -69,7 +69,10 @@ class BbsDmAckTests(unittest.TestCase):
             result = self.bbs.bbs_deliver_entry(entry, device_id=1)
             self.assertEqual(result, "delivered")
             send.assert_called_once()
-        self.assertEqual(len(self.bbs.bbs_dm), 1)  # only placeholder
+        # Delivered rows stay for 24h retention (Admin + public portal).
+        self.assertEqual(len(self.bbs.bbs_dm), 2)
+        self.assertEqual(entry["state"], self.bbs.DM_STATE_DELIVERED)
+        self.assertTrue(entry.get("delivered_at"))
 
     def test_post_ack_requires_feature_and_msg_id(self):
         self._ack_patch.stop()
@@ -99,13 +102,17 @@ class BbsDmAckTests(unittest.TestCase):
 
         ok = self.bbs.bbs_handle_user_ack(50, mid)
         self.assertIn("Danke", ok)
-        self.assertEqual(len(self.bbs.bbs_dm), 1)
+        self.assertEqual(len(self.bbs.bbs_dm), 2)
+        self.assertEqual(entry["state"], self.bbs.DM_STATE_ACKED)
+        self.assertTrue(entry.get("user_acked_at"))
 
         # bare ack with exactly one pending
         self.bbs.bbs_post_dm(70, "b", 80, require_user_ack=True)
-        self.bbs.bbs_dm[1]["state"] = self.bbs.DM_STATE_AWAITING_USER_ACK
+        pending = [m for m in self.bbs.bbs_dm[1:] if self.bbs.dm_state(m) == self.bbs.DM_STATE_QUEUED][0]
+        pending["state"] = self.bbs.DM_STATE_AWAITING_USER_ACK
         ok2 = self.bbs.bbs_handle_user_ack(70, None)
         self.assertIn("Danke", ok2)
+        self.assertEqual(pending["state"], self.bbs.DM_STATE_ACKED)
 
     def test_bare_ack_ambiguous(self):
         self.bbs.bbs_post_dm(1, "one", 9, require_user_ack=True)
@@ -133,7 +140,8 @@ class BbsDmAckTests(unittest.TestCase):
 
         entry["state"] = self.bbs.DM_STATE_AWAITING_USER_ACK
         self.assertIn("Danke", self.bbs.bbs_handle_user_ack(50, mid))
-        self.assertEqual(len(self.bbs.bbs_dm), 1)
+        self.assertEqual(len(self.bbs.bbs_dm), 2)
+        self.assertEqual(entry["state"], self.bbs.DM_STATE_ACKED)
 
     def test_parse_ack_command(self):
         self.assertEqual(self.bbs.parse_ack_command("ack"), (True, None))
@@ -566,6 +574,81 @@ class BbsDmAckTests(unittest.TestCase):
         self.assertTrue(_bbs_dm_log_is_public("BBS DM Delivery: from=1 to=2 ack=False"))
         self.assertTrue(_bbs_dm_log_is_public("… public=True"))
         self.assertFalse(_bbs_dm_log_is_public("… public=False msg_id=-"))
+
+    def test_ack_keeps_row_with_bestaetigt_until_retention(self):
+        """ACK → still visible with bestätigt + timestamp; gone after 24h."""
+        from modules.web_dashboard import (
+            _bbs_dm_public_badge_count,
+            _load_bbs_dm_queue,
+            _render_bbs_dm_queue_html,
+        )
+
+        self.bbs.bbs_post_dm(501, "keep-me", 0, require_user_ack=True, public=True)
+        entry = self.bbs.bbs_dm[1]
+        mid = entry["msg_id"]
+        entry["state"] = self.bbs.DM_STATE_AWAITING_USER_ACK
+        self.assertIn("Danke", self.bbs.bbs_handle_user_ack(501, mid))
+        self.assertEqual(entry["state"], self.bbs.DM_STATE_ACKED)
+        self.assertEqual(len(self.bbs.bbs_dm), 2)
+
+        label = self.bbs.bbs_dm_status_label(entry)
+        self.assertIn("bestätigt", label)
+        self.assertRegex(label, r"\d{2}\.\d{2}\.\d{4} \d{2}:\d{2}")
+
+        rows = _load_bbs_dm_queue()
+        self.assertEqual(len(rows), 1)
+        html = _render_bbs_dm_queue_html(rows, [{"from_id": "ghost"}], [], enabled=True)
+        self.assertIn("bestätigt", html)
+        self.assertEqual(_bbs_dm_public_badge_count(rows, [{"from_id": "1", "to_id": "2"}]), 1)
+
+        entry["user_acked_at"] = time.time() - (self.bbs.BBS_DM_RETENTION_SECONDS + 10)
+        self.assertEqual(self.bbs.bbs_purge_retained_dms(), 1)
+        self.assertEqual(len(self.bbs.bbs_dm), 1)
+        self.assertEqual(_load_bbs_dm_queue(), [])
+
+    def test_admin_delete_removes_from_public_and_ignores_delivery_log(self):
+        """Admin delete clears pickle; public must not resurrect from meshbot.log."""
+        from modules.web_dashboard import (
+            _bbs_dm_public_badge_count,
+            _load_bbs_dm_queue,
+            _render_bbs_dm_queue_html,
+        )
+
+        self.bbs.bbs_post_dm(777, "ghost-candidate", 0, require_user_ack=False, public=True)
+        entry = self.bbs.bbs_dm[1]
+        with mock.patch.object(self.bbs, "node_known_in_nodedb", return_value=True), mock.patch.object(
+            self.bbs, "_send_dm_to_recipient", return_value=True
+        ):
+            self.assertEqual(self.bbs.bbs_deliver_entry(entry, device_id=1), "delivered")
+        self.assertEqual(len(_load_bbs_dm_queue()), 1)
+
+        ok, _txt = self.bbs.bbs_delete_dm_at_index(1)
+        self.assertTrue(ok)
+        self.assertEqual(len(self.bbs.bbs_dm), 1)
+        rows = _load_bbs_dm_queue()
+        self.assertEqual(rows, [])
+        log_ghost = [
+            {
+                "time": "2026-12-10T12:00:00",
+                "from_id": "0",
+                "to_id": "777",
+            }
+        ]
+        html = _render_bbs_dm_queue_html(rows, log_ghost, [], enabled=True)
+        self.assertIn("Keine BBS-DMs", html)
+        self.assertEqual(_bbs_dm_public_badge_count(rows, log_ghost), 0)
+
+    def test_private_acked_visible_in_admin_not_public(self):
+        self.bbs.bbs_post_dm(88, "secret-ack", 0, require_user_ack=True, public=False)
+        entry = self.bbs.bbs_dm[1]
+        entry["state"] = self.bbs.DM_STATE_AWAITING_USER_ACK
+        self.bbs.bbs_handle_user_ack(88, entry["msg_id"])
+        self.assertEqual(entry["state"], self.bbs.DM_STATE_ACKED)
+        self.assertEqual(len(self.bbs.bbs_dm), 2)
+        from modules.web_dashboard import _load_bbs_dm_queue
+
+        self.assertEqual(_load_bbs_dm_queue(), [])
+        self.assertIn("bestätigt", self.bbs.bbs_dm_status_label(entry))
 
 
 if __name__ == "__main__":

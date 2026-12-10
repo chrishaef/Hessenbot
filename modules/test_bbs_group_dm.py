@@ -236,6 +236,44 @@ class BbsGroupDmTests(unittest.TestCase):
         notes = [h.get("note") for h in rec["history"]]
         self.assertIn("Node empfangen", notes)
 
+    def test_ack_keeps_group_until_retention_and_delete(self):
+        ok, _m, g = self.gdm.bbs_post_group_dm(
+            [301], "group-ack-keep", 0, require_user_ack=True, public=True
+        )
+        self.assertTrue(ok)
+        rec = g["recipients"][0]
+        with mock.patch.object(self.gdm, "_send_recipient", return_value=True):
+            self.assertEqual(
+                self.gdm.deliver_group_recipient(g, rec), "awaiting_user_ack"
+            )
+        reply = self.gdm.group_dm_handle_user_ack(301, rec["msg_id"])
+        self.assertIn("Danke", reply or "")
+        self.assertEqual(rec["state"], "acked")
+        self.assertTrue(rec.get("user_acked_at"))
+        self.assertEqual(g["state"], self.gdm.PARENT_DONE)
+        self.assertEqual(len(self.gdm.list_public_group_dms()), 1)
+        label = self.gdm.recipient_status_label(rec["state"], rec)
+        self.assertIn("bestätigt", label)
+        self.assertRegex(label, r"\d{2}\.\d{2}\.\d{4} \d{2}:\d{2}")
+
+        # Still within 24h → purge keeps it
+        self.assertEqual(self.gdm.purge_retained_group_dms(), 0)
+        self.assertEqual(len(self.gdm.group_dms), 1)
+
+        rec["user_acked_at"] = time.time() - (self.gdm.BBS_DM_RETENTION_SECONDS + 30)
+        rec["status_changed_at"] = rec["user_acked_at"]
+        self.assertEqual(self.gdm.purge_retained_group_dms(), 1)
+        self.assertEqual(self.gdm.group_dms, [])
+
+        ok2, _m2, g2 = self.gdm.bbs_post_group_dm(
+            [302], "delete-me", 0, require_user_ack=False, public=True
+        )
+        self.assertTrue(ok2)
+        ok_del, _ = self.gdm.delete_group_dm(g2["id"])
+        self.assertTrue(ok_del)
+        self.assertEqual(self.gdm.list_public_group_dms(), [])
+        self.assertEqual(self.gdm.list_group_dms(), [])
+
 
 if __name__ == "__main__":
     unittest.main()
