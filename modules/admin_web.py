@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
 # Small Flask admin UI: edit alert/news files, browse logs, live messages.log view.
 # Started in a background thread when [webAdmin] enabled in config.ini.
 
@@ -690,6 +690,278 @@ def create_app(
     @login_required
     def edit_dm():
         return _render_mesh_chat_page(kind="dm", active_tab="dm", title="Mesh-DM")
+
+    @app.route("/group-dm")
+    @login_required
+    def group_dm_index():
+        import json
+        import modules.settings as st
+        from modules import admin_mesh_chat as chat
+        from modules import bbs_group_dm as gdm
+        from modules import admin_web_auth as awa
+
+        iface = chat.default_mesh_interface()
+        _err, targets = chat.list_send_targets(iface)
+        ack_on = bool(getattr(st, "bbs_dm_user_ack_enabled", False))
+        max_n = int(getattr(st, "bbs_group_dm_max_recipients", 20) or 20)
+        csrf = awa.ensure_csrf_token(session)
+        cfg = {
+            "apiNodes": url_for("api_mesh_nodes"),
+            "apiSend": url_for("api_group_dm_send"),
+            "apiList": url_for("api_group_dm_list"),
+            "apiPresets": url_for("api_group_dm_presets"),
+            "apiPresetCreate": url_for("api_group_dm_preset_create"),
+            "bbsAckEnabled": ack_on,
+            "maxRecipients": max_n,
+            "maxChars": int(getattr(gdm, "GROUP_DM_MAX_CHARS", 480) or 480),
+            "csrfToken": csrf,
+            "targets": targets[:500],
+            "presets": gdm.list_presets(),
+        }
+        # Escape ``</`` so labels cannot break out of the JSON script block.
+        cfg_json = json.dumps(cfg, ensure_ascii=False).replace("<", "\\u003c")
+        max_chars = int(cfg["maxChars"])
+        inner = f"""
+<div class="mesh-chat-shell mesh-chat-shell--group-dm" id="group-dm-root">
+  <div class="group-dm-layout">
+    <aside class="group-dm-sidebar">
+      <div class="mesh-dm-sidebar-head">
+        <label class="mesh-chat-label" for="group-dm-search">Empfänger</label>
+        <input type="search" id="group-dm-search" class="form-control form-control-sm"
+          placeholder="Name, ID oder Node suchen …" autocomplete="off" spellcheck="false">
+      </div>
+      <div class="group-dm-presets" id="group-dm-presets"></div>
+      <ul id="group-dm-node-list" class="mesh-dm-user-list group-dm-node-list" role="listbox"></ul>
+      <div class="group-dm-preset-form">
+        <input type="text" id="group-dm-preset-name" class="form-control form-control-sm"
+          placeholder="Gruppenname" maxlength="64">
+        <button type="button" id="group-dm-preset-save" class="btn btn-sm btn-outline-success">Speichern</button>
+      </div>
+    </aside>
+    <div class="group-dm-panel">
+      <div class="group-dm-chips" id="group-dm-chips"></div>
+      <form id="group-dm-form" class="mesh-chat-compose">
+        <div class="mesh-chat-compose-bar">
+          <div class="mesh-chat-field mesh-chat-field--grow">
+            <label class="mesh-chat-label" for="group-dm-input">Nachricht</label>
+            <textarea id="group-dm-input" class="form-control mesh-chat-input" rows="3" maxlength="{max_chars}"
+              placeholder="Text eingeben …" required></textarea>
+          </div>
+          <div class="mesh-chat-field mesh-chat-field--actions">
+            <button type="button" id="group-dm-alert" class="btn mesh-chat-alert-btn"
+              aria-label="Alarmglocke" title="Alarmglocke" aria-pressed="false">
+              <i class="bi bi-bell-fill" aria-hidden="true"></i>
+            </button>
+            <button type="submit" id="group-dm-send" class="btn btn-success mesh-chat-send-btn"
+              aria-label="Senden" title="Senden">
+              <i class="bi bi-send-fill" aria-hidden="true"></i>
+            </button>
+          </div>
+        </div>
+        <div class="mesh-chat-bbs-opts">
+          <label class="form-check form-check-inline mb-0">
+            <input type="checkbox" class="form-check-input" id="group-dm-ack" value="1"
+              {"disabled" if not ack_on else ""}>
+            <span class="form-check-label">Lesebestätigung</span>
+          </label>
+          <label class="form-check form-check-inline mb-0">
+            <input type="checkbox" class="form-check-input" id="group-dm-public" value="1" checked>
+            <span class="form-check-label">Öffentlich</span>
+          </label>
+        </div>
+        <div class="mesh-chat-compose-meta">
+          <span id="group-dm-status" class="mesh-chat-status" hidden></span>
+          <span class="small text-muted" id="group-dm-count">0 Empfänger</span>
+        </div>
+      </form>
+      <div class="mesh-chat-feed-head">
+        <span class="mesh-chat-feed-title"><i class="bi bi-people me-1"></i>Verlauf</span>
+      </div>
+      <div id="group-dm-feed" class="mesh-chat-feed group-dm-feed" aria-live="polite"></div>
+    </div>
+  </div>
+</div>
+<script type="application/json" id="group-dm-config">{cfg_json}</script>
+<script src="/static/portal/group-dm.js?v=3"></script>
+"""
+        return _render_admin_template(
+            "{{ body|safe }}",
+            title="Group-DM",
+            active_tab="group_dm",
+            body=Markup(inner),
+        )
+
+    @app.route("/api/admin/group-dm/list")
+    @login_required
+    def api_group_dm_list():
+        from modules import bbs_group_dm as gdm
+
+        items = []
+        for g in gdm.list_group_dms():
+            recs = []
+            for r in g.get("recipients") or []:
+                recs.append(
+                    {
+                        "to": r.get("to"),
+                        "state": r.get("state"),
+                        "label": gdm.recipient_status_label(str(r.get("state") or "")),
+                        "status_changed_at": r.get("status_changed_at"),
+                        "msg_id": r.get("msg_id") or "",
+                    }
+                )
+            items.append(
+                {
+                    "id": g.get("id"),
+                    "body": g.get("body"),
+                    "state": g.get("state"),
+                    "public": bool(g.get("public", True)),
+                    "require_user_ack": bool(g.get("require_user_ack")),
+                    "alert_bell": bool(g.get("alert_bell")),
+                    "created_at": g.get("created_at"),
+                    "recipients": recs,
+                }
+            )
+        return jsonify({"ok": True, "groups": items})
+
+    def _group_dm_csrf_or_400():
+        from modules import admin_web_auth as awa
+
+        if not awa.csrf_ok_request(session, request):
+            return jsonify({"ok": False, "message": "CSRF ungültig."}), 400
+        return None
+
+    @app.route("/api/admin/group-dm/send", methods=["POST"])
+    @login_required
+    @limiter.limit("10 per minute")
+    def api_group_dm_send():
+        from modules import bbs_group_dm as gdm
+
+        bad = _group_dm_csrf_or_400()
+        if bad is not None:
+            return bad
+        text = (request.form.get("text") or "").strip()
+        dests_raw = request.form.get("dest_nodes") or "[]"
+        try:
+            import json as _json
+
+            dests = _json.loads(dests_raw)
+        except Exception:
+            dests = []
+        require_ack = (request.form.get("require_user_ack") or "").lower() in (
+            "1",
+            "true",
+            "yes",
+            "on",
+        )
+        public_raw = (request.form.get("public") or "1").strip().lower()
+        is_public = public_raw not in ("0", "false", "no", "off")
+        alert_bell = (request.form.get("alert_bell") or "").lower() in (
+            "1",
+            "true",
+            "yes",
+            "on",
+        )
+        ok, msg, g = gdm.bbs_post_group_dm(
+            dests,
+            text,
+            0,
+            require_user_ack=require_ack,
+            public=is_public,
+            alert_bell=alert_bell,
+        )
+        return jsonify(
+            {"ok": ok, "message": msg, "id": (g or {}).get("id")}
+        ), (200 if ok else 400)
+
+    @app.route("/api/admin/group-dm/presets", methods=["GET"])
+    @login_required
+    def api_group_dm_presets():
+        from modules import bbs_group_dm as gdm
+
+        return jsonify({"ok": True, "presets": gdm.list_presets()})
+
+    @app.route("/api/admin/group-dm/presets", methods=["POST"])
+    @login_required
+    @limiter.limit("20 per minute")
+    def api_group_dm_preset_create():
+        from modules import bbs_group_dm as gdm
+        import json as _json
+
+        bad = _group_dm_csrf_or_400()
+        if bad is not None:
+            return bad
+        name = request.form.get("name") or ""
+        try:
+            nodes = _json.loads(request.form.get("nodes") or "[]")
+        except Exception:
+            nodes = []
+        ok, msg, p = gdm.create_preset(name, nodes)
+        return jsonify({"ok": ok, "message": msg, "preset": p}), (200 if ok else 400)
+
+    @app.route("/api/admin/group-dm/presets/<pid>/rename", methods=["POST"])
+    @login_required
+    @limiter.limit("20 per minute")
+    def api_group_dm_preset_rename(pid):
+        from modules import bbs_group_dm as gdm
+
+        bad = _group_dm_csrf_or_400()
+        if bad is not None:
+            return bad
+        ok, msg = gdm.rename_preset(pid, request.form.get("name") or "")
+        return jsonify({"ok": ok, "message": msg}), (200 if ok else 400)
+
+    @app.route("/api/admin/group-dm/presets/<pid>/nodes", methods=["POST"])
+    @login_required
+    @limiter.limit("20 per minute")
+    def api_group_dm_preset_nodes(pid):
+        from modules import bbs_group_dm as gdm
+        import json as _json
+
+        bad = _group_dm_csrf_or_400()
+        if bad is not None:
+            return bad
+        try:
+            nodes = _json.loads(request.form.get("nodes") or "[]")
+        except Exception:
+            nodes = []
+        ok, msg = gdm.update_preset_nodes(pid, nodes)
+        return jsonify({"ok": ok, "message": msg}), (200 if ok else 400)
+
+    @app.route("/api/admin/group-dm/presets/<pid>/delete", methods=["POST"])
+    @login_required
+    @limiter.limit("20 per minute")
+    def api_group_dm_preset_delete(pid):
+        from modules import bbs_group_dm as gdm
+
+        bad = _group_dm_csrf_or_400()
+        if bad is not None:
+            return bad
+        ok, msg = gdm.delete_preset(pid)
+        return jsonify({"ok": ok, "message": msg}), (200 if ok else 400)
+
+    @app.route("/api/admin/group-dm/<gid>/cancel", methods=["POST"])
+    @login_required
+    @limiter.limit("20 per minute")
+    def api_group_dm_cancel(gid):
+        from modules import bbs_group_dm as gdm
+
+        bad = _group_dm_csrf_or_400()
+        if bad is not None:
+            return bad
+        ok, msg = gdm.cancel_group_dm(gid)
+        return jsonify({"ok": ok, "message": msg}), (200 if ok else 400)
+
+    @app.route("/api/admin/group-dm/<gid>/delete", methods=["POST"])
+    @login_required
+    @limiter.limit("20 per minute")
+    def api_group_dm_delete(gid):
+        from modules import bbs_group_dm as gdm
+
+        bad = _group_dm_csrf_or_400()
+        if bad is not None:
+            return bad
+        ok, msg = gdm.delete_group_dm(gid)
+        return jsonify({"ok": ok, "message": msg}), (200 if ok else 400)
 
     @app.route("/news", methods=["GET", "POST"])
     @login_required

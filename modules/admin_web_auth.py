@@ -51,6 +51,11 @@ TAB_ACCESS: Dict[str, Dict[str, Optional[str]]] = {
         ROLE_MANAGER: ACCESS_RW,
         ROLE_USER: ACCESS_RW,
     },
+    "group_dm": {
+        ROLE_ADMINISTRATOR: ACCESS_RW,
+        ROLE_MANAGER: ACCESS_RW,
+        ROLE_USER: ACCESS_RW,
+    },
     "news": {
         ROLE_ADMINISTRATOR: ACCESS_RW,
         ROLE_MANAGER: ACCESS_RW,
@@ -144,6 +149,7 @@ DELEGABLE_TABS: Tuple[str, ...] = tuple(t for t in TAB_ACCESS if t != "users")
 TAB_LABELS_DE: Dict[str, str] = {
     "home": "Übersicht",
     "dm": "Mesh-DM",
+    "group_dm": "Group-DM",
     "news": "News",
     "messages": "Kanal",
     "nodes": "NodeDB",
@@ -177,6 +183,16 @@ ENDPOINT_TAB: Dict[str, Tuple[str, bool]] = {
     "api_mesh_messages": ("dm", False),
     "api_mesh_send": ("dm", True),
     "api_mesh_channels": ("dm", False),
+    "group_dm_index": ("group_dm", False),
+    "api_group_dm_list": ("group_dm", False),
+    "api_group_dm_send": ("group_dm", True),
+    "api_group_dm_presets": ("group_dm", False),
+    "api_group_dm_preset_create": ("group_dm", True),
+    "api_group_dm_preset_rename": ("group_dm", True),
+    "api_group_dm_preset_nodes": ("group_dm", True),
+    "api_group_dm_preset_delete": ("group_dm", True),
+    "api_group_dm_cancel": ("group_dm", True),
+    "api_group_dm_delete": ("group_dm", True),
     "api_mesh_nodes": ("dm", False),
     "edit_news": ("news", False),
     "live_messages": ("messages", False),
@@ -879,6 +895,17 @@ def enforce_endpoint_access(endpoint: Optional[str]) -> Optional[Any]:
         return None
     if not current_user.is_authenticated:
         return None
+    # Shared node picker: Mesh-DM and Group-DM both need the list.
+    if endpoint == "api_mesh_nodes":
+        need_write = request.method in _WRITE_METHODS
+        if current_user.can_access("dm") or current_user.can_access("group_dm"):
+            if need_write and not (
+                current_user.can_write("dm") or current_user.can_write("group_dm")
+            ):
+                return deny_access(write=True)
+            return None
+        return check_tab_access("dm", write=need_write)
+
     mapped = ENDPOINT_TAB.get(endpoint)
     if mapped is None:
         # Not an ACP capability route (public pages, service APIs, …).
@@ -910,3 +937,21 @@ def csrf_ok(session: Any, form: Any) -> bool:
         except Exception:
             sent = ""
     return isinstance(expected, str) and bool(sent) and hmac.compare_digest(expected, sent)
+
+
+def csrf_ok_request(session: Any, req: Any) -> bool:
+    """Accept CSRF from form field or ``X-CSRF-Token`` header (JSON/XHR POSTs)."""
+    expected = session.get(CSRF_SESSION_KEY)
+    if not isinstance(expected, str) or not expected:
+        return False
+    sent = ""
+    try:
+        sent = (req.form.get(CSRF_FIELD) if req.form is not None else "") or ""
+    except Exception:
+        sent = ""
+    if not sent:
+        try:
+            sent = req.headers.get("X-CSRF-Token") or req.headers.get("X-CSRFToken") or ""
+        except Exception:
+            sent = ""
+    return bool(sent) and hmac.compare_digest(expected, sent)
