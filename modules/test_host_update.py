@@ -147,6 +147,8 @@ class HostUpdateHelperTests(unittest.TestCase):
                     return types.SimpleNamespace(
                         returncode=0, stdout="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n"
                     )
+                if "cat-file" in cmd:
+                    return types.SimpleNamespace(returncode=0, stdout="")
                 if "merge-base" in cmd:
                     return types.SimpleNamespace(returncode=0, stdout="")
                 return types.SimpleNamespace(returncode=1, stdout="")
@@ -180,6 +182,8 @@ class HostUpdateHelperTests(unittest.TestCase):
                     return types.SimpleNamespace(
                         returncode=0, stdout="dddddddddddddddddddddddddddddddddddddddd\n"
                     )
+                if "cat-file" in cmd:
+                    return types.SimpleNamespace(returncode=0, stdout="")
                 if "merge-base" in cmd:
                     return types.SimpleNamespace(returncode=0, stdout="")
                 return types.SimpleNamespace(returncode=1, stdout="")
@@ -193,6 +197,37 @@ class HostUpdateHelperTests(unittest.TestCase):
                 if "ls-remote" in c and "https://github.com/chrishaef/Hessenbot.git" in c
             ]
             self.assertTrue(https_calls)
+
+    def test_check_unknown_remote_tip_counts_as_ahead(self):
+        """ls-remote tip not in local object DB must still show Update (no merge-base)."""
+        import types
+
+        with tempfile.TemporaryDirectory() as tmp:
+            os.makedirs(os.path.join(tmp, ".git"))
+            merge_calls = []
+
+            def fake_run(cmd, **kwargs):
+                if "ls-remote" in cmd:
+                    return types.SimpleNamespace(
+                        returncode=0,
+                        stdout="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\trefs/heads/main\n",
+                    )
+                if "rev-parse" in cmd and "HEAD" in cmd:
+                    return types.SimpleNamespace(
+                        returncode=0,
+                        stdout="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n",
+                    )
+                if "cat-file" in cmd:
+                    return types.SimpleNamespace(returncode=1, stdout="", stderr="missing")
+                if "merge-base" in cmd:
+                    merge_calls.append(cmd)
+                    return types.SimpleNamespace(returncode=128, stdout="", stderr="bad")
+                return types.SimpleNamespace(returncode=1, stdout="")
+
+            with patch.object(host_update, "repo_root", return_value=tmp):
+                with patch("modules.host_update.subprocess.run", side_effect=fake_run):
+                    self.assertTrue(host_update._check_origin_main_ahead())
+            self.assertEqual(merge_calls, [])
 
 
 class HostUpdateInstallScriptTests(unittest.TestCase):
