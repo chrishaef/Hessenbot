@@ -589,13 +589,18 @@ def create_app(
 {link_controls_html}
 {shutdown_form}
 """
+        host_csrf = awa.ensure_csrf_token(session)
+        host_metrics = render_host_metrics_html(
+            csrf_token=host_csrf,
+            can_reset_net=is_admin,
+        )
         host_block = f"""
 <h3 class="h6 section-title mb-2"><i class="bi bi-activity me-2 text-success"></i>Verbindung</h3>
 {render_link_status_html(can_control=can_control, control_api="/api/admin/link-control")}
 <hr class="my-3">
 {dm_admin_block}
 <h3 class="h6 section-title mb-2"><i class="bi bi-pc-display me-2 text-success"></i>Host</h3>
-{render_host_metrics_html()}
+{host_metrics}
 {system_block}
 <hr class="my-3">
 <h3 class="h6 section-title mb-2"><i class="bi bi-exclamation-triangle me-2 text-warning"></i>Log-Warnungen &amp; Fehler</h3>
@@ -1334,7 +1339,33 @@ def create_app(
     def api_admin_host_metrics():
         from modules.web_dashboard import get_host_metrics_payload
 
-        return jsonify(get_host_metrics_payload())
+        is_admin = bool(getattr(current_user, "is_bootstrap", False)) or (
+            getattr(current_user, "role", "") == awa.ROLE_ADMINISTRATOR
+        )
+        payload = get_host_metrics_payload()
+        payload["can_reset_net"] = is_admin
+        payload["csrf_token"] = awa.ensure_csrf_token(session)
+        resp = jsonify(payload)
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+
+    @app.route("/api/admin/host-net-reset", methods=["POST"])
+    @login_required
+    def api_admin_host_net_reset():
+        is_admin = bool(getattr(current_user, "is_bootstrap", False)) or (
+            getattr(current_user, "role", "") == awa.ROLE_ADMINISTRATOR
+        )
+        if not is_admin:
+            return jsonify({"ok": False, "error": "Nur Administrator."}), 403
+        if not awa.csrf_ok_request(session, request):
+            return jsonify({"ok": False, "error": "CSRF ungültig."}), 400
+        from modules import host_telemetry as ht
+
+        try:
+            net = ht.reset_net_total()
+        except Exception as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 400
+        return jsonify({"ok": True, "net": net})
 
     @app.route("/api/admin/link-status")
     @login_required

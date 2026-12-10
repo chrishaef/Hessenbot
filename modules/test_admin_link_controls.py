@@ -218,7 +218,8 @@ class HostMetricsRenderTests(unittest.TestCase):
         self.assertIn('data-host="memory_pct"', html)
         self.assertIn('data-host="disk_pct"', html)
         self.assertIn("host-metric-value", html)
-        self.assertIn("host-metrics.js?v=2", html)
+        self.assertIn("host-metrics.js?v=4", html)
+        # Prefer full host-telemetry layout tests in test_host_telemetry.py
 
 
 class AdminOverviewFlaskTests(unittest.TestCase):
