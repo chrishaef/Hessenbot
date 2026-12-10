@@ -846,18 +846,14 @@ def create_app(
 
         channel = chat.default_mesh_channel()
         iface = chat.default_mesh_interface()
-        ifaces = []
         radio_channels: list = []
         try:
             from modules import admin_web_ops as ops
 
-            ifaces = ops.iter_radio_interfaces()
-            # Fresh read from meshtasticd / radio channel table
+            # Fresh read from meshtasticd / radio channel table (single interface).
             radio_channels = ops.list_radio_channels(refresh=True)
         except Exception:
             pass
-        if not ifaces:
-            ifaces = [iface]
         if not radio_channels:
             try:
                 from modules import admin_web_ops as ops
@@ -879,11 +875,6 @@ def create_app(
                 (c["label"] for c in radio_channels if int(c["number"]) == int(channel)),
                 f"Kanal {channel}",
             )
-
-        iface_opts = "".join(
-            f'<option value="{i}"{" selected" if i == iface else ""}>Interface {i}</option>'
-            for i in ifaces
-        )
 
         channel_opts = "".join(
             f'<option value="{int(c["number"])}"'
@@ -909,12 +900,9 @@ def create_app(
         </select>
       </div>"""
 
+        # Single radio interface — no Interface-Auswahl in DM/Kanal compose.
         compose_bar = f"""
     <div class="mesh-chat-compose-bar">
-      <div class="mesh-chat-field mesh-chat-field--iface">
-        <label class="mesh-chat-label" for="mesh-chat-iface">Radio</label>
-        <select id="mesh-chat-iface" class="form-select form-select-sm">{iface_opts}</select>
-      </div>
       {channel_field}
       <div class="mesh-chat-field mesh-chat-field--grow">
         <label class="mesh-chat-label" for="mesh-chat-input">Nachricht</label>
@@ -965,7 +953,9 @@ def create_app(
                     '<label class="form-check form-check-inline mb-0 mesh-chat-bbs-ack-wrap" '
                     'id="mesh-chat-bbs-ack-wrap" hidden>'
                     '<input type="checkbox" class="form-check-input" id="mesh-chat-bbs-ack" value="1">'
-                    '<span class="form-check-label">Lesebestätigung (Ack)</span>'
+                    '<span class="form-check-label">'
+                    "Lesebestätigung (erfordert ACK Antwort durch Empfänger)"
+                    "</span>"
                     "</label>"
                 )
             else:
@@ -978,7 +968,9 @@ def create_app(
                 '<div class="mesh-chat-bbs-opts" id="mesh-chat-bbs-opts">'
                 '<label class="form-check form-check-inline mb-0">'
                 '<input type="checkbox" class="form-check-input" id="mesh-chat-bbs-dm" value="1">'
-                '<span class="form-check-label">als BBS-DM (<code>bbspost</code>)</span>'
+                '<span class="form-check-label">'
+                "als BBS-DM (Zustellung sobald Node erreichbar)"
+                "</span>"
                 "</label>"
                 f"{ack_box}"
                 f'<a class="small" href="{url_for("bbs_dm_index")}">BBS-DM-Warteschlange</a>'
@@ -1036,7 +1028,7 @@ def create_app(
 </div>
 <script type="application/json" id="mesh-chat-config">{json.dumps(cfg_json)}</script>
 <script>window.__MESH_CHAT__ = JSON.parse(document.getElementById('mesh-chat-config').textContent);</script>
-<script src="/static/portal/mesh-chat.js?v=17"></script>
+<script src="/static/portal/mesh-chat.js?v=18"></script>
 """
         else:
             inner = f"""
@@ -1052,7 +1044,7 @@ def create_app(
 </div>
 <script type="application/json" id="mesh-chat-config">{json.dumps(cfg_json)}</script>
 <script>window.__MESH_CHAT__ = JSON.parse(document.getElementById('mesh-chat-config').textContent);</script>
-<script src="/static/portal/mesh-chat.js?v=17"></script>
+<script src="/static/portal/mesh-chat.js?v=18"></script>
 """
         return _render_admin_template(
             inner,
@@ -1164,6 +1156,8 @@ def create_app(
                 "source": m.get("source", "bot"),
                 "peer": chat.peer_label(m),
             }
+            if m.get("bbs_dm"):
+                row["bbs_dm"] = True
             transport = m.get("transport")
             if transport in ("mqtt", "radio", "radio+mqtt"):
                 row["transport"] = transport
@@ -1185,7 +1179,8 @@ def create_app(
 
         text = request.form.get("text", "")
         channel = request.form.get("channel", chat.default_mesh_channel(), type=int)
-        interface = request.form.get("interface", chat.default_mesh_interface(), type=int)
+        # Bot runs with a single radio interface — ignore any client-supplied value.
+        interface = chat.default_mesh_interface()
         kind = (request.form.get("kind") or "").strip().lower()
         dest_raw = (request.form.get("dest_node") or "").strip()
         as_bbs_dm = (request.form.get("bbs_dm") or "").strip().lower() in (

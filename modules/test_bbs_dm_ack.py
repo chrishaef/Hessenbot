@@ -31,11 +31,17 @@ class BbsDmAckTests(unittest.TestCase):
         self._ack_patch.start()
         self._notify = mock.patch.object(self.bbs, "_notify_sender")
         self._notify_mock = self._notify.start()
+        self._ui_status = mock.patch.object(self.bbs, "bbs_dm_record_ui_status")
+        self._ui_status_mock = self._ui_status.start()
+        self._ui_msg = mock.patch.object(self.bbs, "bbs_dm_record_ui_message")
+        self._ui_msg_mock = self._ui_msg.start()
         self._known = mock.patch.object(self.bbs, "node_known_in_nodedb", return_value=False)
         self._known.start()
 
     def tearDown(self):
         self._known.stop()
+        self._ui_msg.stop()
+        self._ui_status.stop()
         self._notify.stop()
         self._ack_patch.stop()
         os.chdir(self._cwd)
@@ -170,10 +176,49 @@ class BbsDmAckTests(unittest.TestCase):
         entry = self.bbs.bbs_dm[1]
         entry["state"] = self.bbs.DM_STATE_AWAITING_USER_ACK
         self._notify_mock.reset_mock()
+        self._ui_status_mock.reset_mock()
         self.bbs.bbs_on_mesh_delivery_result(55, True)
         self.assertTrue(entry["mesh_acked"] is True)
         self.assertTrue(
             any("Node-Empfang bestätigt" in str(c) for c in self._notify_mock.call_args_list)
+        )
+        self.assertTrue(
+            any(
+                "Empfang durch Node bestätigt" in str(c)
+                for c in self._ui_status_mock.call_args_list
+            )
+        )
+
+    def test_ui_status_on_post_deliver_and_user_ack(self):
+        self.bbs.bbs_post_dm(77, "ui-mail", 88, require_user_ack=True)
+        self._ui_msg_mock.assert_called()
+        self.assertTrue(
+            any(
+                c.args and c.args[1] == "Warten auf Empfänger-Aktivität"
+                for c in self._ui_status_mock.call_args_list
+            )
+        )
+        entry = self.bbs.bbs_dm[1]
+        self._ui_status_mock.reset_mock()
+        with mock.patch.object(self.bbs, "node_known_in_nodedb", return_value=True), mock.patch.object(
+            self.bbs, "_send_dm_to_recipient", return_value=True
+        ):
+            self.bbs.bbs_deliver_entry(entry, device_id=1)
+        self.assertTrue(
+            any(
+                c.args and str(c.args[1]).startswith("Zustellversuch ")
+                for c in self._ui_status_mock.call_args_list
+            )
+        )
+        entry["state"] = self.bbs.DM_STATE_AWAITING_USER_ACK
+        self._ui_status_mock.reset_mock()
+        reply = self.bbs.bbs_handle_user_ack(77, entry.get("msg_id"), device_id=1)
+        self.assertIn("Danke", reply or "")
+        self.assertTrue(
+            any(
+                c.args and c.args[1] == "Empfang durch Antwort vom Empfänger bestätigt"
+                for c in self._ui_status_mock.call_args_list
+            )
         )
 
     def test_load_migrates_and_saves(self):

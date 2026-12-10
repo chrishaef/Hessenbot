@@ -351,6 +351,87 @@ def node_known_in_nodedb(node_id: int) -> bool:
     return False
 
 
+def bbs_dm_record_ui_status(to_node: int, text: str, device_id: int = 1) -> None:
+    """Push a BBS-DM system line into the Admin Mesh-DM feed (polling ring)."""
+    try:
+        to_i = int(to_node)
+    except (TypeError, ValueError):
+        return
+    body = (text or "").strip()
+    if to_i <= 0 or not body:
+        return
+    try:
+        from datetime import datetime
+
+        from modules.admin_mesh_chat import (
+            _dest_peer_fields,
+            default_mesh_interface,
+            record_optimistic,
+        )
+
+        try:
+            iface = int(device_id) if device_id else default_mesh_interface()
+        except (TypeError, ValueError):
+            iface = default_mesh_interface()
+        now = datetime.now()
+        ev: dict[str, Any] = {
+            "time": now.isoformat(timespec="milliseconds"),
+            "time_short": now.strftime("%H:%M:%S"),
+            "dir": "sys",
+            "kind": "dm",
+            "channel": 0,
+            "channel_label": "BBS",
+            "device": iface,
+            "text": body,
+            "source": "bbs-status",
+        }
+        ev.update(_dest_peer_fields(to_i, iface))
+        record_optimistic(ev)
+    except Exception as e:
+        logger.debug(f"System: BBS DM UI status record failed: {e}")
+
+
+def bbs_dm_record_ui_message(to_node: int, body: str, device_id: int = 1) -> None:
+    """Show the queued BBS-DM body itself in the Admin Mesh-DM Verlauf."""
+    try:
+        to_i = int(to_node)
+    except (TypeError, ValueError):
+        return
+    text = (body or "").strip()
+    if to_i <= 0 or not text:
+        return
+    try:
+        from datetime import datetime
+
+        from modules.admin_mesh_chat import (
+            _dest_peer_fields,
+            default_mesh_interface,
+            record_optimistic,
+        )
+
+        try:
+            iface = int(device_id) if device_id else default_mesh_interface()
+        except (TypeError, ValueError):
+            iface = default_mesh_interface()
+        now = datetime.now()
+        ev: dict[str, Any] = {
+            "time": now.isoformat(timespec="milliseconds"),
+            "time_short": now.strftime("%H:%M:%S"),
+            "dir": "out",
+            "kind": "dm",
+            "channel": 0,
+            "channel_label": "DM",
+            "device": iface,
+            "text": text,
+            "source": "web",
+            "bbs_dm": True,
+        }
+        ev.update(_dest_peer_fields(to_i, iface))
+        record_optimistic(ev)
+    except Exception as e:
+        logger.debug(f"System: BBS DM UI message record failed: {e}")
+
+
 def _notify_sender(entry: dict, text: str, device_id: int = 1) -> None:
     _, _, _, _, notify_default = _bbs_ack_settings()
     if "notify_sender" in entry:
@@ -649,6 +730,9 @@ def bbs_post_dm(toNode, message, fromNode, require_user_ack: bool = False):
             reply = "BBS-DM für Knoten " + str(to_i) + " gespeichert."
             _notify_sender(entry, f"BBS-DM eingereiht an {to_i}, Lesebestätigung nein")
 
+        bbs_dm_record_ui_message(to_i, body)
+        bbs_dm_record_ui_status(to_i, "Warten auf Empfänger-Aktivität")
+
         if not node_known_in_nodedb(to_i):
             entry["notified_unknown_target"] = True
             save_bbsdm()
@@ -846,6 +930,8 @@ def bbs_deliver_entry(entry: dict, device_id: int = 1, channel: int = 0, *, forc
             if attempt > 1:
                 _notify_sender(entry, f"Retry {attempt}/{max_att} für ID {mid}", device_id)
 
+        bbs_dm_record_ui_status(to_n, f"Zustellversuch {attempt}", device_id)
+
         ok = _send_dm_to_recipient(entry, device_id, channel)
         if not want_ack:
             if ok:
@@ -972,6 +1058,11 @@ def bbs_handle_user_ack(from_node: int, msg_id: Optional[str] = None, device_id:
             f"Nutzer bestätigt: ID {mid_ok} von Empfänger {from_node}",
             device_id,
         )
+        bbs_dm_record_ui_status(
+            from_node,
+            "Empfang durch Antwort vom Empfänger bestätigt",
+            device_id,
+        )
         try:
             bbs_dm.remove(target)
         except ValueError:
@@ -1046,6 +1137,9 @@ def bbs_on_mesh_delivery_result(
             mid = dm_msg_id(msg) or "?"
             if success and prev is not True:
                 _notify_sender(msg, f"Node-Empfang bestätigt (ID {mid})", device_id)
+                bbs_dm_record_ui_status(
+                    target, "Empfang durch Node bestätigt", device_id
+                )
             elif not success and prev is not False:
                 _notify_sender(msg, f"Node-Empfang fehlgeschlagen/offen (ID {mid})", device_id)
             break

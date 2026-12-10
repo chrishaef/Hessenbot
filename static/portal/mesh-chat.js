@@ -12,7 +12,6 @@
   const form = document.getElementById("mesh-chat-form");
   const input = document.getElementById("mesh-chat-input");
   const statusEl = document.getElementById("mesh-chat-status");
-  const ifaceSelect = document.getElementById("mesh-chat-iface");
   const channelSelect = document.getElementById("mesh-chat-channel");
   const sendBtn = document.getElementById("mesh-chat-send");
   const bbsDmEl = document.getElementById("mesh-chat-bbs-dm");
@@ -112,7 +111,12 @@
     return div;
   }
 
+  function isBbsStatus(m) {
+    return m.dir === "sys" || m.source === "bbs-status";
+  }
+
   function isBotAutoReply(m) {
+    if (isBbsStatus(m)) return false;
     return m.dir === "out" && m.source !== "web";
   }
 
@@ -238,24 +242,35 @@
   }
 
   function renderMessage(m) {
+    const sys = isBbsStatus(m);
     const out = m.dir === "out";
     const kind = m.kind || "channel";
     const peer = splitPeer(m.peer);
     const text = (m.text || "").trim();
     const time = m.time_short || "";
 
-    const badge = out ? "Gesendet" : "Empfangen";
-    const badgeClass = out ? "mesh-msg-badge--out" : "mesh-msg-badge--in";
-    let who = "";
-    if (out) {
-      who = outSenderLabel(m, peer);
+    let badge;
+    let badgeClass;
+    let who;
+    if (sys) {
+      badge = "System";
+      badgeClass = "mesh-msg-badge--sys";
+      who = "BBS-DM";
     } else {
-      who = peer.short || peer.long || "?";
+      badge = out ? "Gesendet" : "Empfangen";
+      badgeClass = out ? "mesh-msg-badge--out" : "mesh-msg-badge--in";
+      if (out) {
+        who = outSenderLabel(m, peer);
+      } else {
+        who = peer.short || peer.long || "?";
+      }
     }
 
     let tag = "";
-    if (kind === "dm") {
-      tag = "DM";
+    if (sys) {
+      tag = "BBS";
+    } else if (kind === "dm") {
+      tag = m.bbs_dm ? "BBS-DM" : "DM";
     } else if (m.channel_label) {
       tag = m.channel_label;
       if (cfg.filterChannel != null && m.channel != null && Number(m.channel) !== Number(cfg.filterChannel)) {
@@ -266,7 +281,9 @@
     }
 
     const article = document.createElement("article");
-    article.className = "mesh-msg " + (out ? "mesh-msg--out" : "mesh-msg--in");
+    article.className =
+      "mesh-msg " +
+      (sys ? "mesh-msg--sys" : out ? "mesh-msg--out" : "mesh-msg--in");
     article.dataset.mid = m.mid || "";
 
     const head = document.createElement("div");
@@ -287,6 +304,7 @@
     head.appendChild(badgeEl);
     head.appendChild(whoEl);
     if (
+      !sys &&
       !out &&
       (m.transport === "mqtt" ||
         m.transport === "radio" ||
@@ -294,7 +312,7 @@
     ) {
       head.appendChild(transportLogoBadges(m.transport));
     }
-    if (out && kind === "dm" && m.source !== "web") {
+    if (!sys && out && kind === "dm" && m.source !== "web") {
       const toName = dmPartnerLabel(m);
       if (toName && toName !== "?") {
         const subEl = document.createElement("span");
@@ -302,7 +320,7 @@
         subEl.textContent = "An: " + toName;
         head.appendChild(subEl);
       }
-    } else if (peer.long && !out && peer.short && peer.long !== peer.short) {
+    } else if (!sys && peer.long && !out && peer.short && peer.long !== peer.short) {
       const subEl = document.createElement("span");
       subEl.className = "mesh-msg-who-sub";
       subEl.textContent = peer.long;
@@ -360,8 +378,13 @@
     if (a.time !== b.time) {
       return a.time > b.time ? 1 : -1;
     }
-    const ar = a.dir === "in" ? 0 : 1;
-    const br = b.dir === "in" ? 0 : 1;
+    function dirRank(d) {
+      if (d === "in") return 0;
+      if (d === "sys") return 2;
+      return 1;
+    }
+    const ar = dirRank(a.dir);
+    const br = dirRank(b.dir);
     if (ar !== br) return ar - br;
     return String(a.mid || "").localeCompare(String(b.mid || ""));
   }
@@ -543,7 +566,7 @@
 
   function loadNodedbPeers() {
     if (!isDm || !cfg.apiNodes) return;
-    const iface = ifaceSelect ? ifaceSelect.value : String(cfg.interface || 1);
+    const iface = String(cfg.interface || 1);
     fetch(cfg.apiNodes + "?iface=" + encodeURIComponent(iface), {
       credentials: "same-origin",
       headers: { Accept: "application/json" },
@@ -834,7 +857,7 @@
       const body = new URLSearchParams();
       body.set("text", text);
       body.set("channel", String(cfg.sendChannel != null ? cfg.sendChannel : 1));
-      body.set("interface", ifaceSelect ? ifaceSelect.value : String(cfg.interface));
+      body.set("interface", String(cfg.interface || 1));
       if (isDm) {
         body.set("kind", "dm");
         let destNode = selectedPeerNodeNum || "";
@@ -973,40 +996,6 @@
     if (!channelSelect.value && channels && channels.length) {
       channelSelect.selectedIndex = 0;
     }
-  }
-
-  if (ifaceSelect && cfg.apiChannels && !isDm) {
-    ifaceSelect.addEventListener("change", function () {
-      const iface = ifaceSelect.value;
-      const url =
-        cfg.apiChannels +
-        "?iface=" +
-        encodeURIComponent(iface) +
-        "&refresh=1";
-      fetch(url, { credentials: "same-origin", headers: { Accept: "application/json" } })
-        .then(function (r) {
-          return r.json();
-        })
-        .then(function (data) {
-          if (data.channels && data.channels.length) {
-            fillChannelSelect(data.channels, cfg.filterChannel);
-            const opt = channelSelect.options[channelSelect.selectedIndex];
-            const label = opt
-              ? opt.textContent.replace(/\s*\(#\d+\)\s*$/, "").trim()
-              : cfg.channelLabel;
-            switchChannel(channelSelect.value, label);
-          }
-        })
-        .catch(function () {
-          /* keep existing channel list */
-        });
-    });
-  }
-
-  if (ifaceSelect && isDm) {
-    ifaceSelect.addEventListener("change", function () {
-      loadNodedbPeers();
-    });
   }
 
   if (isDm) {
