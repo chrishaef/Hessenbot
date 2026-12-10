@@ -911,6 +911,21 @@ def _is_expired(entry: dict, now: Optional[float] = None) -> bool:
     return False
 
 
+def _bot_node_num(device_id: int = 1) -> int:
+    """Local radio node number for interface ``device_id``, or 0 if unknown."""
+    try:
+        import modules.system as sm
+
+        my = getattr(sm, f"myNodeNum{int(device_id)}", None)
+        my_i = int(my) if my is not None else 0
+        # 777 is the unset placeholder in system.py
+        if my_i > 0 and my_i != 777:
+            return my_i
+    except Exception:
+        pass
+    return 0
+
+
 def _bbs_mail_from_label(from_n: int, device_id: int = 1) -> str:
     """Mail From: Kurzname + !hex. Web-Admin (0) → Bot-Radio-Identität."""
     try:
@@ -918,15 +933,8 @@ def _bbs_mail_from_label(from_n: int, device_id: int = 1) -> str:
 
         node_id = int(from_n)
         if node_id <= 0:
-            my = sm.__dict__.get(f"myNodeNum{int(device_id)}")
-            try:
-                my_i = int(my) if my is not None else 0
-            except (TypeError, ValueError):
-                my_i = 0
-            # 777 is the unset placeholder in system.py
-            if my_i > 0 and my_i != 777:
-                node_id = my_i
-            else:
+            node_id = _bot_node_num(device_id)
+            if node_id <= 0:
                 return "Hessenbot"
         short = str(sm.get_name_from_number(node_id, "short", device_id) or "").strip()
         hex_id = f"!{int(node_id):08x}"

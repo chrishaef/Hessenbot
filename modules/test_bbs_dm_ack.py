@@ -248,20 +248,79 @@ class BbsDmAckTests(unittest.TestCase):
         entry = self.bbs.migrate_dm_entry(
             {"to": 1, "body": "hi", "from": 0, "require_user_ack": True, "msg_id": "ab12"}
         )
+        import types
+        import sys
 
-        class _FakeSm:
-            def __init__(self):
-                self.__dict__["myNodeNum1"] = 0xA1B2C3D4
-
-            def get_name_from_number(self, node_id, kind="short", device_id=1):
-                return "MHH"
-
-        with mock.patch.dict("sys.modules", {"modules.system": _FakeSm()}):
+        fake = types.ModuleType("modules.system")
+        fake.get_name_from_number = lambda *a, **k: "MHH"
+        with mock.patch.object(self.bbs, "_bot_node_num", return_value=0xA1B2C3D4), mock.patch.dict(
+            sys.modules, {"modules.system": fake}
+        ):
             label = self.bbs._bbs_mail_from_label(0, device_id=1)
             body = self.bbs._format_mail_body(entry, device_id=1)
         self.assertEqual(label, "MHH !a1b2c3d4")
         self.assertIn("From: MHH !a1b2c3d4", body)
         self.assertNotIn("!00000000", body)
+
+    def test_public_bbs_dm_queue_uses_created_at_timestamp(self):
+        from modules.web_dashboard import _render_bbs_dm_queue_html
+
+        created = time.time() - 120
+        attempted = time.time() - 30
+        ack_row = self.bbs.migrate_dm_entry(
+            {
+                "to": 2002,
+                "body": "ack mail",
+                "from": 0,
+                "require_user_ack": True,
+                "state": self.bbs.DM_STATE_AWAITING_USER_ACK,
+                "msg_id": "c0de",
+                "created_at": created,
+                "last_attempt_at": attempted,
+                "attempt_count": 1,
+                "placeholder": False,
+            }
+        )
+        plain_row = self.bbs.migrate_dm_entry(
+            {
+                "to": 3003,
+                "body": "plain mail",
+                "from": 0,
+                "require_user_ack": False,
+                "state": self.bbs.DM_STATE_QUEUED,
+                "created_at": created,
+                "last_attempt_at": None,
+                "attempt_count": 0,
+                "placeholder": False,
+            }
+        )
+        html = _render_bbs_dm_queue_html(
+            [self.bbs.make_placeholder_dm(), ack_row, plain_row],
+            [],
+            [],
+            enabled=True,
+        )
+        self.assertIn("Eingereicht", html)
+        self.assertRegex(html, r"\d{2}\.\d{2}\.\d{4} \d{2}:\d{2}")
+        self.assertIn("Weitergeleitet", html)
+        self.assertIn("warte auf ACK", html)
+        self.assertIn("wartend", html)
+        # Placeholder sentinel must not render; every Eingereicht uses created_at.
+        self.assertEqual(html.count('class="dash-dm-item '), 2)
+        self.assertEqual(html.count("Eingereicht"), 2)
+        self.assertNotIn(
+            'Eingereicht</span><span class="dash-dm-time-v">—</span>',
+            html,
+        )
+        # ACK row shows Weitergeleitet from last_attempt_at; plain stays —
+        self.assertIn(
+            'Weitergeleitet</span><span class="dash-dm-time-v">—</span>',
+            html,
+        )
+        self.assertRegex(
+            html,
+            r"Weitergeleitet</span><span class=\"dash-dm-time-v\">\d{2}\.\d{2}\.\d{4}",
+        )
 
     def test_load_bbsdb_preserves_timestamp(self):
         import pickle
