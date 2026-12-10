@@ -4498,8 +4498,10 @@ async def watchdog():
         if bbs_enabled:
             try:
                 from modules.bbstools import bbs_ack_maintenance_tick
+                from modules.bbs_group_dm import group_dm_maintenance_tick
 
                 bbs_ack_maintenance_tick(1)
+                group_dm_maintenance_tick(1)
             except Exception as e:
                 logger.debug(f"System: BBS ACK maintenance tick failed: {e}")
 

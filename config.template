@@ -214,6 +214,10 @@ bbsDmAckMaxAttempts = 5
 bbsDmAckExpireSeconds = 7200
 # Status-DMs an Absender bei Queue/Versuch/Node-ACK/Nutzer-ACK/Ablauf
 bbsDmNotifySender = True
+# Group-DM: max. Empfänger pro Nachricht (Hard-Cap)
+bbsGroupDmMaxRecipients = 20
+# Group-DM: Pause zwischen Einzelzustellungen in Sekunden (Airtime)
+bbsGroupDmSendGapSeconds = 5
 
 [polls]
 # Einfache Umfragen: !poll im Mesh, Verwaltung im Admin-Backend (/umfragen)

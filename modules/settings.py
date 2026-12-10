@@ -506,6 +506,8 @@ try:
     bbs_dm_ack_max_attempts = config['bbs'].getint('bbsDmAckMaxAttempts', 5)
     bbs_dm_ack_expire_seconds = config['bbs'].getint('bbsDmAckExpireSeconds', 7200)
     bbs_dm_notify_sender = config['bbs'].getboolean('bbsDmNotifySender', True)
+    bbs_group_dm_max_recipients = config['bbs'].getint('bbsGroupDmMaxRecipients', 20)
+    bbs_group_dm_send_gap_seconds = config['bbs'].getint('bbsGroupDmSendGapSeconds', 5)
 
     # Umfragen
     polls_enabled = config['polls'].getboolean('enabled', True)

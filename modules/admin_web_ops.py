@@ -1709,6 +1709,8 @@ _CONFIG_ATTR_ALIASES = {
     "bbsDmAckMaxAttempts": "bbs_dm_ack_max_attempts",
     "bbsDmAckExpireSeconds": "bbs_dm_ack_expire_seconds",
     "bbsDmNotifySender": "bbs_dm_notify_sender",
+    "bbsGroupDmMaxRecipients": "bbs_group_dm_max_recipients",
+    "bbsGroupDmSendGapSeconds": "bbs_group_dm_send_gap_seconds",
     "blitzWatchEnabled": "blitz_watch_enabled",
 }
 _CONFIG_ATTR_ALIASES_LOWER = {k.lower(): v for k, v in _CONFIG_ATTR_ALIASES.items()}

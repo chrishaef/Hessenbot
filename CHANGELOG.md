@@ -4,6 +4,10 @@ Notable changes for Hessenbot (Meshhessen). Format inspired by [Keep a Changelog
 
 ## [Unreleased]
 
+### Added
+
+- **BBS Group-DM (Backend)**: Fan-out an bis zu N Empfänger (Default 20) mit Pause zwischen Sends (Default 5 s, Config `bbsGroupDmMaxRecipients` / `bbsGroupDmSendGapSeconds`); immer BBS-Zustellung; optional Lesebestätigung/Alarmglocke/Öffentlich; speicherbare Gruppen-Presets; Persistenz `data/bbs_group_dm.pkl` / `data/bbs_group_presets.pkl`
+
 ### Changed
 
 - **Admin Mesh-DM BBS**: Checkbox „Öffentlich“ (Standard an); aus → nur Admin-CP, nicht öffentliches Portal

@@ -650,6 +650,19 @@ def handle_ack_or_ping(message_from_id, deviceID, message, hop, snr, rssi, isDM,
             is_ack, msg_id = parse_ack_command(message)
             if is_ack:
                 result = bbs_handle_user_ack(message_from_id, msg_id, deviceID)
+                if result is None or (
+                    isinstance(result, str) and result.startswith("Keine wartende")
+                ):
+                    try:
+                        from modules.bbs_group_dm import group_dm_handle_user_ack
+
+                        g_result = group_dm_handle_user_ack(
+                            message_from_id, msg_id, deviceID
+                        )
+                        if g_result is not None:
+                            result = g_result
+                    except Exception as ge:
+                        logger.debug(f"System: BBS Group-DM user-ACK skipped: {ge}")
                 if result is not None:
                     return result
         except Exception as e:
@@ -1555,6 +1568,16 @@ def onReceive(packet, interface):
             if result:
                 logger.info(
                     f"System: BBS DM Delivery: to={message_from_id} result={result}"
+                )
+            from modules.bbs_group_dm import group_dm_try_deliver_for_node
+
+            g_result = group_dm_try_deliver_for_node(
+                message_from_id, rxNode, channel_number
+            )
+            if g_result:
+                logger.info(
+                    f"System: BBS Group-DM Delivery: to={message_from_id} "
+                    f"result={g_result}"
                 )
         except Exception as e:
             logger.error(f"System: BBS DM delivery error: {e}")
