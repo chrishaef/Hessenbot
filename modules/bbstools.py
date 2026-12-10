@@ -53,7 +53,7 @@ _PLACEHOLDER_BODY = "Message"
 
 
 def bbs_party_display_label(node_id, node_int: int = 1) -> str:
-    """Anzeigename für BBS-Absender (Dashboard/Admin). Node 0 = Web-Admin."""
+    """Anzeigename für BBS-Absender (Dashboard/Admin). Node 0 = Web/Admin → Hessenbot."""
     try:
         nid = int(node_id)
     except (TypeError, ValueError):

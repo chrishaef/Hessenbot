@@ -468,8 +468,10 @@ class TestBot(unittest.TestCase):
         outgoing = [m for m in merged if m.get("dir") == "out"]
         self.assertEqual(len(outgoing), 1)
         self.assertEqual(outgoing[0].get("source"), "web")
-        # Peer identity must stay the remote node, not Web-Admin
+        # Peer identity must stay the remote node, not the web sender label
         self.assertNotEqual(outgoing[0].get("short"), "Web-Admin")
+        self.assertNotEqual(outgoing[0].get("short"), "Hessenbot")
+        self.assertEqual(outgoing[0].get("short"), "Chris")
         with _RING_LOCK:
             _RING.clear()
 
@@ -506,15 +508,15 @@ class TestBot(unittest.TestCase):
                 "channel_label": "Mesh Hessen",
                 "device": 1,
                 "text": "Hallo vom Admin Panel",
-                "short": "Web-Admin",
-                "long": "Hessenbot Web-Admin",
+                "short": "Hessenbot",
+                "long": "Hessenbot",
                 "source": "web",
             }
         )
         merged = _merge_events(msgs, [])
         outgoing = [m for m in merged if m.get("dir") == "out"]
         self.assertEqual(len(outgoing), 1)
-        self.assertEqual(outgoing[0].get("short"), "Web-Admin")
+        self.assertEqual(outgoing[0].get("short"), "Hessenbot")
         self.assertEqual(outgoing[0].get("source"), "web")
         with _RING_LOCK:
             _RING.clear()
