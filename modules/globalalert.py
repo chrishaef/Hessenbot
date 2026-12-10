@@ -401,13 +401,27 @@ def _alert_title(item: dict) -> str:
 
 def _alert_provider(item: dict) -> str:
     payload = item.get("payload") if isinstance(item.get("payload"), dict) else {}
+    data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
+    provider_field = str(data.get("provider") or "").strip().upper()
     alert_id = str(payload.get("id") or item.get("id") or "").lower()
-    if "katwarn" in alert_id:
-        return "Katwarn"
-    if alert_id.startswith("dwd") or ".dwd." in alert_id:
-        return "DWD"
-    if "mowas" in alert_id:
+    if (
+        provider_field == "MOWAS"
+        or alert_id.startswith("mow.")
+        or "mowas" in alert_id
+    ):
         return "MoWaS"
+    if provider_field == "KATWARN" or "katwarn" in alert_id:
+        return "Katwarn"
+    if provider_field == "BIWAPP" or "biwapp" in alert_id:
+        return "BIWAPP"
+    if provider_field == "LHP" or alert_id.startswith("lhp."):
+        return "LHP"
+    if (
+        provider_field in ("DWD", "DWD.ALERT")
+        or alert_id.startswith("dwd")
+        or ".dwd." in alert_id
+    ):
+        return "DWD"
     return "NINA"
 
 
@@ -525,15 +539,54 @@ def _short_coord(lat, lon, digits: int = 2) -> str:
     return f"{float(lat):.{digits}f},{float(lon):.{digits}f}"
 
 
-def _short_alert_title(title: str, max_len: int = 72) -> str:
+def _split_event_and_place(title: str) -> tuple[str, str]:
+    """Split MoWaS/Katwarn headlines ``Event - Ort`` into event + place."""
+    text = (title or "").strip()
+    if " - " not in text:
+        return text, ""
+    left, right = text.split(" - ", 1)
+    left, right = left.strip(), right.strip()
+    # Avoid splitting weather titles that use dashes for other reasons.
+    if len(left) < 3 or len(right) < 2:
+        return text, ""
+    return left, right
+
+
+def _shorten_regional_event(title: str) -> str:
+    """Compress long MoWaS/Katwarn event names without dropping the topic."""
+    text = (title or "").strip()
+    text = re.sub(r"^\d+\.\s*AKTUALISIERUNG:\s*", "", text, flags=re.IGNORECASE)
+    replacements = (
+        (r"\bwegen einer Verunreinigung des Trinkwassers\b", "Trinkwasser"),
+        (r"\bwegen Verunreinigung des Trinkwassers\b", "Trinkwasser"),
+        (r"\bfür die zentrale Trinkwasserversorgung\b", "Trinkwasser"),
+        (r"\bBakteriologische Beeinträchtigung des Trinkwassers\b", "Trinkwasser"),
+        (r"\bKampfmittelbeseitigung\b", "Kampfmittelbeseitigung"),
+        (r"\bBombenfund\b", "Bombenfund"),
+        (r"\bStromausfall\b", "Stromausfall"),
+    )
+    for pattern, repl in replacements:
+        text = re.sub(pattern, repl, text, flags=re.IGNORECASE)
+    text = re.sub(r"\s{2,}", " ", text).strip(" -:")
+    return text
+
+
+def _short_alert_title(title: str, max_len: int = 52) -> str:
     for prefix in (
         "Amtliche WARNUNG vor ",
+        "Amtliche UNWETTERWARNUNG vor ",
         "Amtliche WARNSCHWELLENWERT ",
         "Entwarnung: ",
     ):
         if title.startswith(prefix):
             title = title[len(prefix):]
             break
+    # Prefer bare event words (GLÄTTE) when still prefixed.
+    for prefix in ("WARNUNG vor ", "UNWETTERWARNUNG vor "):
+        if title.startswith(prefix):
+            title = title[len(prefix):]
+            break
+    title = _shorten_regional_event(title)
     title = title.strip()
     if len(title) > max_len:
         return title[: max_len - 1] + "…"
@@ -562,15 +615,168 @@ def _split_mesh_chunks(text: str, max_len: int = None) -> list[str]:
     return chunks
 
 
+def _pack_mesh_blocks(blocks: list[str], max_len: int = None) -> list[str]:
+    """Join alert blocks into as few mesh messages as possible."""
+    if max_len is None:
+        max_len = MESSAGE_CHUNK_SIZE
+    parts: list[str] = []
+    current = ""
+    for block in blocks:
+        block = (block or "").strip()
+        if not block:
+            continue
+        if len(block) > max_len:
+            if current:
+                parts.append(current)
+                current = ""
+            parts.extend(_split_mesh_chunks(block, max_len))
+            continue
+        candidate = block if not current else f"{current}\n{block}"
+        if len(candidate) <= max_len:
+            current = candidate
+        else:
+            parts.append(current)
+            current = block
+    if current:
+        parts.append(current)
+    return parts
+
+
 def _warning_location_line(lat, lon, from_gps=None, *, source=None, label=None) -> str:
+    """Only emit a location note when it adds information (not bare GPS)."""
     from modules.system import format_location_source_note
 
-    note = format_location_source_note(from_gps, source=source, label=label)
+    # Node GPS is the default for !warning — saying "Standort bekannt" wastes a packet.
+    if source == "gps" or (source is None and from_gps is True):
+        return ""
     if source in ("arg-coords", "arg-grid", "arg-place"):
+        note = format_location_source_note(from_gps, source=source, label=label)
         return note or "📍 Standort (Angabe)"
-    if from_gps is True or source == "gps":
-        return note or "📍 Standort bekannt"
-    return f"{note}\nFallback {_short_coord(lat, lon)}"
+    if source in ("bot", "missing") or from_gps is False:
+        note = format_location_source_note(from_gps, source=source, label=label)
+        if note:
+            return f"{note} ({_short_coord(lat, lon)})"
+        return f"📍 Fallback {_short_coord(lat, lon)}"
+    return ""
+
+
+def _compact_warning_detail(item: dict, *, max_len: int = 120) -> str:
+    """
+    Short DM detail: description only, drop Hinweis-/Handlungs-boilerplate.
+
+    Keeps altitude/speed facts; prefers a fact-dense rewrite when the raw
+    DWD sentence would otherwise truncate mid-way (e.g. Windböen + exponiert).
+    """
+    raw = _fetch_warning_description(item) or ""
+    # Payload often joins description + "ℹ️ …" + instruction.
+    if "ℹ️" in raw:
+        raw = raw.split("ℹ️", 1)[0]
+    for marker in (
+        "Handlungsempfehlungen:",
+        "Handlungsempfehlung:",
+        "Hinweis auf:",
+        "Hinweise:",
+    ):
+        idx = raw.lower().find(marker.lower())
+        if idx >= 0:
+            raw = raw[:idx]
+    raw = _clean_html(raw)
+    raw = re.sub(r"\s+", " ", raw).strip(" .;")
+    if not raw:
+        return ""
+    # Drop redundant unit triples like "(17 m/s, 33 kn, Bft 7)" to save chars.
+    raw = re.sub(
+        r"\s*\(\s*\d+\s*m/s\s*,\s*\d+\s*kn\s*,\s*Bft\s*\d+\s*\)",
+        "",
+        raw,
+        flags=re.IGNORECASE,
+    )
+    raw = re.sub(r"\s{2,}", " ", raw).strip()
+    for lead in (
+        "Es besteht ",
+        "Es treten ",
+        "Es tritt ",
+        "Es kommt zu ",
+        "Es kommt ",
+    ):
+        if raw.startswith(lead):
+            raw = raw[len(lead) :]
+            if raw:
+                raw = raw[0].upper() + raw[1:]
+            break
+
+    # Fact-dense rewrite for wind: keep both base and exposed gust speeds.
+    speeds = re.findall(r"(\d+)\s*km/h", raw, flags=re.IGNORECASE)
+    direction = ""
+    mdir = re.search(
+        r"aus\s+([a-zäöüß\-]+(?:\s+[a-zäöüß\-]+)?)\s+Richtung",
+        raw,
+        flags=re.IGNORECASE,
+    )
+    if mdir:
+        direction = mdir.group(1).strip()
+    if len(speeds) >= 2 and re.search(r"böen|sturm", raw, flags=re.IGNORECASE):
+        dense = f"Böen bis {speeds[0]} km/h"
+        if direction:
+            dense += f" aus {direction} Richtung"
+        dense += f", exponiert bis {speeds[1]} km/h"
+        raw = dense
+    else:
+        # Regional MoWaS/Katwarn: prefer the actionable clause.
+        low = raw.casefold()
+        if re.search(r"ab\w*koch", low):
+            raw = "Leitungswasser vor Verzehr abkochen"
+        elif "stromausfall" in low or "keine stromversorgung" in low:
+            raw = "Keine Stromversorgung — Angaben vor Ort beachten"
+        elif (
+            "kampfmittel" in low
+            or "bombenfund" in low
+            or "blindgänger" in low
+            or "spreng" in low
+        ):
+            raw = "Sperrgebiet meiden bis Freigabe"
+        elif "evaku" in low:
+            raw = "Evakuierungshinweise beachten"
+        else:
+            # Drop leading bullet noise; keep first sentence.
+            raw = re.sub(r"^(?:[-•*]\s*)+", "", raw)
+            sentence_end = raw.find(". ")
+            if sentence_end > 20:
+                raw = raw[: sentence_end + 1].strip()
+        if len(raw) > max_len:
+            sentence_end = max(raw.rfind(". ", 0, max_len), raw.rfind("; ", 0, max_len))
+            if sentence_end >= max_len // 3:
+                raw = raw[: sentence_end + 1].strip()
+            else:
+                cut = raw.rfind(" ", 0, max_len - 1)
+                if cut < max_len // 2:
+                    cut = max_len - 1
+                raw = raw[:cut].rstrip(" ,;") + "…"
+    return raw
+
+
+def _format_warning_block(item: dict, *, include_detail: bool) -> str:
+    provider = _alert_provider(item)
+    full_title = _alert_title(item)
+    event, place = _split_event_and_place(full_title)
+    title = _short_alert_title(event)
+    area = (_fetch_warning_area(item) or place or "").strip()
+    if len(area) > 48:
+        area = area[:47] + "…"
+    head = f"🚨 {provider}: {title}"
+    if not include_detail:
+        if area:
+            return f"{head} · {area}"
+        return head
+    detail = _compact_warning_detail(item)
+    # Regional alerts: keep place visible; weather usually has empty area.
+    if area and detail:
+        return f"{head}\n📍 {area} — {detail}"
+    if detail:
+        return f"{head} — {detail}"
+    if area:
+        return f"{head} · {area}"
+    return head
 
 
 def _fetch_warning_items(lat, lon) -> list[dict]:
@@ -592,36 +798,27 @@ def build_warning_messages(
 ) -> list[str]:
     """
     Mesh-sized reply parts for !warning.
-    include_detail=True adds the full description text (for DM responses).
+
+    Packs alerts into few chunks. GPS location notes are omitted; explicit
+    place/coords and missing-GPS fallbacks stay. DM detail is a short clause
+    per alert (no Handlungsempfehlungen walls).
     """
     header = _warning_location_line(lat, lon, from_gps, source=source, label=label)
     items = _fetch_warning_items(lat, lon)
 
     if not items:
-        body = f"{header}\n{WARNING_NONE_MSG}"
+        body = f"{header}\n{WARNING_NONE_MSG}".strip() if header else WARNING_NONE_MSG
         return _split_mesh_chunks(body)
 
-    messages: list[str] = []
-    messages.extend(_split_mesh_chunks(header))
-
+    blocks: list[str] = []
+    if header:
+        blocks.append(header)
     for item in items[:max_alerts]:
-        provider = _alert_provider(item)
-        title = _short_alert_title(_alert_title(item))
-        area = _fetch_warning_area(item)
-        line = f"🚨 {provider}: {title}"
-        if area:
-            line += f"\n📍 {area}"
-        messages.extend(_split_mesh_chunks(line))
-        if include_detail:
-            desc = _fetch_warning_description(item)
-            if desc:
-                messages.extend(_split_mesh_chunks(desc))
-
+        blocks.append(_format_warning_block(item, include_detail=include_detail))
     if len(items) > max_alerts:
-        more = f"+{len(items) - max_alerts} weitere"
-        messages.extend(_split_mesh_chunks(more))
+        blocks.append(f"+{len(items) - max_alerts} weitere")
 
-    return messages
+    return _pack_mesh_blocks(blocks)
 
 
 def format_hessen_alert_summary(

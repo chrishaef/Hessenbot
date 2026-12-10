@@ -175,6 +175,165 @@ class GlobalAlertFetchTest(unittest.TestCase):
         self.assertIn("FROST", text)
         self.assertIn("Fulda", text)
 
+    def test_compact_warning_detail_strips_boilerplate(self):
+        item = ga._dwd_item_to_dashboard(
+            "106631000",
+            {
+                "headline": "Amtliche WARNUNG vor GLÄTTE",
+                "regionName": "Kreis Fulda",
+                "description": "Es besteht oberhalb 600 m Glättegefahr.",
+                "instruction": "Hinweis auf: Rutschgefahr.\nHandlungsempfehlungen:\nVorsichtig fahren",
+                "start": 1,
+                "end": 2,
+            },
+        )
+        detail = ga._compact_warning_detail(item)
+        self.assertIn("600 m", detail)
+        self.assertNotIn("Handlungsempfehlungen", detail)
+        self.assertNotIn("Hinweis auf", detail)
+        self.assertFalse(detail.startswith("Es besteht"))
+
+    def test_compact_warning_detail_keeps_exposed_wind_speeds(self):
+        item = ga._dwd_item_to_dashboard(
+            "106631000",
+            {
+                "headline": "Amtliche WARNUNG vor WINDBÖEN",
+                "description": (
+                    "Es treten Windböen mit Geschwindigkeiten bis 60 km/h "
+                    "(17 m/s, 33 kn, Bft 7) aus nordwestlicher Richtung auf. "
+                    "In exponierten Lagen muss mit Sturmböen bis 70 km/h "
+                    "(20 m/s, 38 kn, Bft 8) gerechnet werden."
+                ),
+                "instruction": "Handlungsempfehlungen:\nlose Gegenstände sichern",
+                "start": 1,
+                "end": 2,
+            },
+        )
+        detail = ga._compact_warning_detail(item)
+        self.assertIn("60 km/h", detail)
+        self.assertIn("70 km/h", detail)
+        self.assertIn("nordwestlicher Richtung", detail)
+        self.assertNotIn("…", detail)
+
+    def test_mowas_regional_alert_compacts_title_place_and_action(self):
+        item = {
+            "id": "mow.DE-HE-MR-W190-20261127-000",
+            "i18nTitle": {
+                "de": (
+                    "Abkochempfehlung wegen einer Verunreinigung des Trinkwassers "
+                    "- Biedenkopf-Dexbach und Engelbach"
+                )
+            },
+            "payload": {
+                "id": "mow.DE-HE-MR-W190-20261127-000",
+                "data": {
+                    "provider": "MOWAS",
+                    "area": "Biedenkopf-Dexbach und Engelbach",
+                    "description": (
+                        "Aufgrund einer Störung ist das Trinkwasser verunreinigt, "
+                        "deshalb wird empfohlen, das Wasser vor Verzehr abzukochen:\n"
+                        "- Leitungswasser nur im abgekochten Zustand trinken!"
+                    ),
+                    "instruction": "Trinken Sie kein Leitungswasser.",
+                },
+            },
+        }
+        self.assertEqual(ga._alert_provider(item), "MoWaS")
+        block = ga._format_warning_block(item, include_detail=True)
+        self.assertIn("MoWaS", block)
+        self.assertIn("Abkochempfehlung", block)
+        self.assertIn("Trinkwasser", block)
+        self.assertIn("Biedenkopf", block)
+        self.assertIn("abkochen", block.casefold())
+        self.assertNotIn("Verunreinigung des Trinkwassers - Biedenkopf", block)
+        channel = ga._format_warning_block(item, include_detail=False)
+        self.assertIn("·", channel)
+        self.assertLessEqual(len(channel), 160)
+
+    def test_bomb_and_outage_titles_stay_readable(self):
+        bomb = {
+            "id": "mow.DE-HE-X-1",
+            "i18nTitle": {"de": "Kampfmittelbeseitigung - Musterstadt Nord"},
+            "payload": {
+                "id": "mow.DE-HE-X-1",
+                "data": {
+                    "provider": "MOWAS",
+                    "area": "Musterstadt Nord",
+                    "description": (
+                        "Wegen Bombenfund ist ein Sperrgebiet eingerichtet. "
+                        "Bitte meiden Sie den Bereich bis zur Freigabe."
+                    ),
+                },
+            },
+        }
+        outage = {
+            "id": "katwarn.demo.1",
+            "i18nTitle": {"de": "Stromausfall - Ortsteil West"},
+            "payload": {
+                "id": "katwarn.demo.1",
+                "data": {
+                    "provider": "KATWARN",
+                    "description": "In Ortsteil West besteht derzeit keine Stromversorgung.",
+                },
+            },
+        }
+        bomb_block = ga._format_warning_block(bomb, include_detail=True)
+        outage_block = ga._format_warning_block(outage, include_detail=True)
+        self.assertIn("Kampfmittelbeseitigung", bomb_block)
+        self.assertIn("Musterstadt", bomb_block)
+        self.assertIn("Sperrgebiet", bomb_block)
+        self.assertEqual(ga._alert_provider(outage), "Katwarn")
+        self.assertIn("Stromausfall", outage_block)
+        self.assertIn("Stromversorgung", outage_block)
+
+    @patch("modules.globalalert._fetch_warning_items")
+    def test_build_warning_messages_omits_gps_note_and_packs(self, mock_items):
+        mock_items.return_value = [
+            ga._dwd_item_to_dashboard(
+                "106631000",
+                {
+                    "headline": "Amtliche WARNUNG vor GLÄTTE",
+                    "description": "Es besteht oberhalb 600 m Glättegefahr.",
+                    "instruction": "Handlungsempfehlungen:\nVorsichtig fahren",
+                    "start": 1,
+                    "end": 2,
+                },
+            ),
+            ga._dwd_item_to_dashboard(
+                "106631000",
+                {
+                    "headline": "Amtliche WARNUNG vor FROST",
+                    "description": "Es tritt oberhalb 600 m leichter Frost bis -1 °C auf.",
+                    "instruction": "",
+                    "start": 3,
+                    "end": 4,
+                },
+                index=1,
+            ),
+        ]
+        parts = ga.build_warning_messages(
+            50.5, 9.2, from_gps=True, include_detail=True, source="gps"
+        )
+        blob = "\n".join(parts)
+        self.assertNotIn("Standort bekannt", blob)
+        self.assertIn("GLÄTTE", blob)
+        self.assertIn("FROST", blob)
+        self.assertLessEqual(len(parts), 2)
+        channel = ga.build_warning_messages(
+            50.5, 9.2, from_gps=True, include_detail=False, source="gps"
+        )
+        self.assertEqual(len(channel), 1)
+        self.assertIn("GLÄTTE", channel[0])
+        place = ga.build_warning_messages(
+            50.5,
+            9.2,
+            from_gps=False,
+            include_detail=False,
+            source="arg-place",
+            label="Fulda",
+        )
+        self.assertTrue(place[0].startswith("📍 Standort: Fulda"))
+
 
 if __name__ == "__main__":
     unittest.main()

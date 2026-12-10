@@ -300,7 +300,7 @@ def _sections() -> List[CommandSection]:
                 ),
                 _cmd(
                     f"{p}warning",
-                    "Aktive NINA/Katwarn/DWD-Warnungen für deinen Standort (Kreis). "
+                    "Kompakte NINA/Katwarn/DWD-Warnungen für deinen Standort (Kreis); per DM mit Kurzdetail. "
                     "Optional Ort/Coords/Grid: !warning Friedberg · !warning 50.34 8.76 · !warning JO40AA",
                     enabled=lambda: getattr(st, "enableDEalerts", False),
                 ),
