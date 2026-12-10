@@ -559,24 +559,32 @@ def create_app(
         if is_admin:
             helper_ok = host_power.helper_available()
             shutdown_disabled = "" if helper_ok else " disabled"
+            host_power_csrf = awa.ensure_csrf_token(session)
             shutdown_btn = (
+                '<div class="admin-host-power-btns">'
                 '<button type="button" class="btn btn-danger admin-shutdown-btn"'
-                f'{shutdown_disabled} data-shutdown-open>System Herunterfahren</button>'
+                f'{shutdown_disabled} data-host-power-open="poweroff">Herunterfahren</button>'
+                '<button type="button" class="btn btn-danger admin-reboot-btn"'
+                f'{shutdown_disabled} data-host-power-open="reboot">Neustarten</button>'
+                "</div>"
             )
             shutdown_form = f"""
-<div id="host-shutdown" data-api="/api/admin/host-poweroff">
+<div id="host-shutdown"
+     data-poweroff-api="/api/admin/host-poweroff"
+     data-reboot-api="/api/admin/host-reboot"
+     data-csrf="{html_escape(host_power_csrf, quote=True)}">
   <form class="admin-shutdown-form mt-2" data-shutdown-form hidden>
     <label class="form-label small" for="hostShutdownPw">Passwort bestätigen</label>
     <div class="input-group input-group-sm" style="max-width:360px">
       <input type="password" class="form-control" id="hostShutdownPw" name="password"
              autocomplete="current-password" placeholder="Admin-Passwort" required>
-      <button type="submit" class="btn btn-danger">Jetzt herunterfahren</button>
+      <button type="submit" class="btn btn-danger" data-shutdown-submit>Bestätigen</button>
     </div>
     <button type="button" class="btn btn-link btn-sm px-0 mt-1" data-shutdown-cancel>Abbrechen</button>
     <div class="form-text text-danger mb-0 mt-1" data-shutdown-error hidden></div>
   </form>
 </div>
-<script src="/static/portal/host-shutdown.js?v=2"></script>
+<script src="/static/portal/host-shutdown.js?v=3"></script>
 """
         link_controls_html = render_system_link_controls_html(
             can_control=can_control,
@@ -589,13 +597,18 @@ def create_app(
 {link_controls_html}
 {shutdown_form}
 """
+        host_csrf = awa.ensure_csrf_token(session)
+        host_metrics = render_host_metrics_html(
+            csrf_token=host_csrf,
+            can_reset_net=is_admin,
+        )
         host_block = f"""
 <h3 class="h6 section-title mb-2"><i class="bi bi-activity me-2 text-success"></i>Verbindung</h3>
 {render_link_status_html(can_control=can_control, control_api="/api/admin/link-control")}
 <hr class="my-3">
 {dm_admin_block}
 <h3 class="h6 section-title mb-2"><i class="bi bi-pc-display me-2 text-success"></i>Host</h3>
-{render_host_metrics_html()}
+{host_metrics}
 {system_block}
 <hr class="my-3">
 <h3 class="h6 section-title mb-2"><i class="bi bi-exclamation-triangle me-2 text-warning"></i>Log-Warnungen &amp; Fehler</h3>
@@ -1334,7 +1347,33 @@ def create_app(
     def api_admin_host_metrics():
         from modules.web_dashboard import get_host_metrics_payload
 
-        return jsonify(get_host_metrics_payload())
+        is_admin = bool(getattr(current_user, "is_bootstrap", False)) or (
+            getattr(current_user, "role", "") == awa.ROLE_ADMINISTRATOR
+        )
+        payload = get_host_metrics_payload()
+        payload["can_reset_net"] = is_admin
+        payload["csrf_token"] = awa.ensure_csrf_token(session)
+        resp = jsonify(payload)
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+
+    @app.route("/api/admin/host-net-reset", methods=["POST"])
+    @login_required
+    def api_admin_host_net_reset():
+        is_admin = bool(getattr(current_user, "is_bootstrap", False)) or (
+            getattr(current_user, "role", "") == awa.ROLE_ADMINISTRATOR
+        )
+        if not is_admin:
+            return jsonify({"ok": False, "error": "Nur Administrator."}), 403
+        if not awa.csrf_ok_request(session, request):
+            return jsonify({"ok": False, "error": "CSRF ungültig."}), 400
+        from modules import host_telemetry as ht
+
+        try:
+            net = ht.reset_net_total()
+        except Exception as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 400
+        return jsonify({"ok": True, "net": net})
 
     @app.route("/api/admin/link-status")
     @login_required
@@ -1368,14 +1407,14 @@ def create_app(
         status = 200 if ok else 400
         return jsonify({"ok": ok, "message": msg, "error": None if ok else msg}), status
 
-    @app.route("/api/admin/host-poweroff", methods=["POST"])
-    @login_required
-    def api_admin_host_poweroff():
+    def _host_power_action(action: str):
         is_admin = bool(getattr(current_user, "is_bootstrap", False)) or (
             getattr(current_user, "role", "") == awa.ROLE_ADMINISTRATOR
         )
         if not is_admin:
             return jsonify({"ok": False, "error": "Nur Administrator."}), 403
+        if not awa.csrf_ok_request(session, request):
+            return jsonify({"ok": False, "error": "CSRF ungültig."}), 400
         from modules import host_power
         from modules.log import logger
 
@@ -1391,13 +1430,25 @@ def create_app(
         )
         if user is None:
             return jsonify({"ok": False, "error": "Passwort ungültig."}), 403
-        ok, msg = host_power.request_poweroff()
+        ok, msg = host_power.request_action(action)
         if ok:
             logger.warning(
-                "System: Host poweroff requested by ACP user %s", username
+                "System: Host %s requested by ACP user %s", action, username
             )
         status = 200 if ok else 400
         return jsonify({"ok": ok, "message": msg, "error": None if ok else msg}), status
+
+    @app.route("/api/admin/host-poweroff", methods=["POST"])
+    @login_required
+    @limiter.limit("5 per minute")
+    def api_admin_host_poweroff():
+        return _host_power_action("poweroff")
+
+    @app.route("/api/admin/host-reboot", methods=["POST"])
+    @login_required
+    @limiter.limit("5 per minute")
+    def api_admin_host_reboot():
+        return _host_power_action("reboot")
 
     @app.route("/api/admin/mesh/messages")
     @login_required

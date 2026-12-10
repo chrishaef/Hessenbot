@@ -1,6 +1,7 @@
 # Unit tests for admin LoRa TX / MQTT quick toggles (no radio).
 import os
 import sys
+import tempfile
 import types
 import unittest
 from unittest.mock import MagicMock, patch
@@ -114,6 +115,49 @@ class HostPowerTests(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("Helper", msg)
 
+    def test_reboot_helper_unavailable(self):
+        with patch.object(host_power, "helper_available", return_value=False):
+            ok, msg = host_power.request_reboot()
+        self.assertFalse(ok)
+        self.assertIn("Helper", msg)
+
+    def test_unknown_action(self):
+        ok, msg = host_power.request_action("hibernate")
+        self.assertFalse(ok)
+        self.assertIn("Unbekannte", msg)
+
+    def test_request_action_writes_reboot(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            req_dir = os.path.join(tmp, "req")
+            res_dir = os.path.join(tmp, "res")
+            os.makedirs(req_dir)
+            os.makedirs(res_dir)
+            path_unit = os.path.join(tmp, "hessenbot-hostpower.path")
+            with open(path_unit, "w", encoding="utf-8") as fh:
+                fh.write("unit\n")
+            with patch.dict(
+                os.environ,
+                {
+                    "HB_HOSTPOWER_REQUEST_DIR": req_dir,
+                    "HB_HOSTPOWER_RESULT_DIR": res_dir,
+                    "SYSTEMD_DIR": tmp,
+                },
+                clear=False,
+            ):
+                # Acknowledge immediately via side-effect while waiting
+                def fake_read():
+                    path = os.path.join(req_dir, "request")
+                    if not os.path.isfile(path):
+                        return None
+                    line = open(path, encoding="utf-8").read().strip()
+                    action, _, nonce = line.partition(" ")
+                    return {"ok": True, "nonce": nonce, "message": action}
+
+                with patch.object(host_power, "_read_result", side_effect=fake_read):
+                    ok, msg = host_power.request_reboot(timeout=2.0, poll=0.05)
+            self.assertTrue(ok)
+            self.assertTrue(msg)
+
 
 class LinkStatusAdminRenderTests(unittest.TestCase):
     def _link(self):
@@ -183,9 +227,9 @@ class LinkStatusAdminRenderTests(unittest.TestCase):
         html = ls.render_link_controls_bar(
             {"lora_tx_enabled": False, "mqtt_enabled": False},
             can_control=True,
-            extra_html='<button type="button" class="btn btn-danger">System Herunterfahren</button>',
+            extra_html='<button type="button" class="btn btn-danger">Herunterfahren</button>',
         )
-        self.assertIn("System Herunterfahren", html)
+        self.assertIn("Herunterfahren", html)
         self.assertNotIn(" checked", html)
 
     def test_unknown_control_state_not_checked(self):
@@ -218,7 +262,8 @@ class HostMetricsRenderTests(unittest.TestCase):
         self.assertIn('data-host="memory_pct"', html)
         self.assertIn('data-host="disk_pct"', html)
         self.assertIn("host-metric-value", html)
-        self.assertIn("host-metrics.js?v=2", html)
+        self.assertIn("host-metrics.js?v=5", html)
+        # Prefer full host-telemetry layout tests in test_host_telemetry.py
 
 
 class AdminOverviewFlaskTests(unittest.TestCase):
@@ -294,11 +339,14 @@ class AdminOverviewFlaskTests(unittest.TestCase):
                             r = self.client.get("/choose")
         self.assertEqual(r.status_code, 200)
         body = r.get_data(as_text=True)
-        self.assertIn("System Herunterfahren", body)
+        self.assertIn(">Herunterfahren</button>", body)
+        self.assertIn(">Neustarten</button>", body)
+        self.assertNotIn("System Herunterfahren", body)
         self.assertIn("admin-link-controls", body)
         self.assertIn('data-link-control="mqtt"', body)
         self.assertIn("link-status.js?v=6", body)
         self.assertIn("host-gauge", body)
+        self.assertIn("/api/admin/host-reboot", body)
         self.assertNotIn("admin-shutdown-box", body)
 
     def test_link_control_mqtt_roundtrip(self):

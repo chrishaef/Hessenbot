@@ -569,6 +569,9 @@ log_dir =
 # Öffentliche Basis-URL des Portals (ohne Slash), z. B. https://bot.example.de
 # erscheint im DM-Text von !blitzwatch web / set
 publicUrl =
+# TCP-Ziel für Host-Kachel „Online“ (host:port). Default 1.1.1.1:443; Timeout/Cache im Bot.
+hostNetCheckTarget = 1.1.1.1:443
+
 # Impressum für die öffentliche Webseite (/impressum) — Pflichtangaben des Betreibers
 impressumOperator =
 impressumAddress =

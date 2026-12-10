@@ -174,9 +174,11 @@ TAB_LABELS_DE: Dict[str, str] = {
 ENDPOINT_TAB: Dict[str, Tuple[str, bool]] = {
     "choose": ("home", False),
     "api_admin_host_metrics": ("home", False),
+    "api_admin_host_net_reset": ("home", True),
     "api_admin_link_status": ("home", False),
     "api_admin_link_control": ("nodesettings", True),
     "api_admin_host_poweroff": ("home", True),
+    "api_admin_host_reboot": ("home", True),
     "edit_dm": ("dm", False),
     "edit_alert_text": ("dm", False),
     "edit": ("dm", False),

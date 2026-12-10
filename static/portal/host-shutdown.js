@@ -1,6 +1,6 @@
 /**
- * Admin overview: Raspberry Pi poweroff with password re-entry.
- * Open button may sit in the System action row; form lives under #host-shutdown.
+ * Admin overview: Raspberry Pi poweroff/reboot with password re-entry.
+ * Open buttons sit in the System action row; form lives under #host-shutdown.
  */
 (function () {
   "use strict";
@@ -8,14 +8,17 @@
   var root = document.getElementById("host-shutdown");
   if (!root) return;
 
-  var api = root.getAttribute("data-api") || "/api/admin/host-poweroff";
-  var openBtn =
-    document.querySelector("[data-shutdown-open]") ||
-    root.querySelector("[data-shutdown-open]");
+  var poweroffApi =
+    root.getAttribute("data-poweroff-api") || "/api/admin/host-poweroff";
+  var rebootApi = root.getAttribute("data-reboot-api") || "/api/admin/host-reboot";
+  var csrfToken = root.getAttribute("data-csrf") || "";
+  var openBtns = document.querySelectorAll("[data-host-power-open]");
   var form = root.querySelector("[data-shutdown-form]");
   var cancelBtn = root.querySelector("[data-shutdown-cancel]");
   var errEl = root.querySelector("[data-shutdown-error]");
   var pw = root.querySelector("#hostShutdownPw");
+  var submitBtn = root.querySelector("[data-shutdown-submit]");
+  var pendingAction = "poweroff";
 
   function setError(msg) {
     if (!errEl) return;
@@ -23,22 +26,56 @@
     errEl.hidden = !msg;
   }
 
-  if (openBtn && form) {
-    openBtn.addEventListener("click", function () {
-      openBtn.hidden = true;
-      form.hidden = false;
-      setError("");
-      if (pw) pw.focus();
+  function setOpenButtonsHidden(hidden) {
+    openBtns.forEach(function (btn) {
+      btn.hidden = !!hidden;
     });
   }
-  if (cancelBtn && form && openBtn) {
-    cancelBtn.addEventListener("click", function () {
-      form.hidden = true;
-      openBtn.hidden = false;
-      setError("");
-      if (pw) pw.value = "";
-    });
+
+  function submitLabel() {
+    return pendingAction === "reboot" ? "Jetzt neustarten" : "Jetzt herunterfahren";
   }
+
+  function busyLabel() {
+    return pendingAction === "reboot" ? "Startet neu…" : "Fährt herunter…";
+  }
+
+  function failLabel() {
+    return pendingAction === "reboot"
+      ? "Neustart fehlgeschlagen."
+      : "Herunterfahren fehlgeschlagen.";
+  }
+
+  function openFor(action) {
+    pendingAction = action === "reboot" ? "reboot" : "poweroff";
+    setOpenButtonsHidden(true);
+    if (form) form.hidden = false;
+    if (submitBtn) submitBtn.textContent = submitLabel();
+    setError("");
+    if (pw) {
+      pw.value = "";
+      pw.focus();
+    }
+  }
+
+  function closeForm() {
+    if (form) form.hidden = true;
+    setOpenButtonsHidden(false);
+    setError("");
+    if (pw) pw.value = "";
+    if (submitBtn) submitBtn.textContent = submitLabel();
+  }
+
+  openBtns.forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      openFor(btn.getAttribute("data-host-power-open") || "poweroff");
+    });
+  });
+
+  if (cancelBtn) {
+    cancelBtn.addEventListener("click", closeForm);
+  }
+
   if (form) {
     form.addEventListener("submit", function (ev) {
       ev.preventDefault();
@@ -48,16 +85,20 @@
         setError("Passwort erforderlich.");
         return;
       }
-      var submit = form.querySelector('button[type="submit"]');
-      if (submit) submit.disabled = true;
+      var api = pendingAction === "reboot" ? rebootApi : poweroffApi;
+      if (submitBtn) submitBtn.disabled = true;
       fetch(api, {
         method: "POST",
         credentials: "same-origin",
         headers: {
           Accept: "application/json",
           "Content-Type": "application/json",
+          "X-CSRF-Token": csrfToken || "",
         },
-        body: JSON.stringify({ password: password }),
+        body: JSON.stringify({
+          password: password,
+          csrf_token: csrfToken || "",
+        }),
       })
         .then(function (r) {
           return r.json().then(function (data) {
@@ -67,19 +108,18 @@
         .then(function (res) {
           if (!res.ok || !res.data || !res.data.ok) {
             setError(
-              (res.data && (res.data.error || res.data.message)) ||
-                "Herunterfahren fehlgeschlagen."
+              (res.data && (res.data.error || res.data.message)) || failLabel()
             );
             return;
           }
           setError("");
-          if (submit) submit.textContent = "Fährt herunter…";
+          if (submitBtn) submitBtn.textContent = busyLabel();
         })
         .catch(function () {
-          setError("Herunterfahren fehlgeschlagen.");
+          setError(failLabel());
         })
         .finally(function () {
-          if (submit) submit.disabled = false;
+          if (submitBtn) submitBtn.disabled = false;
         });
     });
   }

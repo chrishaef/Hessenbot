@@ -2005,8 +2005,11 @@ def _host_info() -> Dict[str, str]:
 
 def collect_host_snapshot(*, include_cpu: bool = True) -> Dict[str, Any]:
     """Current host metrics (strings + optional numeric CPU/RAM/disk fields)."""
+    from modules import host_telemetry as ht
+
     out: Dict[str, Any] = {
         "uptime": "—",
+        "uptime_compact": "—",
         "memory": "—",
         "disk": "—",
         "memory_used_mb": None,
@@ -2017,6 +2020,16 @@ def collect_host_snapshot(*, include_cpu: bool = True) -> Dict[str, Any]:
         "disk_pct": None,
         "cpu_pct": None,
         "cpu_temp_c": None,
+        "throttle": {"raw": None, "active": [], "occurred": []},
+        "net": {
+            "online": None,
+            "month_up": "—",
+            "month_down": "—",
+            "total_up": "—",
+            "total_down": "—",
+            "month_label": "",
+            "total_label": "",
+        },
         "ts": time.time(),
     }
     if platform.system() == "Linux":
@@ -2030,6 +2043,7 @@ def collect_host_snapshot(*, include_cpu: bool = True) -> Dict[str, Any]:
                 )
 
             out["uptime"] = run("uptime -p") or "—"
+            out["uptime_compact"] = ht.format_uptime_compact(out["uptime"])
             mem_used = run("free -m | awk '/Mem:/ {print $3}'")
             mem_total = run("free -m | awk '/Mem:/ {print $2}'")
             mem_free = run("free -m | awk '/Mem:/ {print $7}'")
@@ -2059,6 +2073,26 @@ def collect_host_snapshot(*, include_cpu: bool = True) -> Dict[str, Any]:
                     pass
         except Exception:
             pass
+        try:
+            out["throttle"] = ht.collect_throttle_status()
+        except Exception:
+            pass
+        try:
+            net = ht.sample_net_counters()
+            online = ht.check_internet_online(ht.net_check_target_from_settings())
+            out["net"] = {
+                "online": online,
+                "month_up": net.get("month_up") or "—",
+                "month_down": net.get("month_down") or "—",
+                "total_up": net.get("total_up") or "—",
+                "total_down": net.get("total_down") or "—",
+                "month_label": net.get("month_label") or "",
+                "total_label": net.get("total_label") or "",
+            }
+        except Exception:
+            pass
+    else:
+        out["uptime_compact"] = ht.format_uptime_compact(out.get("uptime"))
     if include_cpu:
         out["cpu_pct"] = _sample_cpu_percent()
         out["cpu_temp_c"] = _sample_cpu_temp_c()
@@ -2114,6 +2148,7 @@ def get_host_metrics_payload() -> Dict[str, Any]:
         hist = list(_host_history)
     return {
         "uptime": snap["uptime"],
+        "uptime_compact": snap.get("uptime_compact") or snap["uptime"],
         "memory": snap["memory"],
         "disk": snap["disk"],
         "memory_used_mb": snap.get("memory_used_mb"),
@@ -2124,6 +2159,17 @@ def get_host_metrics_payload() -> Dict[str, Any]:
         "disk_pct": snap.get("disk_pct"),
         "cpu_pct": snap["cpu_pct"],
         "cpu_temp_c": snap["cpu_temp_c"],
+        "throttle": snap.get("throttle") or {"raw": None, "active": [], "occurred": []},
+        "net": snap.get("net")
+        or {
+            "online": None,
+            "month_up": "—",
+            "month_down": "—",
+            "total_up": "—",
+            "total_down": "—",
+            "month_label": "",
+            "total_label": "",
+        },
         "history": hist,
         "sample_sec": _HOST_SAMPLE_SEC,
     }
@@ -2146,10 +2192,54 @@ def _host_gauge_bar(pct: Any) -> str:
     )
 
 
-def render_host_metrics_html() -> str:
-    """Host uptime/RAM/disk/CPU for admin UI (with sparkline hooks)."""
+def _host_throttle_badges_html(throttle: Any) -> str:
+    """Red badges inside CPU tile; empty when not Pi / no flags."""
+    if not isinstance(throttle, dict):
+        return ""
+    active = [str(x) for x in (throttle.get("active") or [])]
+    occurred = [str(x) for x in (throttle.get("occurred") or [])]
+    chips: List[str] = []
+    for label in active:
+        chips.append(
+            f'<span class="host-throttle-badge host-throttle-badge--now">'
+            f"{html_escape(label)}</span>"
+        )
+    for label in occurred:
+        if label in active:
+            continue
+        chips.append(
+            f'<span class="host-throttle-badge host-throttle-badge--boot">'
+            f"{html_escape(label)} · seit Boot</span>"
+        )
+    if not chips:
+        return ""
+    return '<div class="host-throttle-row" data-host="throttle">' + "".join(chips) + "</div>"
+
+
+def _host_net_online_html(online: Any) -> str:
+    if online is True:
+        cls, text = "status-up", "Online"
+    elif online is False:
+        cls, text = "status-down", "Offline"
+    else:
+        cls, text = "", "—"
+    return (
+        f'<span class="host-net-online" data-host="net_online">'
+        f'<span class="status-dot {cls}"></span>'
+        f'<span data-host="net_online_text">{html_escape(text)}</span></span>'
+    )
+
+
+def render_host_metrics_html(
+    *,
+    csrf_token: str = "",
+    can_reset_net: bool = False,
+) -> str:
+    """Host uptime/RAM/disk/CPU/net for admin UI (with sparkline hooks)."""
     ensure_host_metrics_sampler()
     data = get_host_metrics_payload()
+    data["can_reset_net"] = bool(can_reset_net)
+    data["csrf_token"] = csrf_token or ""
     cpu = data.get("cpu_pct")
     temp = data.get("cpu_temp_c")
     cpu_s = "—" if cpu is None else f"{cpu:.1f} %"
@@ -2158,18 +2248,31 @@ def render_host_metrics_html() -> str:
     disk_pct = data.get("disk_pct")
     mem_pct_s = "—" if mem_pct is None else f"{mem_pct:.0f} %"
     disk_pct_s = "—" if disk_pct is None else f"{disk_pct:.0f} %"
+    uptime_s = str(data.get("uptime_compact") or data.get("uptime") or "—")
+    net = data.get("net") if isinstance(data.get("net"), dict) else {}
+    net_month = html_escape(str(net.get("month_label") or ""))
+    net_total = html_escape(str(net.get("total_label") or ""))
+    throttle_html = _host_throttle_badges_html(data.get("throttle"))
+    online_html = _host_net_online_html(net.get("online"))
+    reset_attr = "1" if can_reset_net else "0"
+    csrf_attr = html_escape(csrf_token or "", quote=True)
+    total_cls = "host-net-total"
+    if can_reset_net:
+        total_cls += " host-net-total--resettable"
     payload = json.dumps(data, separators=(",", ":")).replace("<", "\\u003c")
     return f"""
-<div id="host-metrics" data-api="/api/admin/host-metrics">
+<div id="host-metrics" data-api="/api/admin/host-metrics"
+     data-net-reset-api="/api/admin/host-net-reset"
+     data-can-reset-net="{reset_attr}" data-csrf="{csrf_attr}">
   <script type="application/json" id="host-metrics-bootstrap">{payload}</script>
   <div class="row g-2 mb-2 host-metrics-top">
-    <div class="col-md-4">
+    <div class="col-6 col-md-3">
       <div class="metric-card host-metric-tile">
         <div class="metric-label">Uptime</div>
-        <div class="metric-value host-metric-value" data-host="uptime">{html_escape(str(data["uptime"]))}</div>
+        <div class="metric-value host-metric-value" data-host="uptime">{html_escape(uptime_s)}</div>
       </div>
     </div>
-    <div class="col-md-4">
+    <div class="col-6 col-md-3">
       <div class="metric-card host-metric-tile">
         <div class="d-flex justify-content-between align-items-baseline gap-2">
           <div class="metric-label mb-0">RAM</div>
@@ -2179,7 +2282,7 @@ def render_host_metrics_html() -> str:
         <div class="metric-value host-metric-value" data-host="memory">{html_escape(str(data["memory"]))}</div>
       </div>
     </div>
-    <div class="col-md-4">
+    <div class="col-6 col-md-3">
       <div class="metric-card host-metric-tile">
         <div class="d-flex justify-content-between align-items-baseline gap-2">
           <div class="metric-label mb-0">Disk</div>
@@ -2189,14 +2292,29 @@ def render_host_metrics_html() -> str:
         <div class="metric-value host-metric-value" data-host="disk">{html_escape(str(data["disk"]))}</div>
       </div>
     </div>
+    <div class="col-6 col-md-3">
+      <div class="metric-card host-metric-tile host-metric-net">
+        <div class="d-flex justify-content-between align-items-baseline gap-2">
+          <div class="metric-label mb-0">Netz</div>
+          {online_html}
+        </div>
+        <div class="host-net-line"><span class="host-net-k">Monat</span> <span data-host="net_month">{net_month}</span></div>
+        <div class="{total_cls}" data-host="net_total" {"role=\"button\" tabindex=\"0\"" if can_reset_net else ""}><span class="host-net-k">Gesamt</span> <span data-host="net_total_rates">{net_total}</span></div>
+        <div class="host-net-reset" data-host-net-reset hidden>
+          <button type="button" class="btn btn-sm btn-outline-danger" data-net-reset-confirm>Zurücksetzen</button>
+          <button type="button" class="btn btn-sm btn-link" data-net-reset-cancel>Abbrechen</button>
+        </div>
+      </div>
+    </div>
   </div>
   <div class="row g-2 mb-0">
     <div class="col-md-6">
-      <div class="metric-card host-metric-spark">
+      <div class="metric-card host-metric-spark" data-host-cpu-spark>
         <div class="d-flex justify-content-between align-items-baseline gap-2">
           <div class="metric-label mb-0">CPU-Auslastung</div>
           <div class="metric-value host-metric-value mb-0" data-host="cpu_pct">{html_escape(cpu_s)}</div>
         </div>
+        {throttle_html}
         <canvas class="host-sparkline" data-spark="cpu_pct" width="320" height="48" aria-hidden="true"></canvas>
       </div>
     </div>
@@ -2211,7 +2329,7 @@ def render_host_metrics_html() -> str:
     </div>
   </div>
 </div>
-<script src="/static/portal/host-metrics.js?v=2"></script>
+<script src="/static/portal/host-metrics.js?v=5"></script>
 """
 
 

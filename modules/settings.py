@@ -166,6 +166,7 @@ if 'webAdmin' not in config:
         'api_enabled': 'False',
         'api_token_hash': '',
         'api_token': '',
+        'hostNetCheckTarget': '1.1.1.1:443',
     }
     config.write(open(config_file, 'w'))
 else:
@@ -176,6 +177,9 @@ else:
         _wa_wrote = True
     if 'users_db' not in config['webAdmin']:
         config['webAdmin']['users_db'] = 'data/web_admin_users.db'
+        _wa_wrote = True
+    if 'hostNetCheckTarget' not in config['webAdmin']:
+        config['webAdmin']['hostNetCheckTarget'] = '1.1.1.1:443'
         _wa_wrote = True
     if _wa_wrote:
         config.write(open(config_file, 'w'))
@@ -640,6 +644,9 @@ try:
     web_admin_news_file = config['webAdmin'].get('news_file', '').strip()
     web_admin_log_dir = config['webAdmin'].get('log_dir', '').strip()
     web_admin_public_url = config['webAdmin'].get('publicUrl', '').strip()
+    web_admin_host_net_check_target = (
+        config['webAdmin'].get('hostNetCheckTarget', '1.1.1.1:443').strip() or '1.1.1.1:443'
+    )
     # Service-API: Schalter + SHA-256-Hash (Klartext nur einmal im Admin-Tab „API“).
     # Env HESSENBOT_API_TOKEN (Klartext) überschreibt den Config-Hash zur Laufzeit.
     web_admin_api_enabled = config['webAdmin'].getboolean('api_enabled', False)

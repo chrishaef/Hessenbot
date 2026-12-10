@@ -166,6 +166,7 @@ cp config.template config.ini
 
 **Admin-Bereich** (Tabs): Übersicht, DM, News, Kanal, NodeDB, **Node Settings**, Admin, MOTD, Scheduler, **Channel-Test**, **Blitzwatch**, BBS, Umfragen, Einstellungen, **API**, Banliste, Limits, Logs, **Benutzer**. Sichtbarkeit und Schreibrechte hängen von der ACP-Rolle ab (Administrator / Manager / Benutzer); optional können Administratoren im Tab **Benutzer** pro Account Bereichsrechte (Zugang / nur lesen) setzen, die die Rollen-Vorgabe überschreiben. Bootstrap-Login bleibt `[webAdmin] username`/`password` bzw. Env (immer voller Zugriff); zusätzliche Accounts in SQLite (`users_db`).
 
+- **Übersicht / Host**: Uptime, RAM, Disk, Netz (Monat/Gesamt, Online-Check `hostNetCheckTarget`), CPU inkl. Pi-Throttle; Gesamt-Netzzähler für Administratoren zurücksetzbar
 - **MOTD** und **News**: Text bearbeiten plus automatischer Versand — Zeitplan mit klarer UI; Kanalwahl aus der Meshtastic-Instanz
 - **Scheduler**: geplante Nachrichten oder Aktionen (Wetter, News, Sysinfo, …) mit derselben Intervall-UI und Kanalwahl vom Radio
 - **Node Settings**: alle Einstellungen der verbundenen Meshtastic-Node wie in der Companion-App, als Unter-Tabs (`/node-settings?tab=…`):

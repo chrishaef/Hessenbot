@@ -1,6 +1,6 @@
 /**
  * Admin overview: host CPU % / temp sparklines + live refresh.
- * RAM/Disk show a current-use gauge (no history).
+ * RAM/Disk gauges; Netz month/total; optional throttle badges; total reset (admin).
  */
 (function () {
   "use strict";
@@ -9,9 +9,15 @@
   if (!root) return;
 
   var api = root.getAttribute("data-api") || "/api/admin/host-metrics";
+  var resetApi =
+    root.getAttribute("data-net-reset-api") || "/api/admin/host-net-reset";
   var bootEl = document.getElementById("host-metrics-bootstrap");
   var pollMs = 5000;
   var lastData = null;
+  var csrfToken = root.getAttribute("data-csrf") || "";
+  var canReset = root.getAttribute("data-can-reset-net") === "1";
+  var resetPanel = root.querySelector("[data-host-net-reset]");
+  var resetBusy = false;
 
   function fmtCpu(v) {
     return v == null || v === "" ? "—" : Number(v).toFixed(1) + " %";
@@ -41,9 +47,87 @@
     if (meter) meter.setAttribute("aria-valuenow", width.toFixed(1));
   }
 
+  function applyNet(data) {
+    var net = data.net || {};
+    var month = root.querySelector('[data-host="net_month"]');
+    if (month) month.textContent = net.month_label || "";
+    var totalRates = root.querySelector('[data-host="net_total_rates"]');
+    if (totalRates) totalRates.textContent = net.total_label || "";
+    var total = root.querySelector('[data-host="net_total"]');
+    var onlineWrap = root.querySelector('[data-host="net_online"]');
+    var onlineText = root.querySelector('[data-host="net_online_text"]');
+    if (onlineWrap) {
+      var dot = onlineWrap.querySelector(".status-dot");
+      var online = net.online;
+      if (dot) {
+        dot.classList.remove("status-up", "status-down");
+        if (online === true) dot.classList.add("status-up");
+        else if (online === false) dot.classList.add("status-down");
+      }
+      if (onlineText) {
+        onlineText.textContent =
+          online === true ? "Online" : online === false ? "Offline" : "—";
+      }
+    }
+    if (typeof data.can_reset_net === "boolean") {
+      canReset = data.can_reset_net;
+      root.setAttribute("data-can-reset-net", canReset ? "1" : "0");
+      if (total) {
+        total.classList.toggle("host-net-total--resettable", canReset);
+        if (canReset) {
+          total.setAttribute("role", "button");
+          total.setAttribute("tabindex", "0");
+        } else {
+          total.removeAttribute("role");
+          total.removeAttribute("tabindex");
+        }
+      }
+    }
+    if (data.csrf_token) {
+      csrfToken = data.csrf_token;
+      root.setAttribute("data-csrf", csrfToken);
+    }
+  }
+
+  function applyThrottle(data) {
+    var spark = root.querySelector("[data-host-cpu-spark]");
+    if (!spark) return;
+    var row = spark.querySelector('[data-host="throttle"]');
+    var throttle = data.throttle || {};
+    var active = throttle.active || [];
+    var occurred = throttle.occurred || [];
+    if (!active.length && !occurred.length) {
+      if (row) row.remove();
+      return;
+    }
+    if (!row) {
+      row = document.createElement("div");
+      row.className = "host-throttle-row";
+      row.setAttribute("data-host", "throttle");
+      var canvas = spark.querySelector("canvas");
+      if (canvas) spark.insertBefore(row, canvas);
+      else spark.appendChild(row);
+    }
+    var html = "";
+    active.forEach(function (label) {
+      html +=
+        '<span class="host-throttle-badge host-throttle-badge--now">' +
+        label +
+        "</span>";
+    });
+    occurred.forEach(function (label) {
+      if (active.indexOf(label) >= 0) return;
+      html +=
+        '<span class="host-throttle-badge host-throttle-badge--boot">' +
+        label +
+        " · seit Boot</span>";
+    });
+    row.innerHTML = html;
+  }
+
   function applyText(data) {
     var map = {
-      uptime: data.uptime,
+      uptime: data.uptime_compact || data.uptime,
       memory: data.memory,
       disk: data.disk,
       memory_pct: fmtPct(data.memory_pct),
@@ -57,6 +141,8 @@
     });
     applyGauge("memory", data.memory_pct);
     applyGauge("disk", data.disk_pct);
+    applyNet(data);
+    applyThrottle(data);
   }
 
   function sparkColor() {
@@ -148,6 +234,49 @@
     );
   }
 
+  function hideReset() {
+    if (resetPanel) resetPanel.hidden = true;
+  }
+
+  function showReset() {
+    if (!canReset || !resetPanel) return;
+    resetPanel.hidden = false;
+  }
+
+  function doReset() {
+    if (!canReset || resetBusy) return;
+    resetBusy = true;
+    fetch(resetApi, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/json",
+        "X-CSRF-Token": csrfToken || "",
+      },
+      body: JSON.stringify({ csrf_token: csrfToken || "" }),
+    })
+      .then(function (r) {
+        return r.json().then(function (data) {
+          return { ok: r.ok, data: data };
+        });
+      })
+      .then(function (res) {
+        hideReset();
+        if (!res.ok || !res.data || !res.data.ok) return;
+        if (lastData && res.data.net) {
+          lastData.net = Object.assign({}, lastData.net || {}, res.data.net);
+          applyNet(lastData);
+        } else {
+          poll();
+        }
+      })
+      .catch(function () {})
+      .finally(function () {
+        resetBusy = false;
+      });
+  }
+
   function poll() {
     fetch(api, {
       credentials: "same-origin",
@@ -161,12 +290,35 @@
       .catch(function () {});
   }
 
+  var totalEl = root.querySelector('[data-host="net_total"]');
+  if (totalEl) {
+    totalEl.addEventListener("click", function () {
+      if (!canReset) return;
+      showReset();
+    });
+    totalEl.addEventListener("keydown", function (ev) {
+      if (!canReset) return;
+      if (ev.key === "Enter" || ev.key === " ") {
+        ev.preventDefault();
+        showReset();
+      }
+    });
+  }
+  if (resetPanel) {
+    var confirmBtn = resetPanel.querySelector("[data-net-reset-confirm]");
+    var cancelBtn = resetPanel.querySelector("[data-net-reset-cancel]");
+    if (confirmBtn) confirmBtn.addEventListener("click", doReset);
+    if (cancelBtn) cancelBtn.addEventListener("click", hideReset);
+  }
+
   try {
     if (bootEl && bootEl.textContent) {
       var boot = JSON.parse(bootEl.textContent);
       if (boot.sample_sec) {
         pollMs = Math.max(3000, Number(boot.sample_sec) * 1000);
       }
+      if (boot.csrf_token) csrfToken = boot.csrf_token;
+      if (typeof boot.can_reset_net === "boolean") canReset = boot.can_reset_net;
       render(boot);
     }
   } catch (e) {}
