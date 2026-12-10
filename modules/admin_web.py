@@ -906,13 +906,13 @@ def create_app(
       {channel_field}
       <div class="mesh-chat-field mesh-chat-field--grow">
         <label class="mesh-chat-label" for="mesh-chat-input">Nachricht</label>
-        <textarea id="mesh-chat-input" class="form-control mesh-chat-input" rows="2" maxlength="500"
+        <textarea id="mesh-chat-input" class="form-control mesh-chat-input" rows="3" maxlength="500"
           placeholder="Text eingeben …" required></textarea>
       </div>
       <div class="mesh-chat-field mesh-chat-field--send">
-        <span class="mesh-chat-label mesh-chat-label--hidden" aria-hidden="true">&nbsp;</span>
-        <button type="submit" id="mesh-chat-send" class="btn btn-success mesh-chat-send-btn">
-          <i class="bi bi-send-fill"></i><span class="mesh-chat-send-label">Senden</span>
+        <button type="submit" id="mesh-chat-send" class="btn btn-success mesh-chat-send-btn"
+          aria-label="Senden" title="Senden">
+          <i class="bi bi-send-fill" aria-hidden="true"></i>
         </button>
       </div>
     </div>"""
@@ -1028,7 +1028,7 @@ def create_app(
 </div>
 <script type="application/json" id="mesh-chat-config">{json.dumps(cfg_json)}</script>
 <script>window.__MESH_CHAT__ = JSON.parse(document.getElementById('mesh-chat-config').textContent);</script>
-<script src="/static/portal/mesh-chat.js?v=19"></script>
+<script src="/static/portal/mesh-chat.js?v=20"></script>
 """
         else:
             inner = f"""
@@ -1044,7 +1044,7 @@ def create_app(
 </div>
 <script type="application/json" id="mesh-chat-config">{json.dumps(cfg_json)}</script>
 <script>window.__MESH_CHAT__ = JSON.parse(document.getElementById('mesh-chat-config').textContent);</script>
-<script src="/static/portal/mesh-chat.js?v=19"></script>
+<script src="/static/portal/mesh-chat.js?v=20"></script>
 """
         return _render_admin_template(
             inner,

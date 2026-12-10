@@ -460,7 +460,7 @@ def bbs_dm_record_ui_status(
 
 
 def bbs_dm_record_ui_message(to_node: int, body: str, device_id: int = 1) -> None:
-    """Show the queued BBS-DM body itself in the Admin Mesh-DM Verlauf."""
+    """Show the queued BBS-DM wire text in the Admin Mesh-DM Verlauf."""
     try:
         to_i = int(to_node)
     except (TypeError, ValueError):
@@ -798,7 +798,14 @@ def bbs_post_dm(toNode, message, fromNode, require_user_ack: bool = False):
             reply = "BBS-DM für Knoten " + str(to_i) + " gespeichert."
             _notify_sender(entry, f"BBS-DM eingereiht an {to_i}, Lesebestätigung nein")
 
-        bbs_dm_record_ui_message(to_i, body)
+        # Verlauf: voller Wire-Text (Mail/From/ACK), nicht nur der eingegebene Body.
+        try:
+            from modules.admin_mesh_chat import default_mesh_interface
+
+            ui_iface = default_mesh_interface()
+        except Exception:
+            ui_iface = 1
+        bbs_dm_record_ui_message(to_i, _format_mail_body(entry, ui_iface), device_id=ui_iface)
         bbs_dm_record_ui_status(to_i, "Eingereicht", stage=True)
         bbs_dm_record_ui_status(to_i, "Warten auf Empfänger-Aktivität")
 
