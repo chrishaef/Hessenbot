@@ -698,11 +698,13 @@ def create_app(
         import modules.settings as st
         from modules import admin_mesh_chat as chat
         from modules import bbs_group_dm as gdm
+        from modules import admin_web_auth as awa
 
         iface = chat.default_mesh_interface()
         _err, targets = chat.list_send_targets(iface)
         ack_on = bool(getattr(st, "bbs_dm_user_ack_enabled", False))
         max_n = int(getattr(st, "bbs_group_dm_max_recipients", 20) or 20)
+        csrf = awa.ensure_csrf_token(session)
         cfg = {
             "apiNodes": url_for("api_mesh_nodes"),
             "apiSend": url_for("api_group_dm_send"),
@@ -711,9 +713,14 @@ def create_app(
             "apiPresetCreate": url_for("api_group_dm_preset_create"),
             "bbsAckEnabled": ack_on,
             "maxRecipients": max_n,
+            "maxChars": int(getattr(gdm, "GROUP_DM_MAX_CHARS", 480) or 480),
+            "csrfToken": csrf,
             "targets": targets[:500],
             "presets": gdm.list_presets(),
         }
+        # Escape ``</`` so labels cannot break out of the JSON script block.
+        cfg_json = json.dumps(cfg, ensure_ascii=False).replace("<", "\\u003c")
+        max_chars = int(cfg["maxChars"])
         inner = f"""
 <div class="mesh-chat-shell mesh-chat-shell--group-dm" id="group-dm-root">
   <div class="group-dm-layout">
@@ -737,7 +744,7 @@ def create_app(
         <div class="mesh-chat-compose-bar">
           <div class="mesh-chat-field mesh-chat-field--grow">
             <label class="mesh-chat-label" for="group-dm-input">Nachricht</label>
-            <textarea id="group-dm-input" class="form-control mesh-chat-input" rows="3" maxlength="500"
+            <textarea id="group-dm-input" class="form-control mesh-chat-input" rows="3" maxlength="{max_chars}"
               placeholder="Text eingeben …" required></textarea>
           </div>
           <div class="mesh-chat-field mesh-chat-field--actions">
@@ -774,8 +781,8 @@ def create_app(
     </div>
   </div>
 </div>
-<script type="application/json" id="group-dm-config">{json.dumps(cfg, ensure_ascii=False)}</script>
-<script src="/static/portal/group-dm.js?v=1"></script>
+<script type="application/json" id="group-dm-config">{cfg_json}</script>
+<script src="/static/portal/group-dm.js?v=3"></script>
 """
         return _render_admin_template(
             "{{ body|safe }}",
@@ -816,12 +823,22 @@ def create_app(
             )
         return jsonify({"ok": True, "groups": items})
 
+    def _group_dm_csrf_or_400():
+        from modules import admin_web_auth as awa
+
+        if not awa.csrf_ok_request(session, request):
+            return jsonify({"ok": False, "message": "CSRF ungültig."}), 400
+        return None
+
     @app.route("/api/admin/group-dm/send", methods=["POST"])
     @login_required
     @limiter.limit("10 per minute")
     def api_group_dm_send():
         from modules import bbs_group_dm as gdm
 
+        bad = _group_dm_csrf_or_400()
+        if bad is not None:
+            return bad
         text = (request.form.get("text") or "").strip()
         dests_raw = request.form.get("dest_nodes") or "[]"
         try:
@@ -865,10 +882,14 @@ def create_app(
 
     @app.route("/api/admin/group-dm/presets", methods=["POST"])
     @login_required
+    @limiter.limit("20 per minute")
     def api_group_dm_preset_create():
         from modules import bbs_group_dm as gdm
         import json as _json
 
+        bad = _group_dm_csrf_or_400()
+        if bad is not None:
+            return bad
         name = request.form.get("name") or ""
         try:
             nodes = _json.loads(request.form.get("nodes") or "[]")
@@ -879,33 +900,66 @@ def create_app(
 
     @app.route("/api/admin/group-dm/presets/<pid>/rename", methods=["POST"])
     @login_required
+    @limiter.limit("20 per minute")
     def api_group_dm_preset_rename(pid):
         from modules import bbs_group_dm as gdm
 
+        bad = _group_dm_csrf_or_400()
+        if bad is not None:
+            return bad
         ok, msg = gdm.rename_preset(pid, request.form.get("name") or "")
+        return jsonify({"ok": ok, "message": msg}), (200 if ok else 400)
+
+    @app.route("/api/admin/group-dm/presets/<pid>/nodes", methods=["POST"])
+    @login_required
+    @limiter.limit("20 per minute")
+    def api_group_dm_preset_nodes(pid):
+        from modules import bbs_group_dm as gdm
+        import json as _json
+
+        bad = _group_dm_csrf_or_400()
+        if bad is not None:
+            return bad
+        try:
+            nodes = _json.loads(request.form.get("nodes") or "[]")
+        except Exception:
+            nodes = []
+        ok, msg = gdm.update_preset_nodes(pid, nodes)
         return jsonify({"ok": ok, "message": msg}), (200 if ok else 400)
 
     @app.route("/api/admin/group-dm/presets/<pid>/delete", methods=["POST"])
     @login_required
+    @limiter.limit("20 per minute")
     def api_group_dm_preset_delete(pid):
         from modules import bbs_group_dm as gdm
 
+        bad = _group_dm_csrf_or_400()
+        if bad is not None:
+            return bad
         ok, msg = gdm.delete_preset(pid)
         return jsonify({"ok": ok, "message": msg}), (200 if ok else 400)
 
     @app.route("/api/admin/group-dm/<gid>/cancel", methods=["POST"])
     @login_required
+    @limiter.limit("20 per minute")
     def api_group_dm_cancel(gid):
         from modules import bbs_group_dm as gdm
 
+        bad = _group_dm_csrf_or_400()
+        if bad is not None:
+            return bad
         ok, msg = gdm.cancel_group_dm(gid)
         return jsonify({"ok": ok, "message": msg}), (200 if ok else 400)
 
     @app.route("/api/admin/group-dm/<gid>/delete", methods=["POST"])
     @login_required
+    @limiter.limit("20 per minute")
     def api_group_dm_delete(gid):
         from modules import bbs_group_dm as gdm
 
+        bad = _group_dm_csrf_or_400()
+        if bad is not None:
+            return bad
         ok, msg = gdm.delete_group_dm(gid)
         return jsonify({"ok": ok, "message": msg}), (200 if ok else 400)
 

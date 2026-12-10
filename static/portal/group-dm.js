@@ -22,9 +22,28 @@
   const presetSaveBtn = document.getElementById("group-dm-preset-save");
 
   const maxN = Number(cfg.maxRecipients || 20);
+  const maxChars = Number(cfg.maxChars || 480);
+  if (input && maxChars > 0) input.setAttribute("maxlength", String(maxChars));
   let targets = Array.isArray(cfg.targets) ? cfg.targets.slice() : [];
   let presets = Array.isArray(cfg.presets) ? cfg.presets.slice() : [];
   const selected = new Map(); // num -> label
+
+  function postForm(url, params) {
+    const body = new URLSearchParams(params || {});
+    if (cfg.csrfToken) body.set("csrf_token", cfg.csrfToken);
+    return fetch(url, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded",
+        Accept: "application/json",
+        "X-CSRF-Token": cfg.csrfToken || "",
+      },
+      body: body.toString(),
+    }).then(function (r) {
+      return r.json();
+    });
+  }
 
   function setStatus(text, isErr) {
     if (!statusEl) return;
@@ -140,57 +159,65 @@
       const ren = document.createElement("button");
       ren.type = "button";
       ren.className = "btn btn-sm btn-outline-secondary";
-      ren.textContent = "✎";
-      ren.title = "Umbenennen";
+      ren.textContent = "Umbenennen";
+      ren.title = "Gruppe umbenennen";
       ren.addEventListener("click", function () {
         const name = window.prompt("Neuer Name", p.name || "");
         if (!name) return;
-        const body = new URLSearchParams();
-        body.set("name", name);
-        fetch(
+        postForm(
           "/api/admin/group-dm/presets/" + encodeURIComponent(p.id) + "/rename",
-          {
-            method: "POST",
-            credentials: "same-origin",
-            headers: { "Content-Type": "application/x-www-form-urlencoded" },
-            body: body.toString(),
-          }
-        )
-          .then(function (r) {
-            return r.json();
-          })
-          .then(function (data) {
-            if (data.ok) {
-              p.name = name;
-              renderPresets();
-            } else setStatus(data.message || "Fehler", true);
-          });
+          { name: name }
+        ).then(function (data) {
+          if (data.ok) {
+            p.name = name;
+            renderPresets();
+          } else setStatus(data.message || "Fehler", true);
+        });
+      });
+      const upd = document.createElement("button");
+      upd.type = "button";
+      upd.className = "btn btn-sm btn-outline-secondary";
+      upd.textContent = "Nodes";
+      upd.title = "Nodes der Gruppe auf aktuelle Auswahl setzen";
+      upd.addEventListener("click", function () {
+        if (!selected.size) {
+          setStatus("Keine Empfänger gewählt.", true);
+          return;
+        }
+        const nodes = Array.from(selected.keys()).map(Number);
+        postForm(
+          "/api/admin/group-dm/presets/" + encodeURIComponent(p.id) + "/nodes",
+          { nodes: JSON.stringify(nodes) }
+        ).then(function (data) {
+          if (data.ok) {
+            p.nodes = nodes;
+            renderPresets();
+            setStatus(data.message || "Nodes aktualisiert", false);
+          } else setStatus(data.message || "Fehler", true);
+        });
       });
       const del = document.createElement("button");
       del.type = "button";
       del.className = "btn btn-sm btn-outline-danger";
-      del.textContent = "×";
-      del.title = "Löschen";
+      del.textContent = "Löschen";
+      del.title = "Gruppe löschen";
       del.addEventListener("click", function () {
         if (!window.confirm("Gruppe löschen?")) return;
-        fetch("/api/admin/group-dm/presets/" + encodeURIComponent(p.id) + "/delete", {
-          method: "POST",
-          credentials: "same-origin",
-        })
-          .then(function (r) {
-            return r.json();
-          })
-          .then(function (data) {
-            if (data.ok) {
-              presets = presets.filter(function (x) {
-                return x.id !== p.id;
-              });
-              renderPresets();
-            } else setStatus(data.message || "Fehler", true);
-          });
+        postForm(
+          "/api/admin/group-dm/presets/" + encodeURIComponent(p.id) + "/delete",
+          {}
+        ).then(function (data) {
+          if (data.ok) {
+            presets = presets.filter(function (x) {
+              return x.id !== p.id;
+            });
+            renderPresets();
+          } else setStatus(data.message || "Fehler", true);
+        });
       });
       row.appendChild(btn);
       row.appendChild(ren);
+      row.appendChild(upd);
       row.appendChild(del);
       presetsEl.appendChild(row);
     });
@@ -262,10 +289,10 @@
         cancel.className = "btn btn-sm btn-outline-warning";
         cancel.textContent = "Abbrechen";
         cancel.addEventListener("click", function () {
-          fetch("/api/admin/group-dm/" + encodeURIComponent(g.id) + "/cancel", {
-            method: "POST",
-            credentials: "same-origin",
-          }).then(function () {
+          postForm(
+            "/api/admin/group-dm/" + encodeURIComponent(g.id) + "/cancel",
+            {}
+          ).then(function () {
             refreshFeed();
           });
         });
@@ -277,10 +304,10 @@
       del.textContent = "Löschen";
       del.addEventListener("click", function () {
         if (!window.confirm("Group-DM löschen?")) return;
-        fetch("/api/admin/group-dm/" + encodeURIComponent(g.id) + "/delete", {
-          method: "POST",
-          credentials: "same-origin",
-        }).then(function () {
+        postForm(
+          "/api/admin/group-dm/" + encodeURIComponent(g.id) + "/delete",
+          {}
+        ).then(function () {
           refreshFeed();
         });
       });
@@ -314,26 +341,17 @@
         setStatus("Keine Empfänger gewählt.", true);
         return;
       }
-      const body = new URLSearchParams();
-      body.set("name", name);
-      body.set("nodes", JSON.stringify(Array.from(selected.keys()).map(Number)));
-      fetch(cfg.apiPresetCreate, {
-        method: "POST",
-        credentials: "same-origin",
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body: body.toString(),
-      })
-        .then(function (r) {
-          return r.json();
-        })
-        .then(function (data) {
-          if (data.ok && data.preset) {
-            presets.unshift(data.preset);
-            if (presetNameEl) presetNameEl.value = "";
-            renderPresets();
-            setStatus(data.message || "Gespeichert", false);
-          } else setStatus(data.message || "Fehler", true);
-        });
+      postForm(cfg.apiPresetCreate, {
+        name: name,
+        nodes: JSON.stringify(Array.from(selected.keys()).map(Number)),
+      }).then(function (data) {
+        if (data.ok && data.preset) {
+          presets.unshift(data.preset);
+          if (presetNameEl) presetNameEl.value = "";
+          renderPresets();
+          setStatus(data.message || "Gespeichert", false);
+        } else setStatus(data.message || "Fehler", true);
+      });
     });
   }
 
@@ -347,24 +365,14 @@
         return;
       }
       if (sendBtn) sendBtn.disabled = true;
-      const body = new URLSearchParams();
-      body.set("text", text);
-      body.set("dest_nodes", JSON.stringify(Array.from(selected.keys()).map(Number)));
-      if (ackEl && ackEl.checked && cfg.bbsAckEnabled) body.set("require_user_ack", "1");
-      body.set("public", publicEl && !publicEl.checked ? "0" : "1");
-      if (alertOn()) body.set("alert_bell", "1");
-      fetch(cfg.apiSend, {
-        method: "POST",
-        credentials: "same-origin",
-        headers: {
-          "Content-Type": "application/x-www-form-urlencoded",
-          Accept: "application/json",
-        },
-        body: body.toString(),
-      })
-        .then(function (r) {
-          return r.json();
-        })
+      const params = {
+        text: text,
+        dest_nodes: JSON.stringify(Array.from(selected.keys()).map(Number)),
+        public: publicEl && !publicEl.checked ? "0" : "1",
+      };
+      if (ackEl && ackEl.checked && cfg.bbsAckEnabled) params.require_user_ack = "1";
+      if (alertOn()) params.alert_bell = "1";
+      postForm(cfg.apiSend, params)
         .then(function (data) {
           if (data.ok) {
             if (input) input.value = "";
