@@ -1,9 +1,50 @@
 /**
  * Admin overview: run update.sh via root helper with password re-entry + live log.
  * Panel expands only on click; survives bot restart via sessionStorage nonce.
+ * During mesh_bot restart the UI keeps polling silently (backoff) until status
+ * reports ok/fail or a long timeout elapses.
  */
-(function () {
+(function (exports) {
   "use strict";
+
+  var POLL_MIN_MS = 1000;
+  var POLL_MAX_MS = 8000;
+  var POLL_OK_MS = 1500;
+  var WATCH_TIMEOUT_MS = 20 * 60 * 1000;
+
+  function nextPollDelay(prevMs, failed) {
+    var prev = Number(prevMs) || POLL_OK_MS;
+    if (!failed) return POLL_OK_MS;
+    return Math.min(POLL_MAX_MS, Math.max(POLL_MIN_MS, Math.round(prev * 1.6)));
+  }
+
+  function watchTimedOut(startedAt, nowMs, limitMs) {
+    var start = Number(startedAt) || 0;
+    var now = Number(nowMs) || 0;
+    var limit = Number(limitMs);
+    if (!isFinite(limit) || limit <= 0) limit = WATCH_TIMEOUT_MS;
+    if (!start) return false;
+    return now - start >= limit;
+  }
+
+  function parseJsonResponse(text) {
+    if (!text) return null;
+    try {
+      return JSON.parse(text);
+    } catch (_e) {
+      return null;
+    }
+  }
+
+  exports.nextPollDelay = nextPollDelay;
+  exports.watchTimedOut = watchTimedOut;
+  exports.parseJsonResponse = parseJsonResponse;
+  exports.POLL_MIN_MS = POLL_MIN_MS;
+  exports.POLL_MAX_MS = POLL_MAX_MS;
+  exports.POLL_OK_MS = POLL_OK_MS;
+  exports.WATCH_TIMEOUT_MS = WATCH_TIMEOUT_MS;
+
+  if (typeof document === "undefined") return;
 
   var root = document.getElementById("host-update");
   if (!root) return;
@@ -22,12 +63,13 @@
   var submitBtn = root.querySelector("[data-update-submit]");
   var logEl = root.querySelector("[data-update-log]");
   var stateEl = root.querySelector("[data-update-state]");
-  var actionBtns = document.querySelector("[data-host-action-btns]");
   var shutdownPanel = document.querySelector("[data-shutdown-panel]");
   var STORAGE_KEY = "hbHostUpdateNonce";
   var pollTimer = null;
   var logOffset = 0;
   var activeNonce = "";
+  var pollDelay = POLL_OK_MS;
+  var watchStartedAt = 0;
 
   function setError(msg) {
     if (!errEl) return;
@@ -66,17 +108,12 @@
 
   function schedulePoll(ms) {
     stopPoll();
-    pollTimer = setTimeout(tick, ms || 1500);
-  }
-
-  function setActionButtonsHidden(hidden) {
-    if (actionBtns) actionBtns.hidden = !!hidden;
-    if (openBtn) openBtn.hidden = !!hidden;
+    pollTimer = setTimeout(tick, ms != null ? ms : pollDelay);
   }
 
   function openForm() {
     if (shutdownPanel) shutdownPanel.hidden = true;
-    setActionButtonsHidden(true);
+    // Keep toolbar buttons visible so switches/actions do not reflow.
     if (panel) panel.hidden = false;
     if (form) form.hidden = false;
     setError("");
@@ -91,7 +128,6 @@
   function closeForm() {
     if (activeNonce) return;
     if (panel) panel.hidden = true;
-    setActionButtonsHidden(false);
     setError("");
     setState("");
     showLog(false);
@@ -122,8 +158,12 @@
 
   function fetchJson(url, opts) {
     return fetch(url, opts).then(function (r) {
-      return r.json().then(function (data) {
-        return { ok: r.ok, status: r.status, data: data };
+      return r.text().then(function (text) {
+        return {
+          ok: r.ok,
+          status: r.status,
+          data: parseJsonResponse(text),
+        };
       });
     });
   }
@@ -144,6 +184,8 @@
 
   function finish(ok, message) {
     stopPoll();
+    watchStartedAt = 0;
+    pollDelay = POLL_OK_MS;
     setState(message || (ok ? "Update beendet." : "Update fehlgeschlagen."));
     if (submitBtn) {
       submitBtn.disabled = false;
@@ -153,6 +195,15 @@
       persistNonce("");
       if (form) form.hidden = true;
     }
+  }
+
+  function onTransientGap() {
+    if (watchTimedOut(watchStartedAt, Date.now(), WATCH_TIMEOUT_MS)) {
+      finish(false, "Update fehlgeschlagen.");
+      return;
+    }
+    pollDelay = nextPollDelay(pollDelay, true);
+    schedulePoll(pollDelay);
   }
 
   function tick() {
@@ -169,19 +220,19 @@
       .then(function (pair) {
         var res = pair[0];
         if (!res || !res.ok || !res.data) {
-          setState("Warte auf Dienst…");
-          schedulePoll(2000);
+          onTransientGap();
           return;
         }
+        pollDelay = nextPollDelay(pollDelay, false);
         var st = res.data.status || {};
         if (activeNonce && st.nonce && st.nonce !== activeNonce) {
-          schedulePoll(2000);
+          schedulePoll(pollDelay);
           return;
         }
         var state = String(st.state || "");
         if (state === "running") {
           setState(st.message || "Update läuft…");
-          schedulePoll(1500);
+          schedulePoll(pollDelay);
           return;
         }
         if (state === "ok") {
@@ -192,16 +243,22 @@
           finish(false, st.message || "Update fehlgeschlagen.");
           return;
         }
-        schedulePoll(2000);
+        // Empty/unknown status while watching — keep waiting through restart gap.
+        if (activeNonce) {
+          onTransientGap();
+          return;
+        }
+        schedulePoll(pollDelay);
       })
       .catch(function () {
-        setState("Warte auf Dienst…");
-        schedulePoll(2500);
+        onTransientGap();
       });
   }
 
   function startWatching(nonce) {
     persistNonce(nonce);
+    watchStartedAt = Date.now();
+    pollDelay = 800;
     if (panel) panel.hidden = false;
     showLog(true);
     setState("Update läuft…");
@@ -210,7 +267,6 @@
       submitBtn.textContent = "Läuft…";
     }
     if (form) form.hidden = true;
-    setActionButtonsHidden(true);
     schedulePoll(800);
   }
 
@@ -269,11 +325,18 @@
   var existing = loadNonce();
   if (existing) {
     activeNonce = existing;
+    watchStartedAt = Date.now();
+    pollDelay = 800;
     if (panel) panel.hidden = false;
     showLog(true);
-    setActionButtonsHidden(true);
     if (form) form.hidden = true;
     setState("Update läuft…");
     schedulePoll(500);
   }
-})();
+})(
+  typeof module !== "undefined" && module.exports
+    ? module.exports
+    : typeof window !== "undefined"
+      ? (window.hbHostUpdate = window.hbHostUpdate || {})
+      : {}
+);

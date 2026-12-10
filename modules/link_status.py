@@ -659,8 +659,10 @@ def render_link_controls_bar(
     ctrl = controls if isinstance(controls, dict) else {}
     return (
         '<div class="admin-link-controls" data-link-controls>'
+        '<div class="admin-link-switches">'
         + _switch_item("LoRa TX", "lora_tx", ctrl.get("lora_tx_enabled"), can_control=can_control)
         + _switch_item("MQTT", "mqtt", ctrl.get("mqtt_enabled"), can_control=can_control)
+        + "</div>"
         + (extra_html or "")
         + "</div>"
     )
@@ -701,7 +703,7 @@ def render_link_status_html(*, can_control: bool = False, control_api: str = "")
   <div data-link-rows>{rows}</div>
   <div class="form-text text-danger mb-0" data-link-error hidden></div>
 </div>
-<script src="/static/portal/link-status.js?v=6"></script>
+<script src="/static/portal/link-status.js?v=7"></script>
 """
 
 
@@ -710,8 +712,13 @@ def render_system_link_controls_html(
     can_control: bool = False,
     control_api: str = "/api/admin/link-control",
     extra_actions_html: str = "",
+    action_panels_html: str = "",
 ) -> str:
-    """System-section switches; state refreshed by link-status.js via the shared API."""
+    """System-section switches; state refreshed by link-status.js via the shared API.
+
+    Layout: fixed toolbar row (switches + action buttons), then a full-width
+    slot below for password/log panels so opening a panel never reflows the row.
+    """
     try:
         data = collect_link_status(can_control=can_control)
         controls = data.get("controls") or {}
@@ -722,9 +729,11 @@ def render_system_link_controls_html(
     )
     ctrl = f' data-control-api="{html_escape(control_api)}"' if control_api else ""
     can = "1" if can_control else "0"
+    panels = action_panels_html or ""
     return f"""
-<div id="link-controls" data-can-control="{can}"{ctrl}>
+<div id="link-controls" class="admin-system-block" data-can-control="{can}"{ctrl}>
   {bar}
+  <div class="admin-system-action-slot" data-host-action-slot>{panels}</div>
   <div class="form-text text-danger mb-0" data-link-control-error hidden></div>
 </div>
 """

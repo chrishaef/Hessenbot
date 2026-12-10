@@ -4,17 +4,41 @@
  * Script may appear in #link-status (above Host) while the switches live in
  * #link-controls (System, below Host). Bind only after the full document is
  * parsed so those switches exist.
+ *
+ * Transient web downtime (e.g. mesh_bot restart during Admin CP update) is
+ * retried silently; "Statusabfrage fehlgeschlagen" only after a long gap.
  */
-(function () {
+(function (exports) {
   "use strict";
+
+  var POLL_MS = 5000;
+  var ERROR_AFTER_MS = 90 * 1000;
+
+  function shouldShowStatusError(lastOkAt, nowMs, limitMs) {
+    var last = Number(lastOkAt) || 0;
+    var now = Number(nowMs) || 0;
+    var limit = Number(limitMs);
+    if (!isFinite(limit) || limit <= 0) limit = ERROR_AFTER_MS;
+    if (!last) return now - 0 >= limit;
+    return now - last >= limit;
+  }
+
+  exports.shouldShowStatusError = shouldShowStatusError;
+  exports.ERROR_AFTER_MS = ERROR_AFTER_MS;
+  exports.POLL_MS = POLL_MS;
+
+  if (typeof document === "undefined") return;
 
   var root = document.getElementById("link-status");
   if (!root) return;
 
   var api = root.getAttribute("data-api") || "/api/admin/link-status";
-  var pollMs = 5000;
+  var pollMs = POLL_MS;
   var busy = false;
   var started = false;
+  var lastOkAt = Date.now();
+  var pollTimer = null;
+  var failDelay = pollMs;
 
   function controlsRoot() {
     return document.getElementById("link-controls");
@@ -110,7 +134,15 @@
       body: JSON.stringify({ control: kind, enabled: !!el.checked }),
     })
       .then(function (r) {
-        return r.json().then(function (data) {
+        return r.text().then(function (text) {
+          var data = null;
+          if (text) {
+            try {
+              data = JSON.parse(text);
+            } catch (_e) {
+              data = null;
+            }
+          }
           return { ok: r.ok, data: data };
         });
       })
@@ -134,17 +166,40 @@
       });
   }
 
+  function scheduleNext(ms) {
+    if (pollTimer) clearTimeout(pollTimer);
+    pollTimer = setTimeout(function () {
+      poll(false);
+    }, ms);
+  }
+
   function poll(force) {
-    if (document.hidden && !force) return Promise.resolve();
+    if (document.hidden && !force) {
+      scheduleNext(failDelay);
+      return Promise.resolve();
+    }
     return fetch(api, {
       credentials: "same-origin",
       headers: { Accept: "application/json" },
     })
       .then(function (r) {
         if (!r.ok) throw new Error("HTTP " + r.status);
-        return r.json();
+        return r.text().then(function (text) {
+          var data = null;
+          if (text) {
+            try {
+              data = JSON.parse(text);
+            } catch (_e) {
+              throw new Error("bad json");
+            }
+          }
+          if (!data) throw new Error("empty");
+          return data;
+        });
       })
       .then(function (data) {
+        lastOkAt = Date.now();
+        failDelay = pollMs;
         var rows = rowsEl();
         if (rows && typeof data.html === "string" && !busy) {
           rows.innerHTML = data.html;
@@ -154,9 +209,16 @@
           syncSwitches(data.controls);
           setError("");
         }
+        scheduleNext(pollMs);
       })
       .catch(function () {
-        if (!busy) setError("Statusabfrage fehlgeschlagen.");
+        if (!busy) {
+          if (shouldShowStatusError(lastOkAt, Date.now(), ERROR_AFTER_MS)) {
+            setError("Statusabfrage fehlgeschlagen.");
+          }
+        }
+        failDelay = Math.min(15000, Math.round(failDelay * 1.5));
+        scheduleNext(failDelay);
       });
   }
 
@@ -164,9 +226,7 @@
     if (started) return;
     started = true;
     bindSwitches();
-    setInterval(function () {
-      poll(false);
-    }, pollMs);
+    poll(true);
     document.addEventListener("visibilitychange", function () {
       if (!document.hidden) poll(false);
     });
@@ -178,4 +238,10 @@
     // Blocking script mid-parse: #link-controls may still be below — wait a tick.
     setTimeout(start, 0);
   }
-})();
+})(
+  typeof module !== "undefined" && module.exports
+    ? module.exports
+    : typeof window !== "undefined"
+      ? (window.hbLinkStatus = window.hbLinkStatus || {})
+      : {}
+);

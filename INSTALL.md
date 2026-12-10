@@ -249,7 +249,7 @@ chmod +x update.sh
 
 ### Admin CP
 
-On Pi installs with systemd, the same `update.sh` can be started from the Admin overview (**System → Aktualisieren**). The installer and `update.sh` install/refresh `/usr/local/sbin/hessenbot-hostupdate` plus a path unit so the bot process (which runs with `NoNewPrivileges`) does not have to stop itself mid-request.
+On Pi installs with systemd, the same `update.sh` can be started from the Admin overview (**System → Software Update**) when `origin/main` is ahead of the running checkout. The installer and `update.sh` install/refresh `/usr/local/sbin/hessenbot-hostupdate` plus a path unit so the bot process (which runs with `NoNewPrivileges`) does not have to stop itself mid-request.
 
 ### When to use
 
