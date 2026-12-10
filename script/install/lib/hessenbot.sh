@@ -151,3 +151,13 @@ install_hostpower_helper() {
     fi
     bash "$INSTALL_LIB_DIR/../hostpower.sh" install-helper --user "$HB_USER" || warn "Root-Helper fuer Host-Poweroff konnte nicht installiert werden (Web-Admin-Schalter nicht verfuegbar)."
 }
+
+install_hostupdate_helper() {
+    CURRENT_PHASE="hostupdate-helper"
+    if [[ "$DRY_RUN" == "1" ]]; then
+        _emit INFO "[dry-run] hostupdate.sh install-helper --user $HB_USER --repo $HB_DIR"
+        return 0
+    fi
+    bash "$INSTALL_LIB_DIR/../hostupdate.sh" install-helper --user "$HB_USER" --repo "$HB_DIR" \
+        || warn "Root-Helper fuer Admin-CP-Update konnte nicht installiert werden (Web-Admin-Button nicht verfuegbar)."
+}

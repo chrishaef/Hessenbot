@@ -159,6 +159,13 @@ if [[ -f script/install/hostpower.sh ]]; then
     $SUDO bash script/install/hostpower.sh install-helper --user "$(stat -c %U "$REPO_ROOT")" || echo "WARN: hostpower.sh install-helper failed (non-fatal)."
 fi
 
+if [[ -f script/install/hostupdate.sh ]]; then
+    echo
+    echo ">> Installing/refreshing root helper for Admin CP update (/usr/local/sbin/hessenbot-hostupdate)"
+    $SUDO bash script/install/hostupdate.sh install-helper --user "$(stat -c %U "$REPO_ROOT")" --repo "$REPO_ROOT" \
+        || echo "WARN: hostupdate.sh install-helper failed (non-fatal)."
+fi
+
 echo
 echo "----------------------------------------------"
 echo "Python dependencies (venv)"
@@ -189,13 +196,14 @@ fi
 if [[ "$DO_MERGE" -eq 1 ]] && [[ -f script/configMerge.py ]]; then
     echo
     echo "----------------------------------------------"
-    echo "Merging config (config.template → config_new.ini)"
+    echo "Merging config (additive: config.template → config.ini)"
     echo "----------------------------------------------"
-    ( cd "$REPO_ROOT" && python3 script/configMerge.py > ini_merge_log.txt 2>&1 ) || true
-    if grep -q "Error during configuration merge" ini_merge_log.txt 2>/dev/null; then
-        echo "WARN: config merge reported errors — see ini_merge_log.txt"
+    # Additive merge into config.ini (existing values kept); also writes config_new.ini.
+    # On failure config.ini is left untouched; details in ini_merge_log.txt.
+    if ( cd "$REPO_ROOT" && python3 script/configMerge.py > ini_merge_log.txt 2>&1 ); then
+        echo "Config merge finished — new keys added to config.ini; see ini_merge_log.txt / config_new.ini."
     else
-        echo "Config merge finished — review config_new.ini and ini_merge_log.txt if needed."
+        echo "WARN: config merge reported errors — config.ini unchanged; see ini_merge_log.txt"
     fi
 else
     echo "Skipping config merge (--no-merge or script missing)."

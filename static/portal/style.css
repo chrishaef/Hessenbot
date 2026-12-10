@@ -3137,34 +3137,74 @@ pre.admin-pre {
 .metric-rate-text { font-variant-numeric: tabular-nums; }
 .metric-rate-text strong { font-weight: 700; color: var(--text-primary); }
 
-/* Admin overview "System": compact LoRa TX / MQTT switches (not above KPI tiles). */
+/* Admin overview "System": switches left, compact outline actions right. */
 .admin-link-controls {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0.75rem 1.25rem;
-  margin-bottom: 0.75rem;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+  margin-bottom: 0.5rem;
   min-height: 1.6rem;
 }
 
 .admin-host-power-btns {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.5rem;
+  gap: 0.4rem;
   align-items: center;
+  margin-left: auto;
 }
 
 .admin-shutdown-btn,
-.admin-reboot-btn {
-  font-weight: 600;
-  padding: 0.45rem 1rem;
+.admin-reboot-btn,
+.admin-update-btn {
+  font-weight: 500;
   white-space: nowrap;
-  min-width: 10.5rem;
   text-align: center;
+  padding: 0.2rem 0.65rem;
+  min-width: 0;
 }
 
-.admin-shutdown-form {
+.admin-update-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.admin-update-badge {
+  display: inline-block;
+  font-size: 0.65rem;
+  font-weight: 600;
+  line-height: 1;
+  padding: 0.15rem 0.35rem;
+  border-radius: 0.25rem;
+  border: 1px solid currentColor;
+  opacity: 0.9;
+}
+
+.admin-host-action-panel {
+  margin-top: 0.5rem;
+  max-width: 36rem;
+}
+
+.admin-shutdown-form,
+.admin-update-form {
   max-width: 28rem;
+}
+
+.admin-update-log {
+  max-width: 48rem;
+  max-height: 14rem;
+  overflow: auto;
+  font-size: 0.75rem;
+  line-height: 1.35;
+  padding: 0.55rem 0.65rem;
+  border: 1px solid var(--card-border, rgba(255, 255, 255, 0.12));
+  border-radius: 0.35rem;
+  background: rgba(0, 0, 0, 0.15);
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
 .host-metrics-top > [class*="col-"] {
@@ -3313,15 +3353,16 @@ pre.admin-pre {
     font-size: 0.7rem;
   }
   .admin-link-controls {
-    gap: 0.65rem 0.85rem;
+    gap: 0.5rem 0.75rem;
   }
   .admin-host-power-btns {
     width: 100%;
+    margin-left: 0;
   }
   .admin-shutdown-btn,
-  .admin-reboot-btn {
-    flex: 1 1 calc(50% - 0.25rem);
-    min-width: 8.5rem;
+  .admin-reboot-btn,
+  .admin-update-btn {
+    flex: 0 1 auto;
   }
 }
 

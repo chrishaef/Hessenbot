@@ -1,6 +1,6 @@
 /**
- * Admin overview: Raspberry Pi poweroff/reboot with password re-entry.
- * Open buttons sit in the System action row; form lives under #host-shutdown.
+ * Admin overview: host poweroff/reboot with password re-entry.
+ * Compact outline buttons in the System row; panel expands only on click.
  */
 (function () {
   "use strict";
@@ -13,11 +13,15 @@
   var rebootApi = root.getAttribute("data-reboot-api") || "/api/admin/host-reboot";
   var csrfToken = root.getAttribute("data-csrf") || "";
   var openBtns = document.querySelectorAll("[data-host-power-open]");
+  var panel = root.querySelector("[data-shutdown-panel]");
   var form = root.querySelector("[data-shutdown-form]");
   var cancelBtn = root.querySelector("[data-shutdown-cancel]");
   var errEl = root.querySelector("[data-shutdown-error]");
   var pw = root.querySelector("#hostShutdownPw");
   var submitBtn = root.querySelector("[data-shutdown-submit]");
+  var actionBtns = document.querySelector("[data-host-action-btns]");
+  var updateOpen = document.querySelector("[data-host-update-open]");
+  var updatePanel = document.querySelector("[data-update-panel]");
   var pendingAction = "poweroff";
 
   function setError(msg) {
@@ -26,10 +30,12 @@
     errEl.hidden = !msg;
   }
 
-  function setOpenButtonsHidden(hidden) {
+  function setActionButtonsHidden(hidden) {
+    if (actionBtns) actionBtns.hidden = !!hidden;
     openBtns.forEach(function (btn) {
       btn.hidden = !!hidden;
     });
+    if (updateOpen) updateOpen.hidden = !!hidden;
   }
 
   function submitLabel() {
@@ -48,7 +54,9 @@
 
   function openFor(action) {
     pendingAction = action === "reboot" ? "reboot" : "poweroff";
-    setOpenButtonsHidden(true);
+    if (updatePanel) updatePanel.hidden = true;
+    setActionButtonsHidden(true);
+    if (panel) panel.hidden = false;
     if (form) form.hidden = false;
     if (submitBtn) submitBtn.textContent = submitLabel();
     setError("");
@@ -59,8 +67,8 @@
   }
 
   function closeForm() {
-    if (form) form.hidden = true;
-    setOpenButtonsHidden(false);
+    if (panel) panel.hidden = true;
+    setActionButtonsHidden(false);
     setError("");
     if (pw) pw.value = "";
     if (submitBtn) submitBtn.textContent = submitLabel();

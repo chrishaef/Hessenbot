@@ -556,35 +556,83 @@ def create_app(
 """
         shutdown_btn = ""
         shutdown_form = ""
+        update_form = ""
         if is_admin:
+            from modules import host_update
+
             helper_ok = host_power.helper_available()
+            update_helper_ok = host_update.helper_available()
             shutdown_disabled = "" if helper_ok else " disabled"
             host_power_csrf = awa.ensure_csrf_token(session)
+            update_badge = ""
+            if update_helper_ok and host_update.update_available():
+                update_badge = (
+                    '<span class="admin-update-badge" title="Update verfügbar">Update</span>'
+                )
+            update_btn = ""
+            if update_helper_ok:
+                update_btn = (
+                    '<button type="button" '
+                    'class="btn btn-outline-primary btn-sm admin-update-btn"'
+                    ' data-host-update-open>Aktualisieren'
+                    f"{update_badge}</button>"
+                )
             shutdown_btn = (
-                '<div class="admin-host-power-btns">'
-                '<button type="button" class="btn btn-danger admin-shutdown-btn"'
-                f'{shutdown_disabled} data-host-power-open="poweroff">Herunterfahren</button>'
-                '<button type="button" class="btn btn-danger admin-reboot-btn"'
-                f'{shutdown_disabled} data-host-power-open="reboot">Neustarten</button>'
+                '<div class="admin-host-power-btns" data-host-action-btns>'
+                f"{update_btn}"
+                '<button type="button" '
+                'class="btn btn-outline-danger btn-sm admin-shutdown-btn"'
+                f'{shutdown_disabled} data-host-power-open="poweroff">'
+                "Herunterfahren…</button>"
+                '<button type="button" '
+                'class="btn btn-outline-danger btn-sm admin-reboot-btn"'
+                f'{shutdown_disabled} data-host-power-open="reboot">'
+                "Neustarten…</button>"
                 "</div>"
             )
+            if update_helper_ok:
+                update_form = f"""
+<div id="host-update"
+     data-start-api="/api/admin/host-update"
+     data-status-api="/api/admin/host-update/status"
+     data-log-api="/api/admin/host-update/log"
+     data-csrf="{html_escape(host_power_csrf, quote=True)}">
+  <div class="admin-host-action-panel" data-update-panel hidden>
+    <form class="admin-update-form" data-update-form>
+      <label class="form-label small" for="hostUpdatePw">Passwort bestätigen</label>
+      <div class="input-group input-group-sm" style="max-width:360px">
+        <input type="password" class="form-control" id="hostUpdatePw" name="password"
+               autocomplete="current-password" placeholder="Admin-Passwort" required>
+        <button type="submit" class="btn btn-primary btn-sm" data-update-submit>Jetzt aktualisieren</button>
+      </div>
+      <button type="button" class="btn btn-link btn-sm px-0 mt-1" data-update-cancel>Abbrechen</button>
+      <div class="form-text text-danger mb-0 mt-1" data-update-error hidden></div>
+    </form>
+    <pre class="admin-update-log mt-2 mb-0" data-update-log hidden></pre>
+    <div class="small text-body-secondary mt-1" data-update-state hidden></div>
+  </div>
+</div>
+<script src="/static/portal/host-update.js?v=2"></script>
+"""
             shutdown_form = f"""
 <div id="host-shutdown"
      data-poweroff-api="/api/admin/host-poweroff"
      data-reboot-api="/api/admin/host-reboot"
      data-csrf="{html_escape(host_power_csrf, quote=True)}">
-  <form class="admin-shutdown-form mt-2" data-shutdown-form hidden>
-    <label class="form-label small" for="hostShutdownPw">Passwort bestätigen</label>
-    <div class="input-group input-group-sm" style="max-width:360px">
-      <input type="password" class="form-control" id="hostShutdownPw" name="password"
-             autocomplete="current-password" placeholder="Admin-Passwort" required>
-      <button type="submit" class="btn btn-danger" data-shutdown-submit>Bestätigen</button>
-    </div>
-    <button type="button" class="btn btn-link btn-sm px-0 mt-1" data-shutdown-cancel>Abbrechen</button>
-    <div class="form-text text-danger mb-0 mt-1" data-shutdown-error hidden></div>
-  </form>
+  <div class="admin-host-action-panel" data-shutdown-panel hidden>
+    <form class="admin-shutdown-form" data-shutdown-form>
+      <label class="form-label small" for="hostShutdownPw">Passwort bestätigen</label>
+      <div class="input-group input-group-sm" style="max-width:360px">
+        <input type="password" class="form-control" id="hostShutdownPw" name="password"
+               autocomplete="current-password" placeholder="Admin-Passwort" required>
+        <button type="submit" class="btn btn-danger btn-sm" data-shutdown-submit>Bestätigen</button>
+      </div>
+      <button type="button" class="btn btn-link btn-sm px-0 mt-1" data-shutdown-cancel>Abbrechen</button>
+      <div class="form-text text-danger mb-0 mt-1" data-shutdown-error hidden></div>
+    </form>
+  </div>
 </div>
-<script src="/static/portal/host-shutdown.js?v=3"></script>
+<script src="/static/portal/host-shutdown.js?v=4"></script>
 """
         link_controls_html = render_system_link_controls_html(
             can_control=can_control,
@@ -595,6 +643,7 @@ def create_app(
 <hr class="my-3">
 <h3 class="h6 section-title mb-2"><i class="bi bi-power me-2 text-danger"></i>System</h3>
 {link_controls_html}
+{update_form}
 {shutdown_form}
 """
         host_csrf = awa.ensure_csrf_token(session)
@@ -1449,6 +1498,80 @@ def create_app(
     @limiter.limit("5 per minute")
     def api_admin_host_reboot():
         return _host_power_action("reboot")
+
+    def _host_update_admin_or_403():
+        is_admin = bool(getattr(current_user, "is_bootstrap", False)) or (
+            getattr(current_user, "role", "") == awa.ROLE_ADMINISTRATOR
+        )
+        if not is_admin:
+            return jsonify({"ok": False, "error": "Nur Administrator."}), 403
+        return None
+
+    @app.route("/api/admin/host-update", methods=["POST"])
+    @login_required
+    @limiter.limit("3 per minute")
+    def api_admin_host_update():
+        denied = _host_update_admin_or_403()
+        if denied is not None:
+            return denied
+        if not awa.csrf_ok_request(session, request):
+            return jsonify({"ok": False, "error": "CSRF ungültig."}), 400
+        from modules import host_update
+        from modules.log import logger
+
+        payload = request.get_json(silent=True) or {}
+        password = str(payload.get("password") or "")
+        username = str(getattr(current_user, "username", "") or "")
+        user = awa.authenticate(
+            username=username,
+            password=password,
+            bootstrap_username=admin_username,
+            bootstrap_password=admin_password,
+            store=user_store,
+        )
+        if user is None:
+            return jsonify({"ok": False, "error": "Passwort ungültig."}), 403
+        ok, msg, nonce = host_update.request_update()
+        if ok:
+            logger.warning(
+                "System: Host update requested by ACP user %s nonce=%s",
+                username,
+                nonce or "-",
+            )
+        status = 200 if ok else 400
+        return jsonify(
+            {
+                "ok": ok,
+                "message": msg,
+                "error": None if ok else msg,
+                "nonce": nonce,
+            }
+        ), status
+
+    @app.route("/api/admin/host-update/status")
+    @login_required
+    @limiter.limit("60 per minute")
+    def api_admin_host_update_status():
+        denied = _host_update_admin_or_403()
+        if denied is not None:
+            return denied
+        from modules import host_update
+
+        st = host_update.read_status() or {}
+        return jsonify({"ok": True, "status": st})
+
+    @app.route("/api/admin/host-update/log")
+    @login_required
+    @limiter.limit("60 per minute")
+    def api_admin_host_update_log():
+        denied = _host_update_admin_or_403()
+        if denied is not None:
+            return denied
+        from modules import host_update
+
+        offset = request.args.get("offset", 0, type=int) or 0
+        chunk = host_update.read_log(offset=offset)
+        return jsonify({"ok": True, **chunk})
 
     @app.route("/api/admin/mesh/messages")
     @login_required
