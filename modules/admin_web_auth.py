@@ -46,6 +46,28 @@ TAB_ACCESS: Dict[str, Dict[str, Optional[str]]] = {
         ROLE_MANAGER: ACCESS_RW,
         ROLE_USER: ACCESS_RW,
     },
+    # Host actions on Übersicht/System (default: administrator only).
+    "host_update": {
+        ROLE_ADMINISTRATOR: ACCESS_RW,
+        ROLE_MANAGER: None,
+        ROLE_USER: None,
+    },
+    "host_reboot": {
+        ROLE_ADMINISTRATOR: ACCESS_RW,
+        ROLE_MANAGER: None,
+        ROLE_USER: None,
+    },
+    "host_poweroff": {
+        ROLE_ADMINISTRATOR: ACCESS_RW,
+        ROLE_MANAGER: None,
+        ROLE_USER: None,
+    },
+    # Übersicht System switches LoRa TX / MQTT (default: administrator only).
+    "link_control": {
+        ROLE_ADMINISTRATOR: ACCESS_RW,
+        ROLE_MANAGER: None,
+        ROLE_USER: None,
+    },
     "dm": {
         ROLE_ADMINISTRATOR: ACCESS_RW,
         ROLE_MANAGER: ACCESS_RW,
@@ -148,6 +170,10 @@ DELEGABLE_TABS: Tuple[str, ...] = tuple(t for t in TAB_ACCESS if t != "users")
 
 TAB_LABELS_DE: Dict[str, str] = {
     "home": "Übersicht",
+    "host_update": "Software Update",
+    "host_reboot": "Neustarten",
+    "host_poweroff": "Herunterfahren",
+    "link_control": "LoRa TX / MQTT",
     "dm": "Mesh-DM",
     "group_dm": "Group-DM",
     "news": "News",
@@ -176,12 +202,12 @@ ENDPOINT_TAB: Dict[str, Tuple[str, bool]] = {
     "api_admin_host_metrics": ("home", False),
     "api_admin_host_net_reset": ("home", True),
     "api_admin_link_status": ("home", False),
-    "api_admin_link_control": ("nodesettings", True),
-    "api_admin_host_poweroff": ("home", True),
-    "api_admin_host_reboot": ("home", True),
-    "api_admin_host_update": ("home", True),
-    "api_admin_host_update_status": ("home", False),
-    "api_admin_host_update_log": ("home", False),
+    "api_admin_link_control": ("link_control", True),
+    "api_admin_host_poweroff": ("host_poweroff", True),
+    "api_admin_host_reboot": ("host_reboot", True),
+    "api_admin_host_update": ("host_update", True),
+    "api_admin_host_update_status": ("host_update", False),
+    "api_admin_host_update_log": ("host_update", False),
     "edit_dm": ("dm", False),
     "edit_alert_text": ("dm", False),
     "edit": ("dm", False),

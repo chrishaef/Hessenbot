@@ -540,7 +540,7 @@ def create_app(
         dash = collect_dashboard(log_dir)
         alerts_html = render_admin_log_alerts_html(dash["log"])
         can_control = bool(
-            getattr(current_user, "can_write", lambda _t: False)("nodesettings")
+            getattr(current_user, "can_write", lambda _t: False)("link_control")
         )
         is_admin = bool(getattr(current_user, "is_bootstrap", False)) or (
             getattr(current_user, "role", "") == awa.ROLE_ADMINISTRATOR
@@ -557,16 +557,23 @@ def create_app(
         shutdown_btn = ""
         shutdown_form = ""
         update_form = ""
-        if is_admin:
+        can_host_update = bool(getattr(current_user, "can_write", lambda _t: False)("host_update"))
+        can_host_reboot = bool(getattr(current_user, "can_write", lambda _t: False)("host_reboot"))
+        can_host_poweroff = bool(
+            getattr(current_user, "can_write", lambda _t: False)("host_poweroff")
+        )
+        if can_host_update or can_host_reboot or can_host_poweroff:
             from modules import host_update
 
             helper_ok = host_power.helper_available()
             update_helper_ok = host_update.helper_available()
             shutdown_disabled = "" if helper_ok else " disabled"
             host_power_csrf = awa.ensure_csrf_token(session)
-            # Button only when origin/main is ahead (or an update is already running).
-            show_update_btn = update_helper_ok and (
-                host_update.update_available() or host_update.update_running()
+            # Button only with host_update right + helper + origin/main ahead (or running).
+            show_update_btn = (
+                can_host_update
+                and update_helper_ok
+                and (host_update.update_available() or host_update.update_running())
             )
             update_btn = ""
             if show_update_btn:
@@ -575,20 +582,29 @@ def create_app(
                     'class="btn btn-outline-primary btn-sm admin-update-btn"'
                     ' data-host-update-open>Software Update</button>'
                 )
-            shutdown_btn = (
-                '<div class="admin-host-power-btns" data-host-action-btns>'
-                f"{update_btn}"
-                '<button type="button" '
-                'class="btn btn-outline-danger btn-sm admin-reboot-btn"'
-                f'{shutdown_disabled} data-host-power-open="reboot">'
-                "Neustarten…</button>"
-                '<button type="button" '
-                'class="btn btn-outline-danger btn-sm admin-shutdown-btn"'
-                f'{shutdown_disabled} data-host-power-open="poweroff">'
-                "Herunterfahren…</button>"
-                "</div>"
-            )
-            if update_helper_ok:
+            reboot_btn = ""
+            if can_host_reboot:
+                reboot_btn = (
+                    '<button type="button" '
+                    'class="btn btn-outline-danger btn-sm admin-reboot-btn"'
+                    f'{shutdown_disabled} data-host-power-open="reboot">'
+                    "Neustarten…</button>"
+                )
+            poweroff_btn = ""
+            if can_host_poweroff:
+                poweroff_btn = (
+                    '<button type="button" '
+                    'class="btn btn-outline-danger btn-sm admin-shutdown-btn"'
+                    f'{shutdown_disabled} data-host-power-open="poweroff">'
+                    "Herunterfahren…</button>"
+                )
+            if update_btn or reboot_btn or poweroff_btn:
+                shutdown_btn = (
+                    '<div class="admin-host-power-btns" data-host-action-btns>'
+                    f"{update_btn}{reboot_btn}{poweroff_btn}"
+                    "</div>"
+                )
+            if can_host_update and update_helper_ok:
                 update_form = f"""
 <div id="host-update"
      data-start-api="/api/admin/host-update"
@@ -612,7 +628,8 @@ def create_app(
 </div>
 <script src="/static/portal/host-update.js?v=5"></script>
 """
-            shutdown_form = f"""
+            if can_host_reboot or can_host_poweroff:
+                shutdown_form = f"""
 <div id="host-shutdown"
      data-poweroff-api="/api/admin/host-poweroff"
      data-reboot-api="/api/admin/host-reboot"
@@ -1427,7 +1444,7 @@ def create_app(
         from modules.link_status import collect_link_status
 
         can_control = bool(
-            getattr(current_user, "can_write", lambda _t: False)("nodesettings")
+            getattr(current_user, "can_write", lambda _t: False)("link_control")
         )
         resp = jsonify(collect_link_status(can_control=can_control))
         resp.headers["Cache-Control"] = "no-store"
@@ -1436,7 +1453,10 @@ def create_app(
     @app.route("/api/admin/link-control", methods=["POST"])
     @login_required
     def api_admin_link_control():
-        denied = awa.check_tab_access("nodesettings", write=True)
+        # ENDPOINT_TAB maps here; keep an explicit write check for the switches.
+        if not bool(getattr(current_user, "can_write", lambda _t: False)("link_control")):
+            return jsonify({"ok": False, "error": "Keine Berechtigung."}), 403
+        denied = awa.check_tab_access("link_control", write=True)
         if denied is not None:
             return denied
         from modules import admin_link_controls as alc
@@ -1453,12 +1473,16 @@ def create_app(
         status = 200 if ok else 400
         return jsonify({"ok": ok, "message": msg, "error": None if ok else msg}), status
 
-    def _host_power_action(action: str):
-        is_admin = bool(getattr(current_user, "is_bootstrap", False)) or (
-            getattr(current_user, "role", "") == awa.ROLE_ADMINISTRATOR
-        )
-        if not is_admin:
-            return jsonify({"ok": False, "error": "Nur Administrator."}), 403
+    def _host_can_write(tab_id: str) -> bool:
+        return bool(getattr(current_user, "can_write", lambda _t: False)(tab_id))
+
+    def _host_can_access(tab_id: str) -> bool:
+        return bool(getattr(current_user, "can_access", lambda _t: False)(tab_id))
+
+    def _host_power_action(action: str, tab_id: str):
+        # ENDPOINT_TAB also gates these; keep an explicit write check for the action.
+        if not _host_can_write(tab_id):
+            return jsonify({"ok": False, "error": "Keine Berechtigung."}), 403
         if not awa.csrf_ok_request(session, request):
             return jsonify({"ok": False, "error": "CSRF ungültig."}), 400
         from modules import host_power
@@ -1488,29 +1512,20 @@ def create_app(
     @login_required
     @limiter.limit("5 per minute")
     def api_admin_host_poweroff():
-        return _host_power_action("poweroff")
+        return _host_power_action("poweroff", "host_poweroff")
 
     @app.route("/api/admin/host-reboot", methods=["POST"])
     @login_required
     @limiter.limit("5 per minute")
     def api_admin_host_reboot():
-        return _host_power_action("reboot")
-
-    def _host_update_admin_or_403():
-        is_admin = bool(getattr(current_user, "is_bootstrap", False)) or (
-            getattr(current_user, "role", "") == awa.ROLE_ADMINISTRATOR
-        )
-        if not is_admin:
-            return jsonify({"ok": False, "error": "Nur Administrator."}), 403
-        return None
+        return _host_power_action("reboot", "host_reboot")
 
     @app.route("/api/admin/host-update", methods=["POST"])
     @login_required
     @limiter.limit("3 per minute")
     def api_admin_host_update():
-        denied = _host_update_admin_or_403()
-        if denied is not None:
-            return denied
+        if not _host_can_write("host_update"):
+            return jsonify({"ok": False, "error": "Keine Berechtigung."}), 403
         if not awa.csrf_ok_request(session, request):
             return jsonify({"ok": False, "error": "CSRF ungültig."}), 400
         from modules import host_update
@@ -1549,9 +1564,8 @@ def create_app(
     @login_required
     @limiter.limit("60 per minute")
     def api_admin_host_update_status():
-        denied = _host_update_admin_or_403()
-        if denied is not None:
-            return denied
+        if not _host_can_access("host_update"):
+            return jsonify({"ok": False, "error": "Keine Berechtigung."}), 403
         from modules import host_update
 
         st = host_update.read_status() or {}
@@ -1562,9 +1576,8 @@ def create_app(
     @login_required
     @limiter.limit("60 per minute")
     def api_admin_host_update_log():
-        denied = _host_update_admin_or_403()
-        if denied is not None:
-            return denied
+        if not _host_can_access("host_update"):
+            return jsonify({"ok": False, "error": "Keine Berechtigung."}), 403
         from modules import host_update
 
         offset = request.args.get("offset", 0, type=int) or 0
