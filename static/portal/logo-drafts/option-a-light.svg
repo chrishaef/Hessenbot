@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 220 90" role="img" aria-label="Lora">
+  <!-- Option A light: deeper green for contrast on light tiles -->
+  <text x="8" y="58" font-family="Cantarell, 'DejaVu Sans', sans-serif" font-size="52"
+        font-weight="700" fill="#212529" letter-spacing="-0.5">Lor</text>
+  <text x="118" y="58" font-family="Cantarell, 'DejaVu Sans', sans-serif" font-size="52"
+        font-weight="700" fill="#212529">a</text>
+  <g fill="none" stroke="#059669" stroke-width="3.2" stroke-linecap="round">
+    <path d="M128 28 C138 18 152 18 162 28"/>
+    <path d="M122 22 C136 8 156 8 170 22"/>
+    <path d="M128 68 C138 78 152 78 162 68"/>
+    <path d="M122 74 C136 88 156 88 170 74"/>
+  </g>
+</svg>

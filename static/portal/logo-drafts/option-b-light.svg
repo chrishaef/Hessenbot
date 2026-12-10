@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 220 90" role="img" aria-label="Lora">
+  <!-- Option B light -->
+  <text x="6" y="60" font-family="'JetBrains Mono', 'Cascadia Mono', monospace" font-size="48"
+        font-weight="700" fill="#212529" letter-spacing="1">Lor</text>
+  <text x="118" y="60" font-family="'JetBrains Mono', 'Cascadia Mono', monospace" font-size="48"
+        font-weight="700" fill="#212529">a</text>
+  <g fill="none" stroke="#198754" stroke-width="2.8" stroke-linecap="round">
+    <path d="M126 34 C136 26 150 26 160 34"/>
+    <path d="M120 28 C134 16 154 16 168 28"/>
+    <path d="M114 22 C132 6 158 6 176 22"/>
+  </g>
+</svg>
