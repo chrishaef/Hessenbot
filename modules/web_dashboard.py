@@ -95,7 +95,7 @@ def split_rx_via_token(text: str) -> Tuple[str, Optional[str]]:
 
 
 # Cache-bust for inline LoRa/MQTT message badges (same PNGs as KPI tiles).
-_TRANSPORT_LOGO_VER = "1"
+_TRANSPORT_LOGO_VER = "2"
 
 
 def _transport_logo_img(kind: str) -> str:
@@ -2193,7 +2193,7 @@ _LINK_DOT_CLASS = {
 
 
 _KPI_LOGOS: Dict[str, Tuple[str, str]] = {
-    "hardware": ("lora", "1"),
+    "hardware": ("lora", "2"),
     "mqtt": ("mqtt", "1"),
     "users": ("users", "1"),
     "nodes": ("mesh", "1"),

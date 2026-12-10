@@ -6,6 +6,7 @@ Notable changes for Hessenbot (Meshhessen). Format inspired by [Keep a Changelog
 
 ### Changed
 
+- **Web-Portal Logo**: Trademark-LoRa-Wortmarke durch eigene Funk-Wortmarke ersetzt (`LoR` + Gittermast als A, Wellen links/rechts, Blau→Grün); Hell-/Dunkel-Variante, Favicon (Mast+Wellen), Glow angepasst
 - **Web-Portal / Admin Übersicht**: LoRa-/MQTT-Kacheln mit In/Out-Sparklines (`In ≈ N · Out ≈ M Pakete/h`); LoRa-Out aus `LocalStats.numPacketsTx`-Deltas (RF inkl. Telemetrie/Relays), MQTT-Out aus Bot-Sends bei aktivem Node-MQTT
 - **Admin Übersicht**: Schalter **LoRa TX** / **MQTT** aus „Verbindung“ (über den Kacheln) nach **System** (über Pi-Herunterfahren) verschoben — Kacheln und Trennlinie wieder ohne Überlappung
 - **Web-Portal Aktivität**: leere `data/local_util.json` (z. B. früher durch `set-permissions.sh touch`) gilt nicht mehr als korrupt — Kanalauslastung/Sendezeit laden/schreiben wieder; set-permissions erzeugt JSON als `{}` statt leerer Datei und fasst pkl/db nicht an

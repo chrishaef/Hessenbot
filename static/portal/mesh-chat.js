@@ -214,7 +214,7 @@
       img.className =
         "mesh-via-logo-img mesh-via-logo-img--" +
         (suffix ? "dark" : "light");
-      img.src = "/static/portal/" + kind + "-logo" + suffix + ".png?v=1";
+      img.src = "/static/portal/" + kind + "-logo" + suffix + ".png?v=" + (kind === "lora" ? "2" : "1");
       img.alt = "";
       img.decoding = "async";
       el.appendChild(img);
