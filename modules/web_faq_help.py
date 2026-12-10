@@ -174,6 +174,14 @@ def _sections() -> List[FaqSection]:
                         "das richtet der Betreiber ein. Sonst nur lokal auf dem Bot, an den du geschickt hast."
                     ),
                 ),
+                FaqEntry(
+                    "Was ist Group-DM im Admin?",
+                    (
+                        "Im Admin-Tab <strong>Group-DM</strong> kannst du eine Nachricht an mehrere Nodes schicken "
+                        "(BBS-Zustellung, optional Lesebestätigung). Öffentliche Group-DMs erscheinen unter Statistik → BBS "
+                        "mit Empfängerliste (Kurzname und Status je Node)."
+                    ),
+                ),
             ),
         ),
         FaqSection(
