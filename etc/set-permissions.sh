@@ -99,9 +99,35 @@ for dir in "$REPO_ROOT/logs" "$REPO_ROOT/data"; do
   find "$dir" -type d -exec chmod 775 {} \;
 done
 
+# Secrets: owner-only (service user). Idempotent; never create/overwrite these files.
+# Root helpers (hostupdate/hostpower) and update.sh still work as root.
 if [ -f "$REPO_ROOT/config.ini" ]; then
   chown "$TARGET_USER:$TARGET_USER" "$REPO_ROOT/config.ini"
-  chmod 664 "$REPO_ROOT/config.ini"
+  chmod 600 "$REPO_ROOT/config.ini"
 fi
 
-echo "Permissions set for $TARGET_USER on data/, logs/, config.ini, and runtime text files."
+users_db_rel="$(
+  PYTHONPATH="$REPO_ROOT" python3 -c "
+import configparser, os
+c = configparser.ConfigParser()
+c.read('${REPO_ROOT}/config.ini', encoding='utf-8')
+print((c.get('webAdmin', 'users_db', fallback='data/web_admin_users.db') or '').strip() or 'data/web_admin_users.db')
+" 2>/dev/null || echo "data/web_admin_users.db"
+)"
+case "$users_db_rel" in
+  /*) users_db_path="$users_db_rel" ;;
+  *) users_db_path="$REPO_ROOT/$users_db_rel" ;;
+esac
+
+# Harden known ACP user DBs if present (do not create empty DBs).
+for db in \
+  "$users_db_path" \
+  "$REPO_ROOT/data/web_admin_users.db" \
+  "$REPO_ROOT/data/web_users.db"
+do
+  [ -f "$db" ] || continue
+  chown "$TARGET_USER:$TARGET_USER" "$db"
+  chmod 600 "$db"
+done
+
+echo "Permissions set for $TARGET_USER on data/, logs/, config.ini (600), users.db (600), and runtime text files."

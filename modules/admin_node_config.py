@@ -19,6 +19,7 @@ from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple
 from google.protobuf.descriptor import Descriptor, FieldDescriptor
 from google.protobuf.message import Message
 
+from modules import admin_web_auth as _awa
 from modules import lora_fullpower
 
 # lora.tx_power: official PA curve -> 0..27 dBm at the connector; "Full gain" (curve disabled) -> 1..22 dBm at the chip,
@@ -1624,25 +1625,19 @@ def build_config_tab_html(spec: TabSpec, node: Any, *, iface_id: int, read_strin
     return body
 
 
-# --- CSRF (per-session token for every Node Settings form) ---
+# --- CSRF (shared ACP session token; legacy node_settings_csrf still accepted) ---
 
-CSRF_SESSION_KEY = "node_settings_csrf"
-CSRF_FIELD = "csrf_token"
+CSRF_SESSION_KEY = _awa.CSRF_SESSION_KEY
+CSRF_FIELD = _awa.CSRF_FIELD
 _FORM_POST_RE = re.compile(r'(<form\b[^>]*\bmethod="post"[^>]*>)', re.IGNORECASE)
 
 
 def ensure_csrf_token(session: Any) -> str:
-    token = session.get(CSRF_SESSION_KEY)
-    if not isinstance(token, str) or len(token) < 32:
-        token = secrets.token_urlsafe(32)
-        session[CSRF_SESSION_KEY] = token
-    return token
+    return _awa.ensure_csrf_token(session)
 
 
 def csrf_ok(session: Any, form: Any) -> bool:
-    expected = session.get(CSRF_SESSION_KEY)
-    sent = _form_get(form, CSRF_FIELD)
-    return isinstance(expected, str) and bool(sent) and hmac.compare_digest(expected, sent)
+    return _awa.csrf_ok(session, form)
 
 
 def inject_csrf(html_text: str, token: str) -> str:

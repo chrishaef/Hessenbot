@@ -811,6 +811,37 @@ class WebUserStore:
         )
 
 
+_HASH_PREFIXES = ("pbkdf2:", "scrypt:", "argon2:")
+
+
+def timing_safe_str_eq(left: str, right: str) -> bool:
+    """Constant-time string compare; different lengths still do a dummy digest."""
+    a = (left or "").encode("utf-8")
+    b = (right or "").encode("utf-8")
+    if len(a) != len(b):
+        hmac.compare_digest(a, a)
+        return False
+    return hmac.compare_digest(a, b)
+
+
+def passwords_match(stored: str, provided: str) -> bool:
+    """Match bootstrap/config password: Werkzeug-Hash oder Klartext (timing-safe).
+
+    Bestehende Klartext-Passwörter in config.ini / Env bleiben gültig. Optional
+    kann ``password`` ein ``pbkdf2:``/``scrypt:``/``argon2:``-Hash sein.
+    """
+    stored_s = stored or ""
+    provided_s = provided or ""
+    if not stored_s:
+        return False
+    if stored_s.startswith(_HASH_PREFIXES):
+        try:
+            return bool(check_password_hash(stored_s, provided_s))
+        except Exception:
+            return False
+    return timing_safe_str_eq(stored_s, provided_s)
+
+
 def authenticate(
     *,
     username: str,
@@ -824,7 +855,7 @@ def authenticate(
     p = password or ""
     boot_u = (bootstrap_username or "admin").strip() or "admin"
     boot_p = bootstrap_password or ""
-    if u == boot_u and boot_p and p == boot_p:
+    if u == boot_u and passwords_match(boot_p, p):
         return make_bootstrap_user(boot_u)
     return store.verify_login(u, p)
 
@@ -955,6 +986,24 @@ def resolve_users_db_path(configured: Optional[str] = None) -> str:
     return path_in_repo(rel)
 
 
+# Legacy Node-Settings session key — still accepted so open tabs after update keep working.
+_LEGACY_NODE_CSRF_SESSION_KEY = "node_settings_csrf"
+
+# Endpoints that must accept unauthenticated / non-session POSTs without CSRF.
+CSRF_EXEMPT_ENDPOINTS = frozenset(
+    {
+        "admin_login",
+        "faq_pki_check",
+        "blitzwatch_public",
+        "api_v1_dm",
+    }
+)
+
+CSRF_FAIL_MESSAGE = (
+    "Sicherheits-Token fehlt oder ist abgelaufen — bitte die Seite neu laden und erneut versuchen."
+)
+
+
 def ensure_csrf_token(session: Any) -> str:
     token = session.get(CSRF_SESSION_KEY)
     if not isinstance(token, str) or len(token) < 32:
@@ -963,23 +1012,24 @@ def ensure_csrf_token(session: Any) -> str:
     return token
 
 
-def csrf_ok(session: Any, form: Any) -> bool:
-    expected = session.get(CSRF_SESSION_KEY)
+def _csrf_expected_tokens(session: Any) -> List[str]:
+    out: List[str] = []
+    for key in (CSRF_SESSION_KEY, _LEGACY_NODE_CSRF_SESSION_KEY):
+        token = session.get(key)
+        if isinstance(token, str) and token:
+            out.append(token)
+    return out
+
+
+def _csrf_sent_value(form: Any = None, req: Any = None) -> str:
     sent = ""
     if form is not None:
         try:
             sent = form.get(CSRF_FIELD) or ""
         except Exception:
             sent = ""
-    return isinstance(expected, str) and bool(sent) and hmac.compare_digest(expected, sent)
-
-
-def csrf_ok_request(session: Any, req: Any) -> bool:
-    """Accept CSRF from form field or ``X-CSRF-Token`` header (JSON/XHR POSTs)."""
-    expected = session.get(CSRF_SESSION_KEY)
-    if not isinstance(expected, str) or not expected:
-        return False
-    sent = ""
+    if sent or req is None:
+        return str(sent or "")
     try:
         sent = (req.form.get(CSRF_FIELD) if req.form is not None else "") or ""
     except Exception:
@@ -989,4 +1039,57 @@ def csrf_ok_request(session: Any, req: Any) -> bool:
             sent = req.headers.get("X-CSRF-Token") or req.headers.get("X-CSRFToken") or ""
         except Exception:
             sent = ""
-    return bool(sent) and hmac.compare_digest(expected, sent)
+    if not sent:
+        try:
+            payload = req.get_json(silent=True) or {}
+            if isinstance(payload, dict):
+                sent = payload.get(CSRF_FIELD) or payload.get("csrfToken") or ""
+        except Exception:
+            sent = ""
+    return str(sent or "")
+
+
+def _csrf_matches(session: Any, sent: str) -> bool:
+    if not sent:
+        return False
+    for expected in _csrf_expected_tokens(session):
+        if len(expected) == len(sent) and hmac.compare_digest(expected, sent):
+            return True
+    return False
+
+
+def csrf_ok(session: Any, form: Any) -> bool:
+    return _csrf_matches(session, _csrf_sent_value(form=form))
+
+
+def csrf_ok_request(session: Any, req: Any) -> bool:
+    """Accept CSRF from form field, JSON body, or ``X-CSRF-Token`` header."""
+    return _csrf_matches(session, _csrf_sent_value(req=req))
+
+
+def csrf_failure_response():
+    """Clear reload hint (JSON for APIs, flash+redirect for HTML forms)."""
+    if _wants_json():
+        return jsonify({"ok": False, "error": CSRF_FAIL_MESSAGE, "csrf_required": True}), 400
+    flash(CSRF_FAIL_MESSAGE, "error")
+    ref = request.referrer
+    if ref:
+        return redirect(ref)
+    if current_user.is_authenticated:
+        return redirect(url_for("choose"))
+    return redirect(url_for("admin_login"))
+
+
+def enforce_mutating_csrf(session: Any, req: Any):
+    """before_request helper: require CSRF on authenticated state-changing requests."""
+    method = (req.method or "GET").upper()
+    if method in ("GET", "HEAD", "OPTIONS"):
+        return None
+    endpoint = req.endpoint or ""
+    if endpoint in CSRF_EXEMPT_ENDPOINTS:
+        return None
+    if not getattr(current_user, "is_authenticated", False):
+        return None
+    if csrf_ok_request(session, req):
+        return None
+    return csrf_failure_response()
