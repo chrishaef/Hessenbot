@@ -20,6 +20,9 @@ RATE_BUCKET_SEC = 300
 RATE_BUCKET_COUNT = 12
 RATE_WINDOW_SEC = RATE_BUCKET_SEC * RATE_BUCKET_COUNT
 RATE_MIN_OBSERVED_SEC = RATE_BUCKET_SEC
+# Reject LocalStats jumps larger than airtime allows (placeholder 0 → lifetime TX).
+LORA_TX_MAX_PER_SEC = 2.0
+LORA_TX_DELTA_SLACK = 10
 
 _lock = threading.Lock()
 _started_ts = time.time()
@@ -31,6 +34,7 @@ _mqtt_tx_count = 0
 _lora_tx_count = 0
 # Last observed LocalStats.numPacketsTx per interface (cumulative since radio boot).
 _last_lora_tx_total: Dict[int, int] = {}
+_last_lora_tx_ts: Dict[int, float] = {}
 # bucket key ("lora_in" | "lora_out" | "mqtt_in" | "mqtt_out") -> {bucket id: count}
 _rate_buckets: Dict[str, Dict[int, int]] = {
     "lora_in": {},
@@ -199,6 +203,10 @@ def observe_lora_tx_total(
     Cumulative since radio boot: first sighting only sets a baseline (no spike).
     Later increases add the delta (telemetry, NodeInfo, Position, relays, bot sends).
     Radio reboot (counter drop) resets the baseline. Returns counted delta.
+
+    Jumps larger than ``LORA_TX_MAX_PER_SEC`` for the elapsed sample gap are treated as
+    discontinuities (e.g. ``initialize_telemetryData`` placeholder 0 → lifetime counter)
+    and re-baseline without counting — that spike was what produced Out ≈ 116 000/h.
     """
     global _lora_tx_count
     try:
@@ -211,13 +219,24 @@ def observe_lora_tx_total(
     ts = time.time() if now is None else now
     with _lock:
         prev = _last_lora_tx_total.get(idx)
+        last_ts = _last_lora_tx_ts.get(idx)
         if prev is None or value < prev:
             _last_lora_tx_total[idx] = value
+            _last_lora_tx_ts[idx] = ts
             return 0
         delta = value - prev
-        _last_lora_tx_total[idx] = value
         if delta <= 0:
+            _last_lora_tx_ts[idx] = ts
             return 0
+        elapsed = (ts - last_ts) if last_ts is not None else float(RATE_BUCKET_SEC)
+        elapsed = max(1.0, float(elapsed))
+        max_delta = int(elapsed * LORA_TX_MAX_PER_SEC) + LORA_TX_DELTA_SLACK
+        if delta > max_delta:
+            _last_lora_tx_total[idx] = value
+            _last_lora_tx_ts[idx] = ts
+            return 0
+        _last_lora_tx_total[idx] = value
+        _last_lora_tx_ts[idx] = ts
         _lora_tx_count += delta
         buckets = _rate_buckets["lora_out"]
         bid = int(ts // RATE_BUCKET_SEC)
@@ -352,6 +371,7 @@ def reset_for_tests() -> None:
         _lora_rx_count = 0
         _lora_tx_count = 0
         _last_lora_tx_total.clear()
+        _last_lora_tx_ts.clear()
         _node_transport.clear()
         _last_rx.clear()
         _last_mqtt_rx.clear()
@@ -361,7 +381,12 @@ def reset_for_tests() -> None:
 
 
 def sample_lora_tx_from_system(system_mod: Any = None, now: Optional[float] = None) -> int:
-    """Poll cached LocalStats / node localStats for LoRa Out (watchdog / dashboard)."""
+    """Poll cached LocalStats / node localStats for LoRa Out (watchdog / dashboard).
+
+    ``initialize_telemetryData`` seeds ``numPacketsTx: 0`` before any radio telemetry.
+    That placeholder must not become the Out baseline — otherwise the first real
+    lifetime counter is counted as a huge burst (Admin CP Out ≈ 116 000/h).
+    """
     if system_mod is None:
         import modules.system as system_mod
     counted = 0
@@ -373,6 +398,11 @@ def sample_lora_tx_from_system(system_mod: Any = None, now: Optional[float] = No
         slot = local_tel.get(i) if isinstance(local_tel, dict) else None
         if isinstance(slot, dict):
             total = _local_stats_tx_total(slot)
+        with _lock:
+            baseline_known = i in _last_lora_tx_total
+        # Placeholder zeros from initialize_telemetryData: try node cache / skip.
+        if total == 0 and not baseline_known:
+            total = None
         if total is None:
             iface = getattr(system_mod, f"interface{i}", None)
             my = getattr(system_mod, f"myNodeNum{i}", None)
@@ -391,8 +421,11 @@ def sample_lora_tx_from_system(system_mod: Any = None, now: Optional[float] = No
                     total = _local_stats_tx_total(
                         node.get("localStats") or node.get("local_stats")
                     )
-        if total is not None:
-            counted += observe_lora_tx_total(i, total, now=now)
+        if total is None:
+            continue
+        if total == 0 and not baseline_known:
+            continue
+        counted += observe_lora_tx_total(i, total, now=now)
     return counted
 
 

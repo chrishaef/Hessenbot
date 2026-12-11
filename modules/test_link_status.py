@@ -286,6 +286,63 @@ class TestPacketRates(unittest.TestCase):
             sm.interface1 = None
             sm.localTelemetryData = {}
 
+    def test_sample_skips_placeholder_zero_until_real_stats(self):
+        """initialize_telemetryData seeds numPacketsTx:0 — must not become baseline."""
+        import modules.system as sm
+
+        sm.interface1_enabled = True
+        sm.interface1 = _iface()
+        sm.myNodeNum1 = 0xABCDE
+        sm.localTelemetryData = {
+            1: {
+                "numPacketsTx": 0,
+                "numPacketsRx": 0,
+                "numOnlineNodes": 0,
+                "numPacketsTxErr": 0,
+                "numPacketsRxErr": 0,
+                "numTotalNodes": 0,
+            }
+        }
+        try:
+            self.assertEqual(ls.sample_lora_tx_from_system(sm, now=self.T0), 0)
+            self.assertNotIn(1, ls._last_lora_tx_total)
+            sm.localTelemetryData[1]["numPacketsTx"] = 9681
+            self.assertEqual(ls.sample_lora_tx_from_system(sm, now=self.T0 + 20), 0)
+            self.assertEqual(
+                ls.packet_rate_series(self.T0 + 20)["lora"]["out"]["per_hour"], 0
+            )
+            sm.localTelemetryData[1]["numPacketsTx"] = 9684
+            self.assertEqual(ls.sample_lora_tx_from_system(sm, now=self.T0 + 40), 3)
+        finally:
+            sm.interface1_enabled = False
+            sm.interface1 = None
+            sm.localTelemetryData = {}
+
+    def test_lora_out_chris_116k_placeholder_lifetime_spike(self):
+        """Reproduce live Admin CP: LoRa Out ≈ 116.169 Pakete/h (steep sparkline edge).
+
+        Path: watchdog/dashboard samples placeholder numPacketsTx=0 → baseline 0;
+        first real LocalStats lifetime counter (~9681 since radio boot) counted as
+        delta; old rate math ``delta/observed*3600`` with observed≈300s → ≈116 172.
+        """
+        ls._started_ts = self.T0 - 300.0
+        self.assertEqual(ls.observe_lora_tx_total(1, 0, now=self.T0 - 280), 0)
+        lifetime = 9681
+        self.assertEqual(ls.observe_lora_tx_total(1, lifetime, now=self.T0), 0)
+        r = ls.packet_rate_series(self.T0)["lora"]
+        self.assertEqual(r["out"]["per_hour"], 0)
+        self.assertEqual(r["out"]["series"][-1], 0)
+        old_extrapolated = int(round(lifetime / 300.0 * 3600))
+        self.assertEqual(old_extrapolated, 116172)
+        self.assertNotEqual(r["out"]["per_hour"], old_extrapolated)
+        # Genuine TX after adopting the lifetime baseline still counts.
+        self.assertEqual(
+            ls.observe_lora_tx_total(1, lifetime + 3, now=self.T0 + 30), 3
+        )
+        self.assertEqual(
+            ls.packet_rate_series(self.T0 + 30)["lora"]["out"]["per_hour"], 3
+        )
+
     def test_old_and_future_buckets_are_pruned(self):
         lora = {}
         ls.record_rx(lora, 1, now=self.T0 - 4000)
