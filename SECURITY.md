@@ -50,4 +50,6 @@ Out of scope / expected behaviour:
 - Keep Python dependencies and the host OS updated
 - Fill in Impressum / contact fields if the portal is public
 - Service-API (`/api/v1/*`): enable only when needed (Admin → **API**); generate the token there (shown once) or set `HESSENBOT_API_TOKEN`; never commit the plaintext token; treat the API like admin access (LAN/VPN / reverse proxy)
+- Behind **Cloudflare Tunnel**: `[webAdmin] trustCloudflareHeaders = True` (default) uses `CF-Connecting-IP` only when the TCP peer is loopback (cloudflared). Login failures go to `logs/web_auth.log` for fail2ban (`script/install/fail2ban-webadmin.sh`). The jail bans into `logs/web_auth_deny.list` (Flask enforces) — **not** iptables against 127.0.0.1. After `update.sh`: `sudo fail2ban-client status hessenbot-webadmin`
+- Session cookie: `HttpOnly` + `SameSite=Lax`; `Secure` is set automatically on HTTPS requests (incl. behind Cloudflare). Plain `http://` on LAN/Tailscale keeps working.
 

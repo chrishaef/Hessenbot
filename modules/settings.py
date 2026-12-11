@@ -167,6 +167,9 @@ if 'webAdmin' not in config:
         'api_token_hash': '',
         'api_token': '',
         'hostNetCheckTarget': '1.1.1.1:443',
+        'trustCloudflareHeaders': 'True',
+        'securityHeaders': 'True',
+        'authFailLog': 'True',
     }
     config.write(open(config_file, 'w'))
 else:
@@ -180,6 +183,15 @@ else:
         _wa_wrote = True
     if 'hostNetCheckTarget' not in config['webAdmin']:
         config['webAdmin']['hostNetCheckTarget'] = '1.1.1.1:443'
+        _wa_wrote = True
+    if 'trustCloudflareHeaders' not in config['webAdmin']:
+        config['webAdmin']['trustCloudflareHeaders'] = 'True'
+        _wa_wrote = True
+    if 'securityHeaders' not in config['webAdmin']:
+        config['webAdmin']['securityHeaders'] = 'True'
+        _wa_wrote = True
+    if 'authFailLog' not in config['webAdmin']:
+        config['webAdmin']['authFailLog'] = 'True'
         _wa_wrote = True
     if _wa_wrote:
         config.write(open(config_file, 'w'))
@@ -647,6 +659,11 @@ try:
     web_admin_host_net_check_target = (
         config['webAdmin'].get('hostNetCheckTarget', '1.1.1.1:443').strip() or '1.1.1.1:443'
     )
+    web_admin_trust_cloudflare_headers = config['webAdmin'].getboolean(
+        'trustCloudflareHeaders', True
+    )
+    web_admin_security_headers = config['webAdmin'].getboolean('securityHeaders', True)
+    web_admin_auth_fail_log = config['webAdmin'].getboolean('authFailLog', True)
     # Service-API: Schalter + SHA-256-Hash (Klartext nur einmal im Admin-Tab „API“).
     # Env HESSENBOT_API_TOKEN (Klartext) überschreibt den Config-Hash zur Laufzeit.
     web_admin_api_enabled = config['webAdmin'].getboolean('api_enabled', False)

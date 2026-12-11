@@ -161,3 +161,13 @@ install_hostupdate_helper() {
     bash "$INSTALL_LIB_DIR/../hostupdate.sh" install-helper --user "$HB_USER" --repo "$HB_DIR" \
         || warn "Root-Helper fuer Admin-CP-Update konnte nicht installiert werden (Web-Admin-Button nicht verfuegbar)."
 }
+
+install_fail2ban_webadmin() {
+    CURRENT_PHASE="fail2ban-webadmin"
+    if [[ "$DRY_RUN" == "1" ]]; then
+        _emit INFO "[dry-run] fail2ban-webadmin.sh install --repo $HB_DIR"
+        return 0
+    fi
+    bash "$INSTALL_LIB_DIR/../fail2ban-webadmin.sh" install --repo "$HB_DIR" \
+        || warn "fail2ban-WebAdmin-Jail konnte nicht installiert werden (optional; Log trotzdem unter logs/web_auth.log)."
+}
