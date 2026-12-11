@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from html import escape as html_escape
-from typing import Callable, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import modules.settings as st
 
@@ -797,6 +797,101 @@ def render_blitzwatch_guide() -> str:
 """
 
 
+def _radio_channels() -> List[Dict[str, Any]]:
+    try:
+        from modules.admin_web_ops import list_radio_channels
+
+        return list_radio_channels()
+    except Exception:
+        return []
+
+
+def _channel_reply_rows(channels: List[Dict[str, Any]]) -> List[Tuple[str, str, str]]:
+    """Per channel (label, action HTML, example HTML) — mirrors mesh_bot channel handling."""
+    public_ch = int(getattr(st, "publicChannel", 0))
+    ignore_default = bool(getattr(st, "ignoreDefaultChannel", False))
+    ignored = {str(c).strip() for c in (getattr(st, "ignoreChannels", None) or []) if str(c).strip()}
+    dm_only = bool(getattr(st, "useDMForResponse", True))
+    anti_spam = bool(getattr(st, "antiSpam", True))
+    test_on = bool(getattr(st, "channel_test_enabled", False))
+    test_channels = {
+        str(c).strip() for c in (getattr(st, "channel_test_channels", None) or []) if str(c).strip()
+    }
+
+    by_num: Dict[int, str] = {}
+    for ch in channels:
+        try:
+            num = int(ch["number"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        by_num.setdefault(num, str(ch.get("label") or f"Kanal {num}").strip())
+    if test_on:
+        for t in test_channels:
+            if t.isdigit():
+                by_num.setdefault(int(t), f"Kanal {t}")
+
+    rows: List[Tuple[str, str, str]] = []
+    for num in sorted(by_num):
+        actions: List[str] = []
+        examples: List[str] = []
+        cmds_on = not (ignore_default and num == public_ch) and str(num) not in ignored
+        if cmds_on:
+            if dm_only or (num == public_ch and anti_spam):
+                actions.append("Befehle mit <strong>!</strong> &rarr; Antwort per <strong>DM</strong>")
+                examples.append("<code>!ping</code> &rarr; Antwort kommt per DM")
+            else:
+                actions.append("Befehle mit <strong>!</strong> &rarr; Antwort im <strong>Kanal</strong>")
+                examples.append("<code>!ping</code> &rarr; Antwort im Kanal")
+        if test_on and str(num) in test_channels:
+            mode, emoji, hops, mqtt_emoji = st.channel_test_mode(num)
+            if mode == "react":
+                funk = html_escape(emoji or st.CHANNEL_TEST_DEFAULT_EMOJI)
+                mqtt = html_escape(mqtt_emoji or st.CHANNEL_TEST_DEFAULT_MQTT_EMOJI)
+                hop_txt = " + Hop-Zahl" if hops else ""
+                actions.append("„test“ &rarr; nur <strong>Emoji-Reaktion</strong>")
+                examples.append(
+                    f"<code>test</code> &rarr; {funk} (Funk) / {mqtt} (MQTT){hop_txt}"
+                )
+            else:
+                actions.append("„test“ &rarr; <strong>Langantwort</strong> im Kanal")
+                examples.append("<code>test</code> &rarr; Antwort mit Signaldaten (SNR/RSSI, Hops)")
+        if not actions:
+            actions.append('<span class="text-muted">nicht überwacht</span>')
+            examples.append('<span class="text-muted">keine Antwort</span>')
+        label = html_escape(by_num[num])
+        rows.append((f"<strong>{label}</strong>", "<br>".join(actions), "<br>".join(examples)))
+    return rows
+
+
+def _render_reply_overview(channels: Optional[List[Dict[str, Any]]] = None) -> str:
+    """'Wo antwortet der Bot?' table for the top of /befehle."""
+    if channels is None:
+        channels = _radio_channels()
+    rows = [
+        (
+            "<strong>Direktnachricht (DM)</strong>",
+            "Befehle mit oder ohne <strong>!</strong> &rarr; Antwort per <strong>DM</strong>",
+            "<code>ping</code> an den Bot &rarr; Antwort per DM",
+        )
+    ]
+    rows.extend(_channel_reply_rows(channels))
+    body = "".join(
+        f'<tr><td class="cmd-help-cmd">{a}</td><td>{b}</td><td class="cmd-help-example">{c}</td></tr>'
+        for a, b, c in rows
+    )
+    return f"""
+<div class="cmd-help-reply mt-3">
+  <h2 class="h6 text-success mb-2"><i class="bi bi-reply me-1"></i>Wo antwortet der Bot?</h2>
+  <div class="table-responsive">
+    <table class="table table-sm cmd-help-table mb-0">
+      <thead><tr><th>Kanal</th><th>Was der Bot tut</th><th>Beispiel</th></tr></thead>
+      <tbody>{body}</tbody>
+    </table>
+  </div>
+</div>
+"""
+
+
 def render_commands_page_body() -> str:
     """HTML body (inside portal wrapper) for /befehle."""
     p = html_escape(_prefix())
@@ -806,8 +901,7 @@ def render_commands_page_body() -> str:
         usage = (
             "Im <strong>Kanal</strong> Befehle mit <strong>!</strong> am Anfang, z. B. <code>!ping</code>. "
             "Per <strong>DM</strong> reicht der Befehl als erstes Wort auch ohne <code>!</code> "
-            "(z. B. <code>ping</code>). "
-            "Nur Nachrichten, die mit einem bekannten Befehl beginnen, werden verarbeitet."
+            "(z. B. <code>ping</code>)."
         )
     elif bang:
         usage = (
@@ -824,6 +918,7 @@ def render_commands_page_body() -> str:
   <p class="text-muted mb-0">{usage}
     Mehr zum Bot: <a href="https://github.com/chrishaef/Hessenbot" target="_blank" rel="noopener noreferrer"><i class="bi bi-github"></i> GitHub</a>.
   </p>
+  {_render_reply_overview()}
 </div>
 """
 
