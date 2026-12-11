@@ -7,6 +7,7 @@ Notable changes for Hessenbot (Meshhessen). Format inspired by [Keep a Changelog
 ### Removed
 
 - **Legacy HTML-Reports**: `etc/report_generator.py` / `report_generator5.py`, `launch.sh html|html5`, systemd `mesh_bot_reporting.*` — Statistik läuft über das Flask-Portal; `update.sh`/`install.sh` entfernen alte Reporting-Units
+- **Orphan etc/**: `yolo_vision.py`, `fakeNode.py`, `send-environment-metrics.py`, `3dttt.jpg`, `pong-bot.jpg`; versehentlich getracktes Root-`alert.txt`; tote README-Abschnitte zu bereits fehlenden EAS/ICAD-Skripten
 
 ### Changed
 
