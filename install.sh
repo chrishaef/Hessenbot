@@ -428,8 +428,10 @@ echo ""
 echo "Cleaning up legacy mesh_bot_reporting units (if present)..."
 sudo systemctl disable --now mesh_bot_reporting.timer 2>/dev/null || true
 sudo systemctl disable --now mesh_bot_reporting.service 2>/dev/null || true
-sudo rm -f /etc/systemd/system/mesh_bot_reporting.service /etc/systemd/system/mesh_bot_reporting.timer
+sudo rm -f /etc/systemd/system/mesh_bot_reporting.service /etc/systemd/system/mesh_bot_reporting.timer \
+    /etc/systemd/system/timers.target.wants/mesh_bot_reporting.timer
 sudo systemctl daemon-reload || true
+sudo systemctl reset-failed mesh_bot_reporting.timer mesh_bot_reporting.service 2>/dev/null || true
 echo "Public stats: enable [webAdmin] and open the Flask portal (default :5000)."
 echo ""
 

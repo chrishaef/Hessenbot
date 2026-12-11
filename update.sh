@@ -52,17 +52,21 @@ for svc in "${UNITS[@]}"; do
         echo "   (not installed) $svc — skip"
     fi
 done
-# Legacy static HTML report units (pre-portal) — stop/disable/remove if still present
-for legacy in mesh_bot_reporting.timer mesh_bot_reporting.service; do
-    if $SUDO systemctl cat "$legacy" &>/dev/null; then
+# Legacy static HTML report units (pre-portal; ran the removed etc/report_generator5.py).
+# A unit that already failed stays listed as "not-found failed" (system "degraded")
+# even after its file is gone, so always reset-failed, not only when the file exists.
+LEGACY_UNITS=(mesh_bot_reporting.timer mesh_bot_reporting.service)
+for legacy in "${LEGACY_UNITS[@]}"; do
+    if [[ -e "/etc/systemd/system/$legacy" ]] || $SUDO systemctl cat "$legacy" &>/dev/null; then
         echo ">> Removing legacy unit $legacy (replaced by Flask portal)"
         $SC disable --now "$legacy" 2>/dev/null || true
-        $SUDO rm -f "/etc/systemd/system/$legacy"
     fi
+    $SUDO rm -f "/etc/systemd/system/$legacy" \
+        "/etc/systemd/system/timers.target.wants/$legacy" \
+        "/etc/systemd/system/multi-user.target.wants/$legacy"
 done
-if $SUDO systemctl daemon-reload 2>/dev/null; then
-    :
-fi
+$SC daemon-reload 2>/dev/null || true
+$SC reset-failed "${LEGACY_UNITS[@]}" 2>/dev/null || true
 
 echo
 echo "----------------------------------------------"
