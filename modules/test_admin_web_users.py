@@ -44,6 +44,10 @@ class AcpAuthzTests(unittest.TestCase):
             follow_redirects=False,
         )
 
+    def _csrf(self) -> str:
+        with self.client.session_transaction() as sess:
+            return awa.ensure_csrf_token(sess)
+
     def _login_as_db(self, username: str, password: str, role: str):
         ok, msg, _ = self.store.create_user(
             username=username, password=password, role=role
@@ -258,6 +262,7 @@ class AcpAuthzTests(unittest.TestCase):
         from unittest import mock
 
         self._login_as_db("user_bbs_block", "secret123", awa.ROLE_USER)
+        token = self._csrf()
         with mock.patch("modules.admin_mesh_chat.default_mesh_interface", return_value=1), mock.patch(
             "modules.admin_mesh_chat.default_mesh_channel", return_value=1
         ), mock.patch(
@@ -272,8 +277,9 @@ class AcpAuthzTests(unittest.TestCase):
                     "bbs_dm": "1",
                     "interface": "1",
                     "channel": "1",
+                    "csrf_token": token,
                 },
-                headers={"Accept": "application/json"},
+                headers={"Accept": "application/json", "X-CSRF-Token": token},
             )
         self.assertEqual(resp.status_code, 403)
         payload = resp.get_json()
@@ -283,6 +289,7 @@ class AcpAuthzTests(unittest.TestCase):
         from unittest import mock
 
         self._login_as_db("mgr_send_bbs", "secret123", awa.ROLE_MANAGER)
+        token = self._csrf()
         with mock.patch("modules.admin_mesh_chat.default_mesh_interface", return_value=1), mock.patch(
             "modules.admin_mesh_chat.default_mesh_channel", return_value=1
         ), mock.patch(
@@ -301,8 +308,9 @@ class AcpAuthzTests(unittest.TestCase):
                     "require_user_ack": "0",
                     "interface": "1",
                     "channel": "1",
+                    "csrf_token": token,
                 },
-                headers={"Accept": "application/json"},
+                headers={"Accept": "application/json", "X-CSRF-Token": token},
             )
         self.assertEqual(resp.status_code, 200)
         payload = resp.get_json()
@@ -319,6 +327,7 @@ class AcpAuthzTests(unittest.TestCase):
         from unittest import mock
 
         self._login_as_db("mgr_send_ack", "secret123", awa.ROLE_MANAGER)
+        token = self._csrf()
         with mock.patch("modules.admin_mesh_chat.default_mesh_interface", return_value=1), mock.patch(
             "modules.admin_mesh_chat.default_mesh_channel", return_value=1
         ), mock.patch(
@@ -337,8 +346,9 @@ class AcpAuthzTests(unittest.TestCase):
                     "require_user_ack": "1",
                     "interface": "1",
                     "channel": "1",
+                    "csrf_token": token,
                 },
-                headers={"Accept": "application/json"},
+                headers={"Accept": "application/json", "X-CSRF-Token": token},
             )
         self.assertEqual(resp.status_code, 200)
         self.assertTrue(resp.get_json().get("ok"))

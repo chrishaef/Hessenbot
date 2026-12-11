@@ -959,12 +959,18 @@
       if (alertBellOn()) {
         body.set("alert_bell", "1");
       }
+      var csrf =
+        (cfg && cfg.csrfToken) ||
+        (window.hbCsrf && window.hbCsrf.getToken && window.hbCsrf.getToken()) ||
+        "";
+      if (csrf) body.set("csrf_token", csrf);
       fetch(cfg.apiSend, {
         method: "POST",
         credentials: "same-origin",
         headers: {
           "Content-Type": "application/x-www-form-urlencoded",
           Accept: "application/json",
+          "X-CSRF-Token": csrf || "",
         },
         body: body.toString(),
       })
@@ -978,7 +984,14 @@
             if (isDm) forceDmScrollOnce = true;
             poll(false);
           } else {
-            setStatus(data.message || "Fehler beim Senden", true);
+            setStatus(
+              data.message ||
+                data.error ||
+                (data.csrf_required
+                  ? "Sicherheits-Token abgelaufen — Seite neu laden."
+                  : "Fehler beim Senden"),
+              true
+            );
           }
         })
         .catch(function (e) {

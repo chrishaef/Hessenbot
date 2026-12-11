@@ -175,6 +175,10 @@ def create_app(
     def _enforce_acp_capabilities():
         return awa.enforce_endpoint_access(request.endpoint)
 
+    @app.before_request
+    def _enforce_mutating_csrf():
+        return awa.enforce_mutating_csrf(session, request)
+
     @app.after_request
     def _apply_security_headers(response):
         for key, value in websec.security_headers_for_request(
@@ -226,6 +230,7 @@ def create_app(
                 title=f"{title} – Hessenbot",
                 particles=False,
                 active_nav="admin",
+                csrf_token=awa.ensure_csrf_token(session),
             )
             + block
             + portal_shell_end()
@@ -1416,6 +1421,7 @@ def create_app(
             "pollMs": 3000,
             "canBbsDm": can_bbs_dm,
             "bbsAckEnabled": bbs_ack_enabled,
+            "csrfToken": awa.ensure_csrf_token(session),
         }
         import json
 
@@ -1452,7 +1458,7 @@ def create_app(
 </div>
 <script type="application/json" id="mesh-chat-config">{json.dumps(cfg_json)}</script>
 <script>window.__MESH_CHAT__ = JSON.parse(document.getElementById('mesh-chat-config').textContent);</script>
-<script src="/static/portal/mesh-chat.js?v=23"></script>
+<script src="/static/portal/mesh-chat.js?v=24"></script>
 """
         else:
             inner = f"""
@@ -1468,7 +1474,7 @@ def create_app(
 </div>
 <script type="application/json" id="mesh-chat-config">{json.dumps(cfg_json)}</script>
 <script>window.__MESH_CHAT__ = JSON.parse(document.getElementById('mesh-chat-config').textContent);</script>
-<script src="/static/portal/mesh-chat.js?v=23"></script>
+<script src="/static/portal/mesh-chat.js?v=24"></script>
 """
         return _render_admin_template(
             inner,
@@ -1517,7 +1523,9 @@ def create_app(
         can_control = bool(
             getattr(current_user, "can_write", lambda _t: False)("link_control")
         )
-        resp = jsonify(collect_link_status(can_control=can_control))
+        payload = collect_link_status(can_control=can_control)
+        payload["csrf_token"] = awa.ensure_csrf_token(session)
+        resp = jsonify(payload)
         resp.headers["Cache-Control"] = "no-store"
         return resp
 
@@ -1530,6 +1538,9 @@ def create_app(
         denied = awa.check_tab_access("link_control", write=True)
         if denied is not None:
             return denied
+        # CSRF also enforced in before_request; keep explicit check for clear API errors.
+        if not awa.csrf_ok_request(session, request):
+            return awa.csrf_failure_response()
         from modules import admin_link_controls as alc
 
         payload = request.get_json(silent=True) or {}
@@ -1722,6 +1733,9 @@ def create_app(
     @limiter.limit("15 per minute")
     def api_mesh_send():
         from modules import admin_mesh_chat as chat
+
+        if not awa.csrf_ok_request(session, request):
+            return awa.csrf_failure_response()
 
         text = request.form.get("text", "")
         channel = request.form.get("channel", chat.default_mesh_channel(), type=int)
@@ -2351,6 +2365,9 @@ def create_app(
             return redirect(url_for("nodes_list"))
         if iface_id < 1 or iface_id > 9 or node_num <= 0:
             flash("Ungültige Parameter.", "error")
+            return redirect(url_for("nodes_list", iface=iface_id))
+        if not awa.csrf_ok(session, request.form):
+            flash(awa.CSRF_FAIL_MESSAGE, "error")
             return redirect(url_for("nodes_list", iface=iface_id))
         msg = ops.remove_node_from_radio(iface_id, node_num)
         if msg.startswith("Fehler") or msg.startswith("Der eigene") or msg.startswith("Interface"):

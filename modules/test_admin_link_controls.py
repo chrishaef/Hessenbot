@@ -305,6 +305,13 @@ class AdminOverviewFlaskTests(unittest.TestCase):
             follow_redirects=False,
         )
 
+    def _csrf_headers(self):
+        from modules import admin_web_auth as awa
+
+        with self.client.session_transaction() as sess:
+            token = awa.ensure_csrf_token(sess)
+        return {"X-CSRF-Token": token}, token
+
     def test_choose_has_system_row_and_gauges(self):
         self._login()
         fake_dash = {
@@ -370,7 +377,7 @@ class AdminOverviewFlaskTests(unittest.TestCase):
         self.assertNotIn("System Herunterfahren", body)
         self.assertIn("admin-link-controls", body)
         self.assertIn('data-link-control="mqtt"', body)
-        self.assertIn("link-status.js?v=7", body)
+        self.assertIn("link-status.js?v=8", body)
         self.assertIn("host-gauge", body)
         self.assertIn("/api/admin/host-reboot", body)
         self.assertNotIn("admin-shutdown-box", body)
@@ -547,14 +554,17 @@ class AdminOverviewFlaskTests(unittest.TestCase):
         self.assertIn('data-link-control="lora_tx"', body)
         self.assertIn('data-link-control="mqtt"', body)
         self.assertGreaterEqual(body.count(" disabled"), 2)
+        hdrs, token = self._csrf_headers()
         link_denied = self.client.post(
             "/api/admin/link-control",
-            json={"control": "mqtt", "enabled": True},
+            json={"control": "mqtt", "enabled": True, "csrf_token": token},
+            headers=hdrs,
         )
         self.assertEqual(link_denied.status_code, 403)
 
     def test_link_control_mqtt_roundtrip(self):
         self._login()
+        hdrs, token = self._csrf_headers()
         calls = []
 
         def fake_set(enabled, iface_id=None):
@@ -564,11 +574,13 @@ class AdminOverviewFlaskTests(unittest.TestCase):
         with patch("modules.admin_link_controls.set_mqtt_enabled", side_effect=fake_set):
             r = self.client.post(
                 "/api/admin/link-control",
-                json={"control": "mqtt", "enabled": True},
+                json={"control": "mqtt", "enabled": True, "csrf_token": token},
+                headers=hdrs,
             )
             r2 = self.client.post(
                 "/api/admin/link-control",
-                json={"control": "mqtt", "enabled": False},
+                json={"control": "mqtt", "enabled": False, "csrf_token": token},
+                headers=hdrs,
             )
         self.assertEqual(r.status_code, 200)
         self.assertTrue(r.get_json()["ok"])
@@ -578,13 +590,15 @@ class AdminOverviewFlaskTests(unittest.TestCase):
 
     def test_link_control_lora_tx_roundtrip(self):
         self._login()
+        hdrs, token = self._csrf_headers()
         with patch(
             "modules.admin_link_controls.set_lora_tx_enabled",
             return_value=(True, "LoRa TX an"),
         ) as mocked:
             r = self.client.post(
                 "/api/admin/link-control",
-                json={"control": "lora_tx", "enabled": True},
+                json={"control": "lora_tx", "enabled": True, "csrf_token": token},
+                headers=hdrs,
             )
         self.assertEqual(r.status_code, 200)
         self.assertTrue(r.get_json()["ok"])

@@ -187,17 +187,25 @@ def portal_shell_start(
     admin_href: str | None = None,
     particles: bool = True,
     dash_view_tabs: bool = False,
+    csrf_token: str | None = None,
 ) -> str:
     extra = " particles-page" if particles else ""
     bg = portal_particles_html() if particles else ""
     nav = portal_navbar(
         active=active_nav, admin_href=admin_href, dash_view_tabs=dash_view_tabs
     )
+    csrf_bits = ""
+    if csrf_token:
+        csrf_bits = (
+            f'<meta name="csrf-token" content="{html_escape(csrf_token, quote=True)}">'
+            '<script src="/static/portal/csrf.js?v=1"></script>'
+        )
     return f"""<!DOCTYPE html>
 <html lang="de">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  {csrf_bits}
   {portal_head(title)}
 </head>
 <body class="{html_escape(body_class)}{extra}">

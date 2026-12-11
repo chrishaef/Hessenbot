@@ -113,6 +113,28 @@
     });
   }
 
+  function csrfToken() {
+    var cr = controlsRoot();
+    var fromCtrl = cr && cr.getAttribute("data-csrf");
+    if (fromCtrl) return fromCtrl;
+    var fromRoot = root.getAttribute("data-csrf");
+    if (fromRoot) return fromRoot;
+    if (window.hbCsrf && typeof window.hbCsrf.getToken === "function") {
+      return window.hbCsrf.getToken() || "";
+    }
+    var meta = document.querySelector('meta[name="csrf-token"]');
+    return meta ? String(meta.getAttribute("content") || "") : "";
+  }
+
+  function rememberCsrf(token) {
+    if (!token) return;
+    root.setAttribute("data-csrf", token);
+    var cr = controlsRoot();
+    if (cr) cr.setAttribute("data-csrf", token);
+    var meta = document.querySelector('meta[name="csrf-token"]');
+    if (meta) meta.setAttribute("content", token);
+  }
+
   function onSwitch(ev) {
     var el = ev.target;
     var kind = el.getAttribute("data-link-control");
@@ -124,14 +146,20 @@
     busy = true;
     el.disabled = true;
     setError("");
+    var token = csrfToken();
     fetch(controlApi(), {
       method: "POST",
       credentials: "same-origin",
       headers: {
         Accept: "application/json",
         "Content-Type": "application/json",
+        "X-CSRF-Token": token || "",
       },
-      body: JSON.stringify({ control: kind, enabled: !!el.checked }),
+      body: JSON.stringify({
+        control: kind,
+        enabled: !!el.checked,
+        csrf_token: token || "",
+      }),
     })
       .then(function (r) {
         return r.text().then(function (text) {
@@ -200,6 +228,7 @@
       .then(function (data) {
         lastOkAt = Date.now();
         failDelay = pollMs;
+        if (data && data.csrf_token) rememberCsrf(data.csrf_token);
         var rows = rowsEl();
         if (rows && typeof data.html === "string" && !busy) {
           rows.innerHTML = data.html;
