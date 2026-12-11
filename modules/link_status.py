@@ -81,17 +81,20 @@ def packet_crossed_mqtt(packet: Any) -> bool:
 
 
 def packet_via_mqtt_transport(packet: Any) -> bool:
-    """True when the packet's *last* hop into this node was the MQTT connection.
+    """True when the packet's *last* hop into this node was MQTT/Gateway (UDP).
 
-    Prefer ``transport_mechanism`` (TRANSPORT_MQTT). Only fall back to via_mqtt
-    when transport is unknown — a LoRa RX with via_mqtt=true is still Funk last hop.
+    Prefer ``transport_mechanism`` (TRANSPORT_MQTT / UDP). Only fall back to
+    via_mqtt when transport is unknown/internal — a LoRa RX with via_mqtt=true
+    is still Funk last hop. Matches ``system.is_tunneled_mesh_packet``.
     """
     if not isinstance(packet, dict):
         return False
     tm = packet_transport_mechanism(packet).lower()
-    if tm:
-        return "mqtt" in tm
-    return packet_crossed_mqtt(packet)
+    if "mqtt" in tm or "udp" in tm:
+        return True
+    if not tm or tm in ("unknown", "internal", "transport_internal", "0"):
+        return packet_crossed_mqtt(packet)
+    return False
 
 
 def packet_rx_via(packet: Any) -> str:
@@ -267,21 +270,19 @@ def _direction_rate(
     *,
     first: int,
     bid_now: int,
-    observed: float,
     total: int,
 ) -> Dict[str, Any]:
-    """One In or Out rate block (series + per_hour). Caller holds _lock."""
+    """One In or Out rate block (series + per_hour). Caller holds _lock.
+
+    ``per_hour`` is the packet count in the sliding ≤1 h window (bucket sum),
+    not an extrapolation from short uptime — bursts must not invent huge rates.
+    """
     _prune_buckets(buckets, bid_now)
     series = [int(buckets.get(b, 0)) for b in range(first, bid_now + 1)]
     count = sum(series)
-    partial = observed < RATE_WINDOW_SEC
-    if partial and observed > 0:
-        per_hour = int(round(count / observed * 3600))
-    else:
-        per_hour = count
     return {
         "series": series,
-        "per_hour": per_hour,
+        "per_hour": count,
         "total_since_start": total,
     }
 
@@ -290,8 +291,9 @@ def packet_rate_series(now: Optional[float] = None) -> Dict[str, Dict[str, Any]]
     """In/Out packets per kind ("lora" | "mqtt") over the last hour in 5-minute buckets.
 
     Each kind has ``in`` / ``out`` with ``series`` (RATE_BUCKET_COUNT ints, oldest -> newest)
-    and ``per_hour`` (window total, extrapolated while observed < 1 h). Shared ``partial`` /
-    ``building`` / ``observed_sec`` describe the observation window.
+    and ``per_hour`` (sum of packets in the sliding ≤1 h window — no short-interval
+    extrapolation). Shared ``partial`` / ``building`` / ``observed_sec`` describe uptime
+    vs. the window (UI hides numbers while ``building``).
     In counts every received packet (before dedup, like record_rx).
     LoRa Out: deltas of LocalStats.numPacketsTx (RF TX incl. telemetry/relays).
     MQTT Out: bot-originated sends while the node MQTT module is enabled (no MQTT TX counter).
@@ -317,14 +319,12 @@ def packet_rate_series(now: Optional[float] = None) -> Dict[str, Dict[str, Any]]
                     _rate_buckets[f"{kind}_in"],
                     first=first,
                     bid_now=bid_now,
-                    observed=observed,
                     total=totals[f"{kind}_in"],
                 ),
                 "out": _direction_rate(
                     _rate_buckets[f"{kind}_out"],
                     first=first,
                     bid_now=bid_now,
-                    observed=observed,
                     total=totals[f"{kind}_out"],
                 ),
                 "partial": partial,
