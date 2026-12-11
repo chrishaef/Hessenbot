@@ -814,6 +814,12 @@ class WebUserStore:
 _HASH_PREFIXES = ("pbkdf2:", "scrypt:", "argon2:")
 
 
+def is_password_hash(value: str) -> bool:
+    """True if value looks like a Werkzeug password hash (not plaintext)."""
+    v = (value or "").strip()
+    return bool(v) and v.startswith(_HASH_PREFIXES)
+
+
 def timing_safe_str_eq(left: str, right: str) -> bool:
     """Constant-time string compare; different lengths still do a dummy digest."""
     a = (left or "").encode("utf-8")
@@ -834,7 +840,7 @@ def passwords_match(stored: str, provided: str) -> bool:
     provided_s = provided or ""
     if not stored_s:
         return False
-    if stored_s.startswith(_HASH_PREFIXES):
+    if is_password_hash(stored_s):
         try:
             return bool(check_password_hash(stored_s, provided_s))
         except Exception:
