@@ -1,0 +1,451 @@
+<!DOCTYPE html>
+<html lang="de"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>README.md</title>
+<style>
+  :root { --bg:#0f1419; --fg:#e7ecf1; --muted:#9aa7b5; --card:#171e26; --accent:#3dd68c; --border:#2a3540; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family:"Segoe UI",system-ui,sans-serif; background:var(--bg); color:var(--fg); line-height:1.55; }
+  .wrap { max-width:980px; margin:0 auto; padding:1.5rem 1.25rem 4rem; }
+  .banner,.nav { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:.85rem 1rem; margin-bottom:1rem; color:var(--muted); font-size:.95rem; }
+  .banner strong,.nav a { color:var(--accent); }
+  .nav a { margin-right:.85rem; text-decoration:none; }
+  .nav a:hover { text-decoration:underline; }
+  h1,h2,h3 { line-height:1.25; }
+  h1 { font-size:2rem; margin-top:0; }
+  h2 { margin-top:2.2rem; padding-bottom:.35rem; border-bottom:1px solid var(--border); }
+  a { color:var(--accent); }
+  table { width:100%; border-collapse:collapse; margin:1rem 0; font-size:.95rem; }
+  th,td { border:1px solid var(--border); padding:.55rem .65rem; vertical-align:top; }
+  th { background:#1c2530; }
+  img { max-width:100%; height:auto; border-radius:10px; border:1px solid var(--border); background:#0a0e12; }
+  code { background:#1c2530; padding:.1rem .35rem; border-radius:4px; font-size:.92em; }
+  pre { background:#1c2530; padding:.9rem 1rem; border-radius:10px; overflow-x:auto; border:1px solid var(--border); }
+  pre code { background:none; padding:0; }
+  pre.mermaid { background:#10161c; text-align:center; }
+  blockquote { margin:1rem 0; padding:.6rem 1rem; border-left:3px solid var(--accent); background:var(--card); color:var(--muted); }
+  hr { border:none; border-top:1px solid var(--border); margin:2rem 0; }
+</style>
+</head><body><div class="wrap">
+<div class="banner"><strong>Dokumentationsvorschau</strong> — verlinkte Markdown-Seiten als HTML.</div>
+
+<div class="nav">
+  <a href="/">README</a>
+  <a href="/docs/betrieb.html">Betrieb</a>
+  <a href="/docs/architektur.html">Architektur</a>
+  <a href="/INSTALL.html">INSTALL</a>
+  <a href="/modules/README.html">Module</a>
+  <a href="/CHANGELOG.html">CHANGELOG</a>
+  <a href="/SECURITY.html">SECURITY</a>
+  <a href="/CONTRIBUTING.html">CONTRIBUTING</a>
+</div>
+<h1 id="hessenbot">Hessenbot</h1>
+<p><strong>Hessenbot</strong> ist ein <a href="https://meshtastic.org">Meshtastic</a>-Autoresponder für das hessische LoRa-Mesh-Netz <a href="https://meshhessen.de">Meshhessen</a> — ausgerichtet auf <strong>Deutschland / Hessen</strong>, mit öffentlichem Web-Portal und Admin-Bereich.</p>
+<table>
+<thead>
+<tr>
+<th></th>
+<th></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Installation (Detail)</td>
+<td><a href="/INSTALL.html">INSTALL.md</a> · <a href="/docs/betrieb.html">docs/betrieb.md</a></td>
+</tr>
+<tr>
+<td>Architektur</td>
+<td><a href="/docs/architektur.html">docs/architektur.md</a></td>
+</tr>
+<tr>
+<td>Module</td>
+<td><a href="/modules/README.html">modules/README.md</a></td>
+</tr>
+<tr>
+<td>Konfiguration</td>
+<td><a href="config.template">config.template</a> → <code>config.ini</code></td>
+</tr>
+<tr>
+<td>Mitwirken / Sicherheit / Änderungen</td>
+<td><a href="/CONTRIBUTING.html">CONTRIBUTING.md</a> · <a href="/SECURITY.html">SECURITY.md</a> · <a href="/CHANGELOG.html">CHANGELOG.md</a></td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="1-projektubersicht-einsatzzweck">1. Projektübersicht &amp; Einsatzzweck</h2>
+<h3 id="was-ist-das-projekt">Was ist das Projekt?</h3>
+<p><strong>Meshtastic</strong> vernetzt kleine LoRa-Funkgeräte zu einem dezentralen Mesh — ohne klassisches Mobilfunknetz. In Hessen betreibt die Community dafür <a href="https://meshhessen.de">Meshhessen.de</a>.</p>
+<p><strong>Hessenbot</strong> ist der dazugehörige Netz-Assistent: Er hängt an einer Meshtastic-Node und antwortet auf Befehle im Mesh (Kanal oder Direktnachricht) — Wetter, Warnungen, Traceroute, Pinnwand und mehr — in kurzen, radio-tauglichen Nachrichten.</p>
+<p>Zusätzlich stellt er die <strong>Webseite</strong> für Meshhessen bereit: öffentliche Statistik und Hilfe sowie einen geschützten Admin-Bereich für Betrieb und Netzpflege. Typischer Einsatzort ist ein Raspberry Pi mit LoRa-Modem im Meshhessen-Netz.</p>
+<h3 id="hauptfunktionen">Hauptfunktionen</h3>
+<ul>
+<li><strong>Mesh-Befehle</strong> — Ping/QSL, Trace, Standort, Wetter, Blitz, BBS, Umfragen und mehr, angepasst an kurze Funkpakete</li>
+<li><strong>Warnungen DE</strong> — <code>!warning</code> am Standort (NINA/Katwarn/MoWaS/DWD); <code>!dealert</code> für ganz Hessen</li>
+<li><strong>Blitzwatch</strong> — Nähe-Warnung zu Home und Zusatzorten, Steuerung per Mesh und Web-Code</li>
+<li><strong>Öffentliches Portal</strong> — Dashboard, Befehle, NodeDB, BBS, FAQ, Blitzwatch-Hilfe</li>
+<li><strong>Admin Control Panel</strong> — Mesh-DM/Group-DM, Node-Einstellungen, Scheduler, Logs, Update/Neustart (mit Rechten)</li>
+<li><strong>DM-Zustellüberwachung</strong> — Mesh-ACKs, BBS-Warteschlange, Lesebestätigung</li>
+<li><strong>Service-API</strong> — externe Dienste können Text-DMs auslösen (Token-geschützt)</li>
+</ul>
+<h3 id="visuelle-tour">Visuelle Tour</h3>
+<h4 id="web-portal-offentlich">Web-Portal (öffentlich)</h4>
+<p><img alt="Statistik-Dashboard — Metriken, Aktivität, Top-Befehle, DM-Zustellung" src="/images/dashboard.png" /></p>
+<table>
+<thead>
+<tr>
+<th style="text-align: center;"><code>/faq</code></th>
+<th style="text-align: center;"><code>/bbs</code></th>
+<th style="text-align: center;"><code>/mein-blitzwatch</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: center;"><img alt="FAQ &amp; PKI-Check" src="/images/faq.png" /></td>
+<td style="text-align: center;"><img alt="BBS öffentlich &amp; DM-Warteschlange" src="/images/bbs.png" /></td>
+<td style="text-align: center;"><img alt="Blitzwatch Web" src="/images/mein-blitzwatch.png" /></td>
+</tr>
+</tbody>
+</table>
+<p>Weitere Seiten: <code>/befehle</code>, <code>/nodedb</code>, <code>/impressum</code>, <code>/datenschutz</code>. Admin-Login: <code>/admin</code>.</p>
+<p><img alt="Befehlsliste" src="/images/befehle.png" /></p>
+<p><img alt="NodeDB" src="/images/nodedb.png" /></p>
+<h4 id="admin-control-panel">Admin Control Panel</h4>
+<p><img alt="Admin Übersicht — Verbindung, Host, System, Update" src="/images/admin-uebersicht.png" /></p>
+<table>
+<thead>
+<tr>
+<th style="text-align: center;">Mesh-DM (BBS-ACK)</th>
+<th style="text-align: center;">Node Settings</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: center;"><img alt="Mesh-DM mit Lesebestätigung" src="/images/admin-mesh-dm.png" /></td>
+<td style="text-align: center;"><img alt="Node Settings Übersicht" src="/images/admin-node-settings.png" /></td>
+</tr>
+</tbody>
+</table>
+<h4 id="mesh-befehle-antworten">Mesh: Befehle &amp; Antworten</h4>
+<p>Channel-Test (<code>test</code> im Kanal) und kompakte Warnungen:</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: center;">QSL / Channel-Test</th>
+<th style="text-align: center;"><code>!warning</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: center;"><img alt="QSL-Antwort im Kanal" src="/images/mesh-channel-test-qsl.png" /></td>
+<td style="text-align: center;"><img alt="Kompakte DWD-Warnungen" src="/images/mesh-warning.png" /></td>
+</tr>
+</tbody>
+</table>
+<p>BBS-DM Lesebestätigung und weitere Beispiele (Windows Client / App):</p>
+<p><img alt="Lesebestätigung ack id" src="/images/mesh-ack-dm.png" /></p>
+<p><img alt="!ping, !loc, !whois, !blitz" src="/images/mesh-befehle-web.png" /></p>
+<table>
+<thead>
+<tr>
+<th style="text-align: center;">Meshtastic-App</th>
+<th style="text-align: center;">Meshhessen Windows Client</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: center;"><img alt="!trace / !bbspost" src="/images/trace-dm-app.png" /></td>
+<td style="text-align: center;"><img alt="!trace" src="/images/trace-dm-web.png" /></td>
+</tr>
+</tbody>
+</table>
+<h3 id="wichtige-mesh-befehle-auswahl">Wichtige Mesh-Befehle (Auswahl)</h3>
+<table>
+<thead>
+<tr>
+<th>Befehl</th>
+<th>Nutzen</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>!cmd</code></td>
+<td>Kurze Liste aktiver Befehle</td>
+</tr>
+<tr>
+<td><code>!ping</code> / <code>!test</code></td>
+<td>Erreichbarkeit / QSL mit Ort, Hops, Signal</td>
+</tr>
+<tr>
+<td><code>!trace</code> / <code>!trace MHH</code></td>
+<td>Route zum Bot bzw. Ziel (Antwort per DM)</td>
+</tr>
+<tr>
+<td><code>!wx</code> / <code>!uv</code> / <code>!regen</code> / <code>!blitz</code></td>
+<td>Wetter &amp; Blitz (optional Ort/Koordinaten)</td>
+</tr>
+<tr>
+<td><code>!warning</code> / <code>!dealert</code></td>
+<td>Standort-Warnungen bzw. ganz Hessen</td>
+</tr>
+<tr>
+<td><code>!blitzwatch</code> / <code>web</code></td>
+<td>Nähe-Warnung konfigurieren / Web-Code</td>
+</tr>
+<tr>
+<td><code>!sysinfo</code></td>
+<td>Kompakte Bot-/Host-Infos (+ Portal-URL)</td>
+</tr>
+<tr>
+<td><code>!bbslist</code> / <code>!bbspost</code> …</td>
+<td>Pinnwand / BBS-DM</td>
+</tr>
+<tr>
+<td><code>!messages</code></td>
+<td>Letzte Kanalnachrichten (Store &amp; Forward)</td>
+</tr>
+</tbody>
+</table>
+<p>Im <strong>Kanal</strong> Befehle mit <code>!</code> senden (Ausnahme Channel-Test: nacktes <code>test</code>). Per <strong>DM</strong> oft auch ohne <code>!</code>, wenn der Befehl das erste Wort ist. Live-Hilfe: <code>/befehle</code> am Portal.</p>
+<hr />
+<h2 id="2-voraussetzungen-hardware-deployment">2. Voraussetzungen, Hardware &amp; Deployment</h2>
+<p>Ausführlich: <strong><a href="/docs/betrieb.html">docs/betrieb.md</a></strong> und <strong><a href="/INSTALL.html">INSTALL.md</a></strong>.</p>
+<h3 id="hardware-aufbau-referenz">Hardware &amp; Aufbau (Referenz)</h3>
+<p>Für den empfohlenen Meshhessen-Aufbau:</p>
+<ul>
+<li>Raspberry Pi 4 + Raspberry Pi OS Lite 64-bit (Debian 13)</li>
+<li>RAK6421 HAT mit RAK13302 (1 W) in Slot 1, Region EU_868</li>
+<li>Antenne <strong>vor</strong> Freigabe von Sendeleistung anschließen</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th style="text-align: center;">Raspberry Pi + RAK6421</th>
+<th style="text-align: center;">RAK13302 LoRa Boost</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: center;"><img alt="Pi mit RAK6421 HAT" src="/images/hardware-pi-rak-overview.png" /></td>
+<td style="text-align: center;"><img alt="RAK13302 Modul" src="/images/hardware-rak13302.png" /></td>
+</tr>
+</tbody>
+</table>
+<pre class="mermaid">flowchart LR
+  Ant[&quot;Antenne&quot;] --&gt; RAK[&quot;RAK13302&quot;]
+  RAK --&gt; HAT[&quot;RAK6421 HAT&quot;]
+  HAT --&gt; Pi[&quot;Pi 4\nmeshtasticd + Bot&quot;]
+  Pi --&gt; Web[&quot;Portal :5000&quot;]
+  Pi -. MQTT .-&gt; MH[&quot;Meshhessen&quot;]
+</pre>
+<p>Andere Interfaces (USB-LoRa, TCP zu remote <code>meshtasticd</code>) sind über <code>[interface]</code> in der Config möglich.</p>
+<h3 id="software-voraussetzungen">Software-Voraussetzungen</h3>
+<ul>
+<li>Python 3.8+ (Installer: venv mit 3.13), Pakete aus <a href="requirements.txt"><code>requirements.txt</code></a></li>
+<li>Für Funk: <code>meshtasticd</code> (oder angebundenes Mesh-Gerät)</li>
+<li>Optional: systemd, Docker, Reverse-Proxy mit TLS</li>
+</ul>
+<h3 id="schnellstart-ein-befehl-pi-rak">Schnellstart — ein Befehl (Pi + RAK)</h3>
+<pre><code class="language-sh">curl -fsSL https://raw.githubusercontent.com/chrishaef/Hessenbot/main/bootstrap.sh -o /tmp/hb-bootstrap.sh
+sudo bash /tmp/hb-bootstrap.sh
+</code></pre>
+<p>Der Assistent richtet SPI, <code>meshtasticd</code>, Bot und systemd ein. TX bleibt aus, bis die Antenne bestätigt ist.</p>
+<h3 id="manuell-andere-systeme">Manuell / andere Systeme</h3>
+<pre><code class="language-sh">git clone https://github.com/chrishaef/Hessenbot.git
+cd Hessenbot
+python3 -m venv venv &amp;&amp; ./venv/bin/pip install -r requirements.txt
+cp config.template config.ini   # UTF-8, Interface &amp; Web-Admin setzen
+./launch.sh mesh
+</code></pre>
+<h3 id="wichtige-konfiguration-secrets">Wichtige Konfiguration &amp; Secrets</h3>
+<table>
+<thead>
+<tr>
+<th>Thema</th>
+<th>Wo</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Radio / Kanäle / Features</td>
+<td><code>config.ini</code> aus <code>config.template</code></td>
+</tr>
+<tr>
+<td>Portal ein</td>
+<td><code>[webAdmin] enabled = True</code>, <code>host</code>/<code>port</code> (Default <code>0.0.0.0:5000</code>)</td>
+</tr>
+<tr>
+<td>Öffentliche URL</td>
+<td><code>[webAdmin] publicUrl</code> (z. B. <code>https://bot.chrishaef.de</code>) — u. a. <code>!sysinfo</code>, Blitzwatch-Link</td>
+</tr>
+<tr>
+<td>Admin-Passwort</td>
+<td><code>HESSENBOT_WEB_PASSWORD</code> oder <code>[webAdmin] password</code></td>
+</tr>
+<tr>
+<td>Session-Secret</td>
+<td><code>HESSENBOT_WEB_SECRET</code> oder <code>secret_key</code></td>
+</tr>
+<tr>
+<td>Service-API-Token</td>
+<td>Admin → API oder <code>HESSENBOT_API_TOKEN</code></td>
+</tr>
+</tbody>
+</table>
+<p>Meshhessen-typisch: <code>ignoreDefaultChannel = True</code>, Befehle auf Kanal <strong>1</strong> oder per DM.</p>
+<p>Update auf dem Pi: <code>sudo ./update.sh</code> (optional auch Admin-Button mit Root-Helper). Docker: <a href="/script/docker/README.html">script/docker/README.md</a>.</p>
+<hr />
+<h2 id="3-technische-architektur-entwickler-details">3. Technische Architektur &amp; Entwickler-Details</h2>
+<p>Ausführlich: <strong><a href="/docs/architektur.html">docs/architektur.md</a></strong> · Module: <strong><a href="/modules/README.html">modules/README.md</a></strong>.</p>
+<h3 id="systemarchitektur">Systemarchitektur</h3>
+<pre class="mermaid">flowchart TB
+  subgraph Mesh[&quot;Meshtastic&quot;]
+    Nodes[&quot;Funk-Nodes&quot;]
+    GW[&quot;MQTT-Gateway&quot;]
+  end
+  subgraph Host[&quot;Bot-Host&quot;]
+    MD[&quot;meshtasticd :4403&quot;]
+    Core[&quot;mesh_bot.py&quot;]
+    Flask[&quot;Flask\nstatic/portal/&quot;]
+    Store[&quot;data/ · logs/ · SQLite&quot;]
+  end
+  ExtAPI[&quot;NINA · DWD · Open-Meteo&quot;]
+  Nodes &lt;--&gt; GW
+  GW &lt;--&gt; MD
+  MD &lt;--&gt; Core
+  Core --&gt; Flask
+  Core &lt;--&gt; Store
+  Core --&gt; ExtAPI
+</pre>
+<p>Der Bot spricht die Node über die Meshtastic-Python-API (TCP/Serial) an. MQTT läuft über <code>meshtasticd</code>/Firmware — kein eigener MQTT-Stack im Repo. Das Web-UI startet im selben Prozess, wenn <code>[webAdmin]</code> aktiv ist.</p>
+<h3 id="verzeichnisstruktur-kurz">Verzeichnisstruktur (Kurz)</h3>
+<table>
+<thead>
+<tr>
+<th>Pfad</th>
+<th>Bedeutung</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>mesh_bot.py</code></td>
+<td>Einstieg, Befehlsrouting</td>
+</tr>
+<tr>
+<td><code>modules/</code></td>
+<td>Mesh-, Web-, Wetter-, BBS-Logik + Tests</td>
+</tr>
+<tr>
+<td><code>static/portal/</code></td>
+<td>Frontend-Assets</td>
+</tr>
+<tr>
+<td><code>config.template</code></td>
+<td>Alle Optionen (Vorlage)</td>
+</tr>
+<tr>
+<td><code>data/</code>, <code>logs/</code></td>
+<td>Laufzeitdaten (nicht committen)</td>
+</tr>
+<tr>
+<td><code>script/install/</code></td>
+<td>Pi-Wizard, LoRa-YAML, Host-Helper</td>
+</tr>
+<tr>
+<td><code>docs/</code></td>
+<td>Betrieb, Architektur, Bilder</td>
+</tr>
+</tbody>
+</table>
+<h3 id="tech-stack">Tech-Stack</h3>
+<table>
+<thead>
+<tr>
+<th>Bereich</th>
+<th>Technologie</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Runtime</td>
+<td>Python 3.8+ / asyncio + Threads</td>
+</tr>
+<tr>
+<td>Mesh</td>
+<td><code>meshtastic</code>, <code>PyPubSub</code>, Daemon <code>meshtasticd</code></td>
+</tr>
+<tr>
+<td>Web</td>
+<td>Flask ≥ 3.1.3, Flask-Login, Flask-Limiter</td>
+</tr>
+<tr>
+<td>Geo/HTTP</td>
+<td>requests, BeautifulSoup, geopy, maidenhead</td>
+</tr>
+<tr>
+<td>Zeit/Astro</td>
+<td>schedule, ephem</td>
+</tr>
+<tr>
+<td>Persistenz</td>
+<td>Dateien/Pickles unter <code>data/</code>, SQLite für ACP-User</td>
+</tr>
+<tr>
+<td>Deploy</td>
+<td>systemd (Installer), optional Docker (<code>Dockerfile</code>, <code>compose.yaml</code>)</td>
+</tr>
+</tbody>
+</table>
+<h3 id="api-schnittstellen-auswahl">API / Schnittstellen (Auswahl)</h3>
+<table>
+<thead>
+<tr>
+<th>Schnittstelle</th>
+<th>Beschreibung</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Meshtastic TCP/Serial</td>
+<td>Funkverkehr, Telemetrie, Node-Config</td>
+</tr>
+<tr>
+<td><code>POST /api/v1/dm</code></td>
+<td>Text-DM an Node (<code>Bearer</code> / <code>X-Api-Token</code>)</td>
+</tr>
+<tr>
+<td><code>GET /api/v1/whoami</code></td>
+<td>Verbundene Bot-Node-IDs</td>
+</tr>
+<tr>
+<td><code>GET /api/public/dashboard-live</code></td>
+<td>Live-Daten öffentliches Dashboard</td>
+</tr>
+<tr>
+<td>NINA <code>warnung.bund.de/api31</code></td>
+<td>Zivilschutz / MoWaS / Katwarn / …</td>
+</tr>
+<tr>
+<td>DWD WarnWetter CDN</td>
+<td>Wetterwarnungen (Fallback)</td>
+</tr>
+<tr>
+<td>Open-Meteo / DMI</td>
+<td>Wetter &amp; Blitze</td>
+</tr>
+</tbody>
+</table>
+<p>Datenmodell und Routenliste: <a href="/docs/architektur.html">docs/architektur.md</a>. Sicherheitshinweise: <a href="/SECURITY.html">SECURITY.md</a>.</p>
+<h3 id="entwicklung-tests">Entwicklung &amp; Tests</h3>
+<pre><code class="language-sh">python3 modules/test_bot.py
+# Optionale Netz-Tests:
+touch .checkall &amp;&amp; python3 modules/test_bot.py
+</code></pre>
+<hr />
+<h2 id="lizenz-haftung">Lizenz &amp; Haftung</h2>
+<p><strong>GNU GPL v3</strong> — siehe <a href="/LICENSE.html">LICENSE</a>. Meshtastic® ist eine Marke von Meshtastic LLC. <strong>Keine Gewährleistung — Nutzung auf eigenes Risiko.</strong> Bitte lokale Funkvorschriften beachten.</p>
+<hr />
+<h2 id="bilder">Bilder</h2>
+<p>Alle Screenshots und Hardware-Grafiken: <a href="/docs/images/index.html"><code>docs/images/</code></a>.</p></div>
+<script type="module">
+import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
+mermaid.initialize({ startOnLoad: true, theme: "dark" });
+</script></body></html>

@@ -1,0 +1,256 @@
+<!DOCTYPE html>
+<html lang="de"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>CHANGELOG.md</title>
+<style>
+  :root { --bg:#0f1419; --fg:#e7ecf1; --muted:#9aa7b5; --card:#171e26; --accent:#3dd68c; --border:#2a3540; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family:"Segoe UI",system-ui,sans-serif; background:var(--bg); color:var(--fg); line-height:1.55; }
+  .wrap { max-width:980px; margin:0 auto; padding:1.5rem 1.25rem 4rem; }
+  .banner,.nav { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:.85rem 1rem; margin-bottom:1rem; color:var(--muted); font-size:.95rem; }
+  .banner strong,.nav a { color:var(--accent); }
+  .nav a { margin-right:.85rem; text-decoration:none; }
+  .nav a:hover { text-decoration:underline; }
+  h1,h2,h3 { line-height:1.25; }
+  h1 { font-size:2rem; margin-top:0; }
+  h2 { margin-top:2.2rem; padding-bottom:.35rem; border-bottom:1px solid var(--border); }
+  a { color:var(--accent); }
+  table { width:100%; border-collapse:collapse; margin:1rem 0; font-size:.95rem; }
+  th,td { border:1px solid var(--border); padding:.55rem .65rem; vertical-align:top; }
+  th { background:#1c2530; }
+  img { max-width:100%; height:auto; border-radius:10px; border:1px solid var(--border); background:#0a0e12; }
+  code { background:#1c2530; padding:.1rem .35rem; border-radius:4px; font-size:.92em; }
+  pre { background:#1c2530; padding:.9rem 1rem; border-radius:10px; overflow-x:auto; border:1px solid var(--border); }
+  pre code { background:none; padding:0; }
+  pre.mermaid { background:#10161c; text-align:center; }
+  blockquote { margin:1rem 0; padding:.6rem 1rem; border-left:3px solid var(--accent); background:var(--card); color:var(--muted); }
+  hr { border:none; border-top:1px solid var(--border); margin:2rem 0; }
+</style>
+</head><body><div class="wrap">
+<div class="banner"><strong>Dokumentationsvorschau</strong> — verlinkte Markdown-Seiten als HTML.</div>
+
+<div class="nav">
+  <a href="/">README</a>
+  <a href="/docs/betrieb.html">Betrieb</a>
+  <a href="/docs/architektur.html">Architektur</a>
+  <a href="/INSTALL.html">INSTALL</a>
+  <a href="/modules/README.html">Module</a>
+  <a href="/CHANGELOG.html">CHANGELOG</a>
+  <a href="/SECURITY.html">SECURITY</a>
+  <a href="/CONTRIBUTING.html">CONTRIBUTING</a>
+</div>
+<h1 id="changelog">Changelog</h1>
+<p>Notable changes for Hessenbot (Meshhessen). Format inspired by <a href="https://keepachangelog.com/">Keep a Changelog</a>.</p>
+<h2 id="unreleased">[Unreleased]</h2>
+<h3 id="removed">Removed</h3>
+<ul>
+<li><strong>Legacy HTML-Reports</strong>: <code>etc/report_generator.py</code> / <code>report_generator5.py</code>, <code>launch.sh html|html5</code>, systemd <code>mesh_bot_reporting.*</code> — Statistik läuft über das Flask-Portal; <code>update.sh</code>/<code>install.sh</code> entfernen alte Reporting-Units</li>
+<li><strong>Orphan etc/</strong>: <code>yolo_vision.py</code>, <code>fakeNode.py</code>, <code>send-environment-metrics.py</code>, <code>3dttt.jpg</code>, <code>pong-bot.jpg</code>; versehentlich getracktes Root-<code>alert.txt</code>; tote README-Abschnitte zu bereits fehlenden EAS/ICAD-Skripten</li>
+<li><strong>Weitere ungenutzte Tools</strong>: <code>etc/simulator.py</code>, <code>etc/db_admin.py</code>, <code>modules/udp.py</code>, <code>script/injectDM.py</code>, <code>script/build_lora_logo.py</code>, <code>RELEASE_NOTES_v1.0.0.md</code></li>
+</ul>
+<h3 id="changed">Changed</h3>
+<ul>
+<li><strong><code>!sysinfo</code></strong>: ohne Packet-Counter; Host-Temperatur nur °C; statt Public IP die Portal-URL aus <code>[webAdmin] publicUrl</code> (z. B. <code>https://bot.chrishaef.de</code>); Local IP weiter nur Admin-DM</li>
+</ul>
+<h3 id="fixed">Fixed</h3>
+<ul>
+<li><strong><code>!warning</code></strong>: kompaktere Mesh-Antworten — kein „Standort bekannt“, keine Handlungs-/Hinweis-Wände; Details als kurze Klausel; weniger Chunks; korrekte Reihenfolge; MoWaS/Katwarn (z. B. Abkochen, Stromausfall, Kampfmittel) mit Kurz-Titel, Ort und Handlungs-Kern</li>
+<li><strong>Admin Software Update</strong>: Button bleibt sichtbar mit Helper + Recht (Ahead nur Hinweis); Remote-Tip ohne lokale Objekte zählt als ahead (<code>ls-remote</code> ohne Fetch) — kein dauerhaftes Verstecken mehr</li>
+<li><strong><code>!warning</code> / <code>!dealert</code></strong>: Wenn das NINA-Kreis-Dashboard leer ist, obwohl DWD-Wetterwarnungen aktiv sind, ergänzt der Bot DWD-Warnzellen aus dem dokumentierten WarnWetter-Feed (<a href="https://dwd.api.bund.dev/">dwd.api.bund.dev</a> CDN <code>warnings.json</code>, Fallback JSONP) für denselben Kreis — NINA/Katwarn/MoWaS bleiben Primärquelle</li>
+<li><strong><code>!dealert</code></strong>: gilt fest für <strong>ganz Hessen</strong> (alle Kreise ARS <code>06…</code>), nicht mehr <code>myRegionalKeysDE</code> / Bot-Position; gleiche Titel werden zu Gebiets-Counts zusammengefasst; Portal <code>/befehle</code> + FAQ + README/Admin-Labels angepasst</li>
+<li><strong>Admin Software Update</strong>: Ahead-Erkennung robust gegen SSH-ohne-Key (<code>ls-remote</code> + HTTPS-Fallback auf github.com); Negativ-Cache nur ~45 s; Übersicht prüft bei jedem Laden neu — Button erscheint wieder, wenn <code>origin/main</code> neue Merges hat</li>
+<li><strong>Admin BBS Beitragsansicht</strong>: „Zurück“-Link zeigte unausgewertetes <code>{ url_for('bbs_index') }</code> statt <code>/bbs</code> (f-String mit zu wenigen geschweiften Klammern); CI prüft gerendertes HTML und Quell-Muster</li>
+<li><strong>Web/Admin-Absender</strong>: Anzeige und Labels für Aussendungen/Beiträge nur noch <strong>Hessenbot</strong> (nicht mehr „Hessenbot (Meshhessen Web-Admin)“ / „Web-Admin“); alte Labels bleiben erkannt; Cache-Bust <code>mesh-chat.js?v=23</code></li>
+</ul>
+<h3 id="added">Added</h3>
+<ul>
+<li><strong>ACP Host-/Link-Rechte</strong>: Bereiche <strong>Software Update</strong>, <strong>Neustarten</strong>, <strong>Herunterfahren</strong>, <strong>LoRa TX / MQTT</strong> in Rechte-pro-Bereich (Default nur Administrator; bestehende Nicht-Admins ohne, Admins behalten); Host-Buttons und Schalter nur mit Recht (Schalter sonst disabled); APIs inkl. Update-Status/Log und <code>link-control</code> serverseitig geprüft; CI inkl. <code>test_admin_web_auth</code></li>
+<li><strong>Admin Übersicht System</strong>: Button <strong>Software Update</strong> (neben Herunterfahren/Neustarten) startet <code>update.sh</code> über Root-Helper <code>script/install/hostupdate.sh</code> (Installer/<code>update.sh</code> legen/refreshen ihn); nur sichtbar wenn <code>origin/main</code> ahead (oder Update läuft); Admin-Passwort, CSRF, Rate-Limit, flock; Live-Log mit Reconnect-Polling; ohne systemd kein Button; Layout: Schalter links, kompakte Outline-sm-Buttons rechts (Cache-Bust <code>style.css?v=32</code>, <code>host-shutdown.js?v=4</code>, <code>host-update.js?v=4</code>)</li>
+<li><strong>Config-Merge</strong>: <code>script/configMerge.py</code> / <code>update.sh</code> schreiben fehlende Keys/Sektionen aus <code>config.template</code> <strong>additiv</strong> in <code>config.ini</code> (Defaults + Kommentare); bestehende Werte (auch leer), Kommentare, Formatierung und eigene Keys/Sektionen unverändert — Abgleich case-insensitive ohne Umschreiben; Backup <code>config.ini.bak</code> / <code>config.ini.bak.&lt;UTC&gt;</code>; atomar; bei Fehler <code>config.ini</code> unangetastet; <code>config_new.ini</code> weiter als Referenz; CLI <code>--no-merge</code> bleibt; CI-Regression in <code>modules/test_config_merge.py</code></li>
+<li><strong>BBS Group-DM (Backend)</strong>: Fan-out an bis zu N Empfänger (Default 20) mit Pause zwischen Sends (Default 5 s, Config <code>bbsGroupDmMaxRecipients</code> / <code>bbsGroupDmSendGapSeconds</code>); immer BBS-Zustellung; optional Lesebestätigung/Alarmglocke/Öffentlich; speicherbare Gruppen-Presets; Persistenz <code>data/bbs_group_dm.pkl</code> / <code>data/bbs_group_presets.pkl</code></li>
+<li><strong>BBS Group-DM Mesh-ACK</strong>: <code>mesh_request_id</code>/<code>mesh_acked</code> wie 1:1 verdrahtet (Routing-Callback → Verlauf „Node empfangen“)</li>
+<li><strong>Admin-Tab Group-DM</strong>: Mehrfachauswahl mit Suche/Chips, Presets wählen/anlegen/umbenennen/löschen/Nodes aktualisieren, Compose (ACK/Öffentlich/Alarmglocke), Verlauf mit Abbrechen/Löschen</li>
+<li><strong>Admin BBS Group-DM</strong>: Kategorie mit Übersicht, Details je Group (Node/Status/Statuswechsel), Empfänger-Verlauf, Abbrechen/Löschen</li>
+<li><strong>Öffentliches Portal Group-DM</strong>: öffentliche Group-DMs mit Empfängerliste (Kurzname + Status je Node); Cache-Bust <code>style.css?v=24</code>; README/FAQ erwähnt Group-DM</li>
+</ul>
+<h3 id="changed_1">Changed</h3>
+<ul>
+<li><strong>BBS-DM Retention</strong>: zugestellte/bestätigte 1:1-DMs bleiben 24 h in <code>bbsdm.pkl</code> (Admin immer, öffentlich nur mit Öffentlich-Flag) statt nach Delivery/ACK zu verschwinden; Status „bestätigt“ inkl. Zeitstempel; öffentliches Portal liest dieselbe Queue wie Admin (kein Delivery-Log-Ghost); Auto-Purge nach 24 h bzw. Admin-Löschen; Group-DM analog (<code>user_acked_at</code>, 24 h-Purge für done/cancelled)</li>
+<li><strong>Admin CP Software Update</strong>: Button <strong>Software Update</strong> nur bei Helper + neuerem <code>origin/main</code> (oder laufendem Update); Badge „Update“ entfernt; Verfügbarkeits-Cache nach Abschluss invalidiert. Toolbar linksbündig (Schalter, dann Software Update → Neustarten → Herunterfahren); Passwort-/Log-Panel eigene Zeile darunter ohne Umspringen; auf schmalen Viewports Schalter oben, Buttons darunter. Status-/Log-Polling überlebt <code>mesh_bot</code>-Neustart still (Backoff, non-JSON/502); Fehler erst nach Timeout. Link-Status: „Statusabfrage fehlgeschlagen“ erst nach ~90 s Lücke. Cache-Bust <code>style.css?v=34</code>, <code>host-update.js?v=5</code>, <code>host-shutdown.js?v=5</code>, <code>link-status.js?v=7</code></li>
+<li><strong>Node Settings</strong>: Menü auf Bot-relevante Bereiche reduziert (ohne Schnittstelle-Auswahl, Netzwerk, Seriell, Store &amp; Forward, Canned Messages, Audio, Remote Hardware, Umgebungslicht, Detection Sensor, Paxcounter); Reihenfolge Radio: Übersicht → Benutzer → Kanäle → Gerät → LoRa → Position → Energie → Sicherheit → Display → Bluetooth; Module: MQTT → Ext. Benachrichtigung → Telemetrie → Neighbor Info → Range Test → Statusnachricht → Traffic Management → TAK; ungenutzte Schreibwege/FIELD_META entfernt; Cache-Bust <code>style.css?v=33</code></li>
+<li><strong>Admin Übersicht Host</strong>: Uptime kompakt (<code>6d 4h 30m</code>); <strong>Netz</strong>-Kachel (Monat/Gesamt mit kompakten ↑/↓-Raten, Persistenz über Reboots, Gesamt-Reset nur Admin+CSRF); Online-Check via <code>[webAdmin] hostNetCheckTarget</code> (Default <code>1.1.1.1:443</code>); Pi-Throttle-Badges in CPU-Auslastung; Host-Kacheln gleiche Höhe; Netz-Schrift kleiner ohne Wert-Umbruch; Cache-Bust <code>style.css?v=32</code>, <code>host-metrics.js?v=5</code>, <code>host-shutdown.js?v=4</code>, <code>host-update.js?v=2</code></li>
+<li><strong>Admin Übersicht System</strong>: Buttons <strong>Herunterfahren</strong> / <strong>Neustarten</strong> (Passwort, CSRF, Rate-Limit, Host-Power-Helper <code>poweroff</code>/<code>reboot</code>)</li>
+<li><strong>Admin Übersicht System</strong>: LoRa-TX-/MQTT-Schalter nach vollständigem DOM-Parse gebunden (vorher kein API-Aufruf, Zustand ging beim Reload verloren); Schreibpfad über Node-Settings-<code>write_section</code> inkl. Session-Key; Shutdown als großer roter Button <strong>System Herunterfahren</strong> in derselben Aktionszeile; Host-Kacheln Uptime/RAM/Disk kleinere Schrift + RAM/Disk-Balken mit Prozent; Cache-Bust <code>style.css?v=25</code>, <code>link-status.js?v=6</code>, <code>host-metrics.js?v=2</code>, <code>host-shutdown.js?v=2</code></li>
+<li><strong>Admin Group-DM Härtung</strong>: CSRF auf mutierenden APIs; Rate-Limit Preset/Cancel/Delete; <code>api_mesh_nodes</code> auch mit Group-DM-Recht; Text <code>maxlength</code> 480; Preset-Buttons lesbar; JSON-Config gegen <code>&lt;/script&gt;</code> abgesichert</li>
+<li><strong>BBS Group-DM Härtung</strong>: Textlimit wie 1:1 (480); msg_id eindeutig im Batch; Radio-TX außerhalb RLock; Non-ACK nur bei Heard-Trigger; kein Doppel-TX mit 1:1 im selben Packet; atomares pkl + <code>.bak</code> bei Corrupt; Gap-Clock persistent; ACK-Fallback auch bei „Mehrere wartende…“; kein Mesh-DM-Feed-Eintrag; CI führt <code>test_bbs_group_dm</code> aus</li>
+<li><strong>Admin Mesh-DM BBS</strong>: Checkbox „Öffentlich“ (Standard an); aus → nur Admin-CP, nicht öffentliches Portal</li>
+<li><strong>Admin Mesh-DM / Kanal</strong>: Alarmglocken-Schalter (ASCII BEL <code>\x07</code>) neben Senden — aktiv rot mit Glocken-Icon; Wire-Text/Verlauf inkl. BEL</li>
+<li><strong>Admin Mesh-DM / Kanal Compose</strong>: Eingabefeld breit/mehrzeilig, Senden als kompakter Icon-Button (auch mobil); gleiche Korrektur im Kanal-Tab</li>
+<li><strong>Admin Mesh-DM Verlauf</strong>: zeigt den vollen Wire-Text (<code>Mail: … From: …</code> inkl. ACK-Hinweis); BBS-Status als schlanke Systemzeile statt Nachrichtenkachel; bei ACK-Pflicht „Zugestellt - noch nicht bestätigt“ (gelb), „Bestätigt“ grün</li>
+<li><strong>Admin BBS</strong>: BBS-DM-Warteschlange inkl. Löschen direkt auf der BBS-Seite</li>
+<li><strong>Öffentliches Portal BBS-DM</strong>: zugestellte DMs bleiben ~24 h sichtbar; Static-Assets mit Cache-Bust (<code>style.css?v=22</code>, <code>mesh-chat.js?v=22</code>)</li>
+<li><strong>Admin Mesh-DM / Kanal</strong>: Interface-/Radio-Auswahl entfernt — Versand nutzt das einzige verbundene Interface; BBS-DM-Checkbox-Texte „(Zustellung sobald Node erreichbar)“ und Lesebestätigung „(erfordert ACK Antwort durch Empfänger)“</li>
+<li><strong>Admin Mesh-DM BBS-Status</strong>: Verlauf zeigt die Nachricht einmal (kein doppeltes Mail-Log); Stufen hervorgehoben: ohne ACK „Eingereicht“/„Zugestellt“, mit ACK zusätzlich „Bestätigt“; Zwischenstatus (Warten/Zustellversuch) bleiben. Mail-From nutzt Bot-Kurzname + Node-ID statt <code>!00000000</code></li>
+<li><strong>Öffentliches/Admin-BBS</strong>: Zeitstempel wieder sichtbar (<code>load_bbsdb</code> behält <code>when</code>; Anzeige <code>DD.MM.YYYY HH:MM</code>, Europe/Berlin)</li>
+<li><strong>Web-Portal Logo</strong>: Trademark-LoRa-Wortmarke durch eigene Funk-Wortmarke ersetzt (<code>LoR</code> + Gittermast als A, Wellen links/rechts, Blau→Grün); Hell-/Dunkel-Variante, Favicon (Mast+Wellen), Glow angepasst</li>
+<li><strong>Web-Portal / Admin Übersicht</strong>: LoRa-/MQTT-Kacheln mit In/Out-Sparklines (<code>In ≈ N · Out ≈ M Pakete/h</code>); LoRa-Out aus <code>LocalStats.numPacketsTx</code>-Deltas (RF inkl. Telemetrie/Relays), MQTT-Out aus Bot-Sends bei aktivem Node-MQTT</li>
+<li><strong>Admin Übersicht</strong>: Schalter <strong>LoRa TX</strong> / <strong>MQTT</strong> aus „Verbindung“ (über den Kacheln) nach <strong>System</strong> (über Pi-Herunterfahren) verschoben — Kacheln und Trennlinie wieder ohne Überlappung</li>
+<li><strong>Web-Portal Aktivität</strong>: leere <code>data/local_util.json</code> (z. B. früher durch <code>set-permissions.sh touch</code>) gilt nicht mehr als korrupt — Kanalauslastung/Sendezeit laden/schreiben wieder; set-permissions erzeugt JSON als <code>{}</code> statt leerer Datei und fasst pkl/db nicht an</li>
+<li><strong>Admin Übersicht</strong>: LoRa-/MQTT-Kacheln wie öffentlich (Packetrate-Sparkline); kompakte Schalter <strong>LoRa TX</strong> / <strong>MQTT</strong> darüber (grün an / rot aus); schreibt <code>lora.tx_enabled</code> bzw. <code>mqtt.enabled</code> auf die Node (Node-Settings-Schreibrecht)</li>
+<li><strong>Admin Übersicht</strong>: Raspberry Pi herunterfahren (nur Administrator, Passwort erneut); Root-Helper <code>script/install/hostpower.sh</code> (Installer/update.sh)</li>
+<li><strong>GitHub Actions Greetings</strong>: <code>first-interaction@v3</code> Inputs auf snake_case (<code>repo_token</code> …); Workflow überspringt PRs/Issues des Repo-Owners (stoppt <code>startup_failure</code>-Mails)</li>
+<li><strong>Web-Portal Aktivität</strong>: Kanalauslastung/Sendezeit-Minutenwerte in <code>data/local_util.json</code> (24 h) persistiert — überleben Restart/Update</li>
+<li><strong>Web-Portal Statistik</strong>: LoRa-/MQTT-Status auf schmalen Displays kleiner und umbrechbar; MQTT aus nur noch „Deaktiviert“; Mesh-Knoten ohne „n Radio(s)“</li>
+<li><strong>Web-Portal Aktivität</strong>: Kanalauslastung als 5‑Minuten-Mittel (weniger Zacken); Sendezeit-Linie vor der Kanalauslastung gezeichnet</li>
+<li><strong>Web-Portal Statistik</strong>: Top-Befehle- und DM-Zustellung gleiche kompakte Höhe (feste Chart-Höhe; DM Metriken und Donut nebeneinander)</li>
+<li><strong>Messages / Letzte Nachrichten / Mesh-Chat</strong>: Weg-Kennzeichnung als LoRa-/MQTT-Logos (wie KPI-Kacheln); Funk mit MQTT auf dem Pfad zeigt beide Logos</li>
+<li><strong><code>messages.log</code></strong>: bei <code>LogMessagesToFile=True</code> alle eingehenden Fremdtexte (DM inkl. Befehle und Kanal), nicht nur „Ignoring Message“</li>
+<li><strong><code>!test</code> / Weg-Badge</strong>: Funk-Empfang mit MQTT auf dem Pfad als <code>📡 Funk &amp; ☁️ MQTT</code>; Log <code>Via:Funk+MQTT</code></li>
+<li><strong>update.sh / set-permissions</strong>: nach Update-Marker <code>logs/</code> auf Service-User chownen; Non-Interactive ohne User-Prompt</li>
+<li><strong>Log-Auswertung</strong>: immer <strong>heute</strong> (<code>meshbot.log</code> / <code>messages.log</code>) <strong>plus Vortag</strong> (<code>*.YYYY-MM-DD</code>) für ~24 h; fairer Line-Budget-Merge, damit keine Seite die andere verdrängt</li>
+<li><strong>Web-Portal Statistik</strong>: KPIs, Top-Befehle und Aktivität immer über die <strong>letzten 24 h</strong> (durchgehendes Stundenfenster), auch wenn Logs um Mitternacht rotieren; ältere Zeilen fließen nicht in die Zähler</li>
+<li><strong>update.sh</strong>: Logs bleiben liegen (kein Beiseite-Schieben); einmalig Restore aus <code>.local_backup</code>; nach Pull Marker-Zeile in <code>meshbot.log</code> mit Branch/Commit</li>
+<li><strong>Web-Portal Statistik</strong>: findet Rotationen auch in <code>logs/.local_backup</code> (Fallback); nach Mitternacht aktuelle Datei <strong>plus</strong> neueste Rotation</li>
+<li><strong>Web-Admin Einstellungen</strong>: <code>sysloglevel</code> als Dropdown (DEBUG … CRITICAL) statt Freitext</li>
+<li><strong>Web-Portal Statistik</strong>: Aktivität-Chart zählt <strong>Empfangen/Gesendet</strong> (Kanal + DM aus <code>messages.log</code> / Send-Events), nicht mehr alle Log-Zeilen; zusätzlich <strong>Kanalauslastung %</strong> und <strong>Sendezeit %</strong> des lokalen Bots (Minutensampling aus <code>deviceMetrics</code>, keine Mesh-Aussendung; rechte %-Achse skaliert dynamisch)</li>
+<li><strong>Web-Portal Statistik</strong>: Leaderboard (24h) als strukturierte Zeilen (Kategorie · Node · Wert) statt flacher Textliste</li>
+<li><strong>Web-Portal Statistik</strong>: Messages-Karte mit Kanal-Dropdown; LoRa-/MQTT-Kachel ohne „(Hochrechnung)“ bei Pakete/h</li>
+<li><strong>Web-Portal</strong>: einheitlich breitere Inhaltsfläche (Statistik/NodeDB, Befehle, FAQ, Blitzwatch, Legal); NodeDB-Spalten Kurzname/Name/Standort enger; „Zuletzt gehört“ als <code>HH:MM TT.MM</code>.</li>
+<li><strong>Web-Portal / Admin Tabellen</strong>: modernes Tabellen-Look (weiche Ränder, grüne Header, Code-Chips); öffentliche NodeDB ohne ID/Standort-Umbruch, mobil als Karten; Befehle-/Blitzwatch-Listen und Admin-CP <code>nodes-table</code> angepasst.</li>
+<li><strong>Web-Portal Statistik</strong>: Top-Befehle- und DM-Zustellung-Diagramme optisch modernisiert (abgerundete Verlaufs-Balken, dezentes Raster, Tooltips); Kartenhöhen unverändert.</li>
+<li><strong>Web-Portal Statistik</strong>: Top-Befehle-Diagramm beginnt direkt unter dem Titel (kein Leerraum durch <code>margin-top: auto</code>).</li>
+<li><strong>Web-Portal Statistik</strong>: redundanten Infotext unter der Aktivitätskarte („Log-Zeilen pro Stunde …“) entfernt; Diagramm und Legende unverändert</li>
+<li><strong>Dependabot</strong>: Labels entfernt (Repo hat kein <code>dependencies</code>-Label); Groups für Actions-/pip-Minor/Patch; Docker-Python Major/Minor ignoriert (meshtastic <code>&lt;3.15</code>, Image <code>3.14-slim</code>); Schedule Montag Europe/Berlin, Commit-Prefix <code>deps</code></li>
+<li><strong>Node Settings – Geräte-Rolle</strong>: Auswahl auf <code>CLIENT_BASE</code>, <code>CLIENT</code>, <code>CLIENT_MUTE</code>, <code>ROUTER_LATE</code>, <code>ROUTER</code> (Meshtastic-Enum-Namen); serverseitig validiert; Warnung/Checkbox und Hilfetext unter dem Dropdown entfernt.</li>
+</ul>
+<h3 id="added_1">Added</h3>
+<ul>
+<li><strong>ACP-Rechte pro Benutzer</strong>: Im Tab <strong>Benutzer</strong> können Administratoren die Bereichsrechte einzelner ACP-User per Checkbox (Zugang / nur lesen) anpassen. Rolle bleibt Vorgabe; Overrides liegen als JSON in <code>web_admin_users.db</code> (<code>permissions_json</code>, Migration per <code>ALTER TABLE</code>). Administrator-Rolle und Config-Bootstrap immer voller Zugriff; Tab Benutzer nicht delegierbar. Aktion „Auf Rollen-Standard zurücksetzen“. Serverseitige Guards (GET/POST, RO→403) und Tab-Filter nutzen die effektiven Rechte.</li>
+<li><strong>MQTT/Funk-Kennzeichnung an Nachrichten</strong>: Empfangene Kanal- und DM-Nachrichten zeigen im Admin (Mesh-DM, Kanal) und im öffentlichen Statistik-Portal ein Badge „MQTT“ bzw. „Funk“ (wie NodeDB-Spalte Weg). Der Empfangsweg wird in <code>meshbot.log</code> / <code>messages.log</code> als <code>Via:MQTT</code>/<code>Via:Funk</code> mitgeschrieben; ältere Einträge ohne Token bleiben ohne Badge.</li>
+<li><strong>NodeDB-Spalten sortierbar</strong>: Im Admin-CP (NodeDB) und in der öffentlichen Statistik-Ansicht NodeDB lassen sich Tabellen per Klick auf den Spaltenkopf auf-/absteigend sortieren (Zahlen/Zeitstempel/Hops/SNR numerisch, Text case-insensitive; leere/unbekannte Werte zuletzt). Ohne aktive Spaltensortierung bleiben Favoriten im ACP oben; mit aktiver Sortierung gilt nur die gewählte Spalte. Die Sortierung bleibt bei Live-Aktualisierung der öffentlichen Ansicht (15 s) erhalten</li>
+<li><strong>Mesh-DM → BBS-DM</strong>: Im Admin-Tab Mesh-DM können Manager/Administrator beim Senden „als BBS-DM (Zustellung sobald Node erreichbar)“ wählen (optional Lesebestätigung, wenn <code>bbsDmUserAckEnabled</code>); nutzt dieselbe Warteschlange wie <code>/bbs/dm</code> (<code>bbs_post_dm</code>). Rolle Benutzer sieht die Option nicht und erhält bei API-Versuch 403.</li>
+<li><strong>ACP-Benutzermanagement mit Rollen</strong>: Zusätzliche Web-Admin-Logins in SQLite (<code>[webAdmin] users_db</code>, Default <code>data/web_admin_users.db</code>) mit Rollen Administrator / Manager / Benutzer; Tab <strong>Benutzer</strong> (CRUD, nur Administrator). Bootstrap-Admin aus Config/Env (<code>username</code>/<code>password</code> bzw. <code>HESSENBOT_WEB_PASSWORD</code>) bleibt unverändert. Tabs und Schreibaktionen serverseitig nach Rollenmatrix (z. B. Manager: Banliste/Limits/NodeDB nur lesen; User: Mesh-DM/Kanal/NodeDB-Lesen). Mesh-<code>bbs_admin_list</code> und öffentliche Portal-/Service-API-Auth unverändert.</li>
+</ul>
+<h3 id="fixed_1">Fixed</h3>
+<ul>
+<li><strong>NodeDB / !test-Namen</strong>: Live-Stub ohne Short/LongName fällt auf <code>data/nodedb.json</code> zurück (statt <code>!hex</code>); Persistenz atomar speichern; kaputte Datei nicht mit <code>{}</code> überschreiben; Portal zeigt auch nur-persistente Nodes (nach Eviction aus der Radio-NodeDB)</li>
+<li><strong>Installer / meshtasticd</strong>: <code>config.d/hessenbot.yaml</code> schreibt den kompletten <code>General</code>-Block inkl. <code>MaxNodes</code>/<code>MaxMessageQueue</code> (meshtasticd ersetzt <code>General</code> aus <code>config.d</code> und verwirft sonst die Werte aus <code>config.yaml</code>, Default 200)</li>
+<li><strong>update.sh</strong>: als root kein bare <code>-E</code> mehr an <code>set-permissions.sh</code> (vorher <code>-E: command not found</code>)</li>
+<li><strong>Mesh-Leaderboard</strong>: leere/abgeschnittene <code>data/leaderboard.pkl</code> (z. B. Absturz mitten im Schreiben → <code>Ran out of input</code>) wird still neu gestartet; Speichern atomar (tmp + replace)</li>
+<li><strong>MQTT deaktiviert / HF-Only</strong>: Bei <code>module_config.mqtt.enabled=False</code> zeigen Dashboard und Admin-CP sofort „Deaktiviert · Am Node nicht aktiviert“ (nicht erst nach Ablauf des MQTT-Flow-Fensters) und die LoRa-Kachel „Verbunden HF-Only“; keine Stale-/Fehlerwarnung</li>
+<li><strong>Update/Restart-Log ohne Schein-WARNINGs</strong>: Beim Start ist „File Monitor Enabled“ jetzt INFO (Status, kein Fehler). Beim geordneten Beenden (SIGINT von <code>update.sh</code> / systemd <code>KillSignal</code>) setzt der Bot vor dem Interface-<code>close()</code> ein Shutdown-Flag — dadurch löst <code>meshtastic.connection.lost</code> keinen Reconnect und keine WARNING mehr aus („connection lost“ / „queued for reconnect“). Unerwartete Verbindungsabbrüche im laufenden Betrieb bleiben WARNING inkl. Reconnect. Ursache war nicht ein meshtasticd-Restart durch <code>update.sh</code> (der nur <code>mesh_bot</code> stoppt/startet), sondern das Schließen der TCP-Schnittstelle im Exit-Handler.</li>
+<li><strong>Web-Portal öffentlich auch nach ACP-Login</strong>: Eingeloggte Manager/Benutzer (ACP-Rollen) werden auf öffentlichen Seiten (<code>/</code>, <code>/befehle</code>, <code>/faq</code>, Impressum/Datenschutz, öffentliches Blitzwatch, <code>/api/public/…</code>) nicht mehr zum Admin-CP umgeleitet bzw. mit 403 blockiert. Die Rollenprüfung gilt nur noch für ACP-Endpunkte in <code>ENDPOINT_TAB</code>; der Admin-Link in der Portal-Navigation bleibt für eingeloggte Nutzer (<code>/choose</code>).</li>
+<li><strong>Pi-4-Installer RAK13302 Empfang/Sendeleistung</strong>: die LoRa-Konfiguration (<code>lora-hat-rak-6421-pi-hat.yaml</code>) setzt jetzt <code>Enable_Pins: [12, 13]</code> und die offizielle PA-Kurve <code>TX_GAIN_LORA</code> (wie <code>lora-RAK6421-13302-slot1.yaml</code>). Ohne GPIO13 HIGH blieb das SKY66122-Frontend im Shutdown (kein LNA, kein PA): schwacher Empfang (SNR naher Stationen nur ~1–2 dB) und kaum Sendeleistung. <code>lora.tx_power</code> gilt damit an der Antennenbuchse; der Selbsttest prüft GPIO13 (<code>pinctrl get 13</code>) und meshtasticd ≥ 2.7.20 (ältere Versionen ignorieren <code>Enable_Pins</code>). Bestehende Installationen: Installer erneut ausführen oder die beiden Zeilen ergänzen und <code>meshtasticd</code> neu starten</li>
+<li>
+<p><strong>Pi-4-Installer erneut ausführen</strong>: <code>mesh_bot.service</code> wird während der Node-Konfiguration gestoppt (meshtasticd erlaubt nur eine TCP-API-Verbindung; der laufende Bot trennte <code>node_config.py</code> mitten im Schreiben, <code>BrokenPipeError</code> und <code>ABWEICHUNG lora.tx_power</code>); bei Abbruch wird der Bot wieder gestartet</p>
+</li>
+<li>
+<p><strong>Web-Portal Statistik</strong>: Funk-Hardware-/MQTT-Kacheln sind gegen Fehler abgesichert (Link-Status wird nur aus der bereits geladenen Radio-Laufzeit gelesen, Kachel-Rendering mit Fallback „—“); ein Fehler dort kann das Portal nicht mehr beeinträchtigen</p>
+</li>
+</ul>
+<h3 id="changed_2">Changed</h3>
+<ul>
+<li><strong>Admin-CP Übersicht</strong>: Hinweistext unter der DM-Zustell-Auswertung („Auswertung der letzten 24 Stunden … Voraussetzung: wantAckOnDm = True“) entfernt; Kacheln/Zahlen unverändert</li>
+<li><strong>Admin Mesh-DM</strong>: die Zeilen „Aktualisiert HH:MM:SS“ und „Alert-Text (File-Monitor): bearbeiten“ unter dem Eingabefeld entfallen (Route <code>/alert-text</code> bleibt).</li>
+<li><strong>Web-Portal Statistik</strong>: LoRa-Transceiver- und MQTT-Kachel zeigen die empfangenen Pakete pro Stunde (<code>≈ N Pakete/h</code>, Hochrechnung solange weniger als 1 h beobachtet, in den ersten 5 min „Verlauf wird aufgebaut …“) mit einer dezenten Sparkline der letzten Stunde (12 × 5-min-Buckets, serverseitig gerendertes SVG) als Kachel-Hintergrund; Kachelgröße unverändert. Die LoRa-Kachel zeigt keinen Verbindungstyp (Serial/TCP) mehr, die MQTT-Kachel nur noch Status und Pakete/h (kein „MQTT am Node aktiv“, keine Gesamtzahl „seit Start“ mehr). Getrennt/Unbekannt: keine Rate und keine Sparkline. Gezählt werden alle empfangenen Pakete vor der Duplikatfilterung (nur im Speicher, nach Neustart leer); <code>collect_link_status()</code> liefert dafür zusätzlich <code>rates</code></li>
+<li><strong>Admin-CP Übersicht</strong>: Abschnitt „Verbindung“ zeigt LoRa und MQTT nebeneinander (auf schmalen Displays untereinander) mit denselben Logos wie die Portal-Kacheln (Hell-/Dunkel-Variante mit Glow); Status-Logik unverändert.</li>
+<li><strong>Admin</strong>: Hilfetexte auf Mesh-DM, Kanal und News entfernt; auf der NodeDB-Seite steht nur noch „★ = Favorit setzen“, der Schnittstellen-Umschalter ist dort ausgeblendet</li>
+<li><strong>Web-Portal Statistik</strong>: KPI-Kacheln Nutzer, Mesh-Knoten, BBS DMs, Nachrichten, Befehle und BBS öffentlich tragen Icons (rechts oben, Hell-/Dunkel-Variante mit dezentem Glow wie bei LoRa/MQTT).</li>
+<li><strong>Befehlsübersicht (Web)</strong>: Infotext unter „Knoten &amp; Position“ wird korrekt als HTML dargestellt (keine sichtbaren <code>&lt;code&gt;</code>/<code>&lt;em&gt;</code>-Tags mehr), ist in kurze Absätze gegliedert und klarer formuliert; Abschnitts-Intros werden allgemein absatzweise gerendert</li>
+<li><strong>Web-Portal Statistik</strong>: alles aktualisiert sich live ohne Seiten-Reload — KPI-Kacheln, Message of the Day, Charts (Aktivität, Top-Befehle, DM-Zustellung), Messages, Leaderboard, Letzte Befehle/Nachrichten sowie die BBS- und NodeDB-Ansicht (NodeDB-Suche bleibt erhalten). Abfrage alle 15 s nur für die sichtbare Ansicht und nur bei sichtbarem Tab über den öffentlichen JSON-Endpoint <code>/api/public/dashboard-live?view=stats|bbs|nodedb</code> (nur gerenderte Fragmente, keine Secrets, 30/min pro IP, 5 s Server-Cache); Button „Aktualisieren“ und „Stand“-Anzeige entfernt; „Funk-Hardware“ heißt jetzt <strong>LoRa Transceiver</strong> (Untertitel „TCP (meshtasticd)“ wird nicht mehr angezeigt); MQTT-Kachel zeigt „MQTT am Node aktiv“ und „x MQTT-Pakete seit Start“ in getrennten Zeilen</li>
+<li><strong>Web-Portal Statistik</strong>: MeshHessen-Look (Anthrazit <code>#0f1419</code>/<code>#161d24</code>, Smaragd, Glas-Karten mit Blur, stärkere KPI-Zahlen, Monospace für Zeitstempel/Befehle) und zwei neue KPI-Kacheln <strong>Funk-Hardware</strong> und <strong>MQTT-Status</strong> (Live aus <code>link_status</code>, Platzhalter „—“ ohne Daten); Texte, Charts und Navigation unverändert</li>
+<li><strong>Channel-Test / <code>!test</code></strong>: neue Antwort in vier Zeilen (<code>🎙 QSL - Absender</code>, <code>📍 Ort · Maidenhead</code>, <code>📡 Funk</code>/<code>☁️ MQTT</code> · <code>direkt</code>/<code>N Hops</code>, <code>📶 SNR … · RSSI …</code>); Signalzeile entfällt, wenn keine Werte vorliegen (typisch MQTT). <code>!ping</code>/<code>!ack</code>/<code>!cq</code> unverändert. Reaction-Modus: eigenes Emoji für Funk (📡) und MQTT (☁️), je Kanal im Web-Admin wählbar (Whitelist erweitert; Config <code>modes</code>: <code>2=react:📡:mqtt=☁️[:hops]</code>, alte Einträge wie <code>react:👍</code> bleiben gültig, Funk behält 👍, MQTT/Gateway sendet dann ☁️; ein nacktes <code>react</code> ohne Emoji sendet jetzt 📡 statt 👍); lange Absendernamen werden gekürzt (Antwort bleibt ein Paket); Admin-Texte vereinfacht</li>
+<li><strong>Admin Übersicht</strong>: aufgeräumt — Erklärtexte unter „Verbindung“, <code>!sysinfo</code>/sysEnv.sh- und thermal-zone/vcgencmd-Hinweise bei CPU-Last/-Temperatur sowie der Tab-Hinweis am Seitenende entfernt (Statusanzeigen und Messwerte bleiben); engere Abstände</li>
+</ul>
+<h3 id="added_2">Added</h3>
+<ul>
+<li><strong>RAK13302 „Full gain“ (bis ~33 dBm am Antennenanschluss), im Web-Admin schaltbar</strong>: Admin → Node Settings → Übersicht → <em>Sendeleistung</em> hat ein Eingabefeld und den Schalter <em>Full gain</em>. Aus: offizielle <code>TX_GAIN_LORA</code>-Kurve, 0–27 dBm = Leistung am Anschluss. An: Kurve deaktiviert (<code>TX_GAIN_LORA: [0]</code>, die Firmware zieht nichts mehr ab), 1–22 dBm = Chip-Leistung, rechts neben dem Feld die geschätzte Anschlussleistung (Einstellung + ca. 11 dB PA-Gain, z. B. 20 → ≈ 31 dBm); <code>lora.tx_power</code> wird mit dem Feldwert gespeichert. Die Warnung („WARNUNG! Der Full Gain Modus lässt Sendeleistung bis ~33dBm zu! …“) erscheint nur, solange die Checkbox angehakt ist; Ausschalten braucht keine Bestätigung. Die bisherigen Bestätigungs-Checkboxen und der Status-/CLI-Block im Admin entfallen. Umschalten per Root-Helper (systemd-Path-Unit, Anfrage-Datei im Bot-Verzeichnis, Ergebnis in <code>/run/hessenbot-fullpower/result</code>; kein sudo nötig, funktioniert trotz <code>NoNewPrivileges</code>); der Installer richtet ihn ein (<code>fullpower.sh install-helper</code>), <code>update.sh</code> frischt ihn auf und migriert die frühere Volllast-Kurve; bestehende Installationen einmalig <code>sudo bash script/install/fullpower.sh install-helper</code>. CLI: <code>fullpower.sh on --accept-high-power | off | status</code> (Installer <code>--full-power</code>/<code>--full-gain</code> mit <code>--accept-high-power</code>; im Installer gilt mit Full gain 1–22 dBm, sonst 0–27). Kein Amateurfunk-Modus (würde die Kanalverschlüsselung abschalten), kein eigener meshtasticd-Build. Bleibt nach <code>meshtasticd</code>-Updates erhalten: Marker im Installer-State plus systemd-Drop-in <code>meshtasticd.service.d/hessenbot-fullpower.conf</code> schreibt die Kurve vor jedem Start neu.</li>
+<li><strong>Web-Portal Statistik</strong>: LoRa-Transceiver- und MQTT-Kachel zeigen jeweils das Markenlogo (transparentes PNG unter <code>static/portal/</code>, Hell-/Dunkel-Variante) mit dezentem CSS-Glow</li>
+<li><strong>Admin NodeDB</strong>: echte Meshtastic-Favoriten (★, oben sortiert): Umschalten sendet <code>set_favorite_node</code>/<code>remove_favorite_node</code> per Admin-Nachricht an die lokale Node (wie die Companion-App; Voraussetzung für Hop-Sparen mit Rolle <code>CLIENT_BASE</code>), Anzeige aus <code>NodeInfo.is_favorite</code> der Node, POST mit CSRF, Spalte <strong>Hops</strong> (NodeInfo <code>hopsAway</code>, sonst zuletzt gelernter Wert aus <code>data/nodedb.json</code>; „Direkt“ nur bei Funk, „—“ wenn unbekannt) und <strong>Weg</strong> (MQTT / Funk laut letztem Paket seit Botstart über <code>transport_mechanism</code>/<code>viaMqtt</code>, sonst NodeInfo <code>viaMqtt</code>)</li>
+<li><strong>Node Settings mit Companion-Parität</strong>: Unter-Tabs für alle <code>Config</code>-/<code>ModuleConfig</code>-Bereiche der lokalen Node (Gerät, Position, Energie, Netzwerk, Display, LoRa, Bluetooth, Sicherheit; MQTT, Seriell, Ext. Benachrichtigung, Store &amp; Forward, Range Test, Telemetrie, Canned Messages, Audio, Remote Hardware, Neighbor Info, Umgebungslicht, Detection Sensor, Paxcounter, Statusnachricht, Traffic Management, TAK), plus Benutzer (HAM-Modus, nicht anschreibbar), Canned-Message-Texte, Klingelton und Administration (Uhrzeit, Neustart, Herunterfahren, NodeDB-/Werksreset). Formulare werden aus den Protobuf-Deskriptoren erzeugt, deutsche Labels; gefährliche Felder (Region, Preset, Sendeleistung &gt; 14 dBm, TX aus, Duty-Cycle, Managed Mode, …) und Resets nur mit Bestätigung, keine stille Begrenzung</li>
+<li><strong>Kanäle</strong>: Positionsgenauigkeit und „stumm“ je Kanal-Slot</li>
+<li><strong>Remote-Zugriff auf meshtasticd</strong> (<code>script/install/remote-access.sh</code>, INSTALL.md): optionaler UFW-Helfer, der Port 4403 nur für das LAN-Subnetz oder <code>tailscale0</code> freigibt (<code>status|lan|tailscale|close</code>); Sicherheits- und Ein-Client-Hinweise (meshtasticd bedient nur einen TCP-Client gleichzeitig, kein Auth/TLS)</li>
+<li><strong>Pi-4-Installer (nativ)</strong>: <code>bootstrap.sh</code> + <code>script/install/wizard.sh</code> für Raspberry Pi 4, RAK6421/RAK13302 Slot 1 (EU_868), Trixie, <code>meshtasticd</code> (OBS) + Bot als systemd-Dienste; Preset-/Kanal-Abfrage (#1 Mesh Hessen, optional HessenTest), TX erst nach Antennenbestätigung, <code>--dry-run</code>, <code>--revert</code>, Reboot-Resume; <code>install.sh --nope</code> mit Bestätigung und Backup; <code>bootstrap.sh --legacy</code> für das alte Verhalten</li>
+<li><strong>Node Settings — Absicherung</strong>: CSRF-Token in allen Node-Settings-Formularen (Anfragen ohne gültiges Token ändern nichts), Session-/Remember-Cookie <code>SameSite=Lax</code>; vor jedem Schreiben wird der Bereich frisch von der Node gelesen und bei zwischenzeitlicher Änderung abgelehnt (statt veraltete Cache-Werte zurückzuschreiben); Link „Neu von der Node laden“; Canned-Message-Texte und Klingelton werden nur auf Klick gelesen (kein Blockieren beim Tab-Wechsel); veraltete Felder (z. B. <code>device.is_managed</code>) nur noch Anzeige; unbekannte Formular-Aktionen werden abgelehnt</li>
+<li><strong>Admin Übersicht – Verbindung</strong>: Live-Status (Poll alle 5 s, <code>GET /api/admin/link-status</code>) für Hardware/meshtasticd (Interface verbunden, Reconnect, letztes Paket) und MQTT (am Node aktiviert, Pakete über MQTT-Transport zuletzt empfangen)</li>
+<li><strong>BBS-DM Lesebestätigung</strong> (Issue #9): <code>bbspost ack @Empfänger #Text</code> verlangt Nutzer-ACK per <code>ack &lt;id&gt;</code>; Mesh-/Node-Empfang (<code>wantAckOnDm</code>) und Nutzer-Bestätigung getrennt; Absender-Status-DMs; Config <code>bbsDmUserAckEnabled</code>, Retry/Max/Expire, Admin-Spalten + Checkbox</li>
+<li>
+<p><strong>Service-API</strong>: <code>POST /api/v1/dm</code> / <code>GET /api/v1/whoami</code> für externe Dienste (z. B. MQTT-Webadmin Watchcat); Admin-Tab <strong>API</strong> (Enable, Key einmalig erzeugen, Doku, Request-Log); Token als SHA-256-Hash (<code>api_token_hash</code>), Schalter <code>api_enabled</code>, optional Env <code>HESSENBOT_API_TOKEN</code>; Rate-Limit 30/min; Audit in <code>logs/service_api.log</code></p>
+</li>
+<li>
+<p><strong>Positionsanfrage</strong>: Fehlt bei ortsabhängigen Befehlen (<code>!wx</code>, <code>!blitz</code>, <code>!metar</code>, <code>!whereami</code>, <code>!map</code>, …) die Node-Position, fordert der Bot sie per Mesh an, wartet kurz und führt den Befehl automatisch nach; Timeout mit Hinweis auf Ort/Koordinaten</p>
+</li>
+<li><strong>Channel-Test</strong>: pro Kanal lange Antwort oder Emoji-Reaction (👍/✅), optional Hop-Ziffern-Reaction; Admin-UI</li>
+<li><strong>Befehls-Throttling</strong>: Notify-once + teure-Befehl-Cooldowns; Admin-Seite <strong>Limits</strong></li>
+<li>Config: <code>locationRequestEnabled</code>, <code>locationRequestTimeoutSec</code>, <code>locationRequestCooldownSec</code></li>
+</ul>
+<h3 id="changed_3">Changed</h3>
+<ul>
+<li><strong><code>bootstrap.sh</code></strong>: klont/aktualisiert jetzt <code>/opt/Hessenbot</code> und startet den Wizard (bisher: venv + <code>config.ini</code> im aktuellen Verzeichnis); das alte Verhalten gibt es mit <code>bootstrap.sh --legacy</code></li>
+<li><strong>Pi-4-Installer</strong>: Antworten werden bei jedem Lauf gespeichert (Ablehnen der Wiederverwendung fragt alles neu); Node wird nach dem Schreiben zurückgelesen (Kanäle, Region, Preset, TX-Leistung, TX-Gate, mit zweitem Durchlauf, weil die Firmware TX beim ersten Setzen der Region aktiviert); Admin-Pakete werden gedrosselt gesendet (sonst verwirft die Node sie); apt ohne Conffile-Prompts und mit dpkg-Lock-Timeout; <code>MACAddressSource</code> via <code>config.d</code>; vorhandene Node-Identität muss vor dem Start bestätigt werden; Resume-Dienst bleibt bis zum Erfolg und zeigt Fehler beim Login; OBS-Schlüssel-Fingerprint gepinnt; GPS ist in dieser Version nicht Teil des Wizards; Hardware-Rückfrage ohne EEPROM-Treffer standardmäßig „nein“ (<code>--confirm-hardware</code>); Warnung + Bestätigung für das kurze TX-Fenster bei „Antenne: nein“ (<code>--accept-tx-window</code>, <code>tx_power</code> 1 dBm bis zur Freigabe); Rückfragen auch bei „Antworten wiederverwenden“; bei TX-Gate-Verletzung wird <code>meshtasticd</code> gestoppt; fehlgeschlagener Resume startet nicht bei jedem Boot erneut; abgewähltes HessenTest wird auf der Node deaktiviert (nur wenn Kanal #2 noch „HessenTest“ heißt)</li>
+<li><strong>Pi-4-Installer LoRa-Konfiguration</strong>: übernimmt die RAK6421+RAK13302-Konfiguration von SMLunchen 1:1 als <code>/etc/meshtasticd/available.d/lora-hat-rak-6421-pi-hat.yaml</code> (SX1262, <code>CS: 8</code>, IRQ 22, Reset 16, Busy 24, <code>DIO3_TCXO_VOLTAGE</code>, <code>DIO2_AS_RF_SWITCH</code>, spidev0.0; kein <code>Enable_Pins</code>/<code>SX126X_ANT_SW</code>/<code>SX126X_MAX_POWER</code>) statt des Standard-Presets <code>lora-RAK6421-13302-slot1.yaml</code>; Boot-Block um <code>i2c_vc</code>/<code>i2c0</code> (HAT-EEPROM) erweitert; <code>MACAddressSource</code> nutzt <code>end0</code> (Fallback <code>eth0</code>); Selbsttest wertet <code>SX126x init result</code> aus</li>
+<li><strong>Pi-4-Installer Sendeleistung</strong>: kein eigener <code>tx_power</code>-Cap des Installers mehr (statt 27 dBm minus Antennengewinn; die Firmware begrenzt ohne HAM-Modus selbst auf das Regionslimit, EU_868 ca. 27 dBm). Wizard/<code>--tx-power</code> nimmt 0–30 dBm oder <code>max</code> (Volllast), Default 14 dBm. <code>0</code> heißt Regions-Maximum der Firmware (nicht „aus“) und wird wie ein hoher Wert behandelt. Werte über 14 dBm und 0 zeigen eine Warnung (EU-868-Grenzwerte, zusätzliche PA-Verstärkung der RAK13302) und brauchen eine Bestätigung (<code>--accept-tx-power</code> bei <code>--yes</code>); nichts wird still begrenzt</li>
+<li><strong>Web-Admin Node Settings</strong>: neue Sektion „Sendeleistung (LoRa)“ zum Lesen/Setzen von <code>lora.tx_power</code> (0–30 dBm) auf der lokalen Node; Werte über 14 dBm und 0 (Regions-Maximum) zeigen die EU-868/PA-Warnung und brauchen eine Bestätigung</li>
+<li><strong>Kein Bot-Standort-Fallback</strong> mehr für Nutzer-Nodes (<code>get_node_location*</code> / Wetter &amp; Co.)</li>
+<li><strong>DM-Befehle</strong>: mit und ohne <code>!</code> (erstes Wort); im Kanal weiter nur mit <code>!</code> (außer Channel-Test <code>test</code>)</li>
+<li>Entfernt: Aliase <code>pong</code> / <code>pinging</code> / <code>testing</code></li>
+<li>Unbekannte DMs: einmal Welcome, danach Hinweis mit 5-Min-Cooldown (statt kompletter Befehlsliste)</li>
+</ul>
+<h3 id="fixed_2">Fixed</h3>
+<ul>
+<li><strong>Node Settings (Übersicht)</strong>: Namen speichern setzte den Amateurfunk-Status (<code>is_licensed</code>) und „nicht anschreibbar“ (<code>is_unmessagable</code>) der Node stillschweigend zurück; Rollenwechsel auf Router/Repeater/Tracker/Sensor/Hidden braucht jetzt auch in der Übersicht eine Bestätigung</li>
+<li><strong>Node Settings (Sicherheit)</strong>: Neuer privater Schlüssel leert den öffentlichen Schlüssel, damit die Firmware ihn neu ableitet (vorher blieb das alte Paar inkonsistent); keine irreführende „leeren“-Option mehr für den privaten Schlüssel</li>
+<li><strong>Node Settings (LoRa)</strong>: Sendeleistung 0 bedeutet Regionsmaximum (EU_868: 27 dBm) und braucht auch im LoRa-Tab eine Bestätigung; Übersicht und LoRa-Tab nutzen dieselbe Prüfung und denselben Warntext</li>
+<li><strong>Node Settings (Benutzer)</strong>: HAM-Modus warnt vor den Firmware-Folgen (PSKs aller Kanäle inkl. Meshhessen werden gelöscht, Admin-Kanal aus, neues Schlüsselpaar) und verlangt zusätzlich das Wort „HAM“; Namensänderung aktualisiert sofort die Anzeige</li>
+<li><strong><code>!readnews</code></strong>: Führendes <code>!</code> wird vor der Quellen-Auswertung entfernt — sonst wurde <code>!</code> als Quellenname gelesen (<code>data/!_news.txt</code>) und fälschlich „No news for you!“ geliefert (DM und Kanal)</li>
+<li><strong>News-Versand (ACP)</strong>: Zeitplan-Hinweise/<code>config.template</code>/Tooltips an MOTD-Versand angeglichen (inkl. mehrerer Uhrzeiten)</li>
+<li><strong>ACP Einstellungen</strong>: Speichern schrieb <code>config.ini</code> per <code>ConfigParser.write()</code> und flattente dabei alle Keys auf Kleinbuchstaben; Formular-POST aktualisiert jetzt nur übermittelte <code>cfg__*</code>-Felder (übrige Keys bleiben), Schreibweg stellt camelCase aus <code>config.template</code> wieder her</li>
+<li><strong>Öffentliches Dashboard</strong>: Crash „Dashboard: 0“ nach BBS-DM mit Lesebestätigung — Queue-Zeilen sind seit Issue #9 Dicts; Render griff noch per <code>row[0]</code>/<code>row[2]</code> zu (<code>KeyError(0)</code>). Nutzt jetzt <code>dm_to</code>/<code>dm_from</code>, isoliert BBS-DM-Fehler vom Rest der Seite</li>
+<li><strong>Blitzwatch</strong>: <code>dictionary changed size during iteration</code> im Poll-Zyklus — Snapshot von <code>iface.nodes</code> vor dem Walk (MQTT kann Nodes parallel hinzufügen)</li>
+<li><strong><code>!trace</code></strong>: ROUTING_APP-NAKs (z. B. mit <code>route_request</code>) nicht mehr als <code>RouteDiscovery</code> parsen — verhindert <code>Trace fehlgeschlagen: Error parsing message with type 'meshtastic.protobuf.RouteDiscovery'</code>; klarere DE-Hinweise bei Routing-Fehler / unlesbarer Antwort</li>
+<li>DM: <code>!ping</code> und <code>ping</code> beide gültig (<code>messageTrap</code> strippt optionales <code>!</code>)</li>
+<li>Diverse Admin-/Dashboard- und Hop-/MQTT-Korrekturen (siehe Commits seit 1.1.0)</li>
+</ul>
+<h2 id="110-2026-09-04">[1.1.0] — 2026-09-04</h2>
+<h3 id="added_3">Added</h3>
+<ul>
+<li><strong>Blitzwatch</strong>: Nähe-Warnungen per DM/Kanal; Home + bis zu 3 Zusatzorte; Admin-UI (NodeDB-Liste, Suche, Editor); öffentliches Setup per DM-PIN (<code>!blitzwatch web</code> / <code>set</code> → <code>/mein-blitzwatch</code>)</li>
+<li><strong>Impressum &amp; Datenschutz</strong>: öffentliche Seiten <code>/impressum</code> und <code>/datenschutz</code>, Footer-Links, Felder unter Admin → Web-Admin</li>
+<li><strong>Standort-Args</strong>: Ort, Koordinaten und Maidenhead-Grid für Standort-Befehle; Quelle (Node/Bot) in Antworten</li>
+<li><strong>Ping/Test</strong>: Antwort mit Ort, Maidenhead, Hops, SNR oder MQTT</li>
+<li><strong>Admin Mesh</strong>: Live-Chat (Kanal + DM), Mesh-DM aus NodeDB, Kanalbearbeitung in Node Settings, MOTD/Scheduler-UI mit Kanal-Dropdown</li>
+<li><strong>Admin Übersicht</strong>: CPU-Temp und Auslastung mit Sparkline</li>
+<li><strong>Traceroute</strong>: <code>!trace</code> mit Warteschlange und DM-Ergebnis</li>
+<li><strong>NodeDB</strong>: persistente Node-DB, NODEINFO-Erfassung, PKI-Hilfen</li>
+<li><strong>Channel-Test</strong>: In-Kanal-Antwort auf nacktes <code>test</code> auf konfigurierten Kanälen</li>
+<li>Repo-Metadaten: SECURITY, CONTRIBUTING, CODE_OF_CONDUCT, Issue/PR-Templates, Dependabot</li>
+<li>CI: pytest für Blitzwatch und Standort-Args auf Push/PR zu <code>main</code></li>
+</ul>
+<h3 id="changed_4">Changed</h3>
+<ul>
+<li>Install-/Service-Defaults auf <strong>Hessenbot</strong> / <code>/opt/Hessenbot</code></li>
+<li>Docker-Image/-Compose auf <code>hessenbot</code>; Container-TZ <code>Europe/Berlin</code></li>
+<li>Leeres Default-Admin-Passwort in <code>config.template</code> (bestehende Installs unverändert)</li>
+<li>Config-Schlüssel-Aliases (Template- und Legacy-Namen, z. B. <code>log_backup_count</code> / <code>LogBackupCount</code>)</li>
+<li>Blitzwatch-Hilfe und Mesh-Status klarer (<code>!blitzwatch</code> / <code>!blitzwatch?</code>)</li>
+<li>README und Modul-Übersicht an aktuelle Features angepasst</li>
+<li>Legacy pong-bot / tote Webserver-Pfade entfernt</li>
+</ul>
+<h3 id="fixed_3">Fixed</h3>
+<ul>
+<li>Kanal-PSK speichern (Bytes-Parsing); eingehende Kanal-Hashes → Slot-Index</li>
+<li><code>publicUrl</code> / Impressum-Keys für bestehende <code>config.ini</code> nachziehen</li>
+<li>Viele Admin-Chat-/Dashboard-Dedup- und Layout-Probleme</li>
+<li>Ping/Hop-Zählung bei MQTT; Trace Rate-Limits und Self-Loops</li>
+<li>DWD-Warnungsausgabe; <code>!wx?</code> Kurzhilfe; diverse Scheduler/News- und Dashboard-Fixes</li>
+<li>CI: Config-Aliases ohne fehlerhaftes <code>SectionProxy.has_option</code></li>
+<li><code>!whereami</code> nur bei bekanntem Node-Standort (kein Bot-Adress-Fallback)</li>
+<li><strong>Mesh-DM</strong>: Empfänger-Auflösung in laufenden Chats; Threads am Ziel-Node statt „Web-Admin“; eingehende DMs nicht mehr in allen Threads; stabile Thread-IDs über <code>[!hex]</code> in DM-Logs</li>
+</ul>
+<h2 id="100-2026-05-19">[1.0.0] — 2026-05-19</h2>
+<p>Erstes Hessenbot-Release für Meshhessen (QSL-Ping, Web-Portal, DE-Warnungen, NodeDB-Karten-Fallback u. a.). Details: GitHub Release <code>v1.0.0</code>.</p>
+<h2 id="earlier-history">Earlier history</h2>
+<p>See Git commit history on <code>main</code> and upstream <a href="https://github.com/SpudGunMan/meshing-around">meshing-around</a> for older changes.</p></div>
+<script type="module">
+import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
+mermaid.initialize({ startOnLoad: true, theme: "dark" });
+</script></body></html>

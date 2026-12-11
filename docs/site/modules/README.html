@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="de"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>README.md</title>
+<style>
+  :root { --bg:#0f1419; --fg:#e7ecf1; --muted:#9aa7b5; --card:#171e26; --accent:#3dd68c; --border:#2a3540; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family:"Segoe UI",system-ui,sans-serif; background:var(--bg); color:var(--fg); line-height:1.55; }
+  .wrap { max-width:980px; margin:0 auto; padding:1.5rem 1.25rem 4rem; }
+  .banner,.nav { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:.85rem 1rem; margin-bottom:1rem; color:var(--muted); font-size:.95rem; }
+  .banner strong,.nav a { color:var(--accent); }
+  .nav a { margin-right:.85rem; text-decoration:none; }
+  .nav a:hover { text-decoration:underline; }
+  h1,h2,h3 { line-height:1.25; }
+  h1 { font-size:2rem; margin-top:0; }
+  h2 { margin-top:2.2rem; padding-bottom:.35rem; border-bottom:1px solid var(--border); }
+  a { color:var(--accent); }
+  table { width:100%; border-collapse:collapse; margin:1rem 0; font-size:.95rem; }
+  th,td { border:1px solid var(--border); padding:.55rem .65rem; vertical-align:top; }
+  th { background:#1c2530; }
+  img { max-width:100%; height:auto; border-radius:10px; border:1px solid var(--border); background:#0a0e12; }
+  code { background:#1c2530; padding:.1rem .35rem; border-radius:4px; font-size:.92em; }
+  pre { background:#1c2530; padding:.9rem 1rem; border-radius:10px; overflow-x:auto; border:1px solid var(--border); }
+  pre code { background:none; padding:0; }
+  pre.mermaid { background:#10161c; text-align:center; }
+  blockquote { margin:1rem 0; padding:.6rem 1rem; border-left:3px solid var(--accent); background:var(--card); color:var(--muted); }
+  hr { border:none; border-top:1px solid var(--border); margin:2rem 0; }
+</style>
+</head><body><div class="wrap">
+<div class="banner"><strong>Dokumentationsvorschau</strong> — verlinkte Markdown-Seiten als HTML.</div>
+
+<div class="nav">
+  <a href="/">README</a>
+  <a href="/docs/betrieb.html">Betrieb</a>
+  <a href="/docs/architektur.html">Architektur</a>
+  <a href="/INSTALL.html">INSTALL</a>
+  <a href="/modules/README.html">Module</a>
+  <a href="/CHANGELOG.html">CHANGELOG</a>
+  <a href="/SECURITY.html">SECURITY</a>
+  <a href="/CONTRIBUTING.html">CONTRIBUTING</a>
+</div>
+<h1 id="hessenbot-modul-ubersicht">Hessenbot — Modul-Übersicht</h1>
+<p>Python-Module für <code>mesh_bot.py</code> und das Flask-Web-Portal. Konfiguration über <code>config.ini</code> (Vorlage: <a href="../config.template"><code>config.template</code></a>).</p>
+<h2 id="kernmodule">Kernmodule</h2>
+<table>
+<thead>
+<tr>
+<th>Modul</th>
+<th>Aufgabe</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>settings.py</code></td>
+<td>Liest <code>config.ini</code>, stellt globale Einstellungen bereit</td>
+</tr>
+<tr>
+<td><code>system.py</code></td>
+<td>Meshtastic-Interfaces, Senden/Empfangen, Trap-Listen, Hilfsfunktionen</td>
+</tr>
+<tr>
+<td><code>nodedb.py</code></td>
+<td>Persistente NodeDB, Namensauflösung, <code>list_nodes()</code></td>
+</tr>
+<tr>
+<td><code>packet_dedup.py</code></td>
+<td>Deduplizierung MQTT/UDP, Hop-Anreicherung</td>
+</tr>
+<tr>
+<td><code>log.py</code></td>
+<td>Logging, Formatierung</td>
+</tr>
+<tr>
+<td><code>scheduler.py</code></td>
+<td>Geplante Nachrichten (<code>[scheduler]</code>, optional <code>custom_scheduler.py</code>)</td>
+</tr>
+<tr>
+<td><code>locale_de.py</code></td>
+<td>Deutsche Hilfetexte und Befehlspräfixe</td>
+</tr>
+</tbody>
+</table>
+<h2 id="meshhessen-deutschland">Meshhessen / Deutschland</h2>
+<table>
+<thead>
+<tr>
+<th>Modul</th>
+<th>Aufgabe</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>globalalert.py</code></td>
+<td>NINA/Katwarn/DWD — <code>!warning</code> (Standort), <code>!dealert</code> (ganz Hessen)</td>
+</tr>
+<tr>
+<td><code>wx_meteo.py</code></td>
+<td>Open-Meteo — <code>!wx</code></td>
+</tr>
+<tr>
+<td><code>wx_extra.py</code></td>
+<td><code>!uv</code>, <code>!regen</code>, <code>!blitz</code></td>
+</tr>
+<tr>
+<td><code>blitzwatch.py</code></td>
+<td>Nähe-Warnung — Home + Zusatzorte, Mesh + Web-PIN</td>
+</tr>
+<tr>
+<td><code>metar.py</code></td>
+<td>METAR-Flughafenwetter</td>
+</tr>
+<tr>
+<td><code>locationdata.py</code></td>
+<td>Standort-Args, Map-Orte, Geocoding-Helfer</td>
+</tr>
+<tr>
+<td><code>location_request.py</code></td>
+<td>Positionsanfrage per Mesh wenn Node-GPS fehlt; Pending/Timeout</td>
+</tr>
+</tbody>
+</table>
+<h2 id="web-portal">Web-Portal</h2>
+<table>
+<thead>
+<tr>
+<th>Modul</th>
+<th>Aufgabe</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>admin_web.py</code></td>
+<td>Flask-App: öffentlich + <code>/admin</code></td>
+</tr>
+<tr>
+<td><code>admin_web_ops.py</code></td>
+<td>Admin-Helfer (NodeDB, Kanäle, Blitzwatch-UI, …)</td>
+</tr>
+<tr>
+<td><code>admin_web_theme.py</code></td>
+<td>Portal-Shell, Navbar, Footer</td>
+</tr>
+<tr>
+<td><code>admin_web_auth.py</code></td>
+<td>ACP-Rollen, SQLite-Benutzerstore, Rechte-Overrides, Capability-Guards</td>
+</tr>
+<tr>
+<td><code>web_dashboard.py</code></td>
+<td>Statistik-Dashboard</td>
+</tr>
+<tr>
+<td><code>web_commands_help.py</code></td>
+<td><code>/befehle</code>; Blitzwatch-Guide für <code>/mein-blitzwatch</code></td>
+</tr>
+<tr>
+<td><code>web_faq_help.py</code></td>
+<td><code>/faq</code></td>
+</tr>
+<tr>
+<td><code>web_legal.py</code></td>
+<td><code>/impressum</code>, <code>/datenschutz</code></td>
+</tr>
+<tr>
+<td><code>admin_config.py</code> / <code>admin_config_tooltips.py</code></td>
+<td>Einstellungsformular + Tooltips</td>
+</tr>
+</tbody>
+</table>
+<p>Aktivierung: <code>[webAdmin] enabled = True</code> in <code>config.ini</code>. Logs liegen unter <code>logs/</code> (Anzeige im Admin-Tab <strong>Logs</strong>). Zusätzliche ACP-Benutzer: Tab <strong>Benutzer</strong>, DB unter <code>[webAdmin] users_db</code> (Default <code>data/web_admin_users.db</code>); optionale Rechte-Overrides pro Benutzer (<code>permissions_json</code>).</p>
+<h2 id="optionale-features">Optionale Features</h2>
+<table>
+<thead>
+<tr>
+<th>Modul</th>
+<th>Befehle / Funktion</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>bbstools.py</code></td>
+<td>BBS — <code>!bbslist</code>, <code>!bbspost</code>, …</td>
+</tr>
+<tr>
+<td><code>polls.py</code></td>
+<td>Umfragen — <code>!poll</code></td>
+</tr>
+<tr>
+<td><code>llm.py</code></td>
+<td>Ollama/OpenWebUI — <code>!askai</code></td>
+</tr>
+<tr>
+<td><code>rss.py</code></td>
+<td>RSS/News — <code>!readrss</code>, <code>!latest</code></td>
+</tr>
+<tr>
+<td><code>qrz.py</code></td>
+<td>QRZ-Begrüßung</td>
+</tr>
+<tr>
+<td><code>checklist.py</code> / <code>inventory.py</code></td>
+<td>Check-in, Inventar</td>
+</tr>
+</tbody>
+</table>
+<h2 id="tests">Tests</h2>
+<pre><code class="language-sh">python3 -m pytest modules/test_blitzwatch.py modules/test_location_request.py -q
+python3 modules/test_bot.py
+</code></pre>
+<p>Optionale Netzwerk-Tests: <code>touch .checkall &amp;&amp; python3 modules/test_bot.py</code></p>
+<h2 id="weitere-dokumentation">Weitere Dokumentation</h2>
+<ul>
+<li><a href="/index.html">README.md</a> — Projektüberblick und Befehle</li>
+<li><a href="/INSTALL.html">INSTALL.md</a> — Installation</li>
+<li><a href="/CONTRIBUTING.html">CONTRIBUTING.md</a> — Mitwirken</li>
+<li><a href="/SECURITY.html">SECURITY.md</a> — Sicherheitsmeldungen</li>
+<li><a href="/CHANGELOG.html">CHANGELOG.md</a> — Änderungen</li>
+<li><a href="../config.template">config.template</a> — alle Konfigurationsoptionen</li>
+</ul></div>
+<script type="module">
+import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
+mermaid.initialize({ startOnLoad: true, theme: "dark" });
+</script></body></html>
