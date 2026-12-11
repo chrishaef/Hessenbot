@@ -4,6 +4,10 @@ Notable changes for Hessenbot (Meshhessen). Format inspired by [Keep a Changelog
 
 ## [Unreleased]
 
+### Added
+
+- **`/befehle`: „Wo antwortet der Bot?“**: Übersicht ganz oben pro Kanal (Name vom Funkgerät) — Befehle mit `!` → Antwort per DM oder im Kanal, „test“ → Langantwort oder nur Emoji-Reaktion, sonst „nicht überwacht“. Abgeleitet aus `respond_by_dm_only`, `defaultChannel`, `ignoreDefaultChannel`, `ignoreChannels` und `[channelTest]`
+
 ### Fixed
 
 - **systemd „degraded“ durch `mesh_bot_reporting.service`**: Nach dem Entfernen der Report-Generatoren lief der alte Timer weiter und scheiterte am fehlenden `etc/report_generator5.py`. `update.sh`, `install.sh` und der Wizard entfernen die Legacy-Units jetzt auch ohne Unit-Datei (inkl. `timers.target.wants`-Link) und führen `systemctl reset-failed` aus

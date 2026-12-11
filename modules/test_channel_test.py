@@ -157,5 +157,63 @@ class TestFormatTestReply(unittest.TestCase):
         self.assertLess(len(out.encode("utf-8")), 160)
 
 
+class TestCommandsPageReplyOverview(_ConfigTemplateCase):
+    def test_rows_follow_channel_settings(self):
+        import modules.settings as st
+        from modules import web_commands_help as wch
+
+        channels = [
+            {"number": 0, "label": "LongFast"},
+            {"number": 1, "label": "MeshHessen"},
+            {"number": 2, "label": "Regional"},
+            {"number": 3, "label": "Privat"},
+        ]
+        with mock.patch.multiple(
+            st,
+            publicChannel=0,
+            ignoreDefaultChannel=True,
+            ignoreChannels=["3"],
+            useDMForResponse=True,
+            channel_test_enabled=True,
+            channel_test_channels=["0", "2"],
+            channel_test_modes="0=react:👍:mqtt=🌐:hops",
+        ):
+            rows = {r[0]: r for r in wch._channel_reply_rows(channels)}
+
+        long_fast = rows["<strong>LongFast</strong>"]
+        self.assertNotIn("Befehle", long_fast[1])
+        self.assertIn("Emoji-Reaktion", long_fast[1])
+        self.assertIn("👍 (Funk) / 🌐 (MQTT) + Hop-Zahl", long_fast[2])
+
+        mesh = rows["<strong>MeshHessen</strong>"]
+        self.assertIn("Antwort per <strong>DM</strong>", mesh[1])
+        self.assertNotIn("test", mesh[1])
+
+        regional = rows["<strong>Regional</strong>"]
+        self.assertIn("DM", regional[1])
+        self.assertIn("Langantwort", regional[1])
+
+        self.assertIn("nicht überwacht", rows["<strong>Privat</strong>"][1])
+
+    def test_channel_reply_when_dm_only_off(self):
+        import modules.settings as st
+        from modules import web_commands_help as wch
+
+        with mock.patch.multiple(
+            st,
+            publicChannel=0,
+            ignoreDefaultChannel=False,
+            ignoreChannels=[""],
+            useDMForResponse=False,
+            antiSpam=True,
+            channel_test_enabled=False,
+        ):
+            rows = wch._channel_reply_rows(
+                [{"number": 0, "label": "LongFast"}, {"number": 1, "label": "MeshHessen"}]
+            )
+        self.assertIn("per <strong>DM</strong>", rows[0][1])
+        self.assertIn("im <strong>Kanal</strong>", rows[1][1])
+
+
 if __name__ == "__main__":
     unittest.main()
