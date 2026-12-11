@@ -228,6 +228,19 @@ fi
 
 echo
 echo "----------------------------------------------"
+echo "Web-Admin: Bootstrap-Passwort hashen (falls Klartext)"
+echo "----------------------------------------------"
+# Idempotent: only plaintext [webAdmin] password → Werkzeug hash. Never aborts update.
+# Env HESSENBOT_WEB_PASSWORD is not touched. Failures leave plaintext and only warn.
+if ( cd "$REPO_ROOT" && PYTHONPATH="$REPO_ROOT${PYTHONPATH:+:$PYTHONPATH}" \
+        python3 -m modules.bootstrap_pw_migrate ); then
+    :
+else
+    echo "WARN: bootstrap password migrate exited unexpectedly — config.ini left as-is."
+fi
+
+echo
+echo "----------------------------------------------"
 echo "Runtime permissions (data/, logs/)"
 echo "----------------------------------------------"
 echo "Service user: $BOT_USER"
