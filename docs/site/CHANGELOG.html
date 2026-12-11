@@ -41,13 +41,18 @@
 <h1 id="changelog">Changelog</h1>
 <p>Notable changes for Hessenbot (Meshhessen). Format inspired by <a href="https://keepachangelog.com/">Keep a Changelog</a>.</p>
 <h2 id="unreleased">[Unreleased]</h2>
+<h3 id="changed">Changed</h3>
+<ul>
+<li><strong>Dokumentation</strong>: README neu strukturiert (Kap. Überblick / Betrieb / Architektur), Fokus Meshtastic + Meshhessen / Hessen; Screenshots unter <code>docs/images/</code>; Detailseiten <code>docs/betrieb.md</code> / <code>docs/architektur.md</code>; HTML-Vorschau <code>docs/site/</code></li>
+<li><strong>Danksagung</strong> in der README: Erwähnung von SpudGunMan/meshing-around (Ursprung) und SMLunchen (Reviews, PRs, Support)</li>
+</ul>
 <h3 id="removed">Removed</h3>
 <ul>
 <li><strong>Legacy HTML-Reports</strong>: <code>etc/report_generator.py</code> / <code>report_generator5.py</code>, <code>launch.sh html|html5</code>, systemd <code>mesh_bot_reporting.*</code> — Statistik läuft über das Flask-Portal; <code>update.sh</code>/<code>install.sh</code> entfernen alte Reporting-Units</li>
 <li><strong>Orphan etc/</strong>: <code>yolo_vision.py</code>, <code>fakeNode.py</code>, <code>send-environment-metrics.py</code>, <code>3dttt.jpg</code>, <code>pong-bot.jpg</code>; versehentlich getracktes Root-<code>alert.txt</code>; tote README-Abschnitte zu bereits fehlenden EAS/ICAD-Skripten</li>
 <li><strong>Weitere ungenutzte Tools</strong>: <code>etc/simulator.py</code>, <code>etc/db_admin.py</code>, <code>modules/udp.py</code>, <code>script/injectDM.py</code>, <code>script/build_lora_logo.py</code>, <code>RELEASE_NOTES_v1.0.0.md</code></li>
 </ul>
-<h3 id="changed">Changed</h3>
+<h3 id="changed_1">Changed</h3>
 <ul>
 <li><strong><code>!sysinfo</code></strong>: ohne Packet-Counter; Host-Temperatur nur °C; statt Public IP die Portal-URL aus <code>[webAdmin] publicUrl</code> (z. B. <code>https://bot.chrishaef.de</code>); Local IP weiter nur Admin-DM</li>
 </ul>
@@ -72,7 +77,7 @@
 <li><strong>Admin BBS Group-DM</strong>: Kategorie mit Übersicht, Details je Group (Node/Status/Statuswechsel), Empfänger-Verlauf, Abbrechen/Löschen</li>
 <li><strong>Öffentliches Portal Group-DM</strong>: öffentliche Group-DMs mit Empfängerliste (Kurzname + Status je Node); Cache-Bust <code>style.css?v=24</code>; README/FAQ erwähnt Group-DM</li>
 </ul>
-<h3 id="changed_1">Changed</h3>
+<h3 id="changed_2">Changed</h3>
 <ul>
 <li><strong>BBS-DM Retention</strong>: zugestellte/bestätigte 1:1-DMs bleiben 24 h in <code>bbsdm.pkl</code> (Admin immer, öffentlich nur mit Öffentlich-Flag) statt nach Delivery/ACK zu verschwinden; Status „bestätigt“ inkl. Zeitstempel; öffentliches Portal liest dieselbe Queue wie Admin (kein Delivery-Log-Ghost); Auto-Purge nach 24 h bzw. Admin-Löschen; Group-DM analog (<code>user_acked_at</code>, 24 h-Purge für done/cancelled)</li>
 <li><strong>Admin CP Software Update</strong>: Button <strong>Software Update</strong> nur bei Helper + neuerem <code>origin/main</code> (oder laufendem Update); Badge „Update“ entfernt; Verfügbarkeits-Cache nach Abschluss invalidiert. Toolbar linksbündig (Schalter, dann Software Update → Neustarten → Herunterfahren); Passwort-/Log-Panel eigene Zeile darunter ohne Umspringen; auf schmalen Viewports Schalter oben, Buttons darunter. Status-/Log-Polling überlebt <code>mesh_bot</code>-Neustart still (Backoff, non-JSON/502); Fehler erst nach Timeout. Link-Status: „Statusabfrage fehlgeschlagen“ erst nach ~90 s Lücke. Cache-Bust <code>style.css?v=34</code>, <code>host-update.js?v=5</code>, <code>host-shutdown.js?v=5</code>, <code>link-status.js?v=7</code></li>
@@ -147,7 +152,7 @@
 <p><strong>Web-Portal Statistik</strong>: Funk-Hardware-/MQTT-Kacheln sind gegen Fehler abgesichert (Link-Status wird nur aus der bereits geladenen Radio-Laufzeit gelesen, Kachel-Rendering mit Fallback „—“); ein Fehler dort kann das Portal nicht mehr beeinträchtigen</p>
 </li>
 </ul>
-<h3 id="changed_2">Changed</h3>
+<h3 id="changed_3">Changed</h3>
 <ul>
 <li><strong>Admin-CP Übersicht</strong>: Hinweistext unter der DM-Zustell-Auswertung („Auswertung der letzten 24 Stunden … Voraussetzung: wantAckOnDm = True“) entfernt; Kacheln/Zahlen unverändert</li>
 <li><strong>Admin Mesh-DM</strong>: die Zeilen „Aktualisiert HH:MM:SS“ und „Alert-Text (File-Monitor): bearbeiten“ unter dem Eingabefeld entfallen (Route <code>/alert-text</code> bleibt).</li>
@@ -183,7 +188,7 @@
 <li><strong>Befehls-Throttling</strong>: Notify-once + teure-Befehl-Cooldowns; Admin-Seite <strong>Limits</strong></li>
 <li>Config: <code>locationRequestEnabled</code>, <code>locationRequestTimeoutSec</code>, <code>locationRequestCooldownSec</code></li>
 </ul>
-<h3 id="changed_3">Changed</h3>
+<h3 id="changed_4">Changed</h3>
 <ul>
 <li><strong><code>bootstrap.sh</code></strong>: klont/aktualisiert jetzt <code>/opt/Hessenbot</code> und startet den Wizard (bisher: venv + <code>config.ini</code> im aktuellen Verzeichnis); das alte Verhalten gibt es mit <code>bootstrap.sh --legacy</code></li>
 <li><strong>Pi-4-Installer</strong>: Antworten werden bei jedem Lauf gespeichert (Ablehnen der Wiederverwendung fragt alles neu); Node wird nach dem Schreiben zurückgelesen (Kanäle, Region, Preset, TX-Leistung, TX-Gate, mit zweitem Durchlauf, weil die Firmware TX beim ersten Setzen der Region aktiviert); Admin-Pakete werden gedrosselt gesendet (sonst verwirft die Node sie); apt ohne Conffile-Prompts und mit dpkg-Lock-Timeout; <code>MACAddressSource</code> via <code>config.d</code>; vorhandene Node-Identität muss vor dem Start bestätigt werden; Resume-Dienst bleibt bis zum Erfolg und zeigt Fehler beim Login; OBS-Schlüssel-Fingerprint gepinnt; GPS ist in dieser Version nicht Teil des Wizards; Hardware-Rückfrage ohne EEPROM-Treffer standardmäßig „nein“ (<code>--confirm-hardware</code>); Warnung + Bestätigung für das kurze TX-Fenster bei „Antenne: nein“ (<code>--accept-tx-window</code>, <code>tx_power</code> 1 dBm bis zur Freigabe); Rückfragen auch bei „Antworten wiederverwenden“; bei TX-Gate-Verletzung wird <code>meshtasticd</code> gestoppt; fehlgeschlagener Resume startet nicht bei jedem Boot erneut; abgewähltes HessenTest wird auf der Node deaktiviert (nur wenn Kanal #2 noch „HessenTest“ heißt)</li>
@@ -225,7 +230,7 @@
 <li>Repo-Metadaten: SECURITY, CONTRIBUTING, CODE_OF_CONDUCT, Issue/PR-Templates, Dependabot</li>
 <li>CI: pytest für Blitzwatch und Standort-Args auf Push/PR zu <code>main</code></li>
 </ul>
-<h3 id="changed_4">Changed</h3>
+<h3 id="changed_5">Changed</h3>
 <ul>
 <li>Install-/Service-Defaults auf <strong>Hessenbot</strong> / <code>/opt/Hessenbot</code></li>
 <li>Docker-Image/-Compose auf <code>hessenbot</code>; Container-TZ <code>Europe/Berlin</code></li>
@@ -249,7 +254,8 @@
 <h2 id="100-2026-05-19">[1.0.0] — 2026-05-19</h2>
 <p>Erstes Hessenbot-Release für Meshhessen (QSL-Ping, Web-Portal, DE-Warnungen, NodeDB-Karten-Fallback u. a.). Details: GitHub Release <code>v1.0.0</code>.</p>
 <h2 id="earlier-history">Earlier history</h2>
-<p>See Git commit history on <code>main</code> and upstream <a href="https://github.com/SpudGunMan/meshing-around">meshing-around</a> for older changes.</p></div>
+<p>See Git commit history on <code>main</code> and upstream <a href="https://github.com/SpudGunMan/meshing-around">meshing-around</a> for older changes.</p>
+</div>
 <script type="module">
 import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
 mermaid.initialize({ startOnLoad: true, theme: "dark" });
