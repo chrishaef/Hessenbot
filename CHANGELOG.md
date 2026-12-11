@@ -7,6 +7,7 @@ Notable changes for Hessenbot (Meshhessen). Format inspired by [Keep a Changelog
 ### Changed
 
 - **Dokumentation**: README neu strukturiert (Kap. Überblick / Betrieb / Architektur), Fokus Meshtastic + Meshhessen / Hessen; Screenshots unter `docs/images/`; Detailseiten `docs/betrieb.md` / `docs/architektur.md`; HTML-Vorschau `docs/site/`
+- **Danksagung** in der README: Erwähnung von SpudGunMan/meshing-around (Ursprung) und SMLunchen (Reviews, PRs, Support)
 
 ### Removed
 

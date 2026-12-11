@@ -247,3 +247,15 @@ touch .checkall && python3 modules/test_bot.py
 ## Bilder
 
 Alle Screenshots und Hardware-Grafiken: [`docs/images/`](docs/images/).
+
+---
+
+## Danksagung
+
+Hessenbot hat sich weit vom Ursprung entfernt, aber ohne die Vorarbeit am Upstream-Projekt gäbe es diesen Bot nicht:
+
+- **Kelly Keeton (K7MHI) / [SpudGunMan/meshing-around](https://github.com/SpudGunMan/meshing-around)** — Ursprungs-Repository und Grundlage, auf der Hessenbot aufgebaut hat. Auch wenn kaum noch Code 1:1 übrig ist: Danke für den Startpunkt und die freizügige Freigabe.
+
+Besonderer Dank an die Meshhessen-Community:
+
+- **[SMLunchen](https://github.com/SMLunchen)** — Reviews, Pull Requests, Hardware-/Installer-Unterstützung (u. a. RAK6421) und die vielen hilfreichen Rückmeldungen rund um Meshhessen.

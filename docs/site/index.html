@@ -1,6 +1,6 @@
 <!DOCTYPE html>
 <html lang="de"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width, initial-scale=1"/>
-<title>README.md</title>
+<title>Hessenbot</title>
 <style>
   :root { --bg:#0f1419; --fg:#e7ecf1; --muted:#9aa7b5; --card:#171e26; --accent:#3dd68c; --border:#2a3540; }
   * { box-sizing: border-box; }
@@ -88,7 +88,7 @@
 </ul>
 <h3 id="visuelle-tour">Visuelle Tour</h3>
 <h4 id="web-portal-offentlich">Web-Portal (öffentlich)</h4>
-<p><img alt="Statistik-Dashboard — Metriken, Aktivität, Top-Befehle, DM-Zustellung" src="/images/dashboard.png" /></p>
+<p><img alt="Statistik-Dashboard — Metriken, Aktivität, Top-Befehle, DM-Zustellung" src="/docs/images/dashboard.png" /></p>
 <table>
 <thead>
 <tr>
@@ -99,17 +99,17 @@
 </thead>
 <tbody>
 <tr>
-<td style="text-align: center;"><img alt="FAQ &amp; PKI-Check" src="/images/faq.png" /></td>
-<td style="text-align: center;"><img alt="BBS öffentlich &amp; DM-Warteschlange" src="/images/bbs.png" /></td>
-<td style="text-align: center;"><img alt="Blitzwatch Web" src="/images/mein-blitzwatch.png" /></td>
+<td style="text-align: center;"><img alt="FAQ &amp; PKI-Check" src="/docs/images/faq.png" /></td>
+<td style="text-align: center;"><img alt="BBS öffentlich &amp; DM-Warteschlange" src="/docs/images/bbs.png" /></td>
+<td style="text-align: center;"><img alt="Blitzwatch Web" src="/docs/images/mein-blitzwatch.png" /></td>
 </tr>
 </tbody>
 </table>
 <p>Weitere Seiten: <code>/befehle</code>, <code>/nodedb</code>, <code>/impressum</code>, <code>/datenschutz</code>. Admin-Login: <code>/admin</code>.</p>
-<p><img alt="Befehlsliste" src="/images/befehle.png" /></p>
-<p><img alt="NodeDB" src="/images/nodedb.png" /></p>
+<p><img alt="Befehlsliste" src="/docs/images/befehle.png" /></p>
+<p><img alt="NodeDB" src="/docs/images/nodedb.png" /></p>
 <h4 id="admin-control-panel">Admin Control Panel</h4>
-<p><img alt="Admin Übersicht — Verbindung, Host, System, Update" src="/images/admin-uebersicht.png" /></p>
+<p><img alt="Admin Übersicht — Verbindung, Host, System, Update" src="/docs/images/admin-uebersicht.png" /></p>
 <table>
 <thead>
 <tr>
@@ -119,8 +119,8 @@
 </thead>
 <tbody>
 <tr>
-<td style="text-align: center;"><img alt="Mesh-DM mit Lesebestätigung" src="/images/admin-mesh-dm.png" /></td>
-<td style="text-align: center;"><img alt="Node Settings Übersicht" src="/images/admin-node-settings.png" /></td>
+<td style="text-align: center;"><img alt="Mesh-DM mit Lesebestätigung" src="/docs/images/admin-mesh-dm.png" /></td>
+<td style="text-align: center;"><img alt="Node Settings Übersicht" src="/docs/images/admin-node-settings.png" /></td>
 </tr>
 </tbody>
 </table>
@@ -135,14 +135,14 @@
 </thead>
 <tbody>
 <tr>
-<td style="text-align: center;"><img alt="QSL-Antwort im Kanal" src="/images/mesh-channel-test-qsl.png" /></td>
-<td style="text-align: center;"><img alt="Kompakte DWD-Warnungen" src="/images/mesh-warning.png" /></td>
+<td style="text-align: center;"><img alt="QSL-Antwort im Kanal" src="/docs/images/mesh-channel-test-qsl.png" /></td>
+<td style="text-align: center;"><img alt="Kompakte DWD-Warnungen" src="/docs/images/mesh-warning.png" /></td>
 </tr>
 </tbody>
 </table>
 <p>BBS-DM Lesebestätigung und weitere Beispiele (Windows Client / App):</p>
-<p><img alt="Lesebestätigung ack id" src="/images/mesh-ack-dm.png" /></p>
-<p><img alt="!ping, !loc, !whois, !blitz" src="/images/mesh-befehle-web.png" /></p>
+<p><img alt="Lesebestätigung ack id" src="/docs/images/mesh-ack-dm.png" /></p>
+<p><img alt="!ping, !loc, !whois, !blitz" src="/docs/images/mesh-befehle-web.png" /></p>
 <table>
 <thead>
 <tr>
@@ -152,8 +152,8 @@
 </thead>
 <tbody>
 <tr>
-<td style="text-align: center;"><img alt="!trace / !bbspost" src="/images/trace-dm-app.png" /></td>
-<td style="text-align: center;"><img alt="!trace" src="/images/trace-dm-web.png" /></td>
+<td style="text-align: center;"><img alt="!trace / !bbspost" src="/docs/images/trace-dm-app.png" /></td>
+<td style="text-align: center;"><img alt="!trace" src="/docs/images/trace-dm-web.png" /></td>
 </tr>
 </tbody>
 </table>
@@ -224,17 +224,17 @@
 </thead>
 <tbody>
 <tr>
-<td style="text-align: center;"><img alt="Pi mit RAK6421 HAT" src="/images/hardware-pi-rak-overview.png" /></td>
-<td style="text-align: center;"><img alt="RAK13302 Modul" src="/images/hardware-rak13302.png" /></td>
+<td style="text-align: center;"><img alt="Pi mit RAK6421 HAT" src="/docs/images/hardware-pi-rak-overview.png" /></td>
+<td style="text-align: center;"><img alt="RAK13302 Modul" src="/docs/images/hardware-rak13302.png" /></td>
 </tr>
 </tbody>
 </table>
 <pre class="mermaid">flowchart LR
-  Ant[&quot;Antenne&quot;] --&gt; RAK[&quot;RAK13302&quot;]
-  RAK --&gt; HAT[&quot;RAK6421 HAT&quot;]
-  HAT --&gt; Pi[&quot;Pi 4\nmeshtasticd + Bot&quot;]
-  Pi --&gt; Web[&quot;Portal :5000&quot;]
-  Pi -. MQTT .-&gt; MH[&quot;Meshhessen&quot;]
+  Ant["Antenne"] --> RAK["RAK13302"]
+  RAK --> HAT["RAK6421 HAT"]
+  HAT --> Pi["Pi 4\nmeshtasticd + Bot"]
+  Pi --> Web["Portal :5000"]
+  Pi -. MQTT .-> MH["Meshhessen"]
 </pre>
 <p>Andere Interfaces (USB-LoRa, TCP zu remote <code>meshtasticd</code>) sind über <code>[interface]</code> in der Config möglich.</p>
 <h3 id="software-voraussetzungen">Software-Voraussetzungen</h3>
@@ -291,29 +291,29 @@ cp config.template config.ini   # UTF-8, Interface &amp; Web-Admin setzen
 </tbody>
 </table>
 <p>Meshhessen-typisch: <code>ignoreDefaultChannel = True</code>, Befehle auf Kanal <strong>1</strong> oder per DM.</p>
-<p>Update auf dem Pi: <code>sudo ./update.sh</code> (optional auch Admin-Button mit Root-Helper). Docker: <a href="/script/docker/README.html">script/docker/README.md</a>.</p>
+<p>Update auf dem Pi: <code>sudo ./update.sh</code> (optional auch Admin-Button mit Root-Helper). Docker: <a href="script/docker/README.md">script/docker/README.md</a>.</p>
 <hr />
 <h2 id="3-technische-architektur-entwickler-details">3. Technische Architektur &amp; Entwickler-Details</h2>
 <p>Ausführlich: <strong><a href="/docs/architektur.html">docs/architektur.md</a></strong> · Module: <strong><a href="/modules/README.html">modules/README.md</a></strong>.</p>
 <h3 id="systemarchitektur">Systemarchitektur</h3>
 <pre class="mermaid">flowchart TB
-  subgraph Mesh[&quot;Meshtastic&quot;]
-    Nodes[&quot;Funk-Nodes&quot;]
-    GW[&quot;MQTT-Gateway&quot;]
+  subgraph Mesh["Meshtastic"]
+    Nodes["Funk-Nodes"]
+    GW["MQTT-Gateway"]
   end
-  subgraph Host[&quot;Bot-Host&quot;]
-    MD[&quot;meshtasticd :4403&quot;]
-    Core[&quot;mesh_bot.py&quot;]
-    Flask[&quot;Flask\nstatic/portal/&quot;]
-    Store[&quot;data/ · logs/ · SQLite&quot;]
+  subgraph Host["Bot-Host"]
+    MD["meshtasticd :4403"]
+    Core["mesh_bot.py"]
+    Flask["Flask\nstatic/portal/"]
+    Store["data/ · logs/ · SQLite"]
   end
-  ExtAPI[&quot;NINA · DWD · Open-Meteo&quot;]
-  Nodes &lt;--&gt; GW
-  GW &lt;--&gt; MD
-  MD &lt;--&gt; Core
-  Core --&gt; Flask
-  Core &lt;--&gt; Store
-  Core --&gt; ExtAPI
+  ExtAPI["NINA · DWD · Open-Meteo"]
+  Nodes <--> GW
+  GW <--> MD
+  MD <--> Core
+  Core --> Flask
+  Core <--> Store
+  Core --> ExtAPI
 </pre>
 <p>Der Bot spricht die Node über die Meshtastic-Python-API (TCP/Serial) an. MQTT läuft über <code>meshtasticd</code>/Firmware — kein eigener MQTT-Stack im Repo. Das Web-UI startet im selben Prozess, wenn <code>[webAdmin]</code> aktiv ist.</p>
 <h3 id="verzeichnisstruktur-kurz">Verzeichnisstruktur (Kurz)</h3>
@@ -444,7 +444,18 @@ touch .checkall &amp;&amp; python3 modules/test_bot.py
 <p><strong>GNU GPL v3</strong> — siehe <a href="/LICENSE.html">LICENSE</a>. Meshtastic® ist eine Marke von Meshtastic LLC. <strong>Keine Gewährleistung — Nutzung auf eigenes Risiko.</strong> Bitte lokale Funkvorschriften beachten.</p>
 <hr />
 <h2 id="bilder">Bilder</h2>
-<p>Alle Screenshots und Hardware-Grafiken: <a href="/docs/images/index.html"><code>docs/images/</code></a>.</p></div>
+<p>Alle Screenshots und Hardware-Grafiken: <a href="/docs/images/index.html"><code>docs/images/</code></a>.</p>
+<hr />
+<h2 id="danksagung">Danksagung</h2>
+<p>Hessenbot hat sich weit vom Ursprung entfernt, aber ohne die Vorarbeit am Upstream-Projekt gäbe es diesen Bot nicht:</p>
+<ul>
+<li><strong>Kelly Keeton (K7MHI) / <a href="https://github.com/SpudGunMan/meshing-around">SpudGunMan/meshing-around</a></strong> — Ursprungs-Repository und Grundlage, auf der Hessenbot aufgebaut hat. Auch wenn kaum noch Code 1:1 übrig ist: Danke für den Startpunkt und die freizügige Freigabe.</li>
+</ul>
+<p>Besonderer Dank an die Meshhessen-Community:</p>
+<ul>
+<li><strong><a href="https://github.com/SMLunchen">SMLunchen</a></strong> — Reviews, Pull Requests, Hardware-/Installer-Unterstützung (u. a. RAK6421) und die vielen hilfreichen Rückmeldungen rund um Meshhessen.</li>
+</ul>
+</div>
 <script type="module">
 import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
 mermaid.initialize({ startOnLoad: true, theme: "dark" });
