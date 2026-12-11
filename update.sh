@@ -228,6 +228,20 @@ fi
 
 echo
 echo "----------------------------------------------"
+echo "Config backups: keep last 2 per kind, mode 600"
+echo "----------------------------------------------"
+# Idempotent: prune known backup patterns only (never config.ini / users.db / data/).
+# Work files config_new.ini + ini_merge_log.txt are hardened, not deleted.
+# Failures must not abort the update.
+if ( cd "$REPO_ROOT" && PYTHONPATH="$REPO_ROOT${PYTHONPATH:+:$PYTHONPATH}" \
+        python3 -m modules.config_backup_prune ); then
+    :
+else
+    echo "WARN: config backup prune exited unexpectedly — continuing."
+fi
+
+echo
+echo "----------------------------------------------"
 echo "Web-Admin: Bootstrap-Passwort hashen (falls Klartext)"
 echo "----------------------------------------------"
 # Idempotent: only plaintext [webAdmin] password → Werkzeug hash. Never aborts update.

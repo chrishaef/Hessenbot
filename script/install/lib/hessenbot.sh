@@ -74,6 +74,14 @@ setup_config_ini() {
         log "config.ini aus config.template erzeugt."
     fi
 
+    # Config backups: retain last two per kind, mode 600 (never abort install).
+    if [[ "$DRY_RUN" != "1" ]] && [[ -f "$HB_DIR/modules/config_backup_prune.py" ]]; then
+        if ! ( cd "$HB_DIR" && PYTHONPATH="$HB_DIR${PYTHONPATH:+:$PYTHONPATH}" \
+                python3 -m modules.config_backup_prune ); then
+            warn "config backup prune fehlgeschlagen — Installation geht weiter."
+        fi
+    fi
+
     if [[ "$DRY_RUN" == "1" && ! -f "$cfg" ]]; then
         log "[dry-run] ini_set: interface.type=tcp, hostname=localhost, interface2.enabled=False, location lat/lon=${LAT}/${LON}, webAdmin enabled=$([[ "${WEB_ADMIN:-0}" == "1" ]] && echo True || echo False)"
         return 0
