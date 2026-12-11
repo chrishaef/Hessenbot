@@ -56,7 +56,7 @@ python3 script/configMerge.py
 **What it does:**  
 - Writes a reference merge to `config_new.ini` (template + your overrides).
 - **Additively** updates `config.ini`: only missing keys/sections from `config.template` are appended (with template default value and preceding comment). Existing values, comments, and custom keys are never changed or removed.
-- Backs up to `config.ini.bak` and `config.ini.bak.<UTC-timestamp>` before writing; writes are atomic (UTF-8). On failure `config.ini` stays untouched.
+- Backs up to `config.ini.bak` and `config.ini.bak.<UTC-timestamp>` before writing (mode 600); writes are atomic (UTF-8). On failure `config.ini` stays untouched. `modules/config_backup_prune.py` keeps the last two backups per kind.
 - Logs added keys without dumping secret-looking values.
 
 `update.sh` calls this by default; `./update.sh --no-merge` skips it.

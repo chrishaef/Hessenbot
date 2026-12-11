@@ -57,7 +57,17 @@ def merge_configs(default_config_path: str, user_config_path: str, output_config
 
 
 def backup_config(config_path: str, backup_path: str) -> None:
+    """Copy config.ini to a backup path and harden to mode 600 (owner like source)."""
     shutil.copyfile(config_path, backup_path)
+    try:
+        from modules.config_backup_prune import harden_secret_file
+
+        harden_secret_file(backup_path, ref_path=config_path)
+    except Exception:
+        try:
+            os.chmod(backup_path, 0o600)
+        except OSError:
+            pass
 
 
 def _is_secret_key(key: str) -> bool:
@@ -366,6 +376,14 @@ def apply_additive_to_config_ini(
         atomic_write_utf8(user_config_path, new_text)
     except OSError as e:
         return False, f"Error writing config.ini (left untouched): {e}", []
+
+    # Retain last two backups per kind; never abort the merge on prune failure.
+    try:
+        from modules.config_backup_prune import prune_repo_config_backups
+
+        prune_repo_config_backups(base_dir)
+    except Exception:
+        pass
 
     return True, f"Config.ini updated additively (backup: {os.path.basename(backup_path)}).", changes
 

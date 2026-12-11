@@ -6,6 +6,7 @@ Notable changes for Hessenbot (Meshhessen). Format inspired by [Keep a Changelog
 
 ### Added
 
+- **Config-Backup-Rotation**: `update.sh` / Installer / `configMerge` behalten pro Backup-Art nur die letzten zwei (`config.ini.bak.<ts>`, `config.ini.hessenbot-<ts>`, Legacy `config.bak*`), setzen Rechte 600 (Besitzer wie `config.ini`); ältere werden idempotent entfernt. `config_new.ini` / `ini_merge_log.txt` sind Arbeitsdateien (härten, nicht löschen). Nie `config.ini` / `users.db` / `data/`. Fehler brechen das Update nicht ab
 - **Bootstrap-Passwort-Hash bei update.sh**: Klartext in `[webAdmin] password` wird idempotent zu einem Werkzeug-Hash (scrypt) migriert — atomisch, mode 600, Verifikation vor Löschen des Klartext-Backups; `config_new.ini`/alte `config.ini.bak*` werden mitgesäubert. Env `HESSENBOT_WEB_PASSWORD` bleibt unangetastet. Fehler brechen das Update nicht ab
 - **ACP CSRF flächendeckend**: alle authentifizierten zustandsändernden POSTs (inkl. Link-Control, Mesh-Send, Nodes-Remove, Limits-Reset, Formulare) brauchen Session-Token; Meta/`csrf.js` füllt Formulare und `fetch`; klare Fehlermeldung „Seite neu laden“. Node-Settings nutzt dasselbe Token (Legacy-Key wird weiter akzeptiert).
 - **Secrets-Rechte + Bootstrap-Passwort**: `etc/set-permissions.sh` setzt `config.ini` und ACP-`users.db` auf `600` (Service-User, idempotent, ohne Dateien neu anzulegen); Bootstrap-Login vergleicht timing-sicher bzw. akzeptiert optional Werkzeug-Hashes — bestehende Klartext-Passwörter bleiben gültig
