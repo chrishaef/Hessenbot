@@ -244,7 +244,7 @@ chmod +x update.sh
 - Updates Python deps in `./venv` when present.
 - Copies a custom scheduler template if not already present.
 - **Config merge** via `script/configMerge.py`: additively inserts missing keys/sections from `config.template` into `config.ini` (keeps all existing values/comments/custom keys; backup `config.ini.bak` / timestamped; atomic write; on error leaves `config.ini` untouched). Also writes `config_new.ini` as a reference. Skip with `./update.sh --no-merge`.
-- Restarts enabled systemd units (`mesh_bot.service`, reporting timer) — no full system reboot.
+- Restarts enabled systemd units (`mesh_bot.service` only) and removes leftover legacy `mesh_bot_reporting.*` units if present — no full system reboot.
 - Provides status messages and logs for troubleshooting (`ini_merge_log.txt`).
 
 ### Admin CP
