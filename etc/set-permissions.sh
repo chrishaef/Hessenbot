@@ -47,12 +47,23 @@ echo "Owner:      $TARGET_USER:$TARGET_USER"
 
 mkdir -p "$REPO_ROOT/logs" "$REPO_ROOT/data"
 
+# Prefer venv python (same as update.sh / mesh_bot); paths helper is stdlib-only.
+HB_PYTHON="$REPO_ROOT/venv/bin/python"
+if [ ! -x "$HB_PYTHON" ]; then
+  HB_PYTHON="$REPO_ROOT/venv/bin/python3"
+fi
+if [ ! -x "$HB_PYTHON" ]; then
+  HB_PYTHON="$(command -v python3 || true)"
+fi
+
 mapfile -t RUNTIME_FILES < <(
-  PYTHONPATH="$REPO_ROOT" python3 -c "
+  if [ -n "$HB_PYTHON" ]; then
+    PYTHONPATH="$REPO_ROOT" "$HB_PYTHON" -c "
 from modules.paths import runtime_writable_paths_from_config
 for p in runtime_writable_paths_from_config('${REPO_ROOT}/config.ini'):
     print(p)
 " 2>/dev/null || true
+  fi
 )
 
 if [ "${#RUNTIME_FILES[@]}" -eq 0 ]; then
@@ -107,12 +118,16 @@ if [ -f "$REPO_ROOT/config.ini" ]; then
 fi
 
 users_db_rel="$(
-  PYTHONPATH="$REPO_ROOT" python3 -c "
+  if [ -n "$HB_PYTHON" ]; then
+    PYTHONPATH="$REPO_ROOT" "$HB_PYTHON" -c "
 import configparser, os
 c = configparser.ConfigParser()
 c.read('${REPO_ROOT}/config.ini', encoding='utf-8')
 print((c.get('webAdmin', 'users_db', fallback='data/web_admin_users.db') or '').strip() or 'data/web_admin_users.db')
 " 2>/dev/null || echo "data/web_admin_users.db"
+  else
+    echo "data/web_admin_users.db"
+  fi
 )"
 case "$users_db_rel" in
   /*) users_db_path="$users_db_rel" ;;

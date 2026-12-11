@@ -84,19 +84,64 @@ class BootstrapPwMigrateTests(unittest.TestCase):
                 self.assertNotEqual(val, "PlainCopy42!")
 
     def test_verify_failure_restores_plaintext(self):
+        from werkzeug.security import generate_password_hash
+
         with tempfile.TemporaryDirectory() as td:
             cfg = self._write_cfg(td, "KeepMePlain1")
-            with patch(
-                "modules.bootstrap_pw_migrate.passwords_match",
-                side_effect=[True, False],
-            ):
+            calls = {"n": 0}
+
+            def check(_stored: str, _provided: str) -> bool:
+                calls["n"] += 1
                 # First call: self-check on generated hash (True).
                 # Second: post-write verify (False) → restore.
+                return calls["n"] == 1
+
+            with patch.object(
+                mig,
+                "_load_werkzeug_hashing",
+                return_value=(generate_password_hash, check, None),
+            ):
                 status, msg = mig.migrate_config_password(cfg)
             self.assertEqual(status, "error", msg)
             with open(cfg, encoding="utf-8") as fh:
                 val = mig.get_ini_value(fh.read(), "webAdmin", "password")
             self.assertEqual(val, "KeepMePlain1")
+
+    def test_empty_password_skips_without_werkzeug(self):
+        with tempfile.TemporaryDirectory() as td:
+            cfg = self._write_cfg(td, "")
+            with patch.object(
+                mig,
+                "_load_werkzeug_hashing",
+                return_value=(None, None, "werkzeug not installed — test"),
+            ) as load_mock:
+                status, msg = mig.migrate_config_password(cfg)
+            self.assertEqual(status, "skipped", msg)
+            self.assertIn("password empty", msg)
+            # Lazy loader must not be needed for empty password.
+            load_mock.assert_not_called()
+
+    def test_plaintext_without_werkzeug_errors_cleanly(self):
+        with tempfile.TemporaryDirectory() as td:
+            cfg = self._write_cfg(td, "NeedsHashNow1")
+            before = open(cfg, encoding="utf-8").read()
+            with patch.object(
+                mig,
+                "_load_werkzeug_hashing",
+                return_value=(
+                    None,
+                    None,
+                    "werkzeug not installed — run via venv "
+                    "(./venv/bin/python -m modules.bootstrap_pw_migrate); "
+                    "ImportError: No module named 'werkzeug'",
+                ),
+            ):
+                status, msg = mig.migrate_config_password(cfg)
+            self.assertEqual(status, "error", msg)
+            self.assertIn("werkzeug", msg.lower())
+            self.assertNotIn("Traceback", msg)
+            with open(cfg, encoding="utf-8") as fh:
+                self.assertEqual(fh.read(), before)
 
     def test_cli_never_nonzero(self):
         with tempfile.TemporaryDirectory() as td:
