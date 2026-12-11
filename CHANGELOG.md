@@ -4,6 +4,15 @@ Notable changes for Hessenbot (Meshhessen). Format inspired by [Keep a Changelog
 
 ## [Unreleased]
 
+## [2.0.0] — 2026-12-11
+
+### Breaking
+
+- **Echte Funk-Hardware statt virtuellem Node**: Primärer Betrieb ist Raspberry Pi 4 + RAK6421/RAK13302 mit `meshtasticd` (nativer Installer). Der frühere Fokus auf virtuelle/Multi-Interface-Setups gilt nicht mehr als Zielplattform.
+- **Ein Funk-Interface**: Admin Mesh-DM/Kanal ohne Interface-/Radio-Auswahl — Versand über das einzige verbundene Interface; NodeDB-Schnittstellen-Umschalter ausgeblendet.
+- **Legacy-Reports und Orphan-Tools entfernt**: HTML-Report-Generatoren (`launch.sh html|html5`, `mesh_bot_reporting.*`) sowie ungenutzte Simulator-/UDP-/Inject-Hilfen — Statistik nur noch über das Flask-Portal.
+- **`bootstrap.sh`**: klont/aktualisiert `/opt/Hessenbot` und startet den Wizard (altes Verhalten nur noch mit `bootstrap.sh --legacy`).
+
 ### Changed
 
 - **Dokumentation**: README neu strukturiert (Kap. Überblick / Betrieb / Architektur), Fokus Meshtastic + Meshhessen / Hessen; Screenshots unter `docs/images/`; Detailseiten `docs/betrieb.md` / `docs/architektur.md`; HTML-Vorschau `docs/site/`
