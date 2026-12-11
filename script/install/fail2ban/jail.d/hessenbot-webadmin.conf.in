@@ -1,0 +1,17 @@
+# Hessenbot Admin CP login jail (installed by script/install/fail2ban-webadmin.sh).
+# Reads logs/web_auth.log. Ban action writes to web_auth_deny.list (Flask enforces).
+# ignoreip: never ban loopback / Tailscale CGNAT / RFC1918 (no self-lockout on LAN).
+#
+# Cloudflare: do not switch this jail to iptables/nftables against the tunnel peer.
+# Optional: add a Cloudflare WAF action separately if you have an API token.
+
+[hessenbot-webadmin]
+enabled = true
+filter = hessenbot-webadmin
+logpath = __LOG_PATH__
+backend = auto
+maxretry = 10
+findtime = 600
+bantime = 3600
+ignoreip = 127.0.0.1/8 ::1 100.64.0.0/10 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16
+action = hessenbot-webadmin-deny

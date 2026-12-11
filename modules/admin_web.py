@@ -31,7 +31,6 @@ from flask import (
     url_for,
 )
 from flask_limiter import Limiter
-from flask_limiter.util import get_remote_address
 from flask_login import (
     LoginManager,
     current_user,
@@ -40,6 +39,8 @@ from flask_login import (
     logout_user,
 )
 from markupsafe import Markup
+
+from modules import web_security as websec
 
 
 def _abs_path(rel_or_abs: str) -> str:
@@ -110,6 +111,9 @@ def create_app(
     admin_password: str,
     secret_key: str,
     users_db_path: Optional[str] = None,
+    trust_cloudflare_headers: bool = True,
+    security_headers: bool = True,
+    auth_fail_log: bool = True,
 ):
     app = Flask(
         __name__,
@@ -121,6 +125,17 @@ def create_app(
     app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
     app.config["REMEMBER_COOKIE_SAMESITE"] = "Lax"
     app.config["SESSION_COOKIE_HTTPONLY"] = True
+    app.config["REMEMBER_COOKIE_HTTPONLY"] = True
+    # Secure is applied per-request when the request is HTTPS (incl. behind cloudflared).
+    app.config["SESSION_COOKIE_SECURE"] = False
+    app.config["REMEMBER_COOKIE_SECURE"] = False
+    app.config["HB_TRUST_CLOUDFLARE_HEADERS"] = bool(trust_cloudflare_headers)
+    app.config["HB_SECURITY_HEADERS"] = bool(security_headers)
+    app.config["HB_AUTH_FAIL_LOG"] = bool(auth_fail_log)
+    app.config["HB_LOG_DIR"] = log_dir
+    app.session_interface = websec.HessenbotSessionInterface(
+        trust_cloudflare=bool(trust_cloudflare_headers)
+    )
 
     dateien = {
         "direktnachricht": alert_path,
@@ -144,11 +159,31 @@ def create_app(
             store=user_store,
         )
 
-    limiter = Limiter(get_remote_address, app=app, default_limits=[])
+    def _trust_cf() -> bool:
+        return bool(app.config.get("HB_TRUST_CLOUDFLARE_HEADERS", True))
+
+    def _client_ip() -> str:
+        return websec.client_ip(request, trust_cloudflare=_trust_cf())
+
+    limiter = Limiter(
+        websec.limiter_key_func(trust_cloudflare=bool(trust_cloudflare_headers)),
+        app=app,
+        default_limits=[],
+    )
 
     @app.before_request
     def _enforce_acp_capabilities():
         return awa.enforce_endpoint_access(request.endpoint)
+
+    @app.after_request
+    def _apply_security_headers(response):
+        for key, value in websec.security_headers_for_request(
+            request,
+            enabled=bool(app.config.get("HB_SECURITY_HEADERS", True)),
+            trust_cloudflare=_trust_cf(),
+        ).items():
+            response.headers.setdefault(key, value)
+        return response
 
     def _admin_tabs_html(active: str) -> str:
         # Effective perms (role preset + per-user overrides); hide tabs without access.
@@ -468,16 +503,29 @@ def create_app(
             return redirect(url_for("choose"))
         error = ""
         if request.method == "POST":
-            user = awa.authenticate(
-                username=request.form.get("username") or "",
-                password=request.form.get("password") or "",
-                bootstrap_username=admin_username,
-                bootstrap_password=admin_password,
-                store=user_store,
+            username_attempt = request.form.get("username") or ""
+            ip = _client_ip()
+            denied = websec.is_ip_denied(
+                ip, log_dir=str(app.config.get("HB_LOG_DIR") or log_dir)
             )
+            user = None
+            if not denied:
+                user = awa.authenticate(
+                    username=username_attempt,
+                    password=request.form.get("password") or "",
+                    bootstrap_username=admin_username,
+                    bootstrap_password=admin_password,
+                    store=user_store,
+                )
             if user is not None:
                 login_user(user)
                 return redirect(url_for("choose"))
+            websec.log_login_failure(
+                log_dir=str(app.config.get("HB_LOG_DIR") or log_dir),
+                ip=ip,
+                username=username_attempt,
+                enabled=bool(app.config.get("HB_AUTH_FAIL_LOG", True)),
+            )
             error = "Falsche Anmeldedaten."
         err_html = (
             f'<p class="alert alert-danger">{html_escape(error)}</p>' if error else ""
@@ -1774,7 +1822,7 @@ def create_app(
     # ── Service-API (Token statt Browser-Login): DM-Versand für externe Dienste ──
     # Verwaltung: Admin-Tab „API“. Auth über modules.service_api (Hash / Env).
     def _service_api_client_ip() -> str:
-        return (request.headers.get("X-Forwarded-For") or request.remote_addr or "").split(",")[0].strip()
+        return _client_ip()
 
     def _service_api_authorize():
         """Returns (service_api_module, None) or (None, (response, status, error_code))."""
@@ -4526,6 +4574,11 @@ def start_admin_web_background():
         admin_password=pw,
         secret_key=sk,
         users_db_path=awa.resolve_users_db_path(users_db),
+        trust_cloudflare_headers=bool(
+            getattr(my_settings, "web_admin_trust_cloudflare_headers", True)
+        ),
+        security_headers=bool(getattr(my_settings, "web_admin_security_headers", True)),
+        auth_fail_log=bool(getattr(my_settings, "web_admin_auth_fail_log", True)),
     )
 
     host = my_settings.web_admin_host

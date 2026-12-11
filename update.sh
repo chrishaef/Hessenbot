@@ -176,6 +176,13 @@ if [[ -f script/install/hostupdate.sh ]]; then
         || echo "WARN: hostupdate.sh install-helper failed (non-fatal)."
 fi
 
+if [[ -f script/install/fail2ban-webadmin.sh ]]; then
+    echo
+    echo ">> Installing/refreshing fail2ban jail for Admin login (hessenbot-webadmin)"
+    $SUDO bash script/install/fail2ban-webadmin.sh install --repo "$REPO_ROOT" \
+        || echo "WARN: fail2ban-webadmin.sh install failed (non-fatal)."
+fi
+
 echo
 echo "----------------------------------------------"
 echo "Python dependencies (venv)"

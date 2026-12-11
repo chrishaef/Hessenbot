@@ -6,6 +6,7 @@ Notable changes for Hessenbot (Meshhessen). Format inspired by [Keep a Changelog
 
 ### Added
 
+- **Web-Admin Härtung**: echte Client-IP hinter Cloudflare (`CF-Connecting-IP` nur bei Loopback-Peer/cloudflared) für Login-Rate-Limit; fehlgeschlagene Logins in `logs/web_auth.log` (fail2ban); Jail/Action-Vorlage `script/install/fail2ban-webadmin.sh` (Installer/`update.sh`, Ban → `logs/web_auth_deny.list`, ignoreip LAN/Tailscale/Loopback); Session-Cookie `Secure` automatisch bei HTTPS; Security-Header (CSP, X-Frame-Options, nosniff, Referrer-Policy, HSTS nur bei HTTPS). Config: `trustCloudflareHeaders`, `securityHeaders`, `authFailLog` (Defaults True)
 - **`/befehle`: „Wo antwortet der Bot?“**: Übersicht ganz oben pro Kanal (Name vom Funkgerät) — Befehle mit `!` → Antwort per DM oder im Kanal, „test“ → Langantwort oder nur Emoji-Reaktion, sonst „nicht überwacht“. Abgeleitet aus `respond_by_dm_only`, `defaultChannel`, `ignoreDefaultChannel`, `ignoreChannels` und `[channelTest]`
 
 ### Fixed

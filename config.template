@@ -570,6 +570,13 @@ log_dir =
 publicUrl =
 # TCP-Ziel für Host-Kachel „Online“ (host:port). Default 1.1.1.1:443; Timeout/Cache im Bot.
 hostNetCheckTarget = 1.1.1.1:443
+# CF-Connecting-IP / X-Forwarded-Proto / CF-Visitor nur vertrauen, wenn der TCP-Peer Loopback ist (cloudflared).
+# Spoofing von LAN/Tailscale aus wird ignoriert. False = immer request.remote_addr.
+trustCloudflareHeaders = True
+# Security-Header (CSP, X-Frame-Options DENY, nosniff, Referrer-Policy; HSTS nur bei HTTPS-Anfragen).
+securityHeaders = True
+# Fehlgeschlagene /admin-Logins nach logs/web_auth.log (fail2ban-lesbar). Keine Passwörter.
+authFailLog = True
 
 # Impressum für die öffentliche Webseite (/impressum) — Pflichtangaben des Betreibers
 impressumOperator =
