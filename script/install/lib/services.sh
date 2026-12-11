@@ -47,13 +47,20 @@ EOF
 
 remove_legacy_reporting_units() {
     # Old static HTML report timer (replaced by Flask portal). Safe if absent.
+    # reset-failed: a unit that already failed keeps the system "degraded" after its file is gone.
+    local unit
     for unit in mesh_bot_reporting.timer mesh_bot_reporting.service; do
-        if systemctl cat "$unit" &>/dev/null; then
+        if [[ -e "/etc/systemd/system/$unit" ]] || systemctl cat "$unit" &>/dev/null; then
             run systemctl disable --now "$unit" || true
-            rm -f "/etc/systemd/system/$unit"
+            run rm -f "/etc/systemd/system/$unit" \
+                "/etc/systemd/system/timers.target.wants/$unit" \
+                "/etc/systemd/system/multi-user.target.wants/$unit" || true
         fi
     done
     run systemctl daemon-reload || true
+    if systemctl list-units --all --plain --no-legend 'mesh_bot_reporting.*' 2>/dev/null | grep -q .; then
+        run systemctl reset-failed mesh_bot_reporting.timer mesh_bot_reporting.service || true
+    fi
 }
 
 install_hessenbot_services() {
