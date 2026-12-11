@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="de"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>SECURITY.md</title>
+<style>
+  :root { --bg:#0f1419; --fg:#e7ecf1; --muted:#9aa7b5; --card:#171e26; --accent:#3dd68c; --border:#2a3540; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family:"Segoe UI",system-ui,sans-serif; background:var(--bg); color:var(--fg); line-height:1.55; }
+  .wrap { max-width:980px; margin:0 auto; padding:1.5rem 1.25rem 4rem; }
+  .banner,.nav { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:.85rem 1rem; margin-bottom:1rem; color:var(--muted); font-size:.95rem; }
+  .banner strong,.nav a { color:var(--accent); }
+  .nav a { margin-right:.85rem; text-decoration:none; }
+  .nav a:hover { text-decoration:underline; }
+  h1,h2,h3 { line-height:1.25; }
+  h1 { font-size:2rem; margin-top:0; }
+  h2 { margin-top:2.2rem; padding-bottom:.35rem; border-bottom:1px solid var(--border); }
+  a { color:var(--accent); }
+  table { width:100%; border-collapse:collapse; margin:1rem 0; font-size:.95rem; }
+  th,td { border:1px solid var(--border); padding:.55rem .65rem; vertical-align:top; }
+  th { background:#1c2530; }
+  img { max-width:100%; height:auto; border-radius:10px; border:1px solid var(--border); background:#0a0e12; }
+  code { background:#1c2530; padding:.1rem .35rem; border-radius:4px; font-size:.92em; }
+  pre { background:#1c2530; padding:.9rem 1rem; border-radius:10px; overflow-x:auto; border:1px solid var(--border); }
+  pre code { background:none; padding:0; }
+  pre.mermaid { background:#10161c; text-align:center; }
+  blockquote { margin:1rem 0; padding:.6rem 1rem; border-left:3px solid var(--accent); background:var(--card); color:var(--muted); }
+  hr { border:none; border-top:1px solid var(--border); margin:2rem 0; }
+</style>
+</head><body><div class="wrap">
+<div class="banner"><strong>Dokumentationsvorschau</strong> — verlinkte Markdown-Seiten als HTML.</div>
+
+<div class="nav">
+  <a href="/">README</a>
+  <a href="/docs/betrieb.html">Betrieb</a>
+  <a href="/docs/architektur.html">Architektur</a>
+  <a href="/INSTALL.html">INSTALL</a>
+  <a href="/modules/README.html">Module</a>
+  <a href="/CHANGELOG.html">CHANGELOG</a>
+  <a href="/SECURITY.html">SECURITY</a>
+  <a href="/CONTRIBUTING.html">CONTRIBUTING</a>
+</div>
+<h1 id="security-policy">Security Policy</h1>
+<h2 id="supported-versions">Supported versions</h2>
+<p>Hessenbot is developed as <strong>rolling code</strong> on the <code>main</code> branch. Security fixes are applied there; please update regularly (<code>git pull</code> / your deploy process).</p>
+<table>
+<thead>
+<tr>
+<th>Branch / release</th>
+<th>Supported</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>main</code> (latest)</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>Older commits / forks without updates</td>
+<td>No</td>
+</tr>
+</tbody>
+</table>
+<h2 id="reporting-a-vulnerability">Reporting a vulnerability</h2>
+<p>Please <strong>do not</strong> open a public GitHub issue for security-sensitive findings (e.g. auth bypass, remote code execution, exposure of secrets, privilege escalation in the web admin).</p>
+<p>Prefer one of these:</p>
+<ol>
+<li><strong>GitHub Security Advisory</strong> (private): Repository → Security → Advisories → “New draft security advisory” (if enabled for the repo)</li>
+<li><strong>Private contact</strong> via a GitHub issue titled <code>[SECURITY]</code> <strong>without</strong> exploit details, asking for a secure channel — or open a draft advisory as above</li>
+</ol>
+<p>Include what you can safely share:</p>
+<ul>
+<li>Affected version / commit</li>
+<li>Description of the issue and impact</li>
+<li>Steps to reproduce (or a proof-of-concept)</li>
+<li>Whether you plan a public disclosure timeline</li>
+</ul>
+<p>You should hear back within a few days when possible. Please give a reasonable time to fix before public disclosure.</p>
+<h2 id="scope-examples">Scope (examples)</h2>
+<p>In scope:</p>
+<ul>
+<li>Web admin authentication / session handling</li>
+<li>Unauthenticated access to admin-only or node-specific settings</li>
+<li>Injection or path traversal in the Flask UI / file viewers</li>
+<li>Accidental leakage of <code>config.ini</code> secrets, API keys, or mesh credentials through the UI or logs exposed by the app</li>
+</ul>
+<p>Out of scope / expected behaviour:</p>
+<ul>
+<li>Mesh traffic is radio/MQTT and <strong>not confidential</strong> by design of the network</li>
+<li>Public dashboard showing mesh-derived stats, NodeDB excerpts, BBS posts</li>
+<li>Issues that only affect misconfigured deployments (e.g. <code>webAdmin</code> exposed to the internet with a weak password)</li>
+</ul>
+<h2 id="hardening-tips-for-operators">Hardening tips for operators</h2>
+<ul>
+<li>Set a strong <code>[webAdmin]</code> password (or <code>HESSENBOT_WEB_PASSWORD</code>) and <code>secret_key</code> / <code>HESSENBOT_WEB_SECRET</code></li>
+<li>Do not commit <code>config.ini</code>, credentials, or private keys</li>
+<li>Prefer binding the web UI behind a reverse proxy / VPN when exposing beyond LAN</li>
+<li>Keep Python dependencies and the host OS updated</li>
+<li>Fill in Impressum / contact fields if the portal is public</li>
+<li>Service-API (<code>/api/v1/*</code>): enable only when needed (Admin → <strong>API</strong>); generate the token there (shown once) or set <code>HESSENBOT_API_TOKEN</code>; never commit the plaintext token; treat the API like admin access (LAN/VPN / reverse proxy)</li>
+</ul></div>
+<script type="module">
+import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
+mermaid.initialize({ startOnLoad: true, theme: "dark" });
+</script></body></html>

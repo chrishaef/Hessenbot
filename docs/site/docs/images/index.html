@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="de"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>README.md</title>
+<style>
+  :root { --bg:#0f1419; --fg:#e7ecf1; --muted:#9aa7b5; --card:#171e26; --accent:#3dd68c; --border:#2a3540; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family:"Segoe UI",system-ui,sans-serif; background:var(--bg); color:var(--fg); line-height:1.55; }
+  .wrap { max-width:980px; margin:0 auto; padding:1.5rem 1.25rem 4rem; }
+  .banner,.nav { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:.85rem 1rem; margin-bottom:1rem; color:var(--muted); font-size:.95rem; }
+  .banner strong,.nav a { color:var(--accent); }
+  .nav a { margin-right:.85rem; text-decoration:none; }
+  .nav a:hover { text-decoration:underline; }
+  h1,h2,h3 { line-height:1.25; }
+  h1 { font-size:2rem; margin-top:0; }
+  h2 { margin-top:2.2rem; padding-bottom:.35rem; border-bottom:1px solid var(--border); }
+  a { color:var(--accent); }
+  table { width:100%; border-collapse:collapse; margin:1rem 0; font-size:.95rem; }
+  th,td { border:1px solid var(--border); padding:.55rem .65rem; vertical-align:top; }
+  th { background:#1c2530; }
+  img { max-width:100%; height:auto; border-radius:10px; border:1px solid var(--border); background:#0a0e12; }
+  code { background:#1c2530; padding:.1rem .35rem; border-radius:4px; font-size:.92em; }
+  pre { background:#1c2530; padding:.9rem 1rem; border-radius:10px; overflow-x:auto; border:1px solid var(--border); }
+  pre code { background:none; padding:0; }
+  pre.mermaid { background:#10161c; text-align:center; }
+  blockquote { margin:1rem 0; padding:.6rem 1rem; border-left:3px solid var(--accent); background:var(--card); color:var(--muted); }
+  hr { border:none; border-top:1px solid var(--border); margin:2rem 0; }
+</style>
+</head><body><div class="wrap">
+<div class="banner"><strong>Dokumentationsvorschau</strong> — verlinkte Markdown-Seiten als HTML.</div>
+
+<div class="nav">
+  <a href="/">README</a>
+  <a href="/docs/betrieb.html">Betrieb</a>
+  <a href="/docs/architektur.html">Architektur</a>
+  <a href="/INSTALL.html">INSTALL</a>
+  <a href="/modules/README.html">Module</a>
+  <a href="/CHANGELOG.html">CHANGELOG</a>
+  <a href="/SECURITY.html">SECURITY</a>
+  <a href="/CONTRIBUTING.html">CONTRIBUTING</a>
+</div>
+<h1 id="bilder-fur-die-dokumentation">Bilder für die Dokumentation</h1>
+<p>Pfad in der Doku: <code>docs/images/&lt;dateiname&gt;.png</code>. Empfohlene Breite: ca. <strong>900–1400 px</strong>. Keine Passwörter oder Tokens.</p>
+<h2 id="portal-admin">Portal &amp; Admin</h2>
+<table>
+<thead>
+<tr>
+<th>Datei</th>
+<th>Inhalt</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>dashboard.png</code></td>
+<td>Öffentliches Statistik-Dashboard (<code>/</code>)</td>
+</tr>
+<tr>
+<td><code>befehle.png</code></td>
+<td>Befehlsliste (<code>/befehle</code>)</td>
+</tr>
+<tr>
+<td><code>nodedb.png</code></td>
+<td>Öffentliche NodeDB</td>
+</tr>
+<tr>
+<td><code>faq.png</code></td>
+<td>FAQ &amp; PKI-Check</td>
+</tr>
+<tr>
+<td><code>bbs.png</code></td>
+<td>BBS öffentlich, DM-Warteschlange, Group-DM</td>
+</tr>
+<tr>
+<td><code>mein-blitzwatch.png</code></td>
+<td>Blitzwatch-Web (<code>/mein-blitzwatch</code>)</td>
+</tr>
+<tr>
+<td><code>admin-uebersicht.png</code></td>
+<td>Admin Übersicht (Host/System)</td>
+</tr>
+<tr>
+<td><code>admin-mesh-dm.png</code></td>
+<td>Admin Mesh-DM mit BBS-ACK</td>
+</tr>
+<tr>
+<td><code>admin-node-settings.png</code></td>
+<td>Node Settings Übersicht</td>
+</tr>
+</tbody>
+</table>
+<h2 id="mesh-clients">Mesh-Clients</h2>
+<table>
+<thead>
+<tr>
+<th>Datei</th>
+<th>Inhalt</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>mesh-channel-test-qsl.png</code></td>
+<td>Channel-Test / QSL (<code>test</code>)</td>
+</tr>
+<tr>
+<td><code>mesh-warning.png</code></td>
+<td>Kompakte <code>!warning</code>-Antwort</td>
+</tr>
+<tr>
+<td><code>mesh-ack-dm.png</code></td>
+<td>BBS-DM Lesebestätigung <code>ack &lt;id&gt;</code></td>
+</tr>
+<tr>
+<td><code>mesh-befehle-web.png</code></td>
+<td><code>!ping</code> / <code>!loc</code> / <code>!whois</code> / <code>!blitz</code></td>
+</tr>
+<tr>
+<td><code>trace-dm-app.png</code></td>
+<td><code>!trace</code> Meshtastic-App</td>
+</tr>
+<tr>
+<td><code>trace-dm-web.png</code></td>
+<td><code>!trace</code> Meshhessen Windows Client</td>
+</tr>
+</tbody>
+</table>
+<h2 id="hardware">Hardware</h2>
+<table>
+<thead>
+<tr>
+<th>Datei</th>
+<th>Inhalt</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>hardware-pi-rak-overview.png</code></td>
+<td>Raspberry Pi + RAK6421 (Produktgrafik)</td>
+</tr>
+<tr>
+<td><code>hardware-rak13302.png</code></td>
+<td>RAK13302 LoRa Boost Modul</td>
+</tr>
+</tbody>
+</table></div>
+<script type="module">
+import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
+mermaid.initialize({ startOnLoad: true, theme: "dark" });
+</script></body></html>

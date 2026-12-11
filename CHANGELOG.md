@@ -4,6 +4,10 @@ Notable changes for Hessenbot (Meshhessen). Format inspired by [Keep a Changelog
 
 ## [Unreleased]
 
+### Changed
+
+- **Dokumentation**: README neu strukturiert (Kap. Überblick / Betrieb / Architektur), Fokus Meshtastic + Meshhessen / Hessen; Screenshots unter `docs/images/`; Detailseiten `docs/betrieb.md` / `docs/architektur.md`; HTML-Vorschau `docs/site/`
+
 ### Removed
 
 - **Legacy HTML-Reports**: `etc/report_generator.py` / `report_generator5.py`, `launch.sh html|html5`, systemd `mesh_bot_reporting.*` — Statistik läuft über das Flask-Portal; `update.sh`/`install.sh` entfernen alte Reporting-Units

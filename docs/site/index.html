@@ -1,102 +1,45 @@
 <!DOCTYPE html>
-<html lang="de">
-<head>
-<meta charset="utf-8"/>
-<meta name="viewport" content="width=device-width, initial-scale=1"/>
-<title>Hessenbot — Dokumentationsvorschau</title>
+<html lang="de"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>README.md</title>
 <style>
-  :root {
-    --bg: #0f1419;
-    --fg: #e7ecf1;
-    --muted: #9aa7b5;
-    --card: #171e26;
-    --accent: #3dd68c;
-    --border: #2a3540;
-  }
+  :root { --bg:#0f1419; --fg:#e7ecf1; --muted:#9aa7b5; --card:#171e26; --accent:#3dd68c; --border:#2a3540; }
   * { box-sizing: border-box; }
-  body {
-    margin: 0;
-    font-family: "Segoe UI", system-ui, sans-serif;
-    background: var(--bg);
-    color: var(--fg);
-    line-height: 1.55;
-  }
-  .wrap {
-    max-width: 980px;
-    margin: 0 auto;
-    padding: 1.5rem 1.25rem 4rem;
-  }
-  .banner {
-    background: var(--card);
-    border: 1px solid var(--border);
-    border-radius: 12px;
-    padding: 0.85rem 1rem;
-    margin-bottom: 1.5rem;
-    color: var(--muted);
-    font-size: 0.95rem;
-  }
-  .banner strong { color: var(--accent); }
-  h1,h2,h3 { line-height: 1.25; }
-  h1 { font-size: 2rem; margin-top: 0; }
-  h2 {
-    margin-top: 2.2rem;
-    padding-bottom: 0.35rem;
-    border-bottom: 1px solid var(--border);
-  }
-  a { color: var(--accent); }
-  table {
-    width: 100%;
-    border-collapse: collapse;
-    margin: 1rem 0;
-    font-size: 0.95rem;
-  }
-  th, td {
-    border: 1px solid var(--border);
-    padding: 0.55rem 0.65rem;
-    vertical-align: top;
-  }
-  th { background: #1c2530; }
-  img {
-    max-width: 100%;
-    height: auto;
-    border-radius: 10px;
-    border: 1px solid var(--border);
-    background: #0a0e12;
-  }
-  td img { max-width: 100%; }
-  code {
-    background: #1c2530;
-    padding: 0.1rem 0.35rem;
-    border-radius: 4px;
-    font-size: 0.92em;
-  }
-  pre {
-    background: #1c2530;
-    padding: 0.9rem 1rem;
-    border-radius: 10px;
-    overflow-x: auto;
-    border: 1px solid var(--border);
-  }
-  pre code { background: none; padding: 0; }
-  pre.mermaid {
-    background: #10161c;
-    text-align: center;
-  }
-  blockquote {
-    margin: 1rem 0;
-    padding: 0.6rem 1rem;
-    border-left: 3px solid var(--accent);
-    background: var(--card);
-    color: var(--muted);
-  }
-  hr { border: none; border-top: 1px solid var(--border); margin: 2rem 0; }
+  body { margin:0; font-family:"Segoe UI",system-ui,sans-serif; background:var(--bg); color:var(--fg); line-height:1.55; }
+  .wrap { max-width:980px; margin:0 auto; padding:1.5rem 1.25rem 4rem; }
+  .banner,.nav { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:.85rem 1rem; margin-bottom:1rem; color:var(--muted); font-size:.95rem; }
+  .banner strong,.nav a { color:var(--accent); }
+  .nav a { margin-right:.85rem; text-decoration:none; }
+  .nav a:hover { text-decoration:underline; }
+  h1,h2,h3 { line-height:1.25; }
+  h1 { font-size:2rem; margin-top:0; }
+  h2 { margin-top:2.2rem; padding-bottom:.35rem; border-bottom:1px solid var(--border); }
+  a { color:var(--accent); }
+  table { width:100%; border-collapse:collapse; margin:1rem 0; font-size:.95rem; }
+  th,td { border:1px solid var(--border); padding:.55rem .65rem; vertical-align:top; }
+  th { background:#1c2530; }
+  img { max-width:100%; height:auto; border-radius:10px; border:1px solid var(--border); background:#0a0e12; }
+  code { background:#1c2530; padding:.1rem .35rem; border-radius:4px; font-size:.92em; }
+  pre { background:#1c2530; padding:.9rem 1rem; border-radius:10px; overflow-x:auto; border:1px solid var(--border); }
+  pre code { background:none; padding:0; }
+  pre.mermaid { background:#10161c; text-align:center; }
+  blockquote { margin:1rem 0; padding:.6rem 1rem; border-left:3px solid var(--accent); background:var(--card); color:var(--muted); }
+  hr { border:none; border-top:1px solid var(--border); margin:2rem 0; }
 </style>
-</head>
-<body>
-  <div class="wrap">
-    <div class="banner"><strong>Vorschau</strong> der README inkl. Bilder — Feature-Branch, noch nicht gemerged.</div>
-    <h1 id="hessenbot">Hessenbot</h1>
-<p>Meshtastic-Autoresponder für <a href="https://meshhessen.de">Meshhessen</a> — Fork von <a href="https://github.com/SpudGunMan/meshing-around">SpudGunMan/meshing-around</a>, ausgerichtet auf <strong>Deutschland / EU</strong> und ein öffentliches Flask-Portal.</p>
+</head><body><div class="wrap">
+<div class="banner"><strong>Dokumentationsvorschau</strong> — verlinkte Markdown-Seiten als HTML.</div>
+
+<div class="nav">
+  <a href="/">README</a>
+  <a href="/docs/betrieb.html">Betrieb</a>
+  <a href="/docs/architektur.html">Architektur</a>
+  <a href="/INSTALL.html">INSTALL</a>
+  <a href="/modules/README.html">Module</a>
+  <a href="/CHANGELOG.html">CHANGELOG</a>
+  <a href="/SECURITY.html">SECURITY</a>
+  <a href="/CONTRIBUTING.html">CONTRIBUTING</a>
+</div>
+<h1 id="hessenbot">Hessenbot</h1>
+<p><strong>Hessenbot</strong> ist ein <a href="https://meshtastic.org">Meshtastic</a>-Autoresponder für das hessische LoRa-Mesh-Netz <a href="https://meshhessen.de">Meshhessen</a> — ausgerichtet auf <strong>Deutschland / Hessen</strong>, mit öffentlichem Web-Portal und Admin-Bereich.</p>
 <table>
 <thead>
 <tr>
@@ -107,15 +50,15 @@
 <tbody>
 <tr>
 <td>Installation (Detail)</td>
-<td><a href="INSTALL.md">INSTALL.md</a> · <a href="../betrieb.md">docs/betrieb.md</a></td>
+<td><a href="/INSTALL.html">INSTALL.md</a> · <a href="/docs/betrieb.html">docs/betrieb.md</a></td>
 </tr>
 <tr>
 <td>Architektur</td>
-<td><a href="../architektur.md">docs/architektur.md</a></td>
+<td><a href="/docs/architektur.html">docs/architektur.md</a></td>
 </tr>
 <tr>
 <td>Module</td>
-<td><a href="modules/README.md">modules/README.md</a></td>
+<td><a href="/modules/README.html">modules/README.md</a></td>
 </tr>
 <tr>
 <td>Konfiguration</td>
@@ -123,15 +66,16 @@
 </tr>
 <tr>
 <td>Mitwirken / Sicherheit / Änderungen</td>
-<td><a href="CONTRIBUTING.md">CONTRIBUTING.md</a> · <a href="SECURITY.md">SECURITY.md</a> · <a href="CHANGELOG.md">CHANGELOG.md</a></td>
+<td><a href="/CONTRIBUTING.html">CONTRIBUTING.md</a> · <a href="/SECURITY.html">SECURITY.md</a> · <a href="/CHANGELOG.html">CHANGELOG.md</a></td>
 </tr>
 </tbody>
 </table>
 <hr />
 <h2 id="1-projektubersicht-einsatzzweck">1. Projektübersicht &amp; Einsatzzweck</h2>
 <h3 id="was-ist-das-projekt">Was ist das Projekt?</h3>
-<p><strong>Hessenbot</strong> ist eine Software, die an einem Meshtastic-Funknetz hängt und dort wie ein hilfsbereiter „Netz-Assistent“ antwortet. Wer im Mesh (oder per Direktnachricht) einen Befehl schickt — etwa Wetter, Warnungen, Traceroute oder Pinnwand — bekommt eine kurze, radio-taugliche Antwort zurück.</p>
-<p>Zusätzlich betreibt derselbe Bot eine <strong>Webseite</strong>: öffentliche Statistik und Hilfe für die Community sowie einen geschützten Admin-Bereich für Betrieb und Netzpflege. Typischer Einsatzort ist ein Raspberry Pi mit LoRa-Modem im Meshhessen-Netz.</p>
+<p><strong>Meshtastic</strong> vernetzt kleine LoRa-Funkgeräte zu einem dezentralen Mesh — ohne klassisches Mobilfunknetz. In Hessen betreibt die Community dafür <a href="https://meshhessen.de">Meshhessen.de</a>.</p>
+<p><strong>Hessenbot</strong> ist der dazugehörige Netz-Assistent: Er hängt an einer Meshtastic-Node und antwortet auf Befehle im Mesh (Kanal oder Direktnachricht) — Wetter, Warnungen, Traceroute, Pinnwand und mehr — in kurzen, radio-tauglichen Nachrichten.</p>
+<p>Zusätzlich stellt er die <strong>Webseite</strong> für Meshhessen bereit: öffentliche Statistik und Hilfe sowie einen geschützten Admin-Bereich für Betrieb und Netzpflege. Typischer Einsatzort ist ein Raspberry Pi mit LoRa-Modem im Meshhessen-Netz.</p>
 <h3 id="hauptfunktionen">Hauptfunktionen</h3>
 <ul>
 <li><strong>Mesh-Befehle</strong> — Ping/QSL, Trace, Standort, Wetter, Blitz, BBS, Umfragen und mehr, angepasst an kurze Funkpakete</li>
@@ -144,7 +88,7 @@
 </ul>
 <h3 id="visuelle-tour">Visuelle Tour</h3>
 <h4 id="web-portal-offentlich">Web-Portal (öffentlich)</h4>
-<p><img alt="Statistik-Dashboard — Metriken, Aktivität, Top-Befehle, DM-Zustellung" src="images/dashboard.png" /></p>
+<p><img alt="Statistik-Dashboard — Metriken, Aktivität, Top-Befehle, DM-Zustellung" src="/images/dashboard.png" /></p>
 <table>
 <thead>
 <tr>
@@ -155,17 +99,17 @@
 </thead>
 <tbody>
 <tr>
-<td style="text-align: center;"><img alt="FAQ &amp; PKI-Check" src="images/faq.png" /></td>
-<td style="text-align: center;"><img alt="BBS öffentlich &amp; DM-Warteschlange" src="images/bbs.png" /></td>
-<td style="text-align: center;"><img alt="Blitzwatch Web" src="images/mein-blitzwatch.png" /></td>
+<td style="text-align: center;"><img alt="FAQ &amp; PKI-Check" src="/images/faq.png" /></td>
+<td style="text-align: center;"><img alt="BBS öffentlich &amp; DM-Warteschlange" src="/images/bbs.png" /></td>
+<td style="text-align: center;"><img alt="Blitzwatch Web" src="/images/mein-blitzwatch.png" /></td>
 </tr>
 </tbody>
 </table>
 <p>Weitere Seiten: <code>/befehle</code>, <code>/nodedb</code>, <code>/impressum</code>, <code>/datenschutz</code>. Admin-Login: <code>/admin</code>.</p>
-<p><img alt="Befehlsliste" src="images/befehle.png" /></p>
-<p><img alt="NodeDB" src="images/nodedb.png" /></p>
+<p><img alt="Befehlsliste" src="/images/befehle.png" /></p>
+<p><img alt="NodeDB" src="/images/nodedb.png" /></p>
 <h4 id="admin-control-panel">Admin Control Panel</h4>
-<p><img alt="Admin Übersicht — Verbindung, Host, System, Update" src="images/admin-uebersicht.png" /></p>
+<p><img alt="Admin Übersicht — Verbindung, Host, System, Update" src="/images/admin-uebersicht.png" /></p>
 <table>
 <thead>
 <tr>
@@ -175,8 +119,8 @@
 </thead>
 <tbody>
 <tr>
-<td style="text-align: center;"><img alt="Mesh-DM mit Lesebestätigung" src="images/admin-mesh-dm.png" /></td>
-<td style="text-align: center;"><img alt="Node Settings Übersicht" src="images/admin-node-settings.png" /></td>
+<td style="text-align: center;"><img alt="Mesh-DM mit Lesebestätigung" src="/images/admin-mesh-dm.png" /></td>
+<td style="text-align: center;"><img alt="Node Settings Übersicht" src="/images/admin-node-settings.png" /></td>
 </tr>
 </tbody>
 </table>
@@ -191,14 +135,14 @@
 </thead>
 <tbody>
 <tr>
-<td style="text-align: center;"><img alt="QSL-Antwort im Kanal" src="images/mesh-channel-test-qsl.png" /></td>
-<td style="text-align: center;"><img alt="Kompakte DWD-Warnungen" src="images/mesh-warning.png" /></td>
+<td style="text-align: center;"><img alt="QSL-Antwort im Kanal" src="/images/mesh-channel-test-qsl.png" /></td>
+<td style="text-align: center;"><img alt="Kompakte DWD-Warnungen" src="/images/mesh-warning.png" /></td>
 </tr>
 </tbody>
 </table>
 <p>BBS-DM Lesebestätigung und weitere Beispiele (Windows Client / App):</p>
-<p><img alt="Lesebestätigung ack id" src="images/mesh-ack-dm.png" /></p>
-<p><img alt="!ping, !loc, !whois, !blitz" src="images/mesh-befehle-web.png" /></p>
+<p><img alt="Lesebestätigung ack id" src="/images/mesh-ack-dm.png" /></p>
+<p><img alt="!ping, !loc, !whois, !blitz" src="/images/mesh-befehle-web.png" /></p>
 <table>
 <thead>
 <tr>
@@ -208,8 +152,8 @@
 </thead>
 <tbody>
 <tr>
-<td style="text-align: center;"><img alt="!trace / !bbspost" src="images/trace-dm-app.png" /></td>
-<td style="text-align: center;"><img alt="!trace" src="images/trace-dm-web.png" /></td>
+<td style="text-align: center;"><img alt="!trace / !bbspost" src="/images/trace-dm-app.png" /></td>
+<td style="text-align: center;"><img alt="!trace" src="/images/trace-dm-web.png" /></td>
 </tr>
 </tbody>
 </table>
@@ -263,7 +207,7 @@
 <p>Im <strong>Kanal</strong> Befehle mit <code>!</code> senden (Ausnahme Channel-Test: nacktes <code>test</code>). Per <strong>DM</strong> oft auch ohne <code>!</code>, wenn der Befehl das erste Wort ist. Live-Hilfe: <code>/befehle</code> am Portal.</p>
 <hr />
 <h2 id="2-voraussetzungen-hardware-deployment">2. Voraussetzungen, Hardware &amp; Deployment</h2>
-<p>Ausführlich: <strong><a href="../betrieb.md">docs/betrieb.md</a></strong> und <strong><a href="INSTALL.md">INSTALL.md</a></strong>.</p>
+<p>Ausführlich: <strong><a href="/docs/betrieb.html">docs/betrieb.md</a></strong> und <strong><a href="/INSTALL.html">INSTALL.md</a></strong>.</p>
 <h3 id="hardware-aufbau-referenz">Hardware &amp; Aufbau (Referenz)</h3>
 <p>Für den empfohlenen Meshhessen-Aufbau:</p>
 <ul>
@@ -280,8 +224,8 @@
 </thead>
 <tbody>
 <tr>
-<td style="text-align: center;"><img alt="Pi mit RAK6421 HAT" src="images/hardware-pi-rak-overview.png" /></td>
-<td style="text-align: center;"><img alt="RAK13302 Modul" src="images/hardware-rak13302.png" /></td>
+<td style="text-align: center;"><img alt="Pi mit RAK6421 HAT" src="/images/hardware-pi-rak-overview.png" /></td>
+<td style="text-align: center;"><img alt="RAK13302 Modul" src="/images/hardware-rak13302.png" /></td>
 </tr>
 </tbody>
 </table>
@@ -347,10 +291,10 @@ cp config.template config.ini   # UTF-8, Interface &amp; Web-Admin setzen
 </tbody>
 </table>
 <p>Meshhessen-typisch: <code>ignoreDefaultChannel = True</code>, Befehle auf Kanal <strong>1</strong> oder per DM.</p>
-<p>Update auf dem Pi: <code>sudo ./update.sh</code> (optional auch Admin-Button mit Root-Helper). Docker: <a href="script/docker/README.md">script/docker/README.md</a>.</p>
+<p>Update auf dem Pi: <code>sudo ./update.sh</code> (optional auch Admin-Button mit Root-Helper). Docker: <a href="/script/docker/README.html">script/docker/README.md</a>.</p>
 <hr />
 <h2 id="3-technische-architektur-entwickler-details">3. Technische Architektur &amp; Entwickler-Details</h2>
-<p>Ausführlich: <strong><a href="../architektur.md">docs/architektur.md</a></strong> · Module: <strong><a href="modules/README.md">modules/README.md</a></strong>.</p>
+<p>Ausführlich: <strong><a href="/docs/architektur.html">docs/architektur.md</a></strong> · Module: <strong><a href="/modules/README.html">modules/README.md</a></strong>.</p>
 <h3 id="systemarchitektur">Systemarchitektur</h3>
 <pre class="mermaid">flowchart TB
   subgraph Mesh[&quot;Meshtastic&quot;]
@@ -489,27 +433,19 @@ cp config.template config.ini   # UTF-8, Interface &amp; Web-Admin setzen
 </tr>
 </tbody>
 </table>
-<p>Datenmodell und Routenliste: <a href="../architektur.md">docs/architektur.md</a>. Sicherheitshinweise: <a href="SECURITY.md">SECURITY.md</a>.</p>
+<p>Datenmodell und Routenliste: <a href="/docs/architektur.html">docs/architektur.md</a>. Sicherheitshinweise: <a href="/SECURITY.html">SECURITY.md</a>.</p>
 <h3 id="entwicklung-tests">Entwicklung &amp; Tests</h3>
 <pre><code class="language-sh">python3 modules/test_bot.py
 # Optionale Netz-Tests:
 touch .checkall &amp;&amp; python3 modules/test_bot.py
 </code></pre>
 <hr />
-<h2 id="danksagung">Danksagung</h2>
-<p>Ohne <strong>Kelly Keeton (K7MHI)</strong> und die Mitwirkenden an <a href="https://github.com/SpudGunMan/meshing-around">meshing-around</a> gäbe es dieses Projekt nicht.</p>
-<ul>
-<li>Upstream: https://github.com/SpudGunMan/meshing-around  </li>
-</ul>
 <h2 id="lizenz-haftung">Lizenz &amp; Haftung</h2>
-<p><strong>GNU GPL v3</strong> — siehe <a href="LICENSE">LICENSE</a>. Meshtastic® ist eine Marke von Meshtastic LLC. <strong>Keine Gewährleistung — Nutzung auf eigenes Risiko.</strong> Bitte lokale Funkvorschriften beachten.</p>
+<p><strong>GNU GPL v3</strong> — siehe <a href="/LICENSE.html">LICENSE</a>. Meshtastic® ist eine Marke von Meshtastic LLC. <strong>Keine Gewährleistung — Nutzung auf eigenes Risiko.</strong> Bitte lokale Funkvorschriften beachten.</p>
 <hr />
 <h2 id="bilder">Bilder</h2>
-<p>Alle Screenshots und Hardware-Grafiken: <a href="images/"><code>docs/images/</code></a>. <strong>Noch kein Commit</strong> — bitte Text/Layout kurz prüfen, dann committen wir.</p>
-  </div>
-  <script type="module">
-    import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
-    mermaid.initialize({ startOnLoad: true, theme: "dark" });
-  </script>
-</body>
-</html>
+<p>Alle Screenshots und Hardware-Grafiken: <a href="/docs/images/index.html"><code>docs/images/</code></a>.</p></div>
+<script type="module">
+import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
+mermaid.initialize({ startOnLoad: true, theme: "dark" });
+</script></body></html>

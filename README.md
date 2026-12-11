@@ -1,6 +1,6 @@
 # Hessenbot
 
-Meshtastic-Autoresponder für [Meshhessen](https://meshhessen.de) — Fork von [SpudGunMan/meshing-around](https://github.com/SpudGunMan/meshing-around), ausgerichtet auf **Deutschland / EU** und ein öffentliches Flask-Portal.
+**Hessenbot** ist ein [Meshtastic](https://meshtastic.org)-Autoresponder für das hessische LoRa-Mesh-Netz [Meshhessen](https://meshhessen.de) — ausgerichtet auf **Deutschland / Hessen**, mit öffentlichem Web-Portal und Admin-Bereich.
 
 | | |
 |--|--|
@@ -16,9 +16,11 @@ Meshtastic-Autoresponder für [Meshhessen](https://meshhessen.de) — Fork von [
 
 ### Was ist das Projekt?
 
-**Hessenbot** ist eine Software, die an einem Meshtastic-Funknetz hängt und dort wie ein hilfsbereiter „Netz-Assistent“ antwortet. Wer im Mesh (oder per Direktnachricht) einen Befehl schickt — etwa Wetter, Warnungen, Traceroute oder Pinnwand — bekommt eine kurze, radio-taugliche Antwort zurück.
+**Meshtastic** vernetzt kleine LoRa-Funkgeräte zu einem dezentralen Mesh — ohne klassisches Mobilfunknetz. In Hessen betreibt die Community dafür [Meshhessen.de](https://meshhessen.de).
 
-Zusätzlich betreibt derselbe Bot eine **Webseite**: öffentliche Statistik und Hilfe für die Community sowie einen geschützten Admin-Bereich für Betrieb und Netzpflege. Typischer Einsatzort ist ein Raspberry Pi mit LoRa-Modem im Meshhessen-Netz.
+**Hessenbot** ist der dazugehörige Netz-Assistent: Er hängt an einer Meshtastic-Node und antwortet auf Befehle im Mesh (Kanal oder Direktnachricht) — Wetter, Warnungen, Traceroute, Pinnwand und mehr — in kurzen, radio-tauglichen Nachrichten.
+
+Zusätzlich stellt er die **Webseite** für Meshhessen bereit: öffentliche Statistik und Hilfe sowie einen geschützten Admin-Bereich für Betrieb und Netzpflege. Typischer Einsatzort ist ein Raspberry Pi mit LoRa-Modem im Meshhessen-Netz.
 
 ### Hauptfunktionen
 
@@ -236,12 +238,6 @@ touch .checkall && python3 modules/test_bot.py
 
 ---
 
-## Danksagung
-
-Ohne **Kelly Keeton (K7MHI)** und die Mitwirkenden an [meshing-around](https://github.com/SpudGunMan/meshing-around) gäbe es dieses Projekt nicht.
-
-- Upstream: https://github.com/SpudGunMan/meshing-around  
-
 ## Lizenz & Haftung
 
 **GNU GPL v3** — siehe [LICENSE](LICENSE). Meshtastic® ist eine Marke von Meshtastic LLC. **Keine Gewährleistung — Nutzung auf eigenes Risiko.** Bitte lokale Funkvorschriften beachten.
@@ -250,4 +246,4 @@ Ohne **Kelly Keeton (K7MHI)** und die Mitwirkenden an [meshing-around](https://g
 
 ## Bilder
 
-Alle Screenshots und Hardware-Grafiken: [`docs/images/`](docs/images/). **Noch kein Commit** — bitte Text/Layout kurz prüfen, dann committen wir.
+Alle Screenshots und Hardware-Grafiken: [`docs/images/`](docs/images/).
