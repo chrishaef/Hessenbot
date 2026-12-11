@@ -43,8 +43,6 @@ bbspost $Subject #Message
 - **DMs are private messages** sent from one node to another.
 - Stored separately from public posts in `data/bbsdm.pkl`.
 - Queue entries are dict records (legacy `[toNode, message, fromNode]` triples are migrated on load).
-- You can inject DMs directly for automation using the `script/injectDM.py` tool.
-
 ### DM Delivery
 
 - To post a DM, use:  
@@ -199,7 +197,7 @@ schedule.every(2).days.at("10:00").do(send_message("bbslink MeshBot looking for 
 
 ```ini
 [bbs]
-# The "api" needs enabled which enables file polling and use of `script/injectDM.py`
+# The "api" needs enabled which enables file polling for external BBS-DM writers
 bbsAPI_enabled = True 
 ```
 

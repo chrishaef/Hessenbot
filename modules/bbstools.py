@@ -636,7 +636,7 @@ def _ensure_dm_list_normalized() -> None:
             bbs_dm[idx] = make_placeholder_dm()
         else:
             bbs_dm[idx] = migrate_dm_entry(raw)
-    # External writers (bbsAPI / injectDM) may omit the sentinel row — insert, don't clobber.
+    # External writers (bbsAPI) may omit the sentinel row — insert, don't clobber.
     if not _is_explicit_placeholder(bbs_dm[0]):
         bbs_dm.insert(0, make_placeholder_dm())
 

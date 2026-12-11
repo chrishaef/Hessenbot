@@ -4,6 +4,12 @@ Notable changes for Hessenbot (Meshhessen). Format inspired by [Keep a Changelog
 
 ## [Unreleased]
 
+### Removed
+
+- **Legacy HTML-Reports**: `etc/report_generator.py` / `report_generator5.py`, `launch.sh html|html5`, systemd `mesh_bot_reporting.*` — Statistik läuft über das Flask-Portal; `update.sh`/`install.sh` entfernen alte Reporting-Units
+- **Orphan etc/**: `yolo_vision.py`, `fakeNode.py`, `send-environment-metrics.py`, `3dttt.jpg`, `pong-bot.jpg`; versehentlich getracktes Root-`alert.txt`; tote README-Abschnitte zu bereits fehlenden EAS/ICAD-Skripten
+- **Weitere ungenutzte Tools**: `etc/simulator.py`, `etc/db_admin.py`, `modules/udp.py`, `script/injectDM.py`, `script/build_lora_logo.py`, `RELEASE_NOTES_v1.0.0.md`
+
 ### Changed
 
 - **`!sysinfo`**: ohne Packet-Counter; Host-Temperatur nur °C; statt Public IP die Portal-URL aus `[webAdmin] publicUrl` (z. B. `https://bot.chrishaef.de`); Local IP weiter nur Admin-DM

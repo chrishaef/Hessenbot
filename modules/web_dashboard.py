@@ -1,5 +1,5 @@
 ﻿#!/usr/bin/env python3
-# Public bot statistics page (Flask), inspired by etc/report_generator5.py log parsing.
+# Public bot statistics page (Flask); parses meshbot/messages logs for the portal.
 
 from __future__ import annotations
 

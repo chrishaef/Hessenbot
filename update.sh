@@ -25,10 +25,9 @@ else
 fi
 SC="${SUDO} systemctl"
 
-# Match etc/*.service names used by install.sh
+# Runtime units used by install.sh / Pi wizard
 UNITS=(
     mesh_bot.service
-    mesh_bot_reporting.timer
 )
 
 echo "=============================================="
@@ -53,9 +52,16 @@ for svc in "${UNITS[@]}"; do
         echo "   (not installed) $svc — skip"
     fi
 done
-# Oneshot reporting service may still be running without the timer being "active"
-if $SUDO systemctl cat mesh_bot_reporting.service &>/dev/null; then
-    $SC stop mesh_bot_reporting.service 2>/dev/null || true
+# Legacy static HTML report units (pre-portal) — stop/disable/remove if still present
+for legacy in mesh_bot_reporting.timer mesh_bot_reporting.service; do
+    if $SUDO systemctl cat "$legacy" &>/dev/null; then
+        echo ">> Removing legacy unit $legacy (replaced by Flask portal)"
+        $SC disable --now "$legacy" 2>/dev/null || true
+        $SUDO rm -f "/etc/systemd/system/$legacy"
+    fi
+done
+if $SUDO systemctl daemon-reload 2>/dev/null; then
+    :
 fi
 
 echo
