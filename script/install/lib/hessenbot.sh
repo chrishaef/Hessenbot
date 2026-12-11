@@ -76,8 +76,10 @@ setup_config_ini() {
 
     # Config backups: retain last two per kind, mode 600 (never abort install).
     if [[ "$DRY_RUN" != "1" ]] && [[ -f "$HB_DIR/modules/config_backup_prune.py" ]]; then
-        if ! ( cd "$HB_DIR" && PYTHONPATH="$HB_DIR${PYTHONPATH:+:$PYTHONPATH}" \
-                python3 -m modules.config_backup_prune ); then
+        local prune_py="$HB_VENV/bin/python"
+        [[ -x "$prune_py" ]] || prune_py="$(command -v python3 || true)"
+        if [[ -n "$prune_py" ]] && ! ( cd "$HB_DIR" && PYTHONPATH="$HB_DIR${PYTHONPATH:+:$PYTHONPATH}" \
+                "$prune_py" -m modules.config_backup_prune ); then
             warn "config backup prune fehlgeschlagen — Installation geht weiter."
         fi
     fi

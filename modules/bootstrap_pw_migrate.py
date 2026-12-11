@@ -16,11 +16,8 @@ import shutil
 import sys
 import tempfile
 from datetime import datetime, timezone
-from typing import List, Optional, Tuple
+from typing import Callable, List, Optional, Tuple
 
-from werkzeug.security import generate_password_hash
-
-from modules.admin_web_auth import is_password_hash, passwords_match
 from modules.paths import repo_root
 
 _SECTION_RE = re.compile(r"^\s*\[(?P<name>[^\]]+)\]\s*$")
@@ -31,6 +28,35 @@ _KEY_RE = re.compile(
 
 SECTION = "webAdmin"
 KEY = "password"
+
+# Stdlib-only prefix check (mirrors admin_web_auth); avoids importing Flask/werkzeug
+# just to skip empty/already-hashed passwords under system python3.
+_HASH_PREFIXES = ("pbkdf2:", "scrypt:", "argon2:")
+
+
+def is_password_hash(value: str) -> bool:
+    """True if value looks like a Werkzeug password hash (not plaintext)."""
+    v = (value or "").strip()
+    return bool(v) and v.startswith(_HASH_PREFIXES)
+
+
+def _load_werkzeug_hashing() -> Tuple[
+    Optional[Callable[[str], str]],
+    Optional[Callable[[str, str], bool]],
+    Optional[str],
+]:
+    """Lazy-import werkzeug. Returns (generate_password_hash, check_password_hash, err)."""
+    try:
+        from werkzeug.security import check_password_hash, generate_password_hash
+    except ImportError as exc:
+        return (
+            None,
+            None,
+            "werkzeug not installed — run via venv "
+            "(./venv/bin/python -m modules.bootstrap_pw_migrate); "
+            f"ImportError: {exc}",
+        )
+    return generate_password_hash, check_password_hash, None
 
 
 def get_ini_value(text: str, section: str, key: str) -> Optional[str]:
@@ -169,9 +195,14 @@ def migrate_config_password(
         if is_password_hash(current):
             return "skipped", "password already hashed"
 
+        # Hashing needs werkzeug (venv). Skip paths above are stdlib-only.
+        generate_password_hash, check_password_hash, dep_err = _load_werkzeug_hashing()
+        if dep_err or generate_password_hash is None or check_password_hash is None:
+            return "error", dep_err or "werkzeug unavailable"
+
         plaintext = current
         hashed = generate_password_hash(plaintext)
-        if not passwords_match(hashed, plaintext):
+        if not check_password_hash(hashed, plaintext):
             return "error", "generated hash failed self-check; left plaintext"
 
         # Plaintext backup only for the rewrite window (mode 600).
@@ -206,7 +237,7 @@ def migrate_config_password(
             with open(config_path, "r", encoding="utf-8", newline="") as fh:
                 written = fh.read()
             stored = get_ini_value(written, SECTION, KEY) or ""
-            if not is_password_hash(stored) or not passwords_match(stored, plaintext):
+            if not is_password_hash(stored) or not check_password_hash(stored, plaintext):
                 shutil.copy2(bak_path, config_path)
                 try:
                     os.chmod(config_path, 0o600)

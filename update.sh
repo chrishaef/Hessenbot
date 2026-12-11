@@ -18,6 +18,19 @@ for arg in "$@"; do
     fi
 done
 
+# Prefer the service venv (werkzeug/Flask) over system python3.
+if [[ -x "$REPO_ROOT/venv/bin/python" ]]; then
+    HB_PYTHON="$REPO_ROOT/venv/bin/python"
+elif [[ -x "$REPO_ROOT/venv/bin/python3" ]]; then
+    HB_PYTHON="$REPO_ROOT/venv/bin/python3"
+else
+    HB_PYTHON="$(command -v python3 || true)"
+fi
+if [[ -z "$HB_PYTHON" ]]; then
+    echo "ERROR: neither venv/bin/python nor python3 found."
+    exit 1
+fi
+
 if [[ ${EUID:-0} -eq 0 ]]; then
     SUDO=""
 else
@@ -34,6 +47,7 @@ echo "=============================================="
 echo "  Hessenbot / MeshBot — Update"
 echo "=============================================="
 echo "Repository: $REPO_ROOT"
+echo "Python:     $HB_PYTHON"
 echo
 
 # --- Stop (best-effort; ignore if unit not installed) ---
@@ -217,7 +231,7 @@ if [[ "$DO_MERGE" -eq 1 ]] && [[ -f script/configMerge.py ]]; then
     echo "----------------------------------------------"
     # Additive merge into config.ini (existing values kept); also writes config_new.ini.
     # On failure config.ini is left untouched; details in ini_merge_log.txt.
-    if ( cd "$REPO_ROOT" && python3 script/configMerge.py > ini_merge_log.txt 2>&1 ); then
+    if ( cd "$REPO_ROOT" && "$HB_PYTHON" script/configMerge.py > ini_merge_log.txt 2>&1 ); then
         echo "Config merge finished — new keys added to config.ini; see ini_merge_log.txt / config_new.ini."
     else
         echo "WARN: config merge reported errors — config.ini unchanged; see ini_merge_log.txt"
@@ -234,7 +248,7 @@ echo "----------------------------------------------"
 # Work files config_new.ini + ini_merge_log.txt are hardened, not deleted.
 # Failures must not abort the update.
 if ( cd "$REPO_ROOT" && PYTHONPATH="$REPO_ROOT${PYTHONPATH:+:$PYTHONPATH}" \
-        python3 -m modules.config_backup_prune ); then
+        "$HB_PYTHON" -m modules.config_backup_prune ); then
     :
 else
     echo "WARN: config backup prune exited unexpectedly — continuing."
@@ -246,8 +260,9 @@ echo "Web-Admin: Bootstrap-Passwort hashen (falls Klartext)"
 echo "----------------------------------------------"
 # Idempotent: only plaintext [webAdmin] password → Werkzeug hash. Never aborts update.
 # Env HESSENBOT_WEB_PASSWORD is not touched. Failures leave plaintext and only warn.
+# Uses HB_PYTHON (venv) so werkzeug is available; module still soft-fails without it.
 if ( cd "$REPO_ROOT" && PYTHONPATH="$REPO_ROOT${PYTHONPATH:+:$PYTHONPATH}" \
-        python3 -m modules.bootstrap_pw_migrate ); then
+        "$HB_PYTHON" -m modules.bootstrap_pw_migrate ); then
     :
 else
     echo "WARN: bootstrap password migrate exited unexpectedly — config.ini left as-is."

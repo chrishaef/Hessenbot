@@ -15,6 +15,7 @@ Notable changes for Hessenbot (Meshhessen). Format inspired by [Keep a Changelog
 
 ### Fixed
 
+- **update.sh nutzt venv-Python**: Config-Merge, Backup-Prune und Bootstrap-Passwort-Migration laufen über `./venv/bin/python` (Fallback: System-`python3`); ohne werkzeug kein Traceback mehr, sondern klare Meldung. Leeres `[webAdmin] password` → `skipped` auch mit System-Python
 - **systemd „degraded“ durch `mesh_bot_reporting.service`**: Nach dem Entfernen der Report-Generatoren lief der alte Timer weiter und scheiterte am fehlenden `etc/report_generator5.py`. `update.sh`, `install.sh` und der Wizard entfernen die Legacy-Units jetzt auch ohne Unit-Datei (inkl. `timers.target.wants`-Link) und führen `systemctl reset-failed` aus
 
 ## [2.0.0] — 2026-12-11
