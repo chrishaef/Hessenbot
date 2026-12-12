@@ -59,8 +59,21 @@ class TestLinkStatus(unittest.TestCase):
 
     def test_mqtt_transport_detection(self):
         self.assertTrue(ls.packet_via_mqtt_transport({"transport_mechanism": "TRANSPORT_MQTT"}))
+        self.assertTrue(ls.packet_via_mqtt_transport({"transport_mechanism": "udp"}))
+        self.assertTrue(ls.packet_via_mqtt_transport({"transport_mechanism": "TRANSPORT_UDP"}))
         self.assertFalse(ls.packet_via_mqtt_transport({"transport_mechanism": "TRANSPORT_LORA"}))
         self.assertTrue(ls.packet_via_mqtt_transport({"decoded": {"viaMqtt": True}}))
+        # Unknown/internal transport: viaMqtt is the only last-hop hint (aligned with tunneled).
+        self.assertTrue(
+            ls.packet_via_mqtt_transport(
+                {"transport_mechanism": "unknown", "viaMqtt": True}
+            )
+        )
+        self.assertTrue(
+            ls.packet_via_mqtt_transport(
+                {"transport_mechanism": "0", "decoded": {"via_mqtt": True}}
+            )
+        )
         # Last hop Funk — viaMqtt means path crossed MQTT, not last-hop transport.
         self.assertFalse(
             ls.packet_via_mqtt_transport(
@@ -273,6 +286,63 @@ class TestPacketRates(unittest.TestCase):
             sm.interface1 = None
             sm.localTelemetryData = {}
 
+    def test_sample_skips_placeholder_zero_until_real_stats(self):
+        """initialize_telemetryData seeds numPacketsTx:0 — must not become baseline."""
+        import modules.system as sm
+
+        sm.interface1_enabled = True
+        sm.interface1 = _iface()
+        sm.myNodeNum1 = 0xABCDE
+        sm.localTelemetryData = {
+            1: {
+                "numPacketsTx": 0,
+                "numPacketsRx": 0,
+                "numOnlineNodes": 0,
+                "numPacketsTxErr": 0,
+                "numPacketsRxErr": 0,
+                "numTotalNodes": 0,
+            }
+        }
+        try:
+            self.assertEqual(ls.sample_lora_tx_from_system(sm, now=self.T0), 0)
+            self.assertNotIn(1, ls._last_lora_tx_total)
+            sm.localTelemetryData[1]["numPacketsTx"] = 9681
+            self.assertEqual(ls.sample_lora_tx_from_system(sm, now=self.T0 + 20), 0)
+            self.assertEqual(
+                ls.packet_rate_series(self.T0 + 20)["lora"]["out"]["per_hour"], 0
+            )
+            sm.localTelemetryData[1]["numPacketsTx"] = 9684
+            self.assertEqual(ls.sample_lora_tx_from_system(sm, now=self.T0 + 40), 3)
+        finally:
+            sm.interface1_enabled = False
+            sm.interface1 = None
+            sm.localTelemetryData = {}
+
+    def test_lora_out_chris_116k_placeholder_lifetime_spike(self):
+        """Reproduce live Admin CP: LoRa Out ≈ 116.169 Pakete/h (steep sparkline edge).
+
+        Path: watchdog/dashboard samples placeholder numPacketsTx=0 → baseline 0;
+        first real LocalStats lifetime counter (~9681 since radio boot) counted as
+        delta; old rate math ``delta/observed*3600`` with observed≈300s → ≈116 172.
+        """
+        ls._started_ts = self.T0 - 300.0
+        self.assertEqual(ls.observe_lora_tx_total(1, 0, now=self.T0 - 280), 0)
+        lifetime = 9681
+        self.assertEqual(ls.observe_lora_tx_total(1, lifetime, now=self.T0), 0)
+        r = ls.packet_rate_series(self.T0)["lora"]
+        self.assertEqual(r["out"]["per_hour"], 0)
+        self.assertEqual(r["out"]["series"][-1], 0)
+        old_extrapolated = int(round(lifetime / 300.0 * 3600))
+        self.assertEqual(old_extrapolated, 116172)
+        self.assertNotEqual(r["out"]["per_hour"], old_extrapolated)
+        # Genuine TX after adopting the lifetime baseline still counts.
+        self.assertEqual(
+            ls.observe_lora_tx_total(1, lifetime + 3, now=self.T0 + 30), 3
+        )
+        self.assertEqual(
+            ls.packet_rate_series(self.T0 + 30)["lora"]["out"]["per_hour"], 3
+        )
+
     def test_old_and_future_buckets_are_pruned(self):
         lora = {}
         ls.record_rx(lora, 1, now=self.T0 - 4000)
@@ -288,16 +358,65 @@ class TestPacketRates(unittest.TestCase):
         self.assertEqual(r["lora"]["in"]["per_hour"], 0)
         self.assertEqual(r["lora"]["out"]["series"], [0] * ls.RATE_BUCKET_COUNT)
 
-    def test_partial_extrapolation_and_building(self):
+    def test_partial_window_no_extrapolation_and_building(self):
         ls._started_ts = self.T0 - 600.0
         for i in range(5):
             ls.record_rx({}, 1, now=self.T0 - 500 + i)
         r = ls.packet_rate_series(self.T0)["lora"]
         self.assertTrue(r["partial"])
         self.assertFalse(r["building"])
-        self.assertEqual(r["in"]["per_hour"], 30)
+        # Window sum only — never scale short uptime to a fake hourly rate.
+        self.assertEqual(r["in"]["per_hour"], 5)
         ls._started_ts = self.T0 - 60.0
         self.assertTrue(ls.packet_rate_series(self.T0)["lora"]["building"])
+
+    def test_burst_does_not_invent_huge_hourly_rate(self):
+        """Short rush after bot start must not extrapolate to ~20k Pakete/h."""
+        ls._started_ts = self.T0 - 300.0  # just past building threshold
+        burst = 1667
+        for i in range(burst):
+            ls.record_rx({"transport_mechanism": "TRANSPORT_LORA"}, 1, now=self.T0 + i * 0.001)
+        r = ls.packet_rate_series(self.T0 + 1)["lora"]
+        self.assertFalse(r["building"])
+        self.assertTrue(r["partial"])
+        self.assertEqual(r["in"]["per_hour"], burst)
+        # Old bug: count/observed*3600 ≈ 20_004 for observed≈300s.
+        self.assertLess(r["in"]["per_hour"], 5000)
+
+    def test_empty_window_after_slide(self):
+        ls.record_rx({"transport_mechanism": "TRANSPORT_MQTT"}, 1, now=self.T0)
+        later = self.T0 + ls.RATE_WINDOW_SEC + ls.RATE_BUCKET_SEC
+        r = ls.packet_rate_series(later)
+        self.assertEqual(r["mqtt"]["in"]["per_hour"], 0)
+        self.assertEqual(r["mqtt"]["in"]["series"], [0] * ls.RATE_BUCKET_COUNT)
+        self.assertEqual(r["mqtt"]["in"]["total_since_start"], 1)
+
+    def test_reset_clears_rates_like_restart(self):
+        ls.record_rx({"transport_mechanism": "TRANSPORT_MQTT"}, 1, now=self.T0)
+        ls.record_tx("mqtt", now=self.T0)
+        ls.observe_lora_tx_total(1, 10, now=self.T0)
+        ls.observe_lora_tx_total(1, 15, now=self.T0 + 1)
+        ls.reset_for_tests()
+        ls._started_ts = self.T0 - 7200.0
+        r = ls.packet_rate_series(self.T0)
+        self.assertEqual(r["mqtt"]["in"]["per_hour"], 0)
+        self.assertEqual(r["mqtt"]["out"]["per_hour"], 0)
+        self.assertEqual(r["lora"]["out"]["per_hour"], 0)
+        self.assertEqual(r["mqtt"]["in"]["total_since_start"], 0)
+        self.assertEqual(r["lora"]["out"]["total_since_start"], 0)
+
+    def test_udp_and_unknown_count_as_mqtt_in(self):
+        ls.record_rx({"transport_mechanism": "udp"}, 1, now=self.T0)
+        ls.record_rx(
+            {"transport_mechanism": "unknown", "viaMqtt": True}, 1, now=self.T0 + 1
+        )
+        ls.record_rx(
+            {"transport_mechanism": "TRANSPORT_LORA", "viaMqtt": True}, 1, now=self.T0 + 2
+        )
+        r = ls.packet_rate_series(self.T0 + 3)
+        self.assertEqual(r["mqtt"]["in"]["per_hour"], 2)
+        self.assertEqual(r["lora"]["in"]["per_hour"], 1)
+        self.assertEqual(r["mqtt"]["in"]["total_since_start"], 2)
 
     def test_collect_link_status_exposes_rates(self):
         ls.record_rx({}, 1, now=self.T0)

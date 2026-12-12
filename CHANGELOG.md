@@ -15,6 +15,7 @@ Notable changes for Hessenbot (Meshhessen). Format inspired by [Keep a Changelog
 
 ### Fixed
 
+- **Admin Packetrate**: `Pakete/h` ist die Summe im gleitenden 1-h-Fenster (keine Hochrechnung aus kurzer Uptime nach Bursts); MQTT-In zählt auch UDP-Gateway und unknown/internal+`viaMqtt` wie der Tunnel-Pfad; LoRa-Out ignoriert den Placeholder `numPacketsTx:0` und verwirft unrealistische LocalStats-Sprünge (kein Spike ≈116 000/h)
 - **update.sh nutzt venv-Python**: Config-Merge, Backup-Prune und Bootstrap-Passwort-Migration laufen über `./venv/bin/python` (Fallback: System-`python3`); ohne werkzeug kein Traceback mehr, sondern klare Meldung. Leeres `[webAdmin] password` → `skipped` auch mit System-Python
 - **systemd „degraded“ durch `mesh_bot_reporting.service`**: Nach dem Entfernen der Report-Generatoren lief der alte Timer weiter und scheiterte am fehlenden `etc/report_generator5.py`. `update.sh`, `install.sh` und der Wizard entfernen die Legacy-Units jetzt auch ohne Unit-Datei (inkl. `timers.target.wants`-Link) und führen `systemctl reset-failed` aus
 

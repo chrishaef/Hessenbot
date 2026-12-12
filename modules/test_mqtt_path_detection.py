@@ -19,6 +19,12 @@ class MqttPathDetectionTests(unittest.TestCase):
         self.assertTrue(ls.packet_crossed_mqtt(pkt))
         self.assertEqual(ls.rx_via_log_token(pkt), " Via:Funk+MQTT")
 
+    def test_udp_gateway_counts_as_mqtt_last_hop(self):
+        self.assertTrue(ls.packet_via_mqtt_transport({"transport_mechanism": "udp"}))
+        self.assertEqual(
+            ls.rx_via_log_token({"transport_mechanism": "TRANSPORT_UDP"}), " Via:MQTT"
+        )
+
     def test_top_level_via_mqtt_flag(self):
         self.assertTrue(ls.packet_crossed_mqtt({"via_mqtt": True}))
         self.assertFalse(ls.packet_crossed_mqtt({"transport_mechanism": "TRANSPORT_LORA"}))
