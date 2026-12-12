@@ -15,6 +15,7 @@ Notable changes for Hessenbot (Meshhessen). Format inspired by [Keep a Changelog
 
 ### Fixed
 
+- **Admin Packetrate LocalStats-Cache**: Identische LocalStats-Wiederholungen (Watchdog/Dashboard alle ~20 s denselben Cache) zählen nicht mehr als zweites Sample — sonst „—“ → `0` obwohl die Node weiter zählt. Debug-Log `link_status: LocalStats …`; Fallback `nodesByNum.localStats`. (Aktives LocalStats-Polling und MQTT-Out-Darstellung: Entscheidung offen.)
 - **Admin Packetrate Regression**: LoRa In/Out aus LocalStats-`numPacketsRx`/`numPacketsTx`-Deltas (gesamter RF-Verkehr; Placeholder-0 ohne Uptime ignorieren; Reset bei Zähler-/Uptime-Rückgang; kein Airtime-Cap mehr, der nach Watchdog-Polls echte Deltas verworfen hat). MQTT-In: jede last-hop MQTT/UDP-Zustellung vor Dedup ohne Portnum-Filter; MQTT-Out: Bot-Sends bei aktivem Node-MQTT. `Pakete/h` = Fenster-Summe ohne Kurzzeit-Hochrechnung; LoRa zeigt „—“ bis zwei LocalStats-Samples
 - **update.sh nutzt venv-Python**: Config-Merge, Backup-Prune und Bootstrap-Passwort-Migration laufen über `./venv/bin/python` (Fallback: System-`python3`); ohne werkzeug kein Traceback mehr, sondern klare Meldung. Leeres `[webAdmin] password` → `skipped` auch mit System-Python
 - **systemd „degraded“ durch `mesh_bot_reporting.service`**: Nach dem Entfernen der Report-Generatoren lief der alte Timer weiter und scheiterte am fehlenden `etc/report_generator5.py`. `update.sh`, `install.sh` und der Wizard entfernen die Legacy-Units jetzt auch ohne Unit-Datei (inkl. `timers.target.wants`-Link) und führen `systemctl reset-failed` aus
