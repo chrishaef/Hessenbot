@@ -2530,13 +2530,17 @@ def _series_points(series: Any, *, width: float, height: float, peak: int) -> Li
 
 
 def _sparkline_bg_svg(rate: Any, kind: str) -> str:
-    """Soft background In/Out sparklines (absolutely positioned; text stays on top)."""
+    """Soft background sparklines (absolutely positioned; text stays on top).
+
+    LoRa: In + Out. MQTT: In only (Out hidden — bot has no broker TX counter).
+    """
     if not isinstance(rate, dict):
         return ""
+    show_out = kind != "mqtt"
     in_block = rate.get("in") if isinstance(rate.get("in"), dict) else {}
     out_block = rate.get("out") if isinstance(rate.get("out"), dict) else {}
     series_in = in_block.get("series")
-    series_out = out_block.get("series")
+    series_out = out_block.get("series") if show_out else None
     vals_in = [max(0, int(v)) for v in series_in] if isinstance(series_in, (list, tuple)) else []
     vals_out = [max(0, int(v)) for v in series_out] if isinstance(series_out, (list, tuple)) else []
     if len(vals_in) < 2 and len(vals_out) < 2:
@@ -2544,16 +2548,19 @@ def _sparkline_bg_svg(rate: Any, kind: str) -> str:
     n = max(len(vals_in), len(vals_out), 2)
     if len(vals_in) < n:
         vals_in = (vals_in + [0] * n)[:n]
-    if len(vals_out) < n:
+    if show_out and len(vals_out) < n:
         vals_out = (vals_out + [0] * n)[:n]
     width, height = 120, 40
-    peak = max(vals_in + vals_out + [1])
+    peak_vals = vals_in + (vals_out if show_out else []) + [1]
+    peak = max(peak_vals)
     pts_in = _series_points(vals_in, width=width, height=height, peak=peak)
-    pts_out = _series_points(vals_out, width=width, height=height, peak=peak)
+    pts_out = (
+        _series_points(vals_out, width=width, height=height, peak=peak) if show_out else []
+    )
     if len(pts_in) < 2 and len(pts_out) < 2:
         return ""
     grad = f"spark-grad-{html_escape(kind)}"
-    label = "In/Out Pakete"
+    label = "In Pakete" if not show_out else "In/Out Pakete"
     parts = [
         f'<svg class="metric-spark-bg" viewBox="0 0 {width} {height}" preserveAspectRatio="none" '
         f'role="img" aria-label="{label}"><title>{label}</title>',
@@ -2568,20 +2575,26 @@ def _sparkline_bg_svg(rate: Any, kind: str) -> str:
             f'fill="url(#{grad})"/>'
         )
         parts.append(f'<path class="spark-line spark-line--in" d="{line_in}"/>')
-    if len(pts_out) >= 2:
+    if show_out and len(pts_out) >= 2:
         line_out = _sparkline_path(pts_out)
         parts.append(f'<path class="spark-line spark-line--out" d="{line_out}"/>')
     parts.append("</svg>")
     return "".join(parts)
 
 
-def _rate_line_html(rate: Any) -> str:
-    """Subtitle: In/Out Pakete/h (sliding-window counts; — while rate['building'])."""
+def _rate_line_html(rate: Any, *, kind: str = "") -> str:
+    """Subtitle: Pakete/h (— while rate['building']). MQTT shows In only."""
     if rate.get("building"):
         return '<span class="metric-rate-text"><strong>—</strong> Pakete/h · Verlauf wird aufgebaut …</span>'
     in_block = rate.get("in") if isinstance(rate.get("in"), dict) else {}
-    out_block = rate.get("out") if isinstance(rate.get("out"), dict) else {}
     in_ph = _fmt_int_de(in_block.get("per_hour") or 0)
+    if kind == "mqtt":
+        return (
+            f'<span class="metric-rate-text">'
+            f'In ≈ <strong>{in_ph}</strong> Pakete/h'
+            f"</span>"
+        )
+    out_block = rate.get("out") if isinstance(rate.get("out"), dict) else {}
     out_ph = _fmt_int_de(out_block.get("per_hour") or 0)
     return (
         f'<span class="metric-rate-text">'
@@ -2610,7 +2623,7 @@ def _status_card(
     spark = ""
     if isinstance(rate, dict):
         try:
-            rate_html = _rate_line_html(rate)
+            rate_html = _rate_line_html(rate, kind=kind or "")
             if not rate.get("building"):
                 spark = _sparkline_bg_svg(rate, kind or "tile")
             lines.append(rate_html)

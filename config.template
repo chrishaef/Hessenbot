@@ -511,6 +511,10 @@ maxBuffer = 200
 enableHopLogs = True
 # Tunneled RX (MQTT/Gateway/TCP meshtasticd): use NodeDB/trace fallbacks when hop metadata is 0. Off = packet fields only. Local serial/BLE always uses packet metadata.
 mqttHopFallbacks = True
+# Admin Packetrate LoRa: actively request LocalStats from the *own* node via TCP/Serial/BLE API
+# (destination = self → firmware Router::sendLocal/isToUs, no LoRa TX). Seconds between requests;
+# 0 = disable (passive phone LocalStats only, typically every 15 min). Default 60.
+localStatsPollSec = 60
 # Noisy Node Telemetry Logging and packet threshold
 noisyNodeLogging = False
 noisyTelemetryLimit = 5

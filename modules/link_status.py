@@ -9,10 +9,13 @@
 
 from __future__ import annotations
 
+import logging
 import threading
 import time
 from html import escape as html_escape
 from typing import Any, Dict, Optional, Tuple
+
+logger = logging.getLogger(__name__)
 
 MQTT_FLOW_WINDOW_SEC = 600
 NODE_TRANSPORT_MAX = 4000
@@ -35,6 +38,14 @@ _last_lora_rx_total: Dict[int, int] = {}
 _last_lora_uptime: Dict[int, int] = {}
 # Completed LocalStats observations per iface (building until >= 2).
 _lora_stats_samples: Dict[int, int] = {}
+# Last time observe_local_stats accepted a baseline/delta (not identical cache).
+_last_lora_observe_ts: Dict[int, float] = {}
+# Active LocalStats API poll (own node, no LoRa).
+_last_local_stats_request_ts: Dict[int, float] = {}
+_pending_local_stats_request: Dict[int, float] = {}
+_last_local_stats_fail_log_ts: Dict[int, float] = {}
+LOCAL_STATS_REPLY_TIMEOUT_SEC = 45.0
+LOCAL_STATS_FAIL_LOG_SEC = 600.0
 # bucket key ("lora_in" | "lora_out" | "mqtt_in" | "mqtt_out") -> {bucket id: count}
 _rate_buckets: Dict[str, Dict[int, int]] = {
     "lora_in": {},
@@ -250,7 +261,8 @@ def observe_local_stats(
     First sighting baselines only. Counter drop or ``uptimeSeconds`` drop → radio /
     meshtasticd restart → new baseline. Placeholder ``numPackets*: 0`` without uptime
     (from ``initialize_telemetryData``) is ignored so the first lifetime total is not
-    mistaken for a burst (the #110 Out≈116 000/h bug).
+    mistaken for a burst (the #110 Out≈116 000/h bug). Identical re-observations of the
+    same cached totals (watchdog/dashboard) do not increment the sample count (#111).
 
     Returns counted Out delta (Tx); In deltas are applied the same way.
     """
@@ -280,6 +292,32 @@ def observe_local_stats(
             if uptime is not None:
                 _last_lora_uptime[idx] = uptime
             _lora_stats_samples[idx] = 1
+            _last_lora_observe_ts[idx] = ts
+            _pending_local_stats_request.pop(idx, None)
+            logger.debug(
+                "link_status: LocalStats baseline iface=%s tx=%s rx=%s uptime=%s",
+                idx,
+                tx,
+                rx,
+                uptime,
+            )
+            return 0
+
+        # Watchdog/dashboard re-poll the same cached LocalStats every ~20s. Identical
+        # totals must not count as a new sample (that flipped building→ready with rate 0).
+        # Missing fields in this observation are ignored; a newly appearing field counts.
+        def _field_unchanged(new: Optional[int], old: Optional[int]) -> bool:
+            if new is None:
+                return True
+            if old is None:
+                return False
+            return new == old
+
+        if (
+            _field_unchanged(tx, prev_tx)
+            and _field_unchanged(rx, prev_rx)
+            and _field_unchanged(uptime, prev_up)
+        ):
             return 0
 
         reboot = False
@@ -303,6 +341,15 @@ def observe_local_stats(
             else:
                 _last_lora_uptime.pop(idx, None)
             _lora_stats_samples[idx] = 1
+            _last_lora_observe_ts[idx] = ts
+            _pending_local_stats_request.pop(idx, None)
+            logger.debug(
+                "link_status: LocalStats reboot-baseline iface=%s tx=%s rx=%s uptime=%s",
+                idx,
+                tx,
+                rx,
+                uptime,
+            )
             return 0
 
         d_tx = 0
@@ -321,6 +368,8 @@ def observe_local_stats(
             _last_lora_uptime[idx] = uptime
 
         _lora_stats_samples[idx] = int(_lora_stats_samples.get(idx, 1)) + 1
+        _last_lora_observe_ts[idx] = ts
+        _pending_local_stats_request.pop(idx, None)
 
         if d_rx > 0:
             _lora_rx_count += d_rx
@@ -328,6 +377,16 @@ def observe_local_stats(
         if d_tx > 0:
             _lora_tx_count += d_tx
             _bump_rate_bucket("lora_out", ts, d_tx)
+        logger.debug(
+            "link_status: LocalStats iface=%s tx=%s rx=%s uptime=%s d_tx=%s d_rx=%s samples=%s",
+            idx,
+            tx,
+            rx,
+            uptime,
+            d_tx,
+            d_rx,
+            _lora_stats_samples.get(idx),
+        )
     return d_tx
 
 
@@ -455,6 +514,10 @@ def reset_for_tests() -> None:
         _last_lora_rx_total.clear()
         _last_lora_uptime.clear()
         _lora_stats_samples.clear()
+        _last_lora_observe_ts.clear()
+        _last_local_stats_request_ts.clear()
+        _pending_local_stats_request.clear()
+        _last_local_stats_fail_log_ts.clear()
         _node_transport.clear()
         _last_rx.clear()
         _last_mqtt_rx.clear()
@@ -489,17 +552,26 @@ def sample_lora_tx_from_system(system_mod: Any = None, now: Optional[float] = No
         if stats is None:
             iface = getattr(system_mod, f"interface{i}", None)
             my = getattr(system_mod, f"myNodeNum{i}", None)
-            nodes = getattr(iface, "nodes", None) or {}
-            if my is not None and isinstance(nodes, dict):
+            if my is not None and iface is not None:
                 try:
                     mid = int(my)
-                    node = (
-                        nodes.get(f"!{mid:08x}")
-                        or nodes.get(f"{mid:08x}")
-                        or nodes.get(mid)
-                    )
                 except (TypeError, ValueError):
+                    mid = None
                     node = None
+                else:
+                    node = None
+                    # python-meshtastic stores LocalStats via _getOrCreateByNum → nodesByNum
+                    by_num = getattr(iface, "nodesByNum", None) or {}
+                    if isinstance(by_num, dict):
+                        node = by_num.get(mid)
+                    if not isinstance(node, dict):
+                        nodes = getattr(iface, "nodes", None) or {}
+                        if isinstance(nodes, dict):
+                            node = (
+                                nodes.get(f"!{mid:08x}")
+                                or nodes.get(f"{mid:08x}")
+                                or nodes.get(mid)
+                            )
                 if isinstance(node, dict):
                     raw = node.get("localStats") or node.get("local_stats")
                     if isinstance(raw, dict):
@@ -514,6 +586,141 @@ def sample_lora_tx_from_system(system_mod: Any = None, now: Optional[float] = No
             continue
         counted += observe_local_stats(i, stats, now=now)
     return counted
+
+
+def _local_stats_poll_sec() -> int:
+    try:
+        import modules.settings as st
+
+        return int(getattr(st, "local_stats_poll_sec", 60))
+    except Exception:
+        return 60
+
+
+def _throttle_local_stats_fail_log(idx: int, msg: str, now: float) -> None:
+    """Log at most once per LOCAL_STATS_FAIL_LOG_SEC per interface."""
+    last = _last_local_stats_fail_log_ts.get(idx, 0.0)
+    if now - last < LOCAL_STATS_FAIL_LOG_SEC:
+        return
+    _last_local_stats_fail_log_ts[idx] = now
+    logger.warning(msg)
+
+
+def _check_pending_local_stats_timeouts(now: float) -> None:
+    """If a poll reply never arrives, log (throttled) and keep last rates (no zeroing)."""
+    expired: list[int] = []
+    with _lock:
+        pending = dict(_pending_local_stats_request)
+    for idx, req_ts in pending.items():
+        if now - req_ts < LOCAL_STATS_REPLY_TIMEOUT_SEC:
+            continue
+        observe_ts = _last_lora_observe_ts.get(idx, 0.0)
+        if observe_ts >= req_ts:
+            with _lock:
+                _pending_local_stats_request.pop(idx, None)
+            continue
+        expired.append(idx)
+        with _lock:
+            _pending_local_stats_request.pop(idx, None)
+        _throttle_local_stats_fail_log(
+            idx,
+            f"link_status: LocalStats-Antwort ausbleibend iface={idx} "
+            f"(>{int(LOCAL_STATS_REPLY_TIMEOUT_SEC)}s) — letzter Stand bleibt",
+            now,
+        )
+
+
+def request_local_stats_poll(
+    system_mod: Any = None,
+    now: Optional[float] = None,
+    *,
+    poll_sec: Optional[int] = None,
+) -> int:
+    """Non-blocking LocalStats request to the *own* node over TCP/Serial/BLE.
+
+    Destination = ``myNodeNum`` / self → firmware ``Router::sendLocal`` + ``isToUs``
+    enqueues locally (no ``RadioInterface::send`` / no LoRa). Reply arrives as
+    ``TELEMETRY_APP`` ``localStats`` via ``meshtastic.receive`` → ``consumeMetadata``
+    → ``observe_local_stats``. Does not call blocking ``waitForTelemetry``.
+
+    On send failure or missing reply: throttled warning only; existing rate buckets
+    and baselines are left unchanged (no fake 0).
+
+    ``localStatsPollSec`` (config): seconds between requests; ``0`` disables.
+    Returns number of interfaces a request was sent on.
+    """
+    ts = time.time() if now is None else now
+    _check_pending_local_stats_timeouts(ts)
+    interval = _local_stats_poll_sec() if poll_sec is None else int(poll_sec)
+    if interval <= 0:
+        return 0
+    if system_mod is None:
+        import modules.system as system_mod
+    try:
+        from meshtastic.protobuf import mesh_pb2, portnums_pb2, telemetry_pb2
+    except Exception as e:
+        _throttle_local_stats_fail_log(
+            0,
+            f"link_status: LocalStats-Poll übersprungen (meshtastic protobuf: {e})",
+            ts,
+        )
+        return 0
+
+    sent = 0
+    for i in range(1, 10):
+        if not getattr(system_mod, f"interface{i}_enabled", False):
+            continue
+        iface = getattr(system_mod, f"interface{i}", None)
+        my = getattr(system_mod, f"myNodeNum{i}", None)
+        if iface is None or my is None:
+            continue
+        try:
+            mid = int(my)
+        except (TypeError, ValueError):
+            continue
+        if mid <= 0 or mid == 777:
+            continue
+        if not _iface_connected(iface):
+            continue
+        last_req = _last_local_stats_request_ts.get(i, 0.0)
+        if ts - last_req < float(interval):
+            continue
+        if not callable(getattr(iface, "sendData", None)):
+            continue
+        telem = telemetry_pb2.Telemetry()
+        telem.local_stats.CopyFrom(telemetry_pb2.LocalStats())
+        try:
+            # wantResponse → firmware DeviceTelemetry::allocReply(local_stats);
+            # hopLimit=0 + dest=self → sendLocal/isToUs, no RF.
+            iface.sendData(
+                telem,
+                destinationId=mid,
+                portNum=portnums_pb2.PortNum.TELEMETRY_APP,
+                wantAck=False,
+                wantResponse=True,
+                hopLimit=0,
+                priority=mesh_pb2.MeshPacket.Priority.BACKGROUND,
+            )
+        except Exception as e:
+            _throttle_local_stats_fail_log(
+                i,
+                f"link_status: LocalStats-Anfrage fehlgeschlagen iface={i}: {e} "
+                f"— letzter Stand bleibt",
+                ts,
+            )
+            with _lock:
+                _last_local_stats_request_ts[i] = ts
+            continue
+        with _lock:
+            _last_local_stats_request_ts[i] = ts
+            _pending_local_stats_request[i] = ts
+        sent += 1
+        logger.debug(
+            "link_status: LocalStats-Anfrage gesendet iface=%s dest=%s (API, kein LoRa)",
+            i,
+            mid,
+        )
+    return sent
 
 
 def format_age(age_sec: Optional[float]) -> str:
