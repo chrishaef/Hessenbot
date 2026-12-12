@@ -414,6 +414,100 @@ class TestPacketRates(unittest.TestCase):
             sm.interface1 = None
             sm.localTelemetryData = {}
 
+    def test_request_local_stats_poll_sends_to_self_no_wait(self):
+        """Poll uses sendData(wantResponse, hopLimit=0, dest=self) — no waitForTelemetry."""
+        import modules.system as sm
+
+        mid = 0xABCD1234
+        sent = []
+
+        def sendData(*args, **kwargs):
+            sent.append(kwargs)
+            return types.SimpleNamespace(id=1)
+
+        ev = threading.Event()
+        ev.set()
+        sm.interface1_enabled = True
+        sm.myNodeNum1 = mid
+        sm.interface1 = types.SimpleNamespace(isConnected=ev, sendData=sendData)
+        try:
+            n = ls.request_local_stats_poll(sm, now=self.T0, poll_sec=60)
+            self.assertEqual(n, 1)
+            self.assertEqual(len(sent), 1)
+            kw = sent[0]
+            self.assertEqual(kw["destinationId"], mid)
+            self.assertTrue(kw["wantResponse"])
+            self.assertEqual(kw["hopLimit"], 0)
+            self.assertFalse(kw.get("wantAck", True))
+            # Second call within interval: no re-send
+            self.assertEqual(
+                ls.request_local_stats_poll(sm, now=self.T0 + 30, poll_sec=60), 0
+            )
+            self.assertEqual(len(sent), 1)
+            self.assertEqual(
+                ls.request_local_stats_poll(sm, now=self.T0 + 61, poll_sec=60), 1
+            )
+            self.assertEqual(len(sent), 2)
+            # Disabled
+            self.assertEqual(
+                ls.request_local_stats_poll(sm, now=self.T0 + 200, poll_sec=0), 0
+            )
+        finally:
+            sm.interface1_enabled = False
+            sm.interface1 = None
+
+    def test_request_local_stats_fail_keeps_last_rates(self):
+        """Send failure / missing reply must not zero existing LoRa rates."""
+        import modules.system as sm
+        import logging
+
+        ls.observe_local_stats(1, _stats(tx=10, rx=20, uptime=100), now=self.T0)
+        ls.observe_local_stats(1, _stats(tx=15, rx=30, uptime=160), now=self.T0 + 60)
+        before = ls.packet_rate_series(self.T0 + 60)["lora"]
+        self.assertEqual(before["out"]["per_hour"], 5)
+        self.assertEqual(before["in"]["per_hour"], 10)
+
+        mid = 0xABCD1234
+        ev = threading.Event()
+        ev.set()
+
+        def boom(*_a, **_k):
+            raise RuntimeError("link down")
+
+        sm.interface1_enabled = True
+        sm.myNodeNum1 = mid
+        sm.interface1 = types.SimpleNamespace(isConnected=ev, sendData=boom)
+        # Allow fail log (throttle state cleared by reset_for_tests in setUp)
+        with self.assertLogs("modules.link_status", level="WARNING") as cm:
+            n = ls.request_local_stats_poll(sm, now=self.T0 + 120, poll_sec=60)
+        self.assertEqual(n, 0)
+        self.assertTrue(any("fehlgeschlagen" in x for x in cm.output))
+        after = ls.packet_rate_series(self.T0 + 120)["lora"]
+        self.assertEqual(after["out"]["per_hour"], 5)
+        self.assertEqual(after["in"]["per_hour"], 10)
+        # Second fail within throttle: no new warning spam, still keep rates
+        logging.getLogger("modules.link_status").setLevel(logging.WARNING)
+        n2 = ls.request_local_stats_poll(sm, now=self.T0 + 200, poll_sec=60)
+        self.assertEqual(n2, 0)
+        self.assertEqual(
+            ls.packet_rate_series(self.T0 + 200)["lora"]["out"]["per_hour"], 5
+        )
+        # Missing reply timeout: pending without observe → throttled warn, rates intact
+        sm.interface1 = types.SimpleNamespace(
+            isConnected=ev, sendData=lambda *a, **k: types.SimpleNamespace(id=9)
+        )
+        ls.request_local_stats_poll(sm, now=self.T0 + 900, poll_sec=60)
+        self.assertIn(1, ls._pending_local_stats_request)
+        ls.request_local_stats_poll(
+            sm, now=self.T0 + 900 + ls.LOCAL_STATS_REPLY_TIMEOUT_SEC + 1, poll_sec=60
+        )
+        self.assertNotIn(1, ls._pending_local_stats_request)
+        self.assertEqual(
+            ls.packet_rate_series(self.T0 + 1000)["lora"]["out"]["per_hour"], 5
+        )
+        sm.interface1_enabled = False
+        sm.interface1 = None
+
     def test_sample_lora_tx_from_system_uses_local_telemetry(self):
         import modules.system as sm
 

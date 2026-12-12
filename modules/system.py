@@ -4451,11 +4451,12 @@ async def watchdog():
         except Exception as e:
             logger.debug(f"System: local util sample skipped: {e}")
 
-        # LoRa Out from LocalStats.numPacketsTx deltas (telemetry / relays / firmware TX).
+        # LoRa In/Out from LocalStats deltas (cache + active own-node API poll, no LoRa TX).
         try:
-            from modules.link_status import sample_lora_tx_from_system
+            from modules.link_status import request_local_stats_poll, sample_lora_tx_from_system
 
             sample_lora_tx_from_system()
+            request_local_stats_poll()
         except Exception as e:
             logger.debug(f"System: lora tx sample skipped: {e}")
 

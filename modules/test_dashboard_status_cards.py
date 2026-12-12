@@ -173,9 +173,11 @@ class DashboardStatusCardTests(unittest.TestCase):
             )
         }
         html = _mqtt_status_card(link)
-        self.assertIn("In ≈ <strong>66</strong> · Out ≈ <strong>11</strong> Pakete/h", html)
+        self.assertIn("In ≈ <strong>66</strong> Pakete/h", html)
+        self.assertNotIn("Out ≈", html)
         self.assertIn("metric-spark-bg", html)
-        self.assertIn("spark-line--out", html)
+        self.assertIn("spark-line--in", html)
+        self.assertNotIn("spark-line--out", html)
         for word in ("seit Start", "seit Bot-Start", "MQTT-Pakete", "am Node aktiv"):
             self.assertNotIn(word, html)
 
@@ -185,7 +187,8 @@ class DashboardStatusCardTests(unittest.TestCase):
         link["rates"] = {"mqtt": _rate([3, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], per_hour_in=4)}
         html = _mqtt_status_card(link)
         self.assertIn("Keine MQTT-Pakete seit 10 min", html)
-        self.assertIn("In ≈ <strong>4</strong> · Out ≈ <strong>0</strong> Pakete/h", html)
+        self.assertIn("In ≈ <strong>4</strong> Pakete/h", html)
+        self.assertNotIn("Out ≈", html)
         for state in ("unknown", "down"):
             link["mqtt"]["state"] = state
             html = _mqtt_status_card(link)
