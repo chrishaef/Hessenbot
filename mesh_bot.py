@@ -1445,6 +1445,8 @@ def onReceive(packet, interface):
     from modules.mesh_sim_tunnel import unwrap_sim_tunnel_packet
     from modules.packet_dedup import should_drop_duplicate_packet
 
+    # Link-status MQTT-In: count every delivery (all portnums, encrypted, undecoded)
+    # before dedup/handlers so rates reflect full MQTT/UDP traffic, not only text.
     try:
         from modules.link_status import record_rx
 

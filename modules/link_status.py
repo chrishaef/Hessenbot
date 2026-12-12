@@ -20,9 +20,6 @@ RATE_BUCKET_SEC = 300
 RATE_BUCKET_COUNT = 12
 RATE_WINDOW_SEC = RATE_BUCKET_SEC * RATE_BUCKET_COUNT
 RATE_MIN_OBSERVED_SEC = RATE_BUCKET_SEC
-# Reject LocalStats jumps larger than airtime allows (placeholder 0 → lifetime TX).
-LORA_TX_MAX_PER_SEC = 2.0
-LORA_TX_DELTA_SLACK = 10
 
 _lock = threading.Lock()
 _started_ts = time.time()
@@ -32,9 +29,12 @@ _mqtt_rx_count = 0
 _lora_rx_count = 0
 _mqtt_tx_count = 0
 _lora_tx_count = 0
-# Last observed LocalStats.numPacketsTx per interface (cumulative since radio boot).
+# LocalStats baselines per interface (cumulative since radio/meshtasticd boot).
 _last_lora_tx_total: Dict[int, int] = {}
-_last_lora_tx_ts: Dict[int, float] = {}
+_last_lora_rx_total: Dict[int, int] = {}
+_last_lora_uptime: Dict[int, int] = {}
+# Completed LocalStats observations per iface (building until >= 2).
+_lora_stats_samples: Dict[int, int] = {}
 # bucket key ("lora_in" | "lora_out" | "mqtt_in" | "mqtt_out") -> {bucket id: count}
 _rate_buckets: Dict[str, Dict[int, int]] = {
     "lora_in": {},
@@ -119,17 +119,30 @@ def rx_via_log_token(packet: Any) -> str:
     return " Via:Funk"
 
 
-def _bump_rate_bucket(bucket_key: str, ts: float) -> None:
-    """Increment one rate bucket. Caller holds _lock."""
+def _bump_rate_bucket(bucket_key: str, ts: float, count: int = 1) -> None:
+    """Add ``count`` to one rate bucket. Caller holds _lock."""
+    n = int(count)
+    if n <= 0:
+        return
     buckets = _rate_buckets[bucket_key]
     bid = int(ts // RATE_BUCKET_SEC)
-    buckets[bid] = buckets.get(bid, 0) + 1
+    buckets[bid] = buckets.get(bid, 0) + n
     _prune_buckets(buckets, bid)
 
 
 def record_rx(packet: Any, iface_idx: Optional[int], now: Optional[float] = None) -> None:
-    """Remember last packet time (any / via MQTT) per interface index and count it per In-rate bucket."""
-    global _mqtt_rx_count, _lora_rx_count
+    """Track last RX and count MQTT-In for *all* last-hop MQTT/UDP deliveries.
+
+    Counts every mesh packet meshtasticd delivers (any portnum / encrypted /
+    undecoded) when the last hop is MQTT or UDP. No portnum/channel filter.
+    Called from ``onReceive`` *before* packet_dedup so duplicates from other
+    transports still register once per MQTT delivery.
+
+    LoRa In/Out come from LocalStats deltas (``observe_local_stats``), not from
+    per-packet classification here. There is no bot-side paho MQTT client —
+    MQTT arrives only as MeshPackets via the meshtastic interface.
+    """
+    global _mqtt_rx_count
     if not isinstance(packet, dict):
         return
     ts = time.time() if now is None else now
@@ -150,14 +163,15 @@ def record_rx(packet: Any, iface_idx: Optional[int], now: Optional[float] = None
         if mqtt:
             _last_mqtt_rx[idx] = ts
             _mqtt_rx_count += 1
-            _bump_rate_bucket("mqtt_in", ts)
-        else:
-            _lora_rx_count += 1
-            _bump_rate_bucket("lora_in", ts)
+            _bump_rate_bucket("mqtt_in", ts, 1)
 
 
 def record_tx(kind: str, now: Optional[float] = None, *, count: int = 1) -> None:
-    """Count outbound packet(s) for kind ``lora`` or ``mqtt`` into the Out-rate buckets."""
+    """Count outbound packet(s) for kind ``mqtt`` (bot publish path).
+
+    ``lora`` is accepted for tests/compat but LoRa Out in production comes from
+    LocalStats.numPacketsTx via ``observe_local_stats``.
+    """
     global _mqtt_tx_count, _lora_tx_count
     key = str(kind or "").lower()
     if key not in ("lora", "mqtt"):
@@ -169,28 +183,45 @@ def record_tx(kind: str, now: Optional[float] = None, *, count: int = 1) -> None
     with _lock:
         if key == "mqtt":
             _mqtt_tx_count += n
-            buckets = _rate_buckets["mqtt_out"]
+            _bump_rate_bucket("mqtt_out", ts, n)
         else:
             _lora_tx_count += n
-            buckets = _rate_buckets["lora_out"]
-        bid = int(ts // RATE_BUCKET_SEC)
-        buckets[bid] = buckets.get(bid, 0) + n
-        _prune_buckets(buckets, bid)
+            _bump_rate_bucket("lora_out", ts, n)
+
+
+def _stats_int(stats: Dict[str, Any], *keys: str) -> Optional[int]:
+    for key in keys:
+        if key not in stats or stats[key] is None:
+            continue
+        try:
+            return int(stats[key])
+        except (TypeError, ValueError):
+            continue
+    return None
 
 
 def _local_stats_tx_total(stats: Any) -> Optional[int]:
     """Extract cumulative RF TX count from a LocalStats dict (camelCase or snake_case)."""
     if not isinstance(stats, dict):
         return None
-    raw = stats.get("numPacketsTx")
-    if raw is None:
-        raw = stats.get("num_packets_tx")
-    if raw is None:
+    return _stats_int(stats, "numPacketsTx", "num_packets_tx")
+
+
+def _local_stats_rx_total(stats: Any) -> Optional[int]:
+    if not isinstance(stats, dict):
         return None
-    try:
-        return int(raw)
-    except (TypeError, ValueError):
+    return _stats_int(stats, "numPacketsRx", "num_packets_rx")
+
+
+def _local_stats_uptime(stats: Any) -> Optional[int]:
+    if not isinstance(stats, dict):
         return None
+    return _stats_int(stats, "uptimeSeconds", "uptime_seconds")
+
+
+def _is_placeholder_local_stats(tx: Optional[int], rx: Optional[int], uptime: Optional[int]) -> bool:
+    """True for initialize_telemetryData zeros (no uptime) — must not become a baseline."""
+    return uptime is None and (tx or 0) == 0 and (rx or 0) == 0
 
 
 def observe_lora_tx_total(
@@ -198,51 +229,14 @@ def observe_lora_tx_total(
     total: Any,
     now: Optional[float] = None,
 ) -> int:
-    """Feed LoRa Out from LocalStats.numPacketsTx (RadioLib txGood).
-
-    Cumulative since radio boot: first sighting only sets a baseline (no spike).
-    Later increases add the delta (telemetry, NodeInfo, Position, relays, bot sends).
-    Radio reboot (counter drop) resets the baseline. Returns counted delta.
-
-    Jumps larger than ``LORA_TX_MAX_PER_SEC`` for the elapsed sample gap are treated as
-    discontinuities (e.g. ``initialize_telemetryData`` placeholder 0 → lifetime counter)
-    and re-baseline without counting — that spike was what produced Out ≈ 116 000/h.
-    """
-    global _lora_tx_count
+    """Compat: feed LoRa Out from a bare numPacketsTx value via ``observe_local_stats``."""
     try:
         value = int(total)
     except (TypeError, ValueError):
         return 0
     if value < 0:
         return 0
-    idx = int(iface_idx) if iface_idx else 0
-    ts = time.time() if now is None else now
-    with _lock:
-        prev = _last_lora_tx_total.get(idx)
-        last_ts = _last_lora_tx_ts.get(idx)
-        if prev is None or value < prev:
-            _last_lora_tx_total[idx] = value
-            _last_lora_tx_ts[idx] = ts
-            return 0
-        delta = value - prev
-        if delta <= 0:
-            _last_lora_tx_ts[idx] = ts
-            return 0
-        elapsed = (ts - last_ts) if last_ts is not None else float(RATE_BUCKET_SEC)
-        elapsed = max(1.0, float(elapsed))
-        max_delta = int(elapsed * LORA_TX_MAX_PER_SEC) + LORA_TX_DELTA_SLACK
-        if delta > max_delta:
-            _last_lora_tx_total[idx] = value
-            _last_lora_tx_ts[idx] = ts
-            return 0
-        _last_lora_tx_total[idx] = value
-        _last_lora_tx_ts[idx] = ts
-        _lora_tx_count += delta
-        buckets = _rate_buckets["lora_out"]
-        bid = int(ts // RATE_BUCKET_SEC)
-        buckets[bid] = buckets.get(bid, 0) + delta
-        _prune_buckets(buckets, bid)
-    return delta
+    return observe_local_stats(iface_idx, {"numPacketsTx": value}, now=now)
 
 
 def observe_local_stats(
@@ -250,11 +244,91 @@ def observe_local_stats(
     stats: Any,
     now: Optional[float] = None,
 ) -> int:
-    """Apply a LocalStats dict (from TELEMETRY_APP) to LoRa Out."""
-    total = _local_stats_tx_total(stats)
-    if total is None:
+    """Apply LocalStats (TELEMETRY_APP / poll) to LoRa In/Out rate buckets.
+
+    Rate source: deltas of ``numPacketsRx`` / ``numPacketsTx`` between real samples.
+    First sighting baselines only. Counter drop or ``uptimeSeconds`` drop → radio /
+    meshtasticd restart → new baseline. Placeholder ``numPackets*: 0`` without uptime
+    (from ``initialize_telemetryData``) is ignored so the first lifetime total is not
+    mistaken for a burst (the #110 Out≈116 000/h bug).
+
+    Returns counted Out delta (Tx); In deltas are applied the same way.
+    """
+    global _lora_tx_count, _lora_rx_count
+    if not isinstance(stats, dict):
         return 0
-    return observe_lora_tx_total(iface_idx, total, now=now)
+    tx = _local_stats_tx_total(stats)
+    rx = _local_stats_rx_total(stats)
+    uptime = _local_stats_uptime(stats)
+    if tx is None and rx is None:
+        return 0
+    idx = int(iface_idx) if iface_idx else 0
+    ts = time.time() if now is None else now
+    with _lock:
+        prev_tx = _last_lora_tx_total.get(idx)
+        prev_rx = _last_lora_rx_total.get(idx)
+        prev_up = _last_lora_uptime.get(idx)
+        baselined = prev_tx is not None or prev_rx is not None
+
+        if not baselined:
+            if _is_placeholder_local_stats(tx, rx, uptime):
+                return 0
+            if tx is not None:
+                _last_lora_tx_total[idx] = tx
+            if rx is not None:
+                _last_lora_rx_total[idx] = rx
+            if uptime is not None:
+                _last_lora_uptime[idx] = uptime
+            _lora_stats_samples[idx] = 1
+            return 0
+
+        reboot = False
+        if tx is not None and prev_tx is not None and tx < prev_tx:
+            reboot = True
+        if rx is not None and prev_rx is not None and rx < prev_rx:
+            reboot = True
+        if uptime is not None and prev_up is not None and uptime < prev_up:
+            reboot = True
+        if reboot:
+            if tx is not None:
+                _last_lora_tx_total[idx] = tx
+            else:
+                _last_lora_tx_total.pop(idx, None)
+            if rx is not None:
+                _last_lora_rx_total[idx] = rx
+            else:
+                _last_lora_rx_total.pop(idx, None)
+            if uptime is not None:
+                _last_lora_uptime[idx] = uptime
+            else:
+                _last_lora_uptime.pop(idx, None)
+            _lora_stats_samples[idx] = 1
+            return 0
+
+        d_tx = 0
+        d_rx = 0
+        if tx is not None and prev_tx is not None:
+            d_tx = max(0, tx - prev_tx)
+            _last_lora_tx_total[idx] = tx
+        elif tx is not None:
+            _last_lora_tx_total[idx] = tx
+        if rx is not None and prev_rx is not None:
+            d_rx = max(0, rx - prev_rx)
+            _last_lora_rx_total[idx] = rx
+        elif rx is not None:
+            _last_lora_rx_total[idx] = rx
+        if uptime is not None:
+            _last_lora_uptime[idx] = uptime
+
+        _lora_stats_samples[idx] = int(_lora_stats_samples.get(idx, 1)) + 1
+
+        if d_rx > 0:
+            _lora_rx_count += d_rx
+            _bump_rate_bucket("lora_in", ts, d_rx)
+        if d_tx > 0:
+            _lora_tx_count += d_tx
+            _bump_rate_bucket("lora_out", ts, d_tx)
+    return d_tx
 
 
 def record_outbound(iface_idx: Optional[int] = None, now: Optional[float] = None) -> None:
@@ -306,16 +380,22 @@ def _direction_rate(
     }
 
 
+def _lora_stats_ready_locked() -> bool:
+    """True once any interface has ≥2 real LocalStats samples (second enables deltas)."""
+    return any(n >= 2 for n in _lora_stats_samples.values())
+
+
 def packet_rate_series(now: Optional[float] = None) -> Dict[str, Dict[str, Any]]:
     """In/Out packets per kind ("lora" | "mqtt") over the last hour in 5-minute buckets.
 
     Each kind has ``in`` / ``out`` with ``series`` (RATE_BUCKET_COUNT ints, oldest -> newest)
     and ``per_hour`` (sum of packets in the sliding ≤1 h window — no short-interval
-    extrapolation). Shared ``partial`` / ``building`` / ``observed_sec`` describe uptime
-    vs. the window (UI hides numbers while ``building``).
-    In counts every received packet (before dedup, like record_rx).
-    LoRa Out: deltas of LocalStats.numPacketsTx (RF TX incl. telemetry/relays).
-    MQTT Out: bot-originated sends while the node MQTT module is enabled (no MQTT TX counter).
+    extrapolation). ``building`` hides numbers in the UI (shows —):
+      - LoRa: until two LocalStats samples exist (no delta yet)
+      - MQTT: until bot uptime ≥ RATE_MIN_OBSERVED_SEC
+    LoRa In/Out: LocalStats ``numPacketsRx`` / ``numPacketsTx`` deltas.
+    MQTT In: last-hop MQTT/UDP packets in ``record_rx`` (no bot paho client).
+    MQTT Out: bot-originated sends while node MQTT is enabled.
     """
     ts = time.time() if now is None else now
     bid_now = int(ts // RATE_BUCKET_SEC)
@@ -324,7 +404,8 @@ def packet_rate_series(now: Optional[float] = None) -> Dict[str, Dict[str, Any]]
     with _lock:
         observed = max(0.0, min(ts - _started_ts, float(RATE_WINDOW_SEC)))
         partial = observed < RATE_WINDOW_SEC
-        building = observed < RATE_MIN_OBSERVED_SEC
+        mqtt_building = observed < RATE_MIN_OBSERVED_SEC
+        lora_building = not _lora_stats_ready_locked()
         observed_sec = int(observed)
         totals = {
             "lora_in": _lora_rx_count,
@@ -347,7 +428,7 @@ def packet_rate_series(now: Optional[float] = None) -> Dict[str, Dict[str, Any]]
                     total=totals[f"{kind}_out"],
                 ),
                 "partial": partial,
-                "building": building,
+                "building": lora_building if kind == "lora" else mqtt_building,
                 "observed_sec": observed_sec,
             }
     return out
@@ -371,7 +452,9 @@ def reset_for_tests() -> None:
         _lora_rx_count = 0
         _lora_tx_count = 0
         _last_lora_tx_total.clear()
-        _last_lora_tx_ts.clear()
+        _last_lora_rx_total.clear()
+        _last_lora_uptime.clear()
+        _lora_stats_samples.clear()
         _node_transport.clear()
         _last_rx.clear()
         _last_mqtt_rx.clear()
@@ -381,11 +464,10 @@ def reset_for_tests() -> None:
 
 
 def sample_lora_tx_from_system(system_mod: Any = None, now: Optional[float] = None) -> int:
-    """Poll cached LocalStats / node localStats for LoRa Out (watchdog / dashboard).
+    """Poll cached LocalStats / node localStats for LoRa In/Out (watchdog / dashboard).
 
-    ``initialize_telemetryData`` seeds ``numPacketsTx: 0`` before any radio telemetry.
-    That placeholder must not become the Out baseline — otherwise the first real
-    lifetime counter is counted as a huge burst (Admin CP Out ≈ 116 000/h).
+    Skips ``initialize_telemetryData`` placeholder zeros (no uptime). Prefer the full
+    slot dict so Rx/Tx/uptime reach ``observe_local_stats``.
     """
     if system_mod is None:
         import modules.system as system_mod
@@ -394,16 +476,17 @@ def sample_lora_tx_from_system(system_mod: Any = None, now: Optional[float] = No
     for i in range(1, 10):
         if not getattr(system_mod, f"interface{i}_enabled", False):
             continue
-        total = None
+        stats: Optional[Dict[str, Any]] = None
         slot = local_tel.get(i) if isinstance(local_tel, dict) else None
         if isinstance(slot, dict):
-            total = _local_stats_tx_total(slot)
-        with _lock:
-            baseline_known = i in _last_lora_tx_total
-        # Placeholder zeros from initialize_telemetryData: try node cache / skip.
-        if total == 0 and not baseline_known:
-            total = None
-        if total is None:
+            stats = slot
+        if stats is not None and _is_placeholder_local_stats(
+            _local_stats_tx_total(stats),
+            _local_stats_rx_total(stats),
+            _local_stats_uptime(stats),
+        ):
+            stats = None
+        if stats is None:
             iface = getattr(system_mod, f"interface{i}", None)
             my = getattr(system_mod, f"myNodeNum{i}", None)
             nodes = getattr(iface, "nodes", None) or {}
@@ -418,14 +501,18 @@ def sample_lora_tx_from_system(system_mod: Any = None, now: Optional[float] = No
                 except (TypeError, ValueError):
                     node = None
                 if isinstance(node, dict):
-                    total = _local_stats_tx_total(
-                        node.get("localStats") or node.get("local_stats")
-                    )
-        if total is None:
+                    raw = node.get("localStats") or node.get("local_stats")
+                    if isinstance(raw, dict):
+                        stats = raw
+        if not isinstance(stats, dict):
             continue
-        if total == 0 and not baseline_known:
+        if _is_placeholder_local_stats(
+            _local_stats_tx_total(stats),
+            _local_stats_rx_total(stats),
+            _local_stats_uptime(stats),
+        ):
             continue
-        counted += observe_lora_tx_total(i, total, now=now)
+        counted += observe_local_stats(i, stats, now=now)
     return counted
 
 

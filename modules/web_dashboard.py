@@ -2576,7 +2576,7 @@ def _sparkline_bg_svg(rate: Any, kind: str) -> str:
 
 
 def _rate_line_html(rate: Any) -> str:
-    """Subtitle: In/Out Pakete/h (sliding-window counts; no numbers in the first 5 min)."""
+    """Subtitle: In/Out Pakete/h (sliding-window counts; — while rate['building'])."""
     if rate.get("building"):
         return '<span class="metric-rate-text"><strong>—</strong> Pakete/h · Verlauf wird aufgebaut …</span>'
     in_block = rate.get("in") if isinstance(rate.get("in"), dict) else {}
