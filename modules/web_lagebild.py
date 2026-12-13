@@ -286,14 +286,30 @@ def collect_lagebild_payload(
             if oid is not None:
                 tr_by_obs[int(oid)] = tr
 
+        # Dual-path: RF in window → green; else MQTT in window → purple.
+        # MQTT-off still shows Dual-Nodes that were heard on Funk in the window.
+        if include_mqtt:
+            node_window_sql = (
+                "AND (COALESCE(last_heard_rf, 0) >= ? OR COALESCE(last_heard_mqtt, 0) >= ? "
+                "OR (role IN (2, 3, 4, 11) AND last_heard >= ?))"
+            )
+            node_params: tuple = (cut, cut, cut, lat_min, lat_max, lon_min, lon_max, _NODES_ROW_CAP)
+        else:
+            node_window_sql = (
+                "AND (COALESCE(last_heard_rf, 0) >= ? "
+                "OR (role IN (2, 3, 4, 11) AND last_heard >= ?))"
+            )
+            node_params = (cut, cut, lat_min, lat_max, lon_min, lon_max, _NODES_ROW_CAP)
         node_rows = conn.execute(
-            "SELECT node_id, short_name, role, lat, lon, via_mqtt, last_heard "
+            "SELECT node_id, short_name, role, lat, lon, via_mqtt, last_heard, "
+            "last_heard_rf, last_heard_mqtt "
             "FROM nodes "
-            "WHERE lat IS NOT NULL AND lon IS NOT NULL AND last_heard >= ? "
+            "WHERE lat IS NOT NULL AND lon IS NOT NULL "
+            f"{node_window_sql} "
             "AND lat BETWEEN ? AND ? AND lon BETWEEN ? AND ? "
             "ORDER BY CASE WHEN role IN (2, 3, 4, 11) THEN 0 ELSE 1 END, "
             "last_heard DESC LIMIT ?",
-            (cut, lat_min, lat_max, lon_min, lon_max, _NODES_ROW_CAP),
+            node_params,
         ).fetchall()
 
         nodes_out: List[Dict[str, Any]] = []
@@ -304,10 +320,21 @@ def collect_lagebild_payload(
                 continue
             role = int(n["role"]) if n["role"] is not None else None
             is_router = role in _ROUTER_ROLES
-            via = int(n["via_mqtt"] or 0)
-            # Router immer anzeigen, wenn im Zeitfenster gehört (auch via MQTT).
-            if not include_mqtt and via == 1 and not is_router:
+            heard_rf = float(n["last_heard_rf"]) if n["last_heard_rf"] is not None else 0.0
+            heard_mqtt = (
+                float(n["last_heard_mqtt"]) if n["last_heard_mqtt"] is not None else 0.0
+            )
+            rf_in_window = heard_rf >= cut
+            mqtt_in_window = heard_mqtt >= cut
+            if not include_mqtt and not rf_in_window and not is_router:
                 continue
+            if include_mqtt and not rf_in_window and not mqtt_in_window and not is_router:
+                continue
+            # Green when Funk in window; purple only when MQTT-only in window.
+            via = 0 if rf_in_window else 1
+            display_heard = heard_rf if rf_in_window else (
+                heard_mqtt if mqtt_in_window else float(n["last_heard"] or 0)
+            )
             nodes_out.append(
                 {
                     "id": int(n["node_id"]),
@@ -316,7 +343,15 @@ def collect_lagebild_payload(
                     "role": role,
                     "short_name": n["short_name"] or "",
                     "via_mqtt": via,
-                    "last_heard": float(n["last_heard"] or 0),
+                    "last_heard": display_heard,
+                    "last_heard_rf": (
+                        float(n["last_heard_rf"]) if n["last_heard_rf"] is not None else None
+                    ),
+                    "last_heard_mqtt": (
+                        float(n["last_heard_mqtt"])
+                        if n["last_heard_mqtt"] is not None
+                        else None
+                    ),
                     "is_router": is_router,
                     "dist_km": round(dist, 2),
                 }

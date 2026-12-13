@@ -386,6 +386,227 @@ class LagebildApiFilterTests(unittest.TestCase):
         self.assertLessEqual(len(f"{node['lat']:.10f}".rstrip("0").split(".")[-1]), 5)
 
 
+class LagebildDualPathDisplayTests(unittest.TestCase):
+    """Dual-node color/filter: green if RF in window; MQTT-off keeps Funk duals."""
+
+    def setUp(self) -> None:
+        ms_ingest.reset_ingest_state_for_tests()
+        self._td = tempfile.TemporaryDirectory()
+        self.path = os.path.join(self._td.name, "mesh_store.db")
+        self.store = MeshStore(
+            MeshStoreConfig(
+                enabled=True,
+                db_path=self.path,
+                flush_interval_s=0.05,
+                batch_size=20,
+            )
+        )
+        self.assertTrue(self.store.start())
+        ms_ingest.bind_store(self.store)
+        self.now = time.time()
+
+    def tearDown(self) -> None:
+        self.store.stop(timeout=5)
+        ms_ingest.reset_ingest_state_for_tests()
+        self._td.cleanup()
+
+    def _wait_node(self, node_id: int) -> None:
+        deadline = time.time() + 3.0
+        while time.time() < deadline:
+            conn = self.store.connect_readonly()
+            try:
+                row = conn.execute(
+                    "SELECT node_id FROM nodes WHERE node_id=?", (node_id,)
+                ).fetchone()
+            finally:
+                conn.close()
+            if row is not None:
+                return
+            time.sleep(0.05)
+        self.fail(f"node {node_id} not flushed")
+
+    def test_rf_then_mqtt_green_and_visible_mqtt_off(self) -> None:
+        t_rf = self.now - 20
+        t_mqtt = self.now - 5
+        self.store.enqueue_upsert_node(
+            NodeRecord(
+                node_id=701,
+                short_name="D1",
+                lat=50.12,
+                lon=8.68,
+                via_mqtt=0,
+                last_heard=t_rf,
+                role=0,
+                position_src="position_app",
+                position_ts=t_rf,
+            )
+        )
+        self._wait_node(701)
+        self.store.enqueue_upsert_node(
+            NodeRecord(
+                node_id=701,
+                short_name="D1",
+                lat=50.12,
+                lon=8.68,
+                via_mqtt=1,
+                last_heard=t_mqtt,
+                role=0,
+            )
+        )
+        deadline = time.time() + 3.0
+        while time.time() < deadline:
+            conn = self.store.connect_readonly()
+            try:
+                row = conn.execute(
+                    "SELECT via_mqtt, last_heard_rf, last_heard_mqtt "
+                    "FROM nodes WHERE node_id=701"
+                ).fetchone()
+            finally:
+                conn.close()
+            if (
+                row
+                and int(row["via_mqtt"]) == 0
+                and row["last_heard_rf"] is not None
+                and row["last_heard_mqtt"] is not None
+            ):
+                break
+            time.sleep(0.05)
+        else:
+            self.fail("expected dual timestamps for node 701")
+
+        with mock.patch.object(
+            lb,
+            "resolve_bot_center",
+            return_value={"lat": 50.11, "lon": 8.68, "node_id": 99},
+        ), mock.patch.object(lb, "_active_mesh_store", return_value=self.store):
+            off = lb.collect_lagebild_payload(
+                window_s=120, radius_km=30, include_mqtt=False, live=True
+            )
+            on = lb.collect_lagebild_payload(
+                window_s=120, radius_km=30, include_mqtt=True, live=True
+            )
+        node_off = next(n for n in off["nodes"] if n["id"] == 701)
+        self.assertEqual(node_off["via_mqtt"], 0)  # green / Funk
+        node_on = next(n for n in on["nodes"] if n["id"] == 701)
+        self.assertEqual(node_on["via_mqtt"], 0)
+
+    def test_mqtt_then_rf_green_in_window(self) -> None:
+        t_mqtt = self.now - 30
+        t_rf = self.now - 3
+        self.store.enqueue_upsert_node(
+            NodeRecord(
+                node_id=702,
+                short_name="D2",
+                lat=50.12,
+                lon=8.68,
+                via_mqtt=1,
+                last_heard=t_mqtt,
+                role=0,
+                position_src="position_app",
+                position_ts=t_mqtt,
+            )
+        )
+        self._wait_node(702)
+        self.store.enqueue_upsert_node(
+            NodeRecord(
+                node_id=702,
+                short_name="D2",
+                lat=50.12,
+                lon=8.68,
+                via_mqtt=0,
+                last_heard=t_rf,
+                role=0,
+            )
+        )
+        deadline = time.time() + 3.0
+        while time.time() < deadline:
+            conn = self.store.connect_readonly()
+            try:
+                row = conn.execute(
+                    "SELECT via_mqtt, last_heard_rf, last_heard_mqtt "
+                    "FROM nodes WHERE node_id=702"
+                ).fetchone()
+            finally:
+                conn.close()
+            if row and int(row["via_mqtt"]) == 0 and row["last_heard_rf"] is not None:
+                break
+            time.sleep(0.05)
+        else:
+            self.fail("expected RF timestamp for node 702")
+
+        with mock.patch.object(
+            lb,
+            "resolve_bot_center",
+            return_value={"lat": 50.11, "lon": 8.68, "node_id": 99},
+        ), mock.patch.object(lb, "_active_mesh_store", return_value=self.store):
+            payload = lb.collect_lagebild_payload(
+                window_s=120, radius_km=30, include_mqtt=True, live=True
+            )
+        node = next(n for n in payload["nodes"] if n["id"] == 702)
+        self.assertEqual(node["via_mqtt"], 0)
+        self.assertAlmostEqual(node["last_heard"], t_rf, places=1)
+
+    def test_window_rf_stale_shows_purple_when_mqtt_recent(self) -> None:
+        """RF outside window + MQTT inside → purple; MQTT-off hides non-router."""
+        t_rf = self.now - 400  # outside live max window (300s) and our 60s window
+        t_mqtt = self.now - 10
+        self.store.enqueue_upsert_node(
+            NodeRecord(
+                node_id=703,
+                short_name="D3",
+                lat=50.12,
+                lon=8.68,
+                via_mqtt=0,
+                last_heard=t_rf,
+                role=0,
+                position_src="position_app",
+                position_ts=t_rf,
+            )
+        )
+        self._wait_node(703)
+        self.store.enqueue_upsert_node(
+            NodeRecord(
+                node_id=703,
+                short_name="D3",
+                lat=50.12,
+                lon=8.68,
+                via_mqtt=1,
+                last_heard=t_mqtt,
+                role=0,
+            )
+        )
+        deadline = time.time() + 3.0
+        while time.time() < deadline:
+            conn = self.store.connect_readonly()
+            try:
+                row = conn.execute(
+                    "SELECT last_heard_rf, last_heard_mqtt FROM nodes WHERE node_id=703"
+                ).fetchone()
+            finally:
+                conn.close()
+            if row and row["last_heard_mqtt"] is not None:
+                break
+            time.sleep(0.05)
+        else:
+            self.fail("expected MQTT timestamp for node 703")
+
+        with mock.patch.object(
+            lb,
+            "resolve_bot_center",
+            return_value={"lat": 50.11, "lon": 8.68, "node_id": 99},
+        ), mock.patch.object(lb, "_active_mesh_store", return_value=self.store):
+            on = lb.collect_lagebild_payload(
+                window_s=60, radius_km=30, include_mqtt=True, live=True
+            )
+            off = lb.collect_lagebild_payload(
+                window_s=60, radius_km=30, include_mqtt=False, live=True
+            )
+        node = next(n for n in on["nodes"] if n["id"] == 703)
+        self.assertEqual(node["via_mqtt"], 1)  # purple — no RF in window
+        self.assertAlmostEqual(node["last_heard"], t_mqtt, places=1)
+        self.assertFalse(any(n["id"] == 703 for n in off["nodes"]))
+
+
 class LagebildCenterTests(unittest.TestCase):
     def setUp(self) -> None:
         lb.reset_bot_center_cache_for_tests()

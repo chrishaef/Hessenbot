@@ -88,6 +88,13 @@ class MeshStoreSchemaTests(unittest.TestCase):
                     ).fetchall()
                 }
                 self.assertIn("idx_po_via_mqtt_ts", indexes)
+                self.assertIn("idx_nodes_last_heard_rf", indexes)
+                self.assertIn("idx_nodes_last_heard_mqtt", indexes)
+                cols = {
+                    str(r[1]) for r in conn.execute("PRAGMA table_info(nodes)").fetchall()
+                }
+                self.assertIn("last_heard_rf", cols)
+                self.assertIn("last_heard_mqtt", cols)
                 jm = conn.execute("PRAGMA journal_mode").fetchone()[0]
                 self.assertEqual(str(jm).lower(), "wal")
                 av = int(conn.execute("PRAGMA auto_vacuum").fetchone()[0])
@@ -132,6 +139,120 @@ class MeshStoreSchemaTests(unittest.TestCase):
                 self.assertEqual(int(row["from_id"]), 42)
                 self.assertEqual(row["port"], "NODEINFO")
                 self.assertEqual(read_schema_version(conn), SCHEMA_VERSION)
+            finally:
+                conn.close()
+
+    def test_migrate_v2_to_v3_backfills_dual_heard(self) -> None:
+        """Existing v2 DB keeps rows; last_heard_rf/mqtt filled from sticky + obs."""
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "mesh_store.db")
+            conn = connect_db(path)
+            try:
+                # Build a v2-shaped DB (tables + v2 indexes), then freeze version at 2.
+                migrate(conn)
+                conn.execute(
+                    "UPDATE schema_meta SET value='2' WHERE key='schema_version'"
+                )
+                # Drop v3 columns if present so migrate(v2→v3) must ALTER.
+                # SQLite cannot DROP COLUMN on older builds reliably — recreate table.
+                now = time.time()
+                cols = {
+                    str(r[1]) for r in conn.execute("PRAGMA table_info(nodes)").fetchall()
+                }
+                if "last_heard_rf" in cols:
+                    conn.executescript(
+                        """
+                        CREATE TABLE nodes_v2 (
+                          node_id INTEGER PRIMARY KEY NOT NULL,
+                          short_name TEXT,
+                          long_name TEXT,
+                          role INTEGER,
+                          hw_model INTEGER,
+                          lat REAL,
+                          lon REAL,
+                          alt REAL,
+                          position_src TEXT,
+                          position_ts REAL,
+                          hops_away INTEGER,
+                          via_mqtt INTEGER NOT NULL DEFAULT 0,
+                          last_heard REAL NOT NULL,
+                          first_seen REAL NOT NULL,
+                          public_key TEXT,
+                          updated_at REAL NOT NULL
+                        );
+                        INSERT INTO nodes_v2
+                          SELECT node_id, short_name, long_name, role, hw_model,
+                                 lat, lon, alt, position_src, position_ts, hops_away,
+                                 via_mqtt, last_heard, first_seen, public_key, updated_at
+                          FROM nodes;
+                        DROP TABLE nodes;
+                        ALTER TABLE nodes_v2 RENAME TO nodes;
+                        """
+                    )
+                conn.execute(
+                    "INSERT INTO nodes(node_id, short_name, via_mqtt, last_heard, "
+                    "first_seen, updated_at, lat, lon) VALUES (?,?,?,?,?,?,?,?)",
+                    (101, "RF1", 0, now - 10, now - 100, now, 50.1, 8.6),
+                )
+                conn.execute(
+                    "INSERT INTO nodes(node_id, short_name, via_mqtt, last_heard, "
+                    "first_seen, updated_at, lat, lon) VALUES (?,?,?,?,?,?,?,?)",
+                    (102, "MQ1", 1, now - 5, now - 90, now, 50.11, 8.61),
+                )
+                # Dual sticky HF (via_mqtt=0) but also MQTT obs → both timestamps.
+                conn.execute(
+                    "INSERT INTO nodes(node_id, short_name, via_mqtt, last_heard, "
+                    "first_seen, updated_at, lat, lon) VALUES (?,?,?,?,?,?,?,?)",
+                    (103, "DUAL", 0, now - 1, now - 80, now, 50.12, 8.62),
+                )
+                conn.execute(
+                    "INSERT INTO packet_observations(ts, from_id, port, via_mqtt) "
+                    "VALUES (?,?,?,0)",
+                    (now - 40, 103, "POSITION"),
+                )
+                conn.execute(
+                    "INSERT INTO packet_observations(ts, from_id, port, via_mqtt) "
+                    "VALUES (?,?,?,1)",
+                    (now - 2, 103, "TEXT_MESSAGE"),
+                )
+                conn.execute(
+                    "UPDATE schema_meta SET value='2' WHERE key='schema_version'"
+                )
+                conn.commit()
+                self.assertEqual(read_schema_version(conn), 2)
+                cols = {
+                    str(r[1]) for r in conn.execute("PRAGMA table_info(nodes)").fetchall()
+                }
+                self.assertNotIn("last_heard_rf", cols)
+
+                ver = migrate(conn)
+                self.assertEqual(ver, SCHEMA_VERSION)
+                self.assertEqual(read_schema_version(conn), SCHEMA_VERSION)
+                rf = conn.execute(
+                    "SELECT last_heard_rf, last_heard_mqtt, short_name "
+                    "FROM nodes WHERE node_id=101"
+                ).fetchone()
+                self.assertEqual(rf["short_name"], "RF1")
+                self.assertIsNotNone(rf["last_heard_rf"])
+                self.assertIsNone(rf["last_heard_mqtt"])
+                mq = conn.execute(
+                    "SELECT last_heard_rf, last_heard_mqtt FROM nodes WHERE node_id=102"
+                ).fetchone()
+                self.assertIsNone(mq["last_heard_rf"])
+                self.assertIsNotNone(mq["last_heard_mqtt"])
+                dual = conn.execute(
+                    "SELECT last_heard_rf, last_heard_mqtt FROM nodes WHERE node_id=103"
+                ).fetchone()
+                self.assertAlmostEqual(float(dual["last_heard_rf"]), now - 40, places=2)
+                self.assertAlmostEqual(float(dual["last_heard_mqtt"]), now - 2, places=2)
+                # Re-run migrate must not wipe timestamps.
+                migrate(conn)
+                dual2 = conn.execute(
+                    "SELECT last_heard_rf, last_heard_mqtt FROM nodes WHERE node_id=103"
+                ).fetchone()
+                self.assertAlmostEqual(
+                    float(dual2["last_heard_rf"]), float(dual["last_heard_rf"]), places=5
+                )
             finally:
                 conn.close()
 

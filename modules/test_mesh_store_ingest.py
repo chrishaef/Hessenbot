@@ -317,14 +317,125 @@ class MeshStoreIngestTests(unittest.TestCase):
             conn = self.store.connect_readonly()
             try:
                 row = conn.execute(
-                    f"SELECT via_mqtt FROM nodes WHERE node_id={node_id}"
+                    f"SELECT via_mqtt, last_heard_rf, last_heard_mqtt "
+                    f"FROM nodes WHERE node_id={node_id}"
                 ).fetchone()
             finally:
                 conn.close()
-            if row is not None and int(row["via_mqtt"]) == 0:
+            if (
+                row is not None
+                and int(row["via_mqtt"]) == 0
+                and row["last_heard_rf"] is not None
+                and row["last_heard_mqtt"] is not None
+            ):
                 return
             time.sleep(0.05)
-        self.fail("expected sticky HF via_mqtt=0 after MQTT follow-up")
+        self.fail("expected sticky HF + both last_heard_rf/mqtt after MQTT follow-up")
+
+    def test_dual_path_rf_then_mqtt_keeps_both_timestamps(self) -> None:
+        """Production order RF→MQTT: sticky via=0, both path timestamps set."""
+        node_id = 0xA11
+        t0 = time.time()
+        rf = {
+            "from": node_id,
+            "to": 0xFFFFFFFF,
+            "id": 801,
+            "rxTime": t0 - 5,
+            "transport_mechanism": "TRANSPORT_LORA",
+            "decoded": {
+                "portnum": "POSITION_APP",
+                "position": {"latitude": 50.15, "longitude": 8.70},
+            },
+        }
+        self.assertTrue(ms_ingest.try_ingest_after_dedup(rf))
+        _wait_rows(
+            self.store,
+            f"SELECT COUNT(*) FROM nodes WHERE node_id={node_id} AND last_heard_rf IS NOT NULL",
+        )
+        mqtt = {
+            "from": node_id,
+            "to": 0xFFFFFFFF,
+            "id": 802,
+            "rxTime": t0,
+            "via_mqtt": True,
+            "transport_mechanism": "TRANSPORT_MQTT",
+            "decoded": {
+                "portnum": "TEXT_MESSAGE_APP",
+                "payload": b"x",
+                "viaMqtt": True,
+            },
+        }
+        self.assertTrue(ms_ingest.try_ingest_after_dedup(mqtt, hop_count=1))
+        deadline = time.time() + 3.0
+        row = None
+        while time.time() < deadline:
+            conn = self.store.connect_readonly()
+            try:
+                row = conn.execute(
+                    "SELECT via_mqtt, last_heard_rf, last_heard_mqtt, last_heard "
+                    f"FROM nodes WHERE node_id={node_id}"
+                ).fetchone()
+            finally:
+                conn.close()
+            if row and row["last_heard_mqtt"] is not None and int(row["via_mqtt"]) == 0:
+                break
+            time.sleep(0.05)
+        self.assertIsNotNone(row)
+        self.assertEqual(int(row["via_mqtt"]), 0)
+        self.assertAlmostEqual(float(row["last_heard_rf"]), t0 - 5, places=1)
+        self.assertAlmostEqual(float(row["last_heard_mqtt"]), t0, places=1)
+        self.assertGreaterEqual(float(row["last_heard"]), float(row["last_heard_mqtt"]))
+
+    def test_dual_path_mqtt_then_rf_keeps_both_timestamps(self) -> None:
+        """Production order MQTT→RF: via flips to 0, both path timestamps set."""
+        node_id = 0xA22
+        t0 = time.time()
+        mqtt = {
+            "from": node_id,
+            "to": 0xFFFFFFFF,
+            "id": 811,
+            "rxTime": t0 - 8,
+            "via_mqtt": True,
+            "transport_mechanism": "TRANSPORT_MQTT",
+            "decoded": {
+                "portnum": "POSITION_APP",
+                "position": {"latitude": 50.16, "longitude": 8.71},
+                "viaMqtt": True,
+            },
+        }
+        self.assertTrue(ms_ingest.try_ingest_after_dedup(mqtt))
+        _wait_rows(
+            self.store,
+            f"SELECT COUNT(*) FROM nodes WHERE node_id={node_id} AND via_mqtt=1 "
+            "AND last_heard_mqtt IS NOT NULL",
+        )
+        rf = {
+            "from": node_id,
+            "to": 0xFFFFFFFF,
+            "id": 812,
+            "rxTime": t0,
+            "transport_mechanism": "TRANSPORT_LORA",
+            "decoded": {"portnum": "TEXT_MESSAGE_APP", "payload": b"y"},
+        }
+        self.assertTrue(ms_ingest.try_ingest_after_dedup(rf, hop_count=0))
+        deadline = time.time() + 3.0
+        row = None
+        while time.time() < deadline:
+            conn = self.store.connect_readonly()
+            try:
+                row = conn.execute(
+                    "SELECT via_mqtt, last_heard_rf, last_heard_mqtt "
+                    f"FROM nodes WHERE node_id={node_id}"
+                ).fetchone()
+            finally:
+                conn.close()
+            if row and int(row["via_mqtt"]) == 0 and row["last_heard_rf"] is not None:
+                break
+            time.sleep(0.05)
+        self.assertIsNotNone(row)
+        self.assertEqual(int(row["via_mqtt"]), 0)
+        self.assertAlmostEqual(float(row["last_heard_mqtt"]), t0 - 8, places=1)
+        self.assertAlmostEqual(float(row["last_heard_rf"]), t0, places=1)
 
     def test_nodedb_uncached_call_count_below_packet_count(self) -> None:
         """W1: many TEXTs for one node → uncached NodeDB scan ≪ packet count."""

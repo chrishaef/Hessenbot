@@ -12,7 +12,7 @@ from typing import Any, Optional
 from modules.log import logger
 from modules.paths import ensure_parent_dir, path_in_repo
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 _REQUIRED_V1_TABLES = (
     "schema_meta",
     "nodes",
@@ -25,6 +25,7 @@ _SCHEMA_V2_SQL = """
 CREATE INDEX IF NOT EXISTS idx_po_via_mqtt_ts ON packet_observations(via_mqtt, ts);
 CREATE INDEX IF NOT EXISTS idx_nodes_last_heard ON nodes(last_heard);
 """
+
 _WRITER_ERROR_BACKOFF_S = 0.5
 _WRITER_RECONNECT_AFTER = 3
 
@@ -298,7 +299,60 @@ def migrate(conn: sqlite3.Connection) -> int:
         _set_schema_version(conn, 2)
         version = 2
         logger.info("System: mesh_store migrated to schema_version=%s", version)
+    if version < 3:
+        _migrate_to_v3(conn)
+        _set_schema_version(conn, 3)
+        version = 3
+        logger.info("System: mesh_store migrated to schema_version=%s", version)
     return version
+
+
+def _nodes_has_column(conn: sqlite3.Connection, name: str) -> bool:
+    cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(nodes)").fetchall()}
+    return name in cols
+
+
+def _migrate_to_v3(conn: sqlite3.Connection) -> None:
+    """Add last_heard_rf/mqtt and backfill from sticky via_mqtt + observations."""
+    if not _nodes_has_column(conn, "last_heard_rf"):
+        conn.execute("ALTER TABLE nodes ADD COLUMN last_heard_rf REAL")
+    if not _nodes_has_column(conn, "last_heard_mqtt"):
+        conn.execute("ALTER TABLE nodes ADD COLUMN last_heard_mqtt REAL")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_nodes_last_heard_rf ON nodes(last_heard_rf)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_nodes_last_heard_mqtt ON nodes(last_heard_mqtt)"
+    )
+    # Best-effort: obs.via_mqtt is path-bit (crossed MQTT), not last-hop. Use as hint,
+    # then fall back to sticky node.via_mqtt + last_heard for rows still empty.
+    conn.execute(
+        """
+        UPDATE nodes SET last_heard_rf = (
+          SELECT MAX(ts) FROM packet_observations
+          WHERE from_id = nodes.node_id AND via_mqtt = 0
+        )
+        WHERE last_heard_rf IS NULL
+        """
+    )
+    conn.execute(
+        """
+        UPDATE nodes SET last_heard_mqtt = (
+          SELECT MAX(ts) FROM packet_observations
+          WHERE from_id = nodes.node_id AND via_mqtt = 1
+        )
+        WHERE last_heard_mqtt IS NULL
+        """
+    )
+    conn.execute(
+        "UPDATE nodes SET last_heard_rf = last_heard "
+        "WHERE last_heard_rf IS NULL AND via_mqtt = 0"
+    )
+    conn.execute(
+        "UPDATE nodes SET last_heard_mqtt = last_heard "
+        "WHERE last_heard_mqtt IS NULL AND via_mqtt = 1"
+    )
+    conn.commit()
 
 
 class MeshStore:
@@ -652,6 +706,10 @@ class MeshStore:
     def _write_node(self, conn: sqlite3.Connection, r: NodeRecord) -> None:
         now = time.time()
         last_heard = float(r.last_heard if r.last_heard is not None else now)
+        via = 1 if r.via_mqtt else 0
+        # Packet last-hop drives path timestamps; sticky via_mqtt column stays separate.
+        heard_rf = last_heard if via == 0 else None
+        heard_mqtt = last_heard if via == 1 else None
         existing = conn.execute(
             "SELECT first_seen FROM nodes WHERE node_id=?", (int(r.node_id),)
         ).fetchone()
@@ -661,8 +719,9 @@ class MeshStore:
             INSERT INTO nodes(
               node_id, short_name, long_name, role, hw_model,
               lat, lon, alt, position_src, position_ts,
-              hops_away, via_mqtt, last_heard, first_seen, public_key, updated_at
-            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+              hops_away, via_mqtt, last_heard, last_heard_rf, last_heard_mqtt,
+              first_seen, public_key, updated_at
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(node_id) DO UPDATE SET
               short_name=COALESCE(excluded.short_name, nodes.short_name),
               long_name=COALESCE(excluded.long_name, nodes.long_name),
@@ -676,6 +735,17 @@ class MeshStore:
               hops_away=COALESCE(excluded.hops_away, nodes.hops_away),
               via_mqtt=CASE WHEN excluded.via_mqtt=0 THEN 0 ELSE nodes.via_mqtt END,
               last_heard=MAX(nodes.last_heard, excluded.last_heard),
+              -- SQLite scalar max(NULL, x) is NULL; coalesce path sides first.
+              last_heard_rf=CASE
+                WHEN excluded.last_heard_rf IS NULL THEN nodes.last_heard_rf
+                WHEN nodes.last_heard_rf IS NULL THEN excluded.last_heard_rf
+                ELSE MAX(nodes.last_heard_rf, excluded.last_heard_rf)
+              END,
+              last_heard_mqtt=CASE
+                WHEN excluded.last_heard_mqtt IS NULL THEN nodes.last_heard_mqtt
+                WHEN nodes.last_heard_mqtt IS NULL THEN excluded.last_heard_mqtt
+                ELSE MAX(nodes.last_heard_mqtt, excluded.last_heard_mqtt)
+              END,
               public_key=COALESCE(excluded.public_key, nodes.public_key),
               updated_at=excluded.updated_at
             """,
@@ -691,8 +761,10 @@ class MeshStore:
                 r.position_src,
                 r.position_ts,
                 r.hops_away,
-                1 if r.via_mqtt else 0,
+                via,
                 last_heard,
+                heard_rf,
+                heard_mqtt,
                 first_seen,
                 r.public_key,
                 now,
