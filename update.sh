@@ -202,17 +202,10 @@ echo "----------------------------------------------"
 echo "System package: sqlite3 CLI"
 echo "----------------------------------------------"
 # Mesh-Store backups / diagnostics need the sqlite3 binary (apt: sqlite3).
-# Idempotent; failures must not abort the update (same style as helper installs).
-if command -v sqlite3 >/dev/null 2>&1; then
-    echo "sqlite3 present: $(command -v sqlite3)"
-else
-    echo ">> sqlite3 missing — installing apt package sqlite3"
-    if $SUDO apt-get install -y --no-install-recommends sqlite3; then
-        echo "sqlite3 installed."
-    else
-        echo "WARN: could not install sqlite3 (non-fatal)."
-    fi
-fi
+# Idempotent; never prompts (sudo -n); bounded lock/net timeouts; failures non-fatal.
+# shellcheck source=script/ensure_sqlite3_cli.sh
+source "$REPO_ROOT/script/ensure_sqlite3_cli.sh"
+ensure_sqlite3_cli
 
 echo
 echo "----------------------------------------------"
