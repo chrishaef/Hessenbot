@@ -32,6 +32,7 @@ SECTION_ORDER = [
     "messagingSettings",
     "dataPersistence",
     "meshStore",
+    "lagebild",
     "webAdmin",
 ]
 
@@ -56,6 +57,7 @@ SECTION_TITLES = {
     "messagingSettings": "Nachrichten",
     "dataPersistence": "Datenspeicher",
     "meshStore": "Mesh-Store (Lagebild/Telemetrie)",
+    "lagebild": "Lagebild (Radar)",
     "webAdmin": "Web-Admin",
 }
 

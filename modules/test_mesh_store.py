@@ -81,6 +81,13 @@ class MeshStoreSchemaTests(unittest.TestCase):
                     "telemetry_samples",
                 ):
                     self.assertIn(name, tables)
+                indexes = {
+                    r[0]
+                    for r in conn.execute(
+                        "SELECT name FROM sqlite_master WHERE type='index'"
+                    ).fetchall()
+                }
+                self.assertIn("idx_po_via_mqtt_ts", indexes)
                 jm = conn.execute("PRAGMA journal_mode").fetchone()[0]
                 self.assertEqual(str(jm).lower(), "wal")
                 av = int(conn.execute("PRAGMA auto_vacuum").fetchone()[0])
@@ -383,6 +390,7 @@ class MeshStoreRetentionTests(unittest.TestCase):
                     db_path=path,
                     packet_retain_days=1,
                     telemetry_retain_days=1,
+                    node_retain_days=1,
                     flush_interval_s=0.05,
                 )
             )
@@ -401,11 +409,18 @@ class MeshStoreRetentionTests(unittest.TestCase):
             store.enqueue_telemetry(
                 TelemetryRecord(ts=recent, node_id=1, metric="voltage", value=3.7)
             )
+            store.enqueue_upsert_node(
+                NodeRecord(node_id=9, last_heard=old, short_name="OLD")
+            )
+            store.enqueue_upsert_node(
+                NodeRecord(node_id=10, last_heard=recent, short_name="NEW")
+            )
             time.sleep(0.3)
             store.stop()
             stats = store.run_retention_now()
             self.assertGreaterEqual(stats["deleted_observations"], 1)
             self.assertGreaterEqual(stats["deleted_telemetry"], 1)
+            self.assertGreaterEqual(stats["deleted_nodes"], 1)
             conn = connect_db(path)
             try:
                 obs = conn.execute(
@@ -414,10 +429,14 @@ class MeshStoreRetentionTests(unittest.TestCase):
                 tel = conn.execute(
                     "SELECT value FROM telemetry_samples ORDER BY ts"
                 ).fetchall()
+                nodes = conn.execute(
+                    "SELECT node_id FROM nodes ORDER BY node_id"
+                ).fetchall()
             finally:
                 conn.close()
             self.assertEqual([int(r["from_id"]) for r in obs], [2])
             self.assertEqual([float(r["value"]) for r in tel], [3.7])
+            self.assertEqual([int(r["node_id"]) for r in nodes], [10])
 
     def test_max_mb_trim_reclaims_file_space(self) -> None:
         """Real size shrink: no mock of _db_size_bytes (review W2)."""

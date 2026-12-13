@@ -279,6 +279,14 @@ BEHAVIOR: Dict[TooltipKey, str] = {
     ("meshStore", "telemetryRetainDays"): "Wie viele Tage Telemetrie-Samples behalten werden (1–3650).",
     ("meshStore", "telemetryRawRetainHours"): "Roh-Fenster in Stunden für spätere Verdichtung (aktuell nur Config-Reserve).",
     ("meshStore", "retentionIntervalSeconds"): "Sekunden zwischen Retention/Trim-Läufen (60–604800). Eigener Loop wenn Mesh-Store an; zusätzlich optionaler Tick in der Persistence-Schleife.",
+    ("meshStore", "nodeRetainDays"): "Tage ohne last_heard, danach Node-Zeile löschen (1–3650).",
+    # ── lagebild ──
+    ("lagebild", "enabled"): "True: Menüpunkt und Seite /lagebild. Daten kommen erst bei [meshStore] enabled=True.",
+    ("lagebild", "access"): "public = für alle; users = nur eingeloggt mit Permission Lagebild (Admin immer).",
+    ("lagebild", "radiusKm"): "Standard-Radar-Radius in km (30–100).",
+    ("lagebild", "tileUrl"): "Kachel-URL für die Basiskarte (PR-4). Leer = nur Radar/Gitter.",
+    ("lagebild", "tileCacheMb"): "Geplante Kachel-Cache-Größe in MiB (PR-4, 16–512).",
+    ("lagebild", "mapOpacityDefault"): "Standard-Kartentransparenz in Prozent (0–100).",
     # ── webAdmin ──
     ("webAdmin", "enabled"): "True: Web-UI unter /admin (Login); / zeigt öffentliche Statistik.",
     ("webAdmin", "host"): "IP, an die der Webserver bindet (0.0.0.0 = von überall erreichbar).",

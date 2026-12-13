@@ -98,6 +98,7 @@ def portal_navbar(
     commands_href: str = "/befehle",
     faq_href: str = "/faq",
     dash_view_tabs: bool = False,
+    show_lagebild: bool = False,
 ) -> str:
     admin_btn = ""
     if admin_href:
@@ -107,11 +108,17 @@ def portal_navbar(
         )
     chref = commands_href or "/befehle"
     fhref = faq_href or "/faq"
+    lagebild_link = (
+        _dash_nav_link("Lagebild", "compass", "/lagebild", active=(active == "lagebild"))
+        if show_lagebild
+        else ""
+    )
     # Öffentlich: Statistik-Seite nutzt Buttons für BBS/NodeDB-Umschaltung; sonst einheitliche Link-Leiste.
     if dash_view_tabs and active == "stats":
         nav_primary = f"""
       <ul class="navbar-nav me-auto align-items-center gap-1 dash-view-nav">
         {_dash_nav_button("stats", "Statistik", "bar-chart-line", active=True)}
+        {lagebild_link}
         {_dash_nav_link("Befehle", "terminal", chref)}
         {_dash_nav_link("Blitzwatch", "lightning-charge", "/mein-blitzwatch")}
         {_dash_nav_button("bbs", "BBS", "inboxes")}
@@ -122,6 +129,7 @@ def portal_navbar(
         nav_primary = f"""
       <ul class="navbar-nav me-auto align-items-center gap-1 dash-view-nav">
         {_dash_nav_link("Statistik", "bar-chart-line", "/", active=(active == "stats"))}
+        {lagebild_link}
         {_dash_nav_link("Befehle", "terminal", chref, active=(active == "commands"))}
         {_dash_nav_link("Blitzwatch", "lightning-charge", "/mein-blitzwatch", active=(active == "blitzwatch"))}
         {_dash_nav_link("BBS", "inboxes", "/#bbs")}
@@ -188,11 +196,23 @@ def portal_shell_start(
     particles: bool = True,
     dash_view_tabs: bool = False,
     csrf_token: str | None = None,
+    show_lagebild: bool | None = None,
 ) -> str:
     extra = " particles-page" if particles else ""
     bg = portal_particles_html() if particles else ""
+    if show_lagebild is None:
+        try:
+            from flask_login import current_user
+            from modules.web_lagebild import show_lagebild_nav
+
+            show_lagebild = show_lagebild_nav(current_user=current_user)
+        except Exception:
+            show_lagebild = False
     nav = portal_navbar(
-        active=active_nav, admin_href=admin_href, dash_view_tabs=dash_view_tabs
+        active=active_nav,
+        admin_href=admin_href,
+        dash_view_tabs=dash_view_tabs,
+        show_lagebild=bool(show_lagebild),
     )
     csrf_bits = ""
     if csrf_token:

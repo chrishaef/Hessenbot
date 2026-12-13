@@ -2028,8 +2028,11 @@ def onReceive(packet, interface):
             # logical packets and must not double-insert MQTT+UDP copies.
             if my_settings.mesh_store_enabled:
                 try:
+                    # K3: brief hop enrichment wait (same helper as TEXT) before ingest.
+                    from modules.packet_dedup import wait_for_hop_enrichment
                     from modules.mesh_store.ingest import try_ingest_after_dedup
 
+                    wait_for_hop_enrichment(packet)
                     try_ingest_after_dedup(packet)
                 except Exception as e:
                     logger.debug(f"System: mesh_store metadata ingest failed: {e}")

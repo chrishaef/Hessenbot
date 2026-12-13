@@ -565,6 +565,22 @@ telemetryRetainDays = 90
 telemetryRawRetainHours = 72
 # How often to enqueue retention/trim while the bot runs (seconds, clamped 60–604800).
 retentionIntervalSeconds = 3600
+# Drop nodes not heard for this many days (clamped 1–3650).
+nodeRetainDays = 30
+
+[lagebild]
+# Portal Lagebild page + API. True shows Nav/Route (empty until meshStore enabled).
+enabled = True
+# public = everyone; users = login + Permission „Lagebild“ (Administrator immer).
+access = public
+# Default radar radius in km (clamped 30–100).
+radiusKm = 75
+# Tile URL for PR-4 basemap (empty = grid only until tile cache).
+tileUrl =
+# Soft tile-cache budget in MiB for PR-4 (clamped 16–512).
+tileCacheMb = 100
+# Default basemap opacity percent (0–100).
+mapOpacityDefault = 45
 
 [webAdmin]
 # Flask UI: http://<host>:<port>/ = Statistik (öffentlich), /admin = Login-Backend; /login → /admin

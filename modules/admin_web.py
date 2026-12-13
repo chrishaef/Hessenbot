@@ -468,6 +468,71 @@ def create_app(
             + portal_shell_end()
         )
 
+    @app.route("/lagebild")
+    def lagebild_page():
+        from modules.web_lagebild import lagebild_access_allowed, render_lagebild_page
+
+        if not lagebild_access_allowed(current_user=current_user):
+            if current_user.is_authenticated:
+                return ("Forbidden", 403)
+            return redirect(url_for("admin_login", next="/lagebild"))
+        body = render_lagebild_page()
+        return (
+            portal_shell_start(
+                title="Lagebild – Hessenbot",
+                active_nav="lagebild",
+                particles=False,
+                admin_href=url_for(
+                    "choose" if current_user.is_authenticated else "admin_login"
+                ),
+            )
+            + '<div class="portal-wrapper"><main class="portal-main">'
+            + '<div class="home-content container-fluid py-3">'
+            + body
+            + "</div></main></div>"
+            + portal_shell_end()
+        )
+
+    @app.route("/api/public/lagebild")
+    @limiter.limit("60 per minute")
+    def api_public_lagebild():
+        from modules.web_lagebild import collect_lagebild_payload, lagebild_access_allowed
+
+        if not lagebild_access_allowed(current_user=current_user):
+            return jsonify({"error": "forbidden"}), 403
+        live = request.args.get("live", "1") not in ("0", "false", "False")
+        try:
+            window_s = int(request.args.get("window_s", "60"))
+        except (TypeError, ValueError):
+            window_s = 60
+        try:
+            radius_km = int(request.args.get("radius_km", "75"))
+        except (TypeError, ValueError):
+            radius_km = 75
+        try:
+            detail = int(request.args.get("detail", "50"))
+        except (TypeError, ValueError):
+            detail = 50
+        include_mqtt = request.args.get("include_mqtt", "0") in ("1", "true", "True")
+        show_routers = request.args.get("show_routers", "1") not in ("0", "false", "False")
+        try:
+            payload = collect_lagebild_payload(
+                window_s=window_s,
+                radius_km=radius_km,
+                include_mqtt=include_mqtt,
+                show_routers=show_routers,
+                live=live,
+                detail=detail,
+            )
+        except Exception:
+            from modules.log import logger
+
+            logger.exception("System: lagebild API failed")
+            payload = {"error": "lagebild_unavailable", "nodes": [], "events": [], "stats": {}}
+        resp = jsonify(payload)
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+
     @app.route("/api/public/dashboard-live")
     @limiter.limit("30 per minute")
     def api_public_dashboard_live():

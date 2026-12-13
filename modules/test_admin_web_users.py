@@ -441,7 +441,9 @@ class PublicPortalAccessTests(unittest.TestCase):
         "/faq",
         "/impressum",
         "/datenschutz",
+        "/lagebild",
         "/api/public/dashboard-live",
+        "/api/public/lagebild",
     )
 
     def setUp(self):
