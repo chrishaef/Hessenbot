@@ -5,7 +5,9 @@ import math
 import os
 import threading
 import time
-from typing import Any, Optional, Tuple
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any, Dict, Optional, Tuple
+from urllib.parse import urlparse
 
 from modules.log import logger
 from modules.paths import ensure_parent_dir, path_in_repo
@@ -15,17 +17,31 @@ ZOOM_MIN = 8
 ZOOM_MAX = 11
 DEFAULT_CACHE_DIR = "data/maptiles"
 DEFAULT_CACHE_MB = 100
-DEFAULT_UPSTREAM = "https://tile.openstreetmap.org/{z}/{x}/{y}.png"
-# OSM Tile Usage Policy: identify the application; on-demand only (no bulk seed).
-USER_AGENT = "HessenbotLagebild/1.0 (+https://github.com/chrishaef/Hessenbot; tile-cache)"
+# Empty tileUrl = radar-only (no silent OSM). Operators set OSM or Meshhessen explicitly.
+DEFAULT_UPSTREAM = ""
+DEFAULT_USER_AGENT = (
+    "Hessenbot/2.0.0 (+https://github.com/chrishaef/Hessenbot; tile-cache)"
+)
+PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+MAX_TILE_BYTES = 512 * 1024  # hard cap per upstream body (W1)
 FETCH_TIMEOUT_S = 4.0
 # Courtesy rate limit toward upstream (not a bulk downloader).
 MIN_FETCH_INTERVAL_S = 0.12
+BACKOFF_429_S = 30.0
+BACKOFF_5XX_S = 10.0
+TRIM_CHECK_EVERY_N_WRITES = 32
 ATTRIBUTION = "© OpenStreetMap contributors"
 
-_lock = threading.Lock()
-_last_fetch_ts = 0.0
-_fetch_lock = threading.Lock()
+_inflight_lock = threading.Lock()
+_inflight: Dict[str, Dict[str, Any]] = {}
+_fetch_gate = threading.Lock()
+_next_fetch_ts = 0.0
+_backoff_until = 0.0
+_cache_bytes_est = 0
+_cache_bytes_root: Optional[str] = None
+_writes_since_trim = 0
+_warn_429_last = 0.0
+_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="lagebild-tile")
 
 
 def clamp_cache_mb(raw: Any, default: int = DEFAULT_CACHE_MB) -> int:
@@ -53,6 +69,7 @@ def cache_root(settings: Any = None) -> str:
 
 
 def upstream_template(settings: Any = None) -> str:
+    """Configured upstream URL template. Empty → no tiles (radar only)."""
     if settings is None:
         try:
             import modules.settings as st
@@ -61,7 +78,68 @@ def upstream_template(settings: Any = None) -> str:
         except Exception:
             return DEFAULT_UPSTREAM
     raw = str(getattr(settings, "lagebild_tile_url", "") or "").strip()
-    return raw or DEFAULT_UPSTREAM
+    return raw
+
+
+def tiles_configured(settings: Any = None) -> bool:
+    tmpl = upstream_template(settings)
+    return bool(tmpl) and "{z}" in tmpl and "{x}" in tmpl and "{y}" in tmpl
+
+
+def tile_user_agent(settings: Any = None) -> str:
+    env = (os.environ.get("HESSENBOT_TILE_USER_AGENT") or "").strip()
+    if env:
+        return env
+    if settings is None:
+        try:
+            import modules.settings as st
+
+            settings = st
+        except Exception:
+            settings = None
+    if settings is not None:
+        raw = str(getattr(settings, "lagebild_tile_user_agent", "") or "").strip()
+        if raw:
+            return raw
+    return DEFAULT_USER_AGENT
+
+
+def tile_auth_header(settings: Any = None) -> str:
+    """Optional Authorization (or other) header value. Prefer env; never log."""
+    env = (os.environ.get("HESSENBOT_TILE_AUTH") or "").strip()
+    if env:
+        return env
+    if settings is None:
+        try:
+            import modules.settings as st
+
+            settings = st
+        except Exception:
+            settings = None
+    if settings is None:
+        return ""
+    return str(getattr(settings, "lagebild_tile_auth", "") or "").strip()
+
+
+def tile_attribution(settings: Any = None) -> str:
+    if settings is None:
+        try:
+            import modules.settings as st
+
+            settings = st
+        except Exception:
+            settings = None
+    if settings is not None:
+        custom = str(getattr(settings, "lagebild_tile_attribution", "") or "").strip()
+        if custom:
+            return custom
+    tmpl = upstream_template(settings)
+    if not tmpl:
+        return ""
+    if "openstreetmap.org" in tmpl.lower() or "osm" in tmpl.lower():
+        return ATTRIBUTION
+    # Own/Meshhessen styles usually still use OSM geography.
+    return ATTRIBUTION
 
 
 def proxy_tile_url_template() -> str:
@@ -70,11 +148,7 @@ def proxy_tile_url_template() -> str:
 
 
 def map_attribution(settings: Any = None) -> str:
-    tmpl = upstream_template(settings)
-    if "openstreetmap.org" in tmpl.lower():
-        return ATTRIBUTION
-    # Still credit OSM geography when using a compatible raster style.
-    return ATTRIBUTION
+    return tile_attribution(settings)
 
 
 def validate_tile_xyz(z: Any, x: Any, y: Any) -> Optional[Tuple[int, int, int]]:
@@ -165,7 +239,6 @@ def detail_max_zoom(detail: int) -> int:
 
 
 def _upstream_url(template: str, z: int, x: int, y: int) -> str:
-    # Quote numeric path segments only; keep scheme/host intact.
     return (
         template.replace("{z}", str(z))
         .replace("{x}", str(x))
@@ -210,6 +283,7 @@ def ensure_cache_dir(root: Optional[str] = None) -> str:
 
 def trim_cache(root: Optional[str] = None, *, max_mb: Optional[int] = None) -> int:
     """Delete oldest tiles by mtime until under max_mb. Returns bytes removed."""
+    global _cache_bytes_est, _cache_bytes_root
     base = root or cache_root()
     if max_mb is None:
         try:
@@ -232,6 +306,8 @@ def trim_cache(root: Optional[str] = None, *, max_mb: Optional[int] = None) -> i
             files.append((st_.st_mtime, st_.st_size, path))
     total = sum(sz for _m, sz, _p in files)
     if total <= limit:
+        _cache_bytes_est = total
+        _cache_bytes_root = base
         return 0
     files.sort(key=lambda t: t[0])  # oldest first
     removed = 0
@@ -252,6 +328,8 @@ def trim_cache(root: Optional[str] = None, *, max_mb: Optional[int] = None) -> i
                 os.rmdir(dirpath)
             except OSError:
                 pass
+    _cache_bytes_est = max(0, total - removed)
+    _cache_bytes_root = base
     return removed
 
 
@@ -275,6 +353,29 @@ def read_cached_tile(z: int, x: int, y: int, *, root: Optional[str] = None) -> O
         return None
 
 
+def _maybe_trim_after_write(root: str, added: int, max_mb: Optional[int]) -> None:
+    """Trim only when estimated size exceeds cap (or every N writes as safety)."""
+    global _cache_bytes_est, _cache_bytes_root, _writes_since_trim
+    if _cache_bytes_root != root:
+        _cache_bytes_est = _dir_size_bytes(root)
+        _cache_bytes_root = root
+    else:
+        _cache_bytes_est += max(0, int(added))
+    _writes_since_trim += 1
+    limit_mb = clamp_cache_mb(max_mb if max_mb is not None else DEFAULT_CACHE_MB)
+    limit = limit_mb * 1024 * 1024
+    over = _cache_bytes_est > limit
+    periodic = _writes_since_trim >= TRIM_CHECK_EVERY_N_WRITES
+    if not over and not periodic:
+        return
+    _writes_since_trim = 0
+    # Recalculate from disk when over estimate or every N writes (W5).
+    actual = _dir_size_bytes(root)
+    _cache_bytes_est = actual
+    if actual > limit:
+        trim_cache(root, max_mb=limit_mb)
+
+
 def write_cached_tile(
     z: int, x: int, y: int, data: bytes, *, root: Optional[str] = None, max_mb: Optional[int] = None
 ) -> None:
@@ -288,21 +389,161 @@ def write_cached_tile(
         fh.write(data)
     os.replace(tmp, path)
     _chmod_file(path)
-    trim_cache(root or os.path.dirname(os.path.dirname(os.path.dirname(path))), max_mb=max_mb)
+    base = root or os.path.dirname(os.path.dirname(os.path.dirname(path)))
+    _maybe_trim_after_write(base, len(data), max_mb)
 
 
-def _rate_limit_wait() -> bool:
-    """Return False if we should skip upstream fetch (too soon / contended)."""
-    global _last_fetch_ts
-    with _fetch_lock:
+def _request_headers(settings: Any = None) -> Dict[str, str]:
+    headers = {
+        "User-Agent": tile_user_agent(settings),
+        "Accept": "image/png,image/*;q=0.8,*/*;q=0.5",
+    }
+    auth = tile_auth_header(settings)
+    if auth:
+        # Accept full "Bearer …" or raw token → Authorization: Bearer …
+        if ":" in auth and not auth.lower().startswith("bearer "):
+            # "Header-Name: value" form
+            name, _, value = auth.partition(":")
+            name, value = name.strip(), value.strip()
+            if name and value:
+                headers[name] = value
+            else:
+                headers["Authorization"] = auth
+        elif auth.lower().startswith("bearer ") or " " in auth:
+            headers["Authorization"] = auth
+        else:
+            headers["Authorization"] = f"Bearer {auth}"
+    return headers
+
+
+def _apply_backoff(seconds: float) -> None:
+    global _backoff_until
+    until = time.time() + max(0.0, float(seconds))
+    if until > _backoff_until:
+        _backoff_until = until
+
+
+def _read_body_capped(resp: Any, cap: int = MAX_TILE_BYTES) -> Optional[bytes]:
+    """Stream response body with hard size cap (W1)."""
+    cl = resp.headers.get("Content-Length")
+    if cl is not None:
+        try:
+            if int(cl) > cap:
+                return None
+        except (TypeError, ValueError):
+            pass
+    buf = bytearray()
+    try:
+        for chunk in resp.iter_content(chunk_size=8192):
+            if not chunk:
+                continue
+            buf.extend(chunk)
+            if len(buf) > cap:
+                return None
+    except Exception:
+        return None
+    if not buf or len(buf) < 32:
+        return None
+    if not bytes(buf).startswith(PNG_MAGIC):
+        return None
+    return bytes(buf)
+
+
+def _fetch_upstream_http(
+    z: int,
+    x: int,
+    y: int,
+    *,
+    template: str,
+    settings: Any = None,
+) -> Optional[bytes]:
+    """Serialized upstream GET with rate limit + 429 backoff. Runs in worker pool."""
+    global _next_fetch_ts, _warn_429_last
+    url = _upstream_url(template, z, x, y)
+    parsed = urlparse(url)
+    if parsed.scheme not in ("https", "http") or not parsed.netloc:
+        logger.debug("System: lagebild tile rejected non-http URL")
+        return None
+    # Prefer https; allow http only for local/dev templates.
+    with _fetch_gate:
         now = time.time()
-        wait = MIN_FETCH_INTERVAL_S - (now - _last_fetch_ts)
-        if wait > 0.5:
-            return False
+        if now < _backoff_until:
+            # Cool-down after 429/5xx — do not hammer upstream; caller gets 404 (radar ok).
+            return None
+        wait = _next_fetch_ts - now
         if wait > 0:
             time.sleep(wait)
-        _last_fetch_ts = time.time()
-        return True
+        _next_fetch_ts = time.time() + MIN_FETCH_INTERVAL_S
+        try:
+            import requests
+
+            resp = requests.get(
+                url,
+                timeout=FETCH_TIMEOUT_S,
+                headers=_request_headers(settings),
+                stream=True,
+                allow_redirects=False,
+            )
+        except Exception:
+            logger.debug("System: lagebild tile fetch failed", exc_info=True)
+            return None
+        try:
+            status = int(resp.status_code)
+            if status in (301, 302, 303, 307, 308):
+                # Do not follow redirects (W2) — host must stay pinned to template.
+                logger.debug(
+                    "System: lagebild tile upstream redirect %s ignored for z=%s x=%s y=%s",
+                    status,
+                    z,
+                    x,
+                    y,
+                )
+                return None
+            if status == 429:
+                retry_after = resp.headers.get("Retry-After")
+                backoff = BACKOFF_429_S
+                if retry_after:
+                    try:
+                        backoff = max(backoff, float(retry_after))
+                    except (TypeError, ValueError):
+                        pass
+                _apply_backoff(backoff)
+                now_w = time.time()
+                if now_w - _warn_429_last > 60.0:
+                    _warn_429_last = now_w
+                    logger.warning(
+                        "System: lagebild tile upstream 429 — backing off %.0fs",
+                        backoff,
+                    )
+                return None
+            if status >= 500:
+                _apply_backoff(BACKOFF_5XX_S)
+                logger.debug(
+                    "System: lagebild tile upstream HTTP %s for z=%s x=%s y=%s",
+                    status,
+                    z,
+                    x,
+                    y,
+                )
+                return None
+            if status != 200:
+                logger.debug(
+                    "System: lagebild tile upstream HTTP %s for z=%s x=%s y=%s",
+                    status,
+                    z,
+                    x,
+                    y,
+                )
+                return None
+            ctype = (resp.headers.get("Content-Type") or "").lower()
+            if "html" in ctype or "json" in ctype or ("image/" in ctype and "png" not in ctype):
+                return None
+            return _read_body_capped(resp)
+        finally:
+            try:
+                resp.close()
+            except Exception:
+                pass
 
 
 def fetch_upstream_tile(
@@ -316,43 +557,19 @@ def fetch_upstream_tile(
     tmpl = template if template is not None else upstream_template(settings)
     if not tmpl or "{z}" not in tmpl or "{x}" not in tmpl or "{y}" not in tmpl:
         return None
-    if not _rate_limit_wait():
-        return None
-    url = _upstream_url(tmpl, z, x, y)
-    # Safety: only http(s).
-    if not (url.startswith("https://") or url.startswith("http://")):
-        logger.debug("System: lagebild tile rejected non-http URL")
-        return None
+    # Run HTTP+sleep off the Flask request thread (W3).
+    fut = _executor.submit(
+        _fetch_upstream_http, z, x, y, template=tmpl, settings=settings
+    )
     try:
-        import requests
-
-        resp = requests.get(
-            url,
-            timeout=FETCH_TIMEOUT_S,
-            headers={
-                "User-Agent": USER_AGENT,
-                "Accept": "image/png,image/*;q=0.8,*/*;q=0.5",
-            },
-        )
-        if resp.status_code != 200:
-            logger.debug(
-                "System: lagebild tile upstream HTTP %s for z=%s x=%s y=%s",
-                resp.status_code,
-                z,
-                x,
-                y,
-            )
-            return None
-        ctype = (resp.headers.get("Content-Type") or "").lower()
-        if "html" in ctype or "json" in ctype:
-            return None
-        data = resp.content
-        if not data or len(data) < 32:
-            return None
-        return data
+        return fut.result(timeout=FETCH_TIMEOUT_S + 3.0)
     except Exception:
-        logger.debug("System: lagebild tile fetch failed", exc_info=True)
+        logger.debug("System: lagebild tile fetch wait failed", exc_info=True)
         return None
+
+
+def _tile_key(z: int, x: int, y: int) -> str:
+    return f"{z}/{x}/{y}"
 
 
 def get_tile_bytes(
@@ -387,20 +604,56 @@ def get_tile_bytes(
             return cached
     if not allow_upstream:
         return None
-    data = fetch_upstream_tile(zi, xi, yi, settings=settings)
-    if data is None:
+    # Empty / invalid tileUrl → radar only (W4); no silent OSM fallback.
+    if not tiles_configured(settings):
         return None
-    if cache_ok:
-        try:
-            max_mb = clamp_cache_mb(
-                getattr(settings, "lagebild_tile_cache_mb", DEFAULT_CACHE_MB)
-                if settings is not None
-                else DEFAULT_CACHE_MB
-            )
-            write_cached_tile(zi, xi, yi, data, root=root, max_mb=max_mb)
-        except Exception:
-            logger.debug("System: lagebild tile cache write failed", exc_info=True)
-    return data
+    # Singleflight per z/x/y (W3): one upstream fetch, waiters share result.
+    key = _tile_key(zi, xi, yi)
+    leader = False
+    with _inflight_lock:
+        entry = _inflight.get(key)
+        if entry is None:
+            entry = {"event": threading.Event(), "result": None}
+            _inflight[key] = entry
+            leader = True
+    if not leader:
+        entry["event"].wait(timeout=FETCH_TIMEOUT_S + 4.0)
+        result = entry.get("result")
+        if result is not None:
+            return result
+        # Leader may have failed; try cache once more (another write).
+        if cache_ok:
+            return read_cached_tile(zi, xi, yi, root=root)
+        return None
+    try:
+        # Re-check cache after winning the race (another leader may have finished).
+        if cache_ok:
+            cached = read_cached_tile(zi, xi, yi, root=root)
+            if cached is not None:
+                entry["result"] = cached
+                return cached
+        data = fetch_upstream_tile(zi, xi, yi, settings=settings)
+        if data is None:
+            entry["result"] = None
+            return None
+        if cache_ok:
+            try:
+                max_mb = clamp_cache_mb(
+                    getattr(settings, "lagebild_tile_cache_mb", DEFAULT_CACHE_MB)
+                    if settings is not None
+                    else DEFAULT_CACHE_MB
+                )
+                write_cached_tile(zi, xi, yi, data, root=root, max_mb=max_mb)
+            except Exception:
+                logger.debug("System: lagebild tile cache write failed", exc_info=True)
+        entry["result"] = data
+        return data
+    finally:
+        entry["event"].set()
+        with _inflight_lock:
+            cur = _inflight.get(key)
+            if cur is entry:
+                _inflight.pop(key, None)
 
 
 def map_payload_fields(
@@ -422,23 +675,32 @@ def map_payload_fields(
     z = zoom_for_radius_km(radius_km, lat)
     z = min(z, detail_max_zoom(detail))
     z = max(ZOOM_MIN, min(ZOOM_MAX, z))
-    # tile_ready when Lagebild on — Leaflet uses same-origin proxy; miss → empty tile.
+    # tile_ready only when Lagebild on AND an upstream template is configured (W4).
+    ready = bool(enabled) and tiles_configured(settings)
     return {
         "opacity_default": opacity,
-        "tile_url": proxy_tile_url_template() if enabled else "",
-        "tile_ready": bool(enabled),
-        "attribution": map_attribution(settings),
+        "tile_url": proxy_tile_url_template() if ready else "",
+        "tile_ready": ready,
+        "attribution": map_attribution(settings) if ready else "",
         "zoom": z,
         "zoom_min": ZOOM_MIN,
         "zoom_max": min(ZOOM_MAX, detail_max_zoom(detail)),
         "center_lat": lat,
         "center_lon": lon,
         "radius_km": int(radius_km),
-        "upstream_configured": bool(upstream_template(settings)),
+        "upstream_configured": tiles_configured(settings),
     }
 
 
 def reset_rate_limit_for_tests() -> None:
-    global _last_fetch_ts
-    with _fetch_lock:
-        _last_fetch_ts = 0.0
+    global _next_fetch_ts, _backoff_until, _cache_bytes_est, _cache_bytes_root
+    global _writes_since_trim, _warn_429_last
+    with _fetch_gate:
+        _next_fetch_ts = 0.0
+        _backoff_until = 0.0
+    with _inflight_lock:
+        _inflight.clear()
+    _cache_bytes_est = 0
+    _cache_bytes_root = None
+    _writes_since_trim = 0
+    _warn_429_last = 0.0

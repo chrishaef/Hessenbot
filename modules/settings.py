@@ -771,13 +771,22 @@ try:
         lagebild_radius_km = 30
     if lagebild_radius_km > 100:
         lagebild_radius_km = 100
+    # Empty = radar only (no silent OSM). Env HESSENBOT_TILE_URL overrides.
     lagebild_tile_url = (
-        config.get(
-            'lagebild',
-            'tileUrl',
-            fallback='https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-        )
-        or 'https://tile.openstreetmap.org/{z}/{x}/{y}.png'
+        os.environ.get('HESSENBOT_TILE_URL', '').strip()
+        or (config.get('lagebild', 'tileUrl', fallback='') or '').strip()
+    )
+    lagebild_tile_user_agent = (
+        os.environ.get('HESSENBOT_TILE_USER_AGENT', '').strip()
+        or (config.get('lagebild', 'tileUserAgent', fallback='') or '').strip()
+    )
+    # Optional auth (Bearer token or "Header: value"). Prefer env; never commit secrets.
+    lagebild_tile_auth = (
+        os.environ.get('HESSENBOT_TILE_AUTH', '').strip()
+        or (config.get('lagebild', 'tileAuth', fallback='') or '').strip()
+    )
+    lagebild_tile_attribution = (
+        config.get('lagebild', 'tileAttribution', fallback='') or ''
     ).strip()
     lagebild_tile_cache_mb = config.getint('lagebild', 'tileCacheMb', fallback=100)
     if lagebild_tile_cache_mb < 16:

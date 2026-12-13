@@ -437,7 +437,7 @@ def render_lagebild_page(*, settings: Any = None) -> str:
   </div>
   <div class="lagebild-scope-wrap">
     <div class="lagebild-basemap" id="lagebild-basemap" aria-hidden="true"
-         data-tile-hook="pr4" data-opacity="{opacity / 100:.2f}"></div>
+         data-opacity="{opacity / 100:.2f}"></div>
     <canvas id="lagebild-canvas" width="900" height="900" aria-label="Lagebild Radar"></canvas>
     <div class="lagebild-n" aria-hidden="true">N</div>
   </div>

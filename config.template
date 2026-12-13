@@ -575,9 +575,21 @@ enabled = True
 access = public
 # Default radar radius in km (clamped 30–100).
 radiusKm = 75
-# Upstream tile template with {z}/{x}/{y}. Default OSM on-demand (no bulk seed).
-# OSM Tile Usage Policy: identify app, cache ok, attribution required. Prefer own/Meshhessen tiles if available.
-tileUrl = https://tile.openstreetmap.org/{z}/{x}/{y}.png
+# Upstream tile template with {z}/{x}/{y}. Empty = radar only (no basemap). No silent OSM default.
+# Prefer own/Meshhessen server when available, e.g.:
+#   tileUrl = https://tile.meshhessenclient.de/osm/{z}/{x}/{y}.png
+# OSM on-demand only if you set it explicitly (policy: identify app, cache ok, attribution).
+# Env override: HESSENBOT_TILE_URL
+tileUrl =
+# User-Agent for upstream (Meshhessen may whitelist this). Default if empty: Hessenbot/2.0.0 (+repo; tile-cache).
+# Env override (preferred if the UA is an access credential): HESSENBOT_TILE_USER_AGENT
+tileUserAgent =
+# Optional auth header value for private tile servers. Leave empty unless the operator requires it.
+# Forms: bare token → Authorization: Bearer <token>; or "Bearer …"; or "Header-Name: value".
+# Prefer env HESSENBOT_TILE_AUTH — never commit secrets.
+tileAuth =
+# Optional attribution override (default © OpenStreetMap contributors when tiles enabled).
+tileAttribution =
 # Soft tile-cache budget in MiB under tileCacheDir (clamped 16–512); LRU trim when exceeded.
 tileCacheMb = 100
 # Local tile cache directory (relative to repo or absolute). Not committed; chmod via set-permissions.
