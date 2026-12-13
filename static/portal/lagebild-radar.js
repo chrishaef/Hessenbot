@@ -42,6 +42,7 @@
     engine: "",
     glStyleOk: false,
     vectorFailedAt: 0,
+    glTileErrors: 0,
   };
 
   var PREFS_KEY = "hessenbot-lagebild-prefs";
@@ -786,17 +787,60 @@
     state.glStyleUrl = "";
     state.engine = "";
     state.glStyleOk = false;
+    state.glTileErrors = 0;
   }
 
   function vectorBlocked() {
     return state.vectorFailedAt && Date.now() - state.vectorFailedAt < 60000;
   }
 
-  function onVectorStyleError() {
-    if (state.glStyleOk) return;
+  /** MapLibre workers cannot resolve root-relative tile URLs — make them absolute. */
+  function absolutizeResourceUrl(url) {
+    if (!url || typeof url !== "string") return url;
+    if (
+      url.indexOf("http://") === 0 ||
+      url.indexOf("https://") === 0 ||
+      url.indexOf("blob:") === 0 ||
+      url.indexOf("data:") === 0
+    ) {
+      return url;
+    }
+    var origin =
+      typeof window !== "undefined" && window.location && window.location.origin
+        ? window.location.origin
+        : "";
+    if (!origin || origin === "null") return url;
+    if (url.charAt(0) === "/") return origin + url;
+    return origin + "/" + url;
+  }
+
+  function vectorTransformRequest(url) {
+    return { url: absolutizeResourceUrl(url) };
+  }
+
+  function onVectorStyleError(force) {
+    if (state.glStyleOk && !force) return;
     state.vectorFailedAt = Date.now();
     dropGlMap();
     if (state.payload) syncBasemap(state.payload);
+  }
+
+  function onVectorMapError(ev) {
+    var err = ev && ev.error;
+    var msg = err && (err.message || String(err)) || "";
+    var isTile =
+      (ev && ev.tile) ||
+      /tiles?\b/i.test(msg) ||
+      /Failed to (parse URL|fetch)/i.test(msg);
+    if (!state.glStyleOk) {
+      onVectorStyleError(false);
+      return;
+    }
+    if (!isTile) return;
+    state.glTileErrors = (state.glTileErrors || 0) + 1;
+    if (state.glTileErrors >= 3) {
+      onVectorStyleError(true);
+    }
   }
 
   function syncVectorBasemap(data, lat, lon, zoom) {
@@ -818,6 +862,7 @@
           maxTileCacheSize: 60,
           antialias: false,
           refreshExpiredTiles: false,
+          transformRequest: vectorTransformRequest,
         });
       } catch (eCreate) {
         state.vectorFailedAt = Date.now();
@@ -826,18 +871,18 @@
       state.glStyleUrl = styleUrl;
       state.engine = "maplibre";
       state.glStyleOk = false;
+      state.glTileErrors = 0;
       state.glMap.on("load", function () {
         state.glStyleOk = true;
         state.vectorFailedAt = 0;
+        state.glTileErrors = 0;
         applyVectorDetail();
       });
       state.glMap.on("style.load", function () {
         state.glStyleOk = true;
         applyVectorDetail();
       });
-      state.glMap.on("error", function () {
-        onVectorStyleError();
-      });
+      state.glMap.on("error", onVectorMapError);
       return true;
     }
     try {
@@ -1160,5 +1205,7 @@
     syncBasemap: syncBasemap,
     applyVectorDetail: applyVectorDetail,
     vectorStyleUrl: vectorStyleUrl,
+    absolutizeResourceUrl: absolutizeResourceUrl,
+    vectorTransformRequest: vectorTransformRequest,
   };
 })();

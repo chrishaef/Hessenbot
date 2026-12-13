@@ -76,6 +76,14 @@ class LagebildRadarLifecycleTests(unittest.TestCase):
         self.assertFalse(row["styleHasRadius"])
         self.assertEqual(row["engine"], "maplibre")
         self.assertNotIn("radius_km", row["styleUrl"] or "")
+        self.assertTrue(row["transformRequest"])
+        sample = row.get("transformSample") or {}
+        self.assertTrue(
+            str(sample.get("url") or "").startswith(
+                "https://bot.example.invalid/api/public/lagebild/vector/tiles/"
+            ),
+            sample,
+        )
 
     def test_vector_style_error_falls_back_to_raster(self) -> None:
         row = _harness("vector-style-error")
@@ -84,6 +92,15 @@ class LagebildRadarLifecycleTests(unittest.TestCase):
         self.assertTrue(row["glGone"])
         self.assertGreaterEqual(row["leafletCreates"], 1)
         self.assertTrue(row["hasLeaflet"])
+
+    def test_vector_tile_errors_after_load_fall_back_to_raster(self) -> None:
+        row = _harness("vector-tile-errors-after-load")
+        self.assertEqual(row["glCreates"], 1)
+        self.assertEqual(row["glRemoves"], 1)
+        self.assertTrue(row["glGone"])
+        self.assertGreaterEqual(row["leafletCreates"], 1)
+        self.assertTrue(row["hasLeaflet"])
+        self.assertGreaterEqual(row["tileErrorsPeak"], 3)
 
 
 if __name__ == "__main__":

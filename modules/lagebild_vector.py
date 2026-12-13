@@ -487,19 +487,78 @@ def _parse_rgb(color: str) -> Optional[Tuple[float, float, float, float]]:
                 return r, g, b, a
             except (TypeError, ValueError):
                 return None
+    if c.startswith("hsla(") or c.startswith("hsl("):
+        inner = c[c.find("(") + 1 : c.rfind(")")]
+        parts = [p.strip() for p in inner.split(",")]
+        if len(parts) >= 3:
+            try:
+                h = float(parts[0])
+                s = float(parts[1].rstrip("%")) / 100.0
+                l = float(parts[2].rstrip("%")) / 100.0
+                a = float(parts[3]) if len(parts) > 3 else 1.0
+                r, g, b = _hsl_to_rgb(h % 360.0, max(0.0, min(1.0, s)), max(0.0, min(1.0, l)))
+                return r, g, b, a
+            except (TypeError, ValueError):
+                return None
     return None
 
 
+def _rgb_to_hsl(r: float, g: float, b: float) -> tuple[float, float, float]:
+    mx = max(r, g, b)
+    mn = min(r, g, b)
+    l = (mx + mn) / 2.0
+    if mx == mn:
+        return 0.0, 0.0, l
+    d = mx - mn
+    s = d / (1.0 - abs(2.0 * l - 1.0)) if (1.0 - abs(2.0 * l - 1.0)) > 1e-9 else 0.0
+    if mx == r:
+        h = ((g - b) / d) % 6.0
+    elif mx == g:
+        h = (b - r) / d + 2.0
+    else:
+        h = (r - g) / d + 4.0
+    return h * 60.0, s, l
+
+
+def _hsl_to_rgb(h: float, s: float, l: float) -> tuple[float, float, float]:
+    c = (1.0 - abs(2.0 * l - 1.0)) * s
+    x = c * (1.0 - abs((h / 60.0) % 2.0 - 1.0))
+    m = l - c / 2.0
+    if 0 <= h < 60:
+        rp, gp, bp = c, x, 0.0
+    elif 60 <= h < 120:
+        rp, gp, bp = x, c, 0.0
+    elif 120 <= h < 180:
+        rp, gp, bp = 0.0, c, x
+    elif 180 <= h < 240:
+        rp, gp, bp = 0.0, x, c
+    elif 240 <= h < 300:
+        rp, gp, bp = x, 0.0, c
+    else:
+        rp, gp, bp = c, 0.0, x
+    return rp + m, gp + m, bp + m
+
+
 def phosphor_css_color(color: str, *, dark: bool) -> str:
+    """Map to phosphor green while keeping lightness contrast (roads/water readable)."""
     parsed = _parse_rgb(color)
     if parsed is None:
         return color
     r, g, b, a = parsed
-    y = 0.299 * r + 0.587 * g + 0.114 * b
+    _h, s, l = _rgb_to_hsl(r, g, b)
+    # Stretch lightness so midtones do not collapse onto the background.
+    l = max(0.0, min(1.0, (l - 0.02) / 0.96))
     if dark:
-        nr, ng, nb = 0.02 + y * 0.08, 0.12 + y * 0.72, 0.08 + y * 0.22
+        # Deep CRT green: keep dark land dark and lift light strokes/fills.
+        l2 = 0.03 + (l**0.75) * 0.72
+        s2 = min(1.0, 0.45 + s * 0.4)
+        hue = 142.0
     else:
-        nr, ng, nb = 0.12 + y * 0.18, 0.35 + y * 0.55, 0.22 + y * 0.28
+        # Pale phosphor: light land, darker green for roads/water.
+        l2 = 0.16 + (l**0.85) * 0.68
+        s2 = min(1.0, 0.35 + s * 0.45)
+        hue = 138.0
+    nr, ng, nb = _hsl_to_rgb(hue, s2, l2)
     nr = max(0.0, min(1.0, nr))
     ng = max(0.0, min(1.0, ng))
     nb = max(0.0, min(1.0, nb))

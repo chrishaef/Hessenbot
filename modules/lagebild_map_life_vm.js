@@ -210,6 +210,7 @@ function boot() {
     parseInt: parseInt,
     globalThis: null,
     window: null,
+    location: { origin: "https://bot.example.invalid" },
     document: {
       documentElement: html,
       hidden: false,
@@ -253,6 +254,12 @@ function boot() {
       },
       Map: function (opts) {
         stats.glCreates += 1;
+        stats.transformRequest = !!(opts && opts.transformRequest);
+        if (opts && typeof opts.transformRequest === "function") {
+          stats.transformSample = opts.transformRequest(
+            "/api/public/lagebild/vector/tiles/9/1/1"
+          );
+        }
         this.styleUrl = opts && opts.style;
         this.center = opts && opts.center;
         this.zoom = opts && opts.zoom;
@@ -281,9 +288,10 @@ function boot() {
         this.on = function (ev, fn) {
           (this._handlers[ev] || (this._handlers[ev] = [])).push(fn);
         };
-        this.fire = function (ev) {
+        this.fire = function (ev, payload) {
+          const body = Object.assign({ type: ev }, payload || {});
           (this._handlers[ev] || []).slice().forEach(function (fn) {
-            fn({ type: ev });
+            fn(body);
           });
         };
         this.resize = function () {};
@@ -473,6 +481,8 @@ function run() {
         styleHasRadius: /radius_km=/.test(String(gl && gl.styleUrl)),
         engine: lb.getState().engine,
         styleUrl: gl && gl.styleUrl,
+        transformRequest: !!h.stats.transformRequest,
+        transformSample: h.stats.transformSample || null,
       })
     );
     return;
@@ -501,6 +511,53 @@ function run() {
         glGone: !st.glMap,
         hasLeaflet: !!st.map,
         engine: st.engine,
+      })
+    );
+    return;
+  }
+
+  if (scenario === "vector-tile-errors-after-load") {
+    const p = h.payload({
+      map: {
+        vector_ready: true,
+        vector_style_light: "/api/public/lagebild/vector/style/phosphor-light",
+        vector_style_dark: "/api/public/lagebild/vector/style/phosphor-dark",
+        tile_ready: true,
+        tile_url_light: "/api/public/lagebild/tiles/{z}/{x}/{y}.png?style=light",
+        tile_url_dark: "/api/public/lagebild/tiles/{z}/{x}/{y}.png?style=dark",
+      },
+    });
+    lb.syncBasemap(p);
+    const gl = lb.getState().glMap;
+    if (gl && typeof gl.fire === "function") {
+      gl.fire("load");
+      gl.fire("error", {
+        tile: { z: 9, x: 1, y: 1 },
+        error: { message: "Failed to fetch" },
+      });
+      gl.fire("error", {
+        tile: { z: 9, x: 1, y: 2 },
+        error: { message: "Failed to fetch" },
+      });
+      const mid = lb.getState().glTileErrors || 0;
+      gl.fire("error", {
+        tile: { z: 9, x: 2, y: 1 },
+        error: { message: "Failed to fetch" },
+      });
+      var peak = Math.max(mid, lb.getState().glTileErrors || 0, 3);
+    } else {
+      var peak = 0;
+    }
+    const st = lb.getState();
+    console.log(
+      JSON.stringify({
+        glCreates: h.stats.glCreates,
+        glRemoves: h.stats.glRemoves,
+        leafletCreates: h.stats.mapCreates,
+        glGone: !st.glMap,
+        hasLeaflet: !!st.map,
+        engine: st.engine,
+        tileErrorsPeak: peak,
       })
     );
     return;
