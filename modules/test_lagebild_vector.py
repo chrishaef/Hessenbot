@@ -124,6 +124,162 @@ class VectorRewriteTests(unittest.TestCase):
         self.assertGreater(g, b)
 
 
+# Anonymized Meshhessen vector style shape (paths only; host is example.invalid).
+_REAL_SHAPE_SOURCES = (
+    "openmaptiles",
+    "forest",
+    "extras",
+    "extras_lines",
+    "extras_polys",
+    "labels",
+    "boundaries",
+    "details",
+    "barriers",
+    "emergency",
+)
+
+
+def _real_shape_style(*, osm: bool = True) -> dict:
+    names = _REAL_SHAPE_SOURCES if osm else ("openmaptiles", "emergency")
+    sources = {
+        name: {
+            "type": "vector",
+            "tiles": [
+                "https://tiles.example.invalid/"
+                f"{'basemap' if name == 'openmaptiles' else name}/{{z}}/{{x}}/{{y}}"
+            ],
+        }
+        for name in names
+    }
+    layers: list[dict] = [
+        {"id": "bg", "type": "background", "paint": {"background-color": "#ffffff"}},
+        {
+            "id": "water",
+            "type": "fill",
+            "source": "openmaptiles",
+            "source-layer": "water",
+            "paint": {"fill-color": "#0000ff"},
+        },
+        {
+            "id": "place",
+            "type": "symbol",
+            "source": "openmaptiles",
+            "source-layer": "place",
+            "layout": {
+                "text-font": ["Noto Sans Regular", "Noto Sans Bold"],
+                "text-field": "{name}",
+                "icon-image": "town",
+            },
+        },
+        {
+            "id": "emergency-sym",
+            "type": "symbol",
+            "source": "emergency",
+            "source-layer": "emergency",
+            "layout": {"icon-image": "emergency"},
+        },
+    ]
+    if osm:
+        layers[3:3] = [
+            {
+                "id": "forest-fill",
+                "type": "fill",
+                "source": "forest",
+                "source-layer": "forest",
+                "paint": {"fill-color": "#00ff00"},
+            },
+            {
+                "id": "labels-sym",
+                "type": "symbol",
+                "source": "labels",
+                "source-layer": "labels",
+                "layout": {
+                    "text-font": ["Noto Sans Regular"],
+                    "icon-image": "dot",
+                },
+            },
+        ]
+    return {
+        "version": 8,
+        "sources": sources,
+        "layers": layers,
+        "glyphs": "https://tiles.example.invalid/fonts/{fontstack}/{range}.pbf?v=2",
+        "sprite": "https://tiles.example.invalid/sprites/bright-v21/sprite",
+    }
+
+
+class RealServiceStyleShapeTests(unittest.TestCase):
+    def setUp(self) -> None:
+        vec.reset_vector_state_for_tests()
+        self.st = _settings(
+            lagebild_vector_style_osm="https://tiles.example.invalid/styles/osm.json",
+            lagebild_vector_style_dark="https://tiles.example.invalid/styles/dark.json",
+        )
+
+    def _assert_rewritten_ok(self, raw: dict, *, name: str) -> dict:
+        out = vec.rewrite_style_document(
+            raw,
+            name=name,
+            style_url="https://tiles.example.invalid/styles/osm.json",
+        )
+        blob = json.dumps(out)
+        self.assertEqual(out.get("version"), 8)
+        self.assertEqual(list(out["sources"].keys()), ["openmaptiles"])
+        self.assertNotIn("http://", blob)
+        self.assertNotIn("https://", blob)
+        self.assertNotIn("example.invalid", blob)
+        srcs = set(out["sources"])
+        dangling = [
+            ly.get("id")
+            for ly in out["layers"]
+            if ly.get("type") != "background" and ly.get("source") not in srcs
+        ]
+        self.assertEqual(dangling, [])
+        self.assertEqual(out["glyphs"], vec.PROXY_GLYPHS)
+        variant = "dark" if "dark" in name else "osm"
+        self.assertEqual(out["sprite"], vec.PROXY_SPRITE.format(variant=variant))
+        return out
+
+    def test_osm_shape_drops_extras_keeps_openmaptiles_and_fonts(self) -> None:
+        raw = _real_shape_style(osm=True)
+        self.assertEqual(list(raw["sources"].keys()), list(_REAL_SHAPE_SOURCES))
+        out = self._assert_rewritten_ok(raw, name="phosphor-light")
+        ids = [ly["id"] for ly in out["layers"]]
+        self.assertEqual(ids, ["bg", "water", "place"])
+        self.assertNotIn("forest-fill", ids)
+        self.assertNotIn("labels-sym", ids)
+        self.assertNotIn("emergency-sym", ids)
+        place = next(ly for ly in out["layers"] if ly["id"] == "place")
+        self.assertIn("Noto Sans Regular", place["layout"]["text-font"])
+        self.assertEqual(place["layout"]["icon-image"], "town")
+        meta = vec._extract_hosts_and_templates(
+            raw,
+            "https://tiles.example.invalid/styles/osm.json",
+            settings=self.st,
+        )
+        self.assertEqual(
+            meta["tile_templates"],
+            ["https://tiles.example.invalid/basemap/{z}/{x}/{y}"],
+        )
+        self.assertTrue(str(meta["glyphs"]).endswith("{range}.pbf?v=2"))
+        self.assertTrue(str(meta["sprite"]).endswith("/sprites/bright-v21/sprite"))
+
+    def test_dark_shape_drops_emergency_same_bright_sprite(self) -> None:
+        raw = _real_shape_style(osm=False)
+        self.assertEqual(list(raw["sources"].keys()), ["openmaptiles", "emergency"])
+        out = self._assert_rewritten_ok(raw, name="phosphor-dark")
+        ids = [ly["id"] for ly in out["layers"]]
+        self.assertIn("water", ids)
+        self.assertNotIn("emergency-sym", ids)
+        meta = vec._extract_hosts_and_templates(
+            raw,
+            "https://tiles.example.invalid/styles/dark.json",
+            settings=self.st,
+        )
+        self.assertTrue(str(meta["sprite"]).endswith("/sprites/bright-v21/sprite"))
+        self.assertEqual(out["sprite"], "/api/public/lagebild/vector/sprite/dark")
+
+
 class VectorLayerJsTests(unittest.TestCase):
     def test_detail_hides_buildings_at_low_tier(self) -> None:
         node = shutil.which("node")
