@@ -1,0 +1,375 @@
+#!/usr/bin/env node
+/* Headless Lagebild radar: fake Leaflet + DOM. Scenarios via argv[2]. */
+"use strict";
+
+const fs = require("fs");
+const path = require("path");
+const vm = require("vm");
+
+const portal = path.join(__dirname, "..", "static", "portal");
+const scenario = process.argv[2] || "boot";
+
+function el(init) {
+  const listeners = {};
+  const classes = new Set();
+  const node = {
+    id: "",
+    value: "50",
+    checked: false,
+    hidden: false,
+    textContent: "",
+    style: { opacity: "1" },
+    width: 350,
+    height: 350,
+    parentElement: null,
+    attributes: Object.assign({}, init && init.attrs),
+    classList: {
+      add: function () {
+        for (var i = 0; i < arguments.length; i++) classes.add(arguments[i]);
+      },
+      remove: function () {
+        for (var i = 0; i < arguments.length; i++) classes.delete(arguments[i]);
+      },
+      contains: function (c) {
+        return classes.has(c);
+      },
+    },
+    getAttribute: function (k) {
+      if (k === "data-api") return "/api/public/lagebild";
+      if (k === "data-opacity") return node.attributes["data-opacity"] || "0.45";
+      if (node.attributes[k] != null) return node.attributes[k];
+      return null;
+    },
+    setAttribute: function (k, v) {
+      node.attributes[k] = String(v);
+    },
+    addEventListener: function (ev, fn) {
+      (listeners[ev] || (listeners[ev] = [])).push(fn);
+    },
+    dispatchEvent: function (ev) {
+      var type = ev && ev.type;
+      (listeners[type] || []).forEach(function (fn) {
+        fn(ev);
+      });
+    },
+    getBoundingClientRect: function () {
+      return { width: 350, height: 350, top: 0, left: 0 };
+    },
+    getContext: function () {
+      return {
+        beginPath: function () {},
+        closePath: function () {},
+        moveTo: function () {},
+        lineTo: function () {},
+        stroke: function () {},
+        fill: function () {},
+        arc: function () {},
+        clearRect: function () {},
+        fillRect: function () {},
+        strokeRect: function () {},
+        save: function () {},
+        restore: function () {},
+        setLineDash: function () {},
+        fillText: function () {},
+        strokeText: function () {},
+      };
+    },
+  };
+  if (init) Object.assign(node, init);
+  if (!node.attributes) node.attributes = {};
+  return node;
+}
+
+function boot() {
+  const stats = { mapCreates: 0, mapRemoves: 0, layerAdds: 0, layerRemoves: 0, maps: [] };
+
+  const root = el({ id: "lagebild-root", attrs: { "data-api": "/api/public/lagebild" } });
+  const canvas = el({ id: "lagebild-canvas", width: 350, height: 350 });
+  const wrap = el({ id: "lagebild-scope-wrap" });
+  canvas.parentElement = wrap;
+  const basemap = el({ id: "lagebild-basemap", attrs: { "data-opacity": "0.45" } });
+  const ids = {
+    "lagebild-root": root,
+    "lagebild-canvas": canvas,
+    "lagebild-basemap": basemap,
+    "lagebild-status": el({ id: "lagebild-status" }),
+    "lagebild-window": el({ id: "lagebild-window", value: "60" }),
+    "lagebild-window-label": el({ id: "lagebild-window-label" }),
+    "lagebild-map-opacity": el({ id: "lagebild-map-opacity", value: "45" }),
+    "lagebild-map-label": el({ id: "lagebild-map-label" }),
+    "lagebild-detail": el({ id: "lagebild-detail", value: "50" }),
+    "lagebild-detail-label": el({ id: "lagebild-detail-label" }),
+    "lagebild-radius": el({ id: "lagebild-radius", value: "75" }),
+    "lagebild-radius-label": el({ id: "lagebild-radius-label" }),
+    "lagebild-mqtt": el({ id: "lagebild-mqtt", checked: false }),
+    "lagebild-attribution": el({ id: "lagebild-attribution", hidden: true }),
+  };
+
+  const html = {
+    theme: "light",
+    getAttribute: function (k) {
+      return k === "data-bs-theme" ? html.theme : null;
+    },
+    setAttribute: function (k, v) {
+      if (k === "data-bs-theme") html.theme = v;
+    },
+  };
+
+  function TileLayer(url, opts) {
+    this._url = url;
+    this.options = opts || {};
+    this._handlers = {};
+    this._lid = 0;
+  }
+  TileLayer.prototype.addTo = function (map) {
+    map.addLayer(this);
+    return this;
+  };
+  TileLayer.prototype.on = function (ev, fn) {
+    (this._handlers[ev] || (this._handlers[ev] = [])).push(fn);
+    return this;
+  };
+  TileLayer.prototype.fire = function (ev) {
+    (this._handlers[ev] || []).slice().forEach(function (fn) {
+      fn();
+    });
+  };
+  TileLayer.prototype.setMaxNativeZoom = function (z) {
+    this.options.maxNativeZoom = z;
+  };
+  TileLayer.prototype.redraw = function () {};
+
+  function Map() {
+    this._layers = {};
+    this._next = 0;
+    this.removed = false;
+    this.center = null;
+    this.zoom = null;
+    stats.mapCreates += 1;
+    stats.maps.push(this);
+  }
+  Map.prototype.addLayer = function (layer) {
+    this._next += 1;
+    layer._lid = this._next;
+    this._layers[layer._lid] = layer;
+    stats.layerAdds += 1;
+  };
+  Map.prototype.removeLayer = function (layer) {
+    if (layer && this._layers[layer._lid]) {
+      delete this._layers[layer._lid];
+      stats.layerRemoves += 1;
+    }
+  };
+  Map.prototype.remove = function () {
+    this.removed = true;
+    stats.mapRemoves += 1;
+  };
+  Map.prototype.setView = function (ll, z) {
+    this.center = ll;
+    this.zoom = z;
+  };
+  Map.prototype.invalidateSize = function () {};
+  Map.prototype.setMinZoom = function () {};
+  Map.prototype.setMaxZoom = function () {};
+  Map.prototype.eachLayer = function (fn) {
+    var self = this;
+    Object.keys(this._layers).forEach(function (k) {
+      fn(self._layers[k]);
+    });
+  };
+
+  const sandbox = {
+    console: console,
+    setTimeout: function () {
+      return 0;
+    },
+    clearTimeout: function () {},
+    setInterval: function () {
+      return 0;
+    },
+    clearInterval: function () {},
+    URLSearchParams: URLSearchParams,
+    JSON: JSON,
+    Math: Math,
+    Date: Date,
+    Number: Number,
+    String: String,
+    Object: Object,
+    Array: Array,
+    isFinite: isFinite,
+    parseInt: parseInt,
+    globalThis: null,
+    window: null,
+    document: {
+      documentElement: html,
+      hidden: false,
+      getElementById: function (id) {
+        return ids[id] || null;
+      },
+      addEventListener: function () {},
+      dispatchEvent: function () {},
+    },
+    localStorage: {
+      getItem: function () {
+        return null;
+      },
+      setItem: function () {},
+    },
+    getComputedStyle: function () {
+      return { getPropertyValue: function () { return ""; } };
+    },
+    MutationObserver: function () {
+      this.observe = function () {};
+    },
+    requestAnimationFrame: function () {
+      return 1;
+    },
+    cancelAnimationFrame: function () {},
+    fetch: function () {
+      return new Promise(function () {});
+    },
+    addEventListener: function () {},
+    L: {
+      map: function () {
+        return new Map();
+      },
+      tileLayer: function (url, opts) {
+        return new TileLayer(url, opts);
+      },
+    },
+    LagebildGeo: undefined,
+    LagebildMapLife: undefined,
+    module: undefined,
+    exports: undefined,
+  };
+  sandbox.globalThis = sandbox;
+  sandbox.window = sandbox;
+  sandbox.self = sandbox;
+
+  function load(name) {
+    const src = fs.readFileSync(path.join(portal, name), "utf8");
+    vm.runInNewContext(src, sandbox, { filename: name });
+  }
+  load("lagebild-geo.js");
+  load("lagebild-map-life.js");
+  load("lagebild-radar.js");
+
+  function payload(overrides) {
+    const base = {
+      center: { lat: 50.11, lon: 8.68 },
+      map: {
+        tile_ready: true,
+        center_lat: 50.11,
+        center_lon: 8.68,
+        zoom_min: 8,
+        radius_km: 75,
+        tile_url_light: "/api/public/lagebild/tiles/{z}/{x}/{y}.png?style=light",
+        tile_url_dark: "/api/public/lagebild/tiles/{z}/{x}/{y}.png?style=dark",
+      },
+      nodes: [],
+      events: [],
+      stats: { nodes_on_map: 0, last_packet_ts: null, packets_without_position: 0 },
+    };
+    if (!overrides) return base;
+    if (overrides.map) {
+      base.map = Object.assign(base.map, overrides.map);
+      delete overrides.map;
+    }
+    return Object.assign(base, overrides);
+  }
+
+  function layerCount(map) {
+    if (!map) return 0;
+    return Object.keys(map._layers).length;
+  }
+
+  function currentUrl() {
+    const st = sandbox.__lagebild.getState();
+    return st.tileLayer && st.tileLayer._url;
+  }
+
+  return {
+    sandbox: sandbox,
+    stats: stats,
+    ids: ids,
+    html: html,
+    payload: payload,
+    layerCount: layerCount,
+    currentUrl: currentUrl,
+  };
+}
+
+function run() {
+  const h = boot();
+  const lb = h.sandbox.__lagebild;
+  if (!lb) {
+    console.log(JSON.stringify({ error: "no __lagebild" }));
+    process.exit(1);
+  }
+
+  if (scenario === "radius-and-unready") {
+    lb.syncBasemap(h.payload());
+    const map1 = lb.getState().map;
+    const layer1 = lb.getState().tileLayer;
+    const zoom75 = map1 && map1.zoom;
+    const url75 = h.currentUrl();
+    h.ids["lagebild-radius"].value = "30";
+    lb.syncBasemap(h.payload({ map: { radius_km: 30 } }));
+    const zoom30 = lb.getState().map && lb.getState().map.zoom;
+    h.ids["lagebild-radius"].value = "100";
+    lb.syncBasemap(h.payload({ map: { radius_km: 100 } }));
+    const zoom100 = lb.getState().map && lb.getState().map.zoom;
+    lb.syncBasemap(h.payload({ map: { tile_ready: false, tile_url_light: "", tile_url_dark: "" } }));
+    const afterUnready = lb.getState().map;
+    console.log(
+      JSON.stringify({
+        mapCreates: h.stats.mapCreates,
+        mapRemoves: h.stats.mapRemoves,
+        sameMap: map1 === afterUnready,
+        sameLayer: layer1 === lb.getState().tileLayer,
+        url: url75,
+        urlHasRadius: /radius_km=/.test(String(url75 || "")),
+        urlAfter100: /radius_km=/.test(String(h.currentUrl() || "")),
+        zoomChanged: zoom75 !== zoom30 && zoom30 !== zoom100,
+        layerCount: h.layerCount(afterUnready),
+      })
+    );
+    return;
+  }
+
+  if (scenario === "theme-race") {
+    lb.syncBasemap(h.payload());
+    const first = lb.getState().tileLayer;
+    h.html.theme = "dark";
+    lb.syncBasemap(h.payload());
+    const dark1 = lb.getState().tileLayer;
+    h.html.theme = "light";
+    lb.syncBasemap(h.payload());
+    const light2 = lb.getState().tileLayer;
+    h.html.theme = "dark";
+    lb.syncBasemap(h.payload());
+    const dark2 = lb.getState().tileLayer;
+    if (dark1) dark1.fire("load");
+    if (light2) light2.fire("load");
+    if (dark2) dark2.fire("load");
+    const map = lb.getState().map;
+    console.log(
+      JSON.stringify({
+        mapCreates: h.stats.mapCreates,
+        mapRemoves: h.stats.mapRemoves,
+        layerCount: h.layerCount(map),
+        currentIsLast: lb.getState().tileLayer === dark2,
+        firstGone: first && map && !Object.keys(map._layers).some(function (k) {
+          return map._layers[k] === first;
+        }),
+        url: h.currentUrl(),
+      })
+    );
+    return;
+  }
+
+  console.log(JSON.stringify({ error: "unknown scenario", scenario: scenario }));
+  process.exit(1);
+}
+
+run();

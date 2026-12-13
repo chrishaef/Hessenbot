@@ -38,6 +38,30 @@
     return applied === current;
   }
 
+  function appendPending(pending, layer) {
+    var out = Array.isArray(pending) ? pending.slice() : [];
+    if (layer && out.indexOf(layer) < 0) out.push(layer);
+    return out;
+  }
+
+  function retireOnLoad(pending, currentLayer, appliedGen, currentGen, loadedLayer) {
+    if (!genIsCurrent(appliedGen, currentGen)) {
+      var rest = [];
+      (pending || []).forEach(function (lyr) {
+        if (lyr && lyr !== loadedLayer) rest.push(lyr);
+      });
+      return {
+        drop: loadedLayer ? [loadedLayer] : [],
+        pending: rest,
+      };
+    }
+    var drop = [];
+    (pending || []).forEach(function (lyr) {
+      if (lyr && lyr !== currentLayer) drop.push(lyr);
+    });
+    return { drop: drop, pending: [] };
+  }
+
   var api = {
     tileTemplate: tileTemplate,
     templateHasRadius: templateHasRadius,
@@ -45,6 +69,8 @@
     keepMapWhenTilesUnready: keepMapWhenTilesUnready,
     bumpGen: bumpGen,
     genIsCurrent: genIsCurrent,
+    appendPending: appendPending,
+    retireOnLoad: retireOnLoad,
   };
 
   if (typeof module !== "undefined" && module.exports) {

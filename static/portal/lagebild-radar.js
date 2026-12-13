@@ -36,7 +36,7 @@
     detailApplyTimer: null,
     pollDebounceTimer: null,
     tileGen: 0,
-    pendingOldLayer: null,
+    pendingOldLayers: [],
   };
 
   var PREFS_KEY = "hessenbot-lagebild-prefs";
@@ -662,17 +662,23 @@
     return [theme, Number(lat).toFixed(5), Number(lon).toFixed(5), tileTpl].join("|");
   }
 
-  function discardStaleLayer(layer, gen) {
+  function dropTileLayer(layer) {
     if (!layer || !state.map) return;
-    var current = mapLife
-      ? mapLife.genIsCurrent(gen, state.tileGen)
-      : gen === state.tileGen;
-    if (current) return;
     try {
       state.map.removeLayer(layer);
     } catch (e) {
       /* ignore */
     }
+  }
+
+  function pruneOtherTileLayers() {
+    if (!state.map || !state.tileLayer) return;
+    if (typeof state.map.eachLayer !== "function") return;
+    state.map.eachLayer(function (lyr) {
+      if (lyr && lyr !== state.tileLayer && lyr._url != null) {
+        dropTileLayer(lyr);
+      }
+    });
   }
 
   function makeTileLayer(tileTpl, zminView, zNativeMin, zNativeMax, zmaxView) {
@@ -784,18 +790,31 @@
       state.tileLayer = next;
       state.mapKey = key;
       state.detailNativeTier = zNativeMax;
+      if (mapLife) {
+        state.pendingOldLayers = mapLife.appendPending(state.pendingOldLayers, oldLayer);
+      } else if (oldLayer) {
+        state.pendingOldLayers = (state.pendingOldLayers || []).concat([oldLayer]);
+      }
       next.on("load", function () {
-        if (!(mapLife ? mapLife.genIsCurrent(gen, state.tileGen) : gen === state.tileGen)) {
-          discardStaleLayer(next, gen);
-          return;
+        var plan = mapLife
+          ? mapLife.retireOnLoad(
+              state.pendingOldLayers,
+              state.tileLayer,
+              gen,
+              state.tileGen,
+              next
+            )
+          : null;
+        if (plan) {
+          state.pendingOldLayers = plan.pending;
+          plan.drop.forEach(dropTileLayer);
+        } else if (
+          !(gen === state.tileGen) &&
+          next
+        ) {
+          dropTileLayer(next);
         }
-        if (oldLayer && oldLayer !== state.tileLayer && state.map) {
-          try {
-            state.map.removeLayer(oldLayer);
-          } catch (e2) {
-            /* ignore */
-          }
-        }
+        pruneOtherTileLayers();
       });
     }
     state.map.setView([lat, lon], zoom, { animate: false });
@@ -936,5 +955,6 @@
     },
     mapIdentity: mapIdentity,
     mapTileTpl: mapTileTpl,
+    syncBasemap: syncBasemap,
   };
 })();

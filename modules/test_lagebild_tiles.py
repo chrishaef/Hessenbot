@@ -577,21 +577,20 @@ class TileRouteTests(unittest.TestCase):
     def test_route_without_radius_query_uses_max_region(self) -> None:
         x, y = _frankfurt_z8()
         blob = _png(71)
-        tiles.write_cached_tile(8, x, y, blob, root=self.root, max_mb=16, style="light")
         with mock.patch("modules.web_lagebild.lagebild_access_allowed", return_value=True), mock.patch(
             "modules.web_lagebild.resolve_bot_center",
             return_value={"lat": 50.1, "lon": 8.7},
         ), mock.patch(
-            "modules.lagebild_tiles.cache_root", return_value=self.root
-        ), mock.patch.object(
-            tiles, "fetch_upstream_tile"
-        ) as fetch:
+            "modules.lagebild_tiles.get_tile_bytes", return_value=blob
+        ) as getb:
             resp = self.client.get(
                 f"/api/public/lagebild/tiles/8/{x}/{y}.png?style=light"
             )
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(resp.data, blob)
-        fetch.assert_not_called()
+        kwargs = getb.call_args.kwargs
+        self.assertEqual(kwargs.get("radius_km"), 100)
+        self.assertEqual(kwargs.get("style"), "light")
 
     def test_route_403_when_access_denied(self) -> None:
         with mock.patch("modules.web_lagebild.lagebild_access_allowed", return_value=False):
