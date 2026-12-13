@@ -31,6 +31,7 @@ SECTION_ORDER = [
     "smtp",
     "messagingSettings",
     "dataPersistence",
+    "meshStore",
     "webAdmin",
 ]
 
@@ -54,6 +55,7 @@ SECTION_TITLES = {
     "smtp": "E-Mail",
     "messagingSettings": "Nachrichten",
     "dataPersistence": "Datenspeicher",
+    "meshStore": "Mesh-Store (Lagebild/Telemetrie)",
     "webAdmin": "Web-Admin",
 }
 

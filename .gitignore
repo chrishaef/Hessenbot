@@ -26,6 +26,9 @@ data/*.txt
 data/*.pkl
 data/*.csv
 data/*.db
+data/*.db-wal
+data/*.db-shm
+data/maptiles/
 
 # modules/custom_scheduler.py
 modules/custom_scheduler.py

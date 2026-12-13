@@ -550,6 +550,20 @@ enabled = True
 # Interval in seconds for the persistence loop (how often to save data)
 interval = 300
 
+[meshStore]
+# Shared SQLite store for mesh observations / traceroute paths / telemetry
+# (Lagebild + later monitoring). False = no DB file created (default: no behaviour change).
+enabled = False
+# Path under the repo (or absolute). Created on first start() when enabled; do not commit.
+db = data/mesh_store.db
+# Soft size cap in MiB (clamped 16–32768); retention deletes oldest rows and reclaims space.
+maxMb = 512
+# Keep packet observations / traceroute paths this many days (clamped 1–3650).
+packetRetainDays = 30
+# Keep telemetry samples this many days (clamped 1–3650; raw-hours reserved for later downsampling).
+telemetryRetainDays = 90
+telemetryRawRetainHours = 72
+
 [webAdmin]
 # Flask UI: http://<host>:<port>/ = Statistik (öffentlich), /admin = Login-Backend; /login → /admin
 enabled = False
