@@ -214,6 +214,18 @@
     }
   }
 
+  function applyMapBrightness() {
+    if (!basemap) return;
+    var pct = mapEl ? Number(mapEl.value) : Number(basemap.getAttribute("data-opacity") || 0.45) * 100;
+    if (!isFinite(pct)) pct = 45;
+    pct = Math.max(0, Math.min(100, pct));
+    var b = pct / 100;
+    // Client MapToPhosphor scales RGB by brightness; over black radar this matches filter.
+    basemap.style.opacity = "1";
+    basemap.style.filter = "brightness(" + b + ")";
+    basemap.setAttribute("data-opacity", String(b));
+  }
+
   function updateLabels() {
     if (windowLabel && windowEl) {
       windowLabel.textContent = "Anzeige " + windowMinutes() + " min";
@@ -221,13 +233,7 @@
     if (mapLabel && mapEl) mapLabel.textContent = "Karte " + mapEl.value + " %";
     /* no detail label */
     if (radiusLabel && radiusEl) radiusLabel.textContent = "Radius " + radiusEl.value + " km";
-    if (basemap && mapEl) {
-      var op = String(Number(mapEl.value) / 100);
-      basemap.style.opacity = op;
-      basemap.setAttribute("data-opacity", op);
-    } else if (basemap && basemap.getAttribute("data-opacity")) {
-      basemap.style.opacity = basemap.getAttribute("data-opacity");
-    }
+    applyMapBrightness();
   }
 
   function formatClock(ts) {

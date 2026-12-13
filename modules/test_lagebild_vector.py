@@ -224,6 +224,52 @@ class VectorRewriteTests(unittest.TestCase):
         self.assertEqual(muted["layout"]["visibility"], "none")
         self.assertEqual(vec._base_kind_for("phosphor-dark"), "osm")
         self.assertEqual(vec._base_kind_for("phosphor-light"), "osm")
+        wood = {
+            "id": "landcover-wood",
+            "type": "fill",
+            "source-layer": "landcover",
+            "paint": {"fill-color": "#aedfa3", "fill-opacity": 1},
+        }
+        wood_out = vec.phosphorize_style({"layers": [wood]}, dark=True)["layers"][0]
+        bare = {
+            "id": "landuse-residential",
+            "type": "fill",
+            "source-layer": "landuse",
+            "paint": {"fill-color": "#e0dfdf", "fill-opacity": 1},
+        }
+        bare_out = vec.phosphorize_style({"layers": [bare]}, dark=True)["layers"][0]
+
+        def g_of(c):
+            if c.startswith("rgba"):
+                parts=[p.strip() for p in c[c.find("(")+1:c.rfind(")")].split(",")]
+                return float(parts[1])
+            return int(c.lstrip("#")[2:4], 16)
+
+        self.assertGreater(g_of(wood_out["paint"]["fill-color"]), g_of(bare_out["paint"]["fill-color"]))
+        shield = {
+            "id": "highway-shield",
+            "type": "symbol",
+            "source-layer": "transportation_name",
+            "layout": {"icon-image": "motorway"},
+            "paint": {"icon-color": "#ff0000", "text-color": "#333"},
+        }
+        # transportation_name muted entirely
+        sh = vec.phosphorize_style({"layers": [shield]}, dark=True)["layers"][0]
+        self.assertEqual(sh["layout"]["visibility"], "none")
+        city_sym = {
+            "id": "place-city",
+            "type": "symbol",
+            "source-layer": "place",
+            "layout": {"icon-image": "dot", "text-field": "{name}"},
+            "paint": {"icon-color": "#ff00ff", "text-color": "#333"},
+        }
+        city_out = vec.phosphorize_style({"layers": [city_sym]}, dark=True)["layers"][0]
+        self.assertEqual(city_out["paint"].get("icon-opacity"), 0)
+        major = vec.phosphor_css_color("#e892a2", dark=True, role="road_major")
+        # near tip of ramp (#4ae8a8 → g≈232)
+        if major.startswith("#"):
+            self.assertGreaterEqual(int(major[3:5], 16), 200)
+
         # Late OSM road classes: still visible at Lagebild zoom.
         late = {
             "id": "highway-minor",

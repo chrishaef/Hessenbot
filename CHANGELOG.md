@@ -6,7 +6,7 @@ Notable changes for Hessenbot (Meshhessen). Format inspired by [Keep a Changelog
 
 ### Changed
 
-- **Lagebild Phosphor**: CRT-Look wie Meshhessen-Client (dunkles Land, helle Straßen/Labels, Client-Farbrampe, Linien etwas dicker inkl. Mindestbreite bei z8–10); Gebäude/POI/dichte Road-Labels ausgeblendet und von der CRT-Ebenenlogik nicht wieder eingeschaltet; Phosphor immer aus OSM-Basisstil; Detail-Regler entfernt (feste Detailstufe 100, Karte-% bleibt)
+- **Lagebild Phosphor**: CRT-Look wie Meshhessen-Client (dunkles Land mit Wald/Park-Abstufung, helle Straßen nahe Rampenende `#4ae8a8`, Labels mit Halo, Mindestbreite z8–10); Gebäude/POI/Schilde/dichte Road-Labels aus; CRT-Ebenenlogik überschreibt Mute nicht; Phosphor aus OSM-Basis; Karte-% = `brightness` auf Basemap (Nodes voll); Detail-Regler entfernt (fest 100)
 - **Lagebild Linien**: Traceroutes als gestrichelter Hop-Pfad (Bot kräftig, mitgehörte fremde TR dünner/blasser); durchgezogen nur Bot↔Node; POSITION/Broadcast nur Marker; Direktfunk-Glow; TX nach Send-Return im Mesh-Store (`packet_id`-Dedup). Schema v4: `direct_rf`/`directed` an Observations, Unique-Index `packet_id`
 - **Lagebild Steuerung**: Historie/Live-Modus entfernt; Anzeigezeit per Regler 1–90 min (Radar-Sweep + Verblassen)
 
