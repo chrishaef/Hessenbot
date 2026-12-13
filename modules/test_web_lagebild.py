@@ -261,6 +261,22 @@ class LagebildApiFilterTests(unittest.TestCase):
         self.assertEqual(lb._parse_window_seconds(window_s=120), 120)
         self.assertEqual(lb._parse_window_seconds(window_s=86400), 5400)
 
+    def test_payload_includes_window_min(self) -> None:
+        with mock.patch.object(
+            lb,
+            "resolve_bot_center",
+            return_value={"lat": 50.11, "lon": 8.68, "node_id": 99},
+        ), mock.patch.object(lb, "_active_mesh_store", return_value=self.store):
+            payload = lb.collect_lagebild_payload(
+                window_min=45,
+                radius_km=30,
+                include_mqtt=False,
+                detail=50,
+            )
+        self.assertTrue(payload["live"])
+        self.assertEqual(payload["window_s"], 45 * 60)
+        self.assertEqual(payload["window_min"], 45)
+
     def test_obs_id_linked_on_production_ingest_order(self) -> None:
         """Production path is observation→traceroute; must not link a prior unrelated obs."""
         now = time.time()

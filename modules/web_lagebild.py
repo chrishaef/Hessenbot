@@ -412,8 +412,9 @@ def collect_lagebild_payload(
 
         return {
             "ts": now,
-            "live": live,
+            "live": True,
             "window_s": window_s,
+            "window_min": int(round(window_s / 60)),
             "radius_km": radius_km,
             "include_mqtt": include_mqtt,
             "detail": detail,

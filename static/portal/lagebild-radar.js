@@ -67,10 +67,7 @@
     return normAngle(Math.atan2(y - cy, x - cx));
   }
 
-  /**
-   * Live: erst sichtbar nach Sweep-Überfahrt; Alpha fällt bis Fensterende auf 0.
-   * Historie: sofort sichtbar, leicht abgedunkelt.
-   */
+  /** Erst sichtbar nach Sweep-Überfahrt; Alpha fällt bis Fensterende auf 0. */
   function visibilityFor(kind, id, heard, angle, age, windowS) {
     var key = blipKey(kind, id, heard);
     var blip = state.blips[key];

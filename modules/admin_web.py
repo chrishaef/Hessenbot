@@ -529,18 +529,20 @@ def create_app(
                 detail=detail,
             )
         except Exception:
+            from modules.lagebild_radar_geo import parse_window_seconds
             from modules.log import logger
             from modules.lagebild_tiles import map_payload_fields
             from modules.web_lagebild import resolve_bot_center
 
             logger.exception("System: lagebild API failed")
             center = resolve_bot_center()
+            window_s = parse_window_seconds(window_min=window_min, window_s=window_s)
             payload = {
                 "error": "lagebild_unavailable",
                 "ts": __import__("time").time(),
                 "live": True,
                 "window_s": window_s,
-                "window_min": int(round(window_s / 60)) if window_s else 60,
+                "window_min": int(round(window_s / 60)),
                 "radius_km": radius_km,
                 "include_mqtt": include_mqtt,
                 "detail": detail,
