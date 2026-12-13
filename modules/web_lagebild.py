@@ -132,7 +132,6 @@ def collect_lagebild_payload(
     window_s: int = 60,
     radius_km: int = 75,
     include_mqtt: bool = False,
-    show_routers: bool = True,
     live: bool = True,
     detail: int = 50,
 ) -> Dict[str, Any]:
@@ -143,7 +142,6 @@ def collect_lagebild_payload(
     radius_km = _clamp_radius_km(radius_km, int(getattr(st, "lagebild_radius_km", 75) or 75))
     detail = max(0, min(100, int(detail)))
     include_mqtt = bool(include_mqtt)
-    show_routers = bool(show_routers)
     center = resolve_bot_center()
     opacity = int(getattr(st, "lagebild_map_opacity_default", 45) or 45)
     opacity = max(0, min(100, opacity))
@@ -157,7 +155,6 @@ def collect_lagebild_payload(
         "window_s": window_s,
         "radius_km": radius_km,
         "include_mqtt": include_mqtt,
-        "show_routers": show_routers,
         "detail": detail,
         "center": center,
         "nodes": [],
@@ -249,9 +246,8 @@ def collect_lagebild_payload(
             role = int(n["role"]) if n["role"] is not None else None
             is_router = role in _ROUTER_ROLES
             via = int(n["via_mqtt"] or 0)
+            # Router immer anzeigen, wenn im Zeitfenster gehört (auch via MQTT).
             if not include_mqtt and via == 1 and not is_router:
-                continue
-            if is_router and not show_routers:
                 continue
             nodes_out.append(
                 {
@@ -313,7 +309,6 @@ def collect_lagebild_payload(
             "window_s": window_s,
             "radius_km": radius_km,
             "include_mqtt": include_mqtt,
-            "show_routers": show_routers,
             "detail": detail,
             "center": center,
             "nodes": nodes_out,
@@ -345,7 +340,7 @@ def render_lagebild_page(*, settings: Any = None) -> str:
     radius = _clamp_radius_km(getattr(settings, "lagebild_radius_km", 75))
     opacity = max(0, min(100, int(getattr(settings, "lagebild_map_opacity_default", 45) or 45)))
     return f"""
-<link rel="stylesheet" href="/static/portal/lagebild.css?v=1">
+<link rel="stylesheet" href="/static/portal/lagebild.css?v=4">
 <div class="lagebild" id="lagebild-root"
      data-api="/api/public/lagebild"
      data-radius="{radius}"
@@ -375,10 +370,6 @@ def render_lagebild_page(*, settings: Any = None) -> str:
       <input type="range" id="lagebild-radius" min="30" max="100" step="5" value="{radius}">
     </div>
     <div class="lagebild-ctrl form-check">
-      <input class="form-check-input" type="checkbox" id="lagebild-routers" checked>
-      <label class="form-check-label" for="lagebild-routers">Router</label>
-    </div>
-    <div class="lagebild-ctrl form-check">
       <input class="form-check-input" type="checkbox" id="lagebild-mqtt">
       <label class="form-check-label" for="lagebild-mqtt">MQTT einbeziehen</label>
     </div>
@@ -389,9 +380,18 @@ def render_lagebild_page(*, settings: Any = None) -> str:
     <canvas id="lagebild-canvas" width="900" height="900" aria-label="Lagebild Radar"></canvas>
     <div class="lagebild-n" aria-hidden="true">N</div>
   </div>
+  <ul class="lagebild-legend" aria-label="Legende">
+    <li><span class="lagebild-leg-bot" aria-hidden="true"></span> Bot</li>
+    <li><span class="lagebild-leg-node" aria-hidden="true"></span> Node (HF)</li>
+    <li><span class="lagebild-leg-router" aria-hidden="true"></span> Router</li>
+    <li><span class="lagebild-leg-mqtt" aria-hidden="true"></span> MQTT</li>
+    <li><span class="lagebild-leg-line lagebild-leg-line--msg" aria-hidden="true"></span> Nachricht</li>
+    <li><span class="lagebild-leg-line lagebild-leg-line--tr" aria-hidden="true"></span> Traceroute</li>
+    <li><span class="lagebild-leg-line lagebild-leg-line--ni" aria-hidden="true"></span> Nodeinfo</li>
+  </ul>
   <p class="lagebild-status" id="lagebild-status" role="status">
     0 Nodes auf dem Lagebild · Letztes Paket — · 0 Pakete ohne Standort
   </p>
 </div>
-<script src="/static/portal/lagebild-radar.js?v=1"></script>
+<script src="/static/portal/lagebild-radar.js?v=4"></script>
 """

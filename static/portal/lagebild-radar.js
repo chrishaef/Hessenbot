@@ -18,15 +18,76 @@
   var detailLabel = document.getElementById("lagebild-detail-label");
   var radiusEl = document.getElementById("lagebild-radius");
   var radiusLabel = document.getElementById("lagebild-radius-label");
-  var routersEl = document.getElementById("lagebild-routers");
   var mqttEl = document.getElementById("lagebild-mqtt");
 
   var state = {
     payload: null,
     sweep: 0,
+    lastSweep: 0,
+    /** @type {Object.<string, {heard: number, revealed: boolean}>} */
+    blips: {},
     pollTimer: null,
     raf: null,
   };
+
+  var TWO_PI = Math.PI * 2;
+  var SWEEP_STEP = 0.012;
+
+  function normAngle(a) {
+    a = a % TWO_PI;
+    if (a < 0) a += TWO_PI;
+    return a;
+  }
+
+  /** True if sweep moved from prev→curr across target (handles wrap). */
+  function sweepCrossed(prev, curr, target) {
+    prev = normAngle(prev);
+    curr = normAngle(curr);
+    target = normAngle(target);
+    if (prev <= curr) return target >= prev && target < curr;
+    return target >= prev || target < curr;
+  }
+
+  function blipKey(kind, id, heard) {
+    return kind + ":" + id + ":" + String(heard || 0);
+  }
+
+  function screenAngle(x, y, cx, cy) {
+    return normAngle(Math.atan2(y - cy, x - cx));
+  }
+
+  /**
+   * Live: erst sichtbar nach Sweep-Überfahrt; Alpha fällt bis Fensterende auf 0.
+   * Historie: sofort sichtbar, leicht abgedunkelt.
+   */
+  function visibilityFor(kind, id, heard, angle, age, windowS) {
+    if (!isLive()) {
+      return { show: true, alpha: 0.9 };
+    }
+    var key = blipKey(kind, id, heard);
+    var blip = state.blips[key];
+    if (!blip) {
+      blip = { heard: heard, revealed: false };
+      state.blips[key] = blip;
+    }
+    if (!blip.revealed && sweepCrossed(state.lastSweep, state.sweep, angle)) {
+      blip.revealed = true;
+    }
+    if (!blip.revealed) return { show: false, alpha: 0 };
+    var span = Math.max(30, windowS);
+    var alpha = 1 - age / span;
+    if (alpha < 0) alpha = 0;
+    if (alpha > 1) alpha = 1;
+    // leicht langsamer Start, stärker gegen Ende
+    alpha = Math.pow(alpha, 0.85);
+    return { show: alpha > 0.02, alpha: alpha };
+  }
+
+  function pruneBlips(activeKeys) {
+    Object.keys(state.blips).forEach(function (k) {
+      if (!activeKeys[k]) delete state.blips[k];
+    });
+  }
 
   function cssColor(name, fallback) {
     var v = getComputedStyle(root).getPropertyValue(name).trim();
@@ -133,6 +194,21 @@
     ctx.fill();
   }
 
+  function drawShortName(ctx, x, y, name, color, markerSize) {
+    if (!name) return;
+    var label = String(name).slice(0, 4);
+    ctx.font = "600 10px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    var tx = x + markerSize + 4;
+    var ty = y;
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = "rgba(5, 8, 7, 0.85)";
+    ctx.strokeText(label, tx, ty);
+    ctx.fillStyle = color;
+    ctx.fillText(label, tx, ty);
+  }
+
   function draw() {
     if (!canvas) return;
     var ctx = canvas.getContext("2d");
@@ -177,11 +253,9 @@
       ctx.globalAlpha = 1;
     });
 
-    // Sweep
-    state.sweep = (state.sweep + 0.012) % (Math.PI * 2);
-    var grad = ctx.createConicalGradient
-      ? null
-      : null;
+    // Sweep — Winkel vor dem Schritt merken, damit Überfahrt erkannt wird
+    state.lastSweep = state.sweep;
+    state.sweep = normAngle(state.sweep + SWEEP_STEP);
     ctx.beginPath();
     ctx.moveTo(cx, cy);
     ctx.arc(cx, cy, r, state.sweep - 0.35, state.sweep);
@@ -196,6 +270,10 @@
     ctx.setLineDash([]);
     ctx.stroke();
 
+    var now = Date.now() / 1000;
+    var windowS = windowSeconds();
+    var activeKeys = {};
+
     var events = payload.events || [];
     events.forEach(function (ev) {
       if (ev.from_lat == null || ev.from_lon == null) return;
@@ -206,6 +284,22 @@
       } else {
         b = { x: cx, y: cy };
       }
+      var ang = screenAngle(a.x, a.y, cx, cy);
+      var heard = ev.ts || 0;
+      var age = Math.max(0, now - heard);
+      var key = blipKey("ev", (ev.from_id || 0) + "-" + heard + "-" + (ev.port || ""), heard);
+      activeKeys[key] = true;
+      // visibilityFor nutzt denselben Key-Aufbau — hier manuell via Kind/Id
+      var vis = visibilityFor(
+        "ev",
+        (ev.from_id || 0) + "-" + heard + "-" + (ev.port || ""),
+        heard,
+        ang,
+        age,
+        windowS
+      );
+      if (!vis.show) return;
+      ctx.globalAlpha = vis.alpha;
       lineStyle(ev.port, ev.via_mqtt, ctx);
       ctx.beginPath();
       ctx.moveTo(a.x, a.y);
@@ -220,27 +314,36 @@
         ctx.stroke();
         ctx.setLineDash([]);
       }
+      ctx.globalAlpha = 1;
     });
 
     var nodes = payload.nodes || [];
-    var now = Date.now() / 1000;
-    var windowS = windowSeconds();
     nodes.forEach(function (n) {
       var p = project(n.lat, n.lon, center, radiusKm, cx, cy, r);
-      var age = Math.max(0, now - (n.last_heard || now));
-      var fade = isLive() ? Math.max(0.25, 1 - age / Math.max(30, windowS)) : 0.9;
+      var heard = n.last_heard || now;
+      var age = Math.max(0, now - heard);
+      var ang = screenAngle(p.x, p.y, cx, cy);
+      var id = n.id != null ? n.id : n.short_name || "?";
+      activeKeys[blipKey("node", id, heard)] = true;
+      var vis = visibilityFor("node", id, heard, ang, age, windowS);
+      if (!vis.show) return;
       var color = n.via_mqtt ? mqttColor() : hfColor();
-      ctx.globalAlpha = fade;
+      var marker = n.is_router ? 6 : 3.5;
+      ctx.globalAlpha = vis.alpha;
       if (n.is_router) {
-        drawDiamond(ctx, p.x, p.y, 6, hfColor());
+        drawDiamond(ctx, p.x, p.y, marker, hfColor());
+        drawShortName(ctx, p.x, p.y, n.short_name, hfColor(), marker);
       } else {
         ctx.beginPath();
-        ctx.arc(p.x, p.y, 3.5, 0, Math.PI * 2);
+        ctx.arc(p.x, p.y, marker, 0, Math.PI * 2);
         ctx.fillStyle = color;
         ctx.fill();
+        drawShortName(ctx, p.x, p.y, n.short_name, color, marker);
       }
       ctx.globalAlpha = 1;
     });
+
+    pruneBlips(activeKeys);
 
     // Bot center
     ctx.beginPath();
@@ -276,7 +379,6 @@
     q.set("window_s", String(windowSeconds()));
     q.set("radius_km", String(radiusEl.value || 75));
     q.set("include_mqtt", mqttEl && mqttEl.checked ? "1" : "0");
-    q.set("show_routers", routersEl && routersEl.checked ? "1" : "0");
     q.set("detail", String(detailEl.value || 50));
     return api + "?" + q.toString();
   }
@@ -315,10 +417,13 @@
   }
 
   ["input", "change"].forEach(function (ev) {
-    [modeEl, windowEl, mapEl, detailEl, radiusEl, routersEl, mqttEl].forEach(function (el) {
+    [modeEl, windowEl, mapEl, detailEl, radiusEl, mqttEl].forEach(function (el) {
       if (!el) return;
       el.addEventListener(ev, function () {
         updateLabels();
+        if (el === modeEl || el === windowEl || el === mqttEl) {
+          state.blips = {};
+        }
         if (el === modeEl) syncWindowRange();
         schedulePoll();
       });
@@ -337,6 +442,7 @@
     project: project,
     queryUrl: queryUrl,
     syncWindowRange: syncWindowRange,
+    sweepCrossed: sweepCrossed,
     getState: function () {
       return state;
     },

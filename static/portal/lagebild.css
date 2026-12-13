@@ -72,7 +72,7 @@
 
 .lagebild-scope-wrap {
   position: relative;
-  width: min(100%, 820px);
+  width: min(100%, min(820px, 72vh));
   margin: 0 auto;
   aspect-ratio: 1 / 1;
   border-radius: 50%;
@@ -118,19 +118,97 @@
 
 .lagebild-n {
   position: absolute;
-  top: 0.55rem;
+  top: 0.35rem;
   left: 50%;
   transform: translateX(-50%);
   z-index: 3;
   font-weight: 700;
-  font-size: 0.85rem;
+  font-size: 0.8rem;
+  line-height: 1;
   color: var(--lb-hf);
   text-shadow: 0 0 8px var(--lb-glow);
   pointer-events: none;
 }
 
+@media (max-width: 480px) {
+  .lagebild-n {
+    top: 0.2rem;
+    font-size: 0.7rem;
+  }
+}
+
+.lagebild-legend {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.45rem 1rem;
+  list-style: none;
+  margin: 0.7rem 0 0;
+  padding: 0.35rem 0.5rem;
+  font-size: 0.72rem;
+  color: #9aa4af;
+}
+
+.lagebild-legend li {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  white-space: nowrap;
+}
+
+.lagebild-leg-bot,
+.lagebild-leg-node,
+.lagebild-leg-router,
+.lagebild-leg-mqtt {
+  display: inline-block;
+  width: 0.7rem;
+  height: 0.7rem;
+  flex: 0 0 auto;
+}
+
+.lagebild-leg-bot {
+  width: 0;
+  height: 0;
+  border-left: 0.35rem solid transparent;
+  border-right: 0.35rem solid transparent;
+  border-bottom: 0.6rem solid var(--lb-hf);
+}
+
+.lagebild-leg-node {
+  border-radius: 50%;
+  background: var(--lb-hf);
+}
+
+.lagebild-leg-router {
+  background: var(--lb-hf);
+  transform: rotate(45deg);
+  border-radius: 0.1rem;
+}
+
+.lagebild-leg-mqtt {
+  border-radius: 50%;
+  background: var(--lb-mqtt);
+}
+
+.lagebild-leg-line {
+  display: inline-block;
+  width: 1.1rem;
+  height: 0;
+  border-top: 2px solid var(--lb-hf);
+  flex: 0 0 auto;
+}
+
+.lagebild-leg-line--tr {
+  border-top-width: 3px;
+}
+
+.lagebild-leg-line--ni {
+  border-top-style: dashed;
+  border-top-width: 1.5px;
+}
+
 .lagebild-status {
-  margin: 0.65rem 0 0;
+  margin: 0.45rem 0 0;
   text-align: center;
   font-size: 0.82rem;
   color: #9aa4af;
@@ -143,5 +221,9 @@
   }
   .lagebild-ctrl--grow {
     flex-basis: 100%;
+  }
+  .lagebild-legend {
+    gap: 0.35rem 0.75rem;
+    font-size: 0.68rem;
   }
 }

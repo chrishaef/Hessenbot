@@ -195,7 +195,6 @@ class LagebildApiFilterTests(unittest.TestCase):
                 window_s=120,
                 radius_km=30,
                 include_mqtt=False,
-                show_routers=True,
                 live=True,
                 detail=80,
             )
@@ -219,7 +218,6 @@ class LagebildApiFilterTests(unittest.TestCase):
                 window_s=120,
                 radius_km=30,
                 include_mqtt=True,
-                show_routers=True,
                 live=True,
             )
         ids2 = {n["id"] for n in with_mqtt["nodes"]}

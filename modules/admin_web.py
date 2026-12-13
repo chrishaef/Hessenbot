@@ -514,13 +514,11 @@ def create_app(
         except (TypeError, ValueError):
             detail = 50
         include_mqtt = request.args.get("include_mqtt", "0") in ("1", "true", "True")
-        show_routers = request.args.get("show_routers", "1") not in ("0", "false", "False")
         try:
             payload = collect_lagebild_payload(
                 window_s=window_s,
                 radius_km=radius_km,
                 include_mqtt=include_mqtt,
-                show_routers=show_routers,
                 live=live,
                 detail=detail,
             )
