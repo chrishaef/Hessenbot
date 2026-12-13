@@ -16,7 +16,6 @@ from modules.mesh_store import (
     MeshStoreConfig,
     NodeRecord,
     ObservationRecord,
-    TracerouteRecord,
 )
 from modules.mesh_store import ingest as ms_ingest
 from modules import web_lagebild as lb
@@ -148,34 +147,49 @@ class LagebildApiFilterTests(unittest.TestCase):
         self.store.enqueue_observation(
             ObservationRecord(ts=now, from_id=9, port="NODEINFO", via_mqtt=0)
         )
-        self.store.enqueue_observation(
-            ObservationRecord(
-                ts=now,
-                from_id=1,
-                to_id=4,
-                port="TRACEROUTE",
-                via_mqtt=0,
-                from_lat=50.12,
-                from_lon=8.68,
+        # Flood of far / no-pos rows before the in-radius HF event (W2).
+        for i in range(120):
+            self.store.enqueue_observation(
+                ObservationRecord(
+                    ts=now - 0.001 * i,
+                    from_id=9000 + i,
+                    port="TEXT_MESSAGE",
+                    via_mqtt=0,
+                    from_lat=52.5,
+                    from_lon=13.4,
+                )
             )
-        )
-        self.store.enqueue_traceroute(
-            TracerouteRecord(
-                ts=now,
-                from_id=1,
-                to_id=4,
-                route_json="[2]",
-                route_back_json="[]",
+            self.store.enqueue_observation(
+                ObservationRecord(
+                    ts=now - 0.001 * i - 0.0001,
+                    from_id=8000 + i,
+                    port="NODEINFO",
+                    via_mqtt=0,
+                )
             )
-        )
+        # Production ingest order: observation then traceroute (via ingest_traceroute).
+        tr_pkt = {
+            "from": 1,
+            "to": 4,
+            "id": 4242,
+            "rxTime": now,
+            "decoded": {
+                "portnum": "TRACEROUTE_APP",
+                "traceroute": {"route": [2], "routeBack": []},
+            },
+        }
+        self.assertTrue(ms_ingest.ingest_traceroute(tr_pkt))
         deadline = time.time() + 3.0
         while time.time() < deadline:
             conn = self.store.connect_readonly()
             try:
                 c = conn.execute("SELECT COUNT(*) FROM nodes").fetchone()[0]
+                tr = conn.execute(
+                    "SELECT obs_id FROM traceroute_paths ORDER BY id DESC LIMIT 1"
+                ).fetchone()
             finally:
                 conn.close()
-            if int(c) >= 4:
+            if int(c) >= 4 and tr and tr["obs_id"] is not None:
                 break
             time.sleep(0.05)
         time.sleep(0.15)
@@ -229,27 +243,121 @@ class LagebildApiFilterTests(unittest.TestCase):
         self.assertEqual(lb._clamp_window_s(100, live=False), 3600)
         self.assertEqual(lb._clamp_window_s(99999, live=False), 86400)
 
-    def test_obs_id_linked_on_traceroute(self) -> None:
+    def test_obs_id_linked_on_production_ingest_order(self) -> None:
+        """Production path is observation→traceroute; must not link a prior unrelated obs."""
+        now = time.time()
+        # Intermediate observation in the same batch window.
+        self.store.enqueue_observation(
+            ObservationRecord(
+                ts=now,
+                from_id=77,
+                port="TEXT_MESSAGE",
+                via_mqtt=0,
+                from_lat=50.12,
+                from_lon=8.68,
+            )
+        )
+        pkt = {
+            "from": 11,
+            "to": 22,
+            "id": 777,
+            "rxTime": now,
+            "decoded": {
+                "portnum": "TRACEROUTE_APP",
+                "traceroute": {"route": [9], "routeBack": [8]},
+            },
+        }
+        self.assertTrue(ms_ingest.ingest_traceroute(pkt))
         deadline = time.time() + 3.0
+        row = None
         while time.time() < deadline:
             conn = self.store.connect_readonly()
             try:
                 row = conn.execute(
-                    "SELECT obs_id FROM traceroute_paths ORDER BY id DESC LIMIT 1"
+                    "SELECT t.obs_id, o.port, o.from_id, o.to_id "
+                    "FROM traceroute_paths t "
+                    "LEFT JOIN packet_observations o ON o.id = t.obs_id "
+                    "WHERE t.from_id=11 AND t.to_id=22 "
+                    "ORDER BY t.id DESC LIMIT 1"
                 ).fetchone()
             finally:
                 conn.close()
             if row and row["obs_id"] is not None:
-                self.assertIsNotNone(row["obs_id"])
-                return
+                break
             time.sleep(0.05)
-        self.fail("expected traceroute obs_id to be linked")
+        self.assertIsNotNone(row)
+        self.assertIsNotNone(row["obs_id"])
+        self.assertEqual(row["port"], "TRACEROUTE")
+        self.assertEqual(int(row["from_id"]), 11)
+        self.assertEqual(int(row["to_id"]), 22)
+
+    def test_event_limit_keeps_in_radius_despite_far_flood(self) -> None:
+        with mock.patch.object(
+            lb,
+            "resolve_bot_center",
+            return_value={"lat": 50.11, "lon": 8.68, "node_id": 99},
+        ), mock.patch.object(lb, "_active_mesh_store", return_value=self.store):
+            payload = lb.collect_lagebild_payload(
+                window_s=120,
+                radius_km=30,
+                include_mqtt=False,
+                live=True,
+                detail=0,  # smallest event LIMIT
+            )
+        # Near HF text + traceroute must survive far/null flood before LIMIT.
+        ports = {e["port"] for e in payload["events"]}
+        self.assertIn("TEXT_MESSAGE", ports)
+        self.assertTrue(any(e["from_id"] == 1 for e in payload["events"]))
+        self.assertFalse(any(abs(e["from_lat"] - 52.5) < 0.2 for e in payload["events"]))
+
+
+class LagebildCenterTests(unittest.TestCase):
+    def setUp(self) -> None:
+        lb.reset_bot_center_cache_for_tests()
+
+    def tearDown(self) -> None:
+        lb.reset_bot_center_cache_for_tests()
+
+    def test_resolve_bot_center_unpacks_tuple(self) -> None:
+        with mock.patch(
+            "modules.admin_web_ops.fetch_local_node_settings",
+            return_value=(None, {"latitude": 50.2, "longitude": 8.5, "node_num": 42}),
+        ), mock.patch.object(lb, "_CENTER_TTL_S", 45.0):
+            # Patch the module-level TTL already used; clear cache first.
+            lb.reset_bot_center_cache_for_tests()
+            c = lb.resolve_bot_center()
+        self.assertAlmostEqual(c["lat"], 50.2, places=4)
+        self.assertAlmostEqual(c["lon"], 8.5, places=4)
+        self.assertEqual(c["node_id"], 42)
+
+    def test_resolve_bot_center_caches(self) -> None:
+        calls = {"n": 0}
+
+        def _fake(_iface: int):
+            calls["n"] += 1
+            return None, {"latitude": 51.0, "longitude": 9.0, "node_num": 7}
+
+        with mock.patch(
+            "modules.admin_web_ops.fetch_local_node_settings", side_effect=_fake
+        ):
+            lb.reset_bot_center_cache_for_tests()
+            a = lb.resolve_bot_center()
+            b = lb.resolve_bot_center()
+        self.assertEqual(calls["n"], 1)
+        self.assertEqual(a, b)
 
 
 class LagebildHaversineTests(unittest.TestCase):
     def test_near_zero(self) -> None:
         d = lb._haversine_km(50.0, 8.0, 50.0, 8.0)
         self.assertLess(d, 0.01)
+
+    def test_bbox_contains_radius(self) -> None:
+        lo_lat, hi_lat, lo_lon, hi_lon = lb._bbox_around(50.11, 8.68, 30)
+        self.assertLess(lo_lat, 50.11)
+        self.assertGreater(hi_lat, 50.11)
+        self.assertLess(lo_lon, 8.68)
+        self.assertGreater(hi_lon, 8.68)
 
 
 if __name__ == "__main__":

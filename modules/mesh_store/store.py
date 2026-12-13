@@ -23,7 +23,6 @@ _REQUIRED_V1_TABLES = (
 
 _SCHEMA_V2_SQL = """
 CREATE INDEX IF NOT EXISTS idx_po_via_mqtt_ts ON packet_observations(via_mqtt, ts);
-CREATE INDEX IF NOT EXISTS idx_po_ts_via_mqtt ON packet_observations(ts, via_mqtt);
 CREATE INDEX IF NOT EXISTS idx_nodes_last_heard ON nodes(last_heard);
 """
 _WRITER_ERROR_BACKOFF_S = 0.5
@@ -602,6 +601,9 @@ class MeshStore:
 
         try:
             last_obs_id: Optional[int] = None
+            last_obs_port: Optional[str] = None
+            last_obs_from: Optional[int] = None
+            last_obs_to: Optional[int] = None
             for kind, payload in batch:
                 if kind == "upsert_node":
                     self._write_node(conn, payload)
@@ -611,12 +613,29 @@ class MeshStore:
                         last_obs_id = int(conn.execute("SELECT last_insert_rowid()").fetchone()[0])
                     except (TypeError, ValueError, IndexError):
                         last_obs_id = None
+                    last_obs_port = str(getattr(payload, "port", "") or "")
+                    try:
+                        last_obs_from = int(payload.from_id) if payload.from_id is not None else None
+                    except (TypeError, ValueError):
+                        last_obs_from = None
+                    try:
+                        last_obs_to = int(payload.to_id) if payload.to_id is not None else None
+                    except (TypeError, ValueError):
+                        last_obs_to = None
                 elif kind == "traceroute":
                     tr = payload
                     if (
                         isinstance(tr, TracerouteRecord)
                         and tr.obs_id is None
                         and last_obs_id is not None
+                        and last_obs_port == "TRACEROUTE"
+                        and last_obs_from is not None
+                        and int(tr.from_id) == last_obs_from
+                        and (
+                            last_obs_to is None
+                            or tr.to_id is None
+                            or int(tr.to_id) == last_obs_to
+                        )
                     ):
                         tr = replace(tr, obs_id=last_obs_id)
                     self._write_traceroute(conn, tr)

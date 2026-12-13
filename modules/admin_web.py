@@ -524,9 +524,33 @@ def create_app(
             )
         except Exception:
             from modules.log import logger
+            from modules.web_lagebild import resolve_bot_center
 
             logger.exception("System: lagebild API failed")
-            payload = {"error": "lagebild_unavailable", "nodes": [], "events": [], "stats": {}}
+            payload = {
+                "error": "lagebild_unavailable",
+                "ts": __import__("time").time(),
+                "live": live,
+                "window_s": window_s,
+                "radius_km": radius_km,
+                "include_mqtt": include_mqtt,
+                "detail": detail,
+                "center": resolve_bot_center(),
+                "nodes": [],
+                "events": [],
+                "stats": {
+                    "nodes_on_map": 0,
+                    "last_packet_ts": None,
+                    "packets_without_position": 0,
+                    "store_enabled": False,
+                },
+                "map": {
+                    "opacity_default": 45,
+                    "tile_url": "",
+                    "tile_ready": False,
+                    "attribution": "© OpenStreetMap contributors",
+                },
+            }
         resp = jsonify(payload)
         resp.headers["Cache-Control"] = "no-store"
         return resp

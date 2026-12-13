@@ -2028,11 +2028,14 @@ def onReceive(packet, interface):
             # logical packets and must not double-insert MQTT+UDP copies.
             if my_settings.mesh_store_enabled:
                 try:
-                    # K3: brief hop enrichment wait (same helper as TEXT) before ingest.
+                    # Hop-Wait nur wo Hops/RSSI die Observation verbessern (nicht POSITION/TELEMETRY).
                     from modules.packet_dedup import wait_for_hop_enrichment
                     from modules.mesh_store.ingest import try_ingest_after_dedup
 
-                    wait_for_hop_enrichment(packet)
+                    _dec = packet.get("decoded") if isinstance(packet.get("decoded"), dict) else {}
+                    _port = str(_dec.get("portnum") or "")
+                    if _port in ("TRACEROUTE_APP", "NODEINFO_APP"):
+                        wait_for_hop_enrichment(packet)
                     try_ingest_after_dedup(packet)
                 except Exception as e:
                     logger.debug(f"System: mesh_store metadata ingest failed: {e}")

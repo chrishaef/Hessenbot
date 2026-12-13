@@ -140,7 +140,13 @@
     if (mapLabel && mapEl) mapLabel.textContent = "Karte " + mapEl.value + " %";
     if (detailLabel && detailEl) detailLabel.textContent = "Detail " + detailEl.value + " %";
     if (radiusLabel && radiusEl) radiusLabel.textContent = "Radius " + radiusEl.value + " km";
-    if (basemap && mapEl) basemap.style.opacity = String(Number(mapEl.value) / 100);
+    if (basemap && mapEl) {
+      var op = String(Number(mapEl.value) / 100);
+      basemap.style.opacity = op;
+      basemap.setAttribute("data-opacity", op);
+    } else if (basemap && basemap.getAttribute("data-opacity")) {
+      basemap.style.opacity = basemap.getAttribute("data-opacity");
+    }
   }
 
   function formatClock(ts) {
@@ -355,6 +361,10 @@
     ctx.fill();
 
     ctx.restore();
+    if (typeof document !== "undefined" && document.hidden) {
+      state.raf = null;
+      return;
+    }
     state.raf = requestAnimationFrame(draw);
   }
 
@@ -412,8 +422,36 @@
 
   function schedulePoll() {
     if (state.pollTimer) clearInterval(state.pollTimer);
+    state.pollTimer = null;
+    if (typeof document !== "undefined" && document.hidden) return;
     poll();
     state.pollTimer = setInterval(poll, isLive() ? 5000 : 15000);
+  }
+
+  function stopAnim() {
+    if (state.raf) {
+      cancelAnimationFrame(state.raf);
+      state.raf = null;
+    }
+  }
+
+  function startAnim() {
+    stopAnim();
+    if (typeof document !== "undefined" && document.hidden) return;
+    state.raf = requestAnimationFrame(draw);
+  }
+
+  function onVisibility() {
+    if (typeof document !== "undefined" && document.hidden) {
+      stopAnim();
+      if (state.pollTimer) {
+        clearInterval(state.pollTimer);
+        state.pollTimer = null;
+      }
+    } else {
+      schedulePoll();
+      startAnim();
+    }
   }
 
   ["input", "change"].forEach(function (ev) {
@@ -431,10 +469,11 @@
   });
 
   window.addEventListener("resize", resize);
+  document.addEventListener("visibilitychange", onVisibility);
   updateLabels();
   resize();
   schedulePoll();
-  state.raf = requestAnimationFrame(draw);
+  startAnim();
 
   // Test hooks
   window.__lagebild = {

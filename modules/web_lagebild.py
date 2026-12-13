@@ -10,6 +10,14 @@ from modules.log import logger
 
 PORTAL_AREA_LAGEBILD = "lagebild"
 _ROUTER_ROLES = frozenset({2, 3, 4, 11})  # ROUTER, ROUTER_CLIENT, REPEATER, ROUTER_LATE
+_CENTER_TTL_S = 45.0
+_NODES_ROW_CAP = 500
+_center_cache: Dict[str, Any] = {"ts": 0.0, "value": None}
+
+
+def reset_bot_center_cache_for_tests() -> None:
+    _center_cache["ts"] = 0.0
+    _center_cache["value"] = None
 
 
 def lagebild_enabled(settings: Any = None) -> bool:
@@ -60,9 +68,28 @@ def _haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     return 2 * r * math.asin(min(1.0, math.sqrt(a)))
 
 
+def _bbox_around(clat: float, clon: float, radius_km: float) -> tuple[float, float, float, float]:
+    """Lat/lon box with ~15% pad so Haversine edge cases stay inside SQL prefilter."""
+    pad_km = max(1.0, float(radius_km) * 1.15)
+    dlat = pad_km / 111.32
+    cos_lat = max(0.2, abs(math.cos(math.radians(clat))))
+    dlon = pad_km / (111.32 * cos_lat)
+    return clat - dlat, clat + dlat, clon - dlon, clon + dlon
+
+
 def resolve_bot_center() -> Dict[str, Any]:
-    """Center of the radar: live radio position, else config lat/lon."""
+    """Center of the radar: live radio position, else config lat/lon.
+
+    ``fetch_local_node_settings`` returns ``(err, dict)`` — never treat the
+    tuple as a settings dict. Result is cached briefly to avoid radio I/O on
+    every public API poll.
+    """
     import modules.settings as st
+
+    now = time.time()
+    cached = _center_cache.get("value")
+    if cached is not None and (now - float(_center_cache.get("ts") or 0.0)) < _CENTER_TTL_S:
+        return dict(cached)
 
     lat = float(getattr(st, "latitudeValue", 50.0) or 50.0)
     lon = float(getattr(st, "longitudeValue", 9.0) or 9.0)
@@ -70,12 +97,17 @@ def resolve_bot_center() -> Dict[str, Any]:
     try:
         from modules.admin_web_ops import fetch_local_node_settings
 
-        info = fetch_local_node_settings(1) or {}
-        if info.get("latitude") is not None:
-            lat = float(info["latitude"])
-        if info.get("longitude") is not None:
-            lon = float(info["longitude"])
-        node_id = int(info.get("node_num") or 0)
+        err, info = fetch_local_node_settings(1)
+        if not err and isinstance(info, dict):
+            if info.get("latitude") is not None:
+                lat = float(info["latitude"])
+            if info.get("longitude") is not None:
+                lon = float(info["longitude"])
+            node_id = int(info.get("node_num") or 0)
+        else:
+            import modules.system as sm
+
+            node_id = int(sm.__dict__.get("myNodeNum1") or 0)
     except Exception:
         logger.debug("System: lagebild center fallback to config lat/lon", exc_info=True)
         try:
@@ -84,7 +116,10 @@ def resolve_bot_center() -> Dict[str, Any]:
             node_id = int(sm.__dict__.get("myNodeNum1") or 0)
         except Exception:
             node_id = 0
-    return {"lat": lat, "lon": lon, "node_id": node_id}
+    result = {"lat": lat, "lon": lon, "node_id": node_id}
+    _center_cache["ts"] = now
+    _center_cache["value"] = dict(result)
+    return result
 
 
 def _clamp_radius_km(raw: Any, default: int = 75) -> int:
@@ -197,13 +232,19 @@ def collect_lagebild_payload(
         ).fetchone()
         last_packet_ts = float(last_row["t"]) if last_row and last_row["t"] is not None else None
 
+        clat, clon = float(center["lat"]), float(center["lon"])
+        lat_min, lat_max, lon_min, lon_max = _bbox_around(clat, clon, radius_km)
+
         event_limit = 80 + int(detail) * 4  # 80–480
+        # Pos + BBox in SQL so LIMIT applies after discarding null/far rows (W2).
         obs_rows = conn.execute(
             "SELECT id, ts, from_id, to_id, port, hops, via_mqtt, "
             "from_lat, from_lon, to_lat, to_lon "
             f"FROM packet_observations WHERE ts >= ?{mqtt_clause} "
+            "AND from_lat IS NOT NULL AND from_lon IS NOT NULL "
+            "AND from_lat BETWEEN ? AND ? AND from_lon BETWEEN ? AND ? "
             "ORDER BY ts DESC LIMIT ?",
-            (cut, event_limit),
+            (cut, lat_min, lat_max, lon_min, lon_max, event_limit),
         ).fetchall()
 
         tr_by_obs: Dict[int, Any] = {}
@@ -215,11 +256,12 @@ def collect_lagebild_payload(
                 (cut, tr_limit),
             ).fetchall()
         else:
+            # Strict MQTT-off: only traceroutes linked to a non-MQTT observation (K2/W3).
             tr_rows = conn.execute(
                 "SELECT t.obs_id, t.ts, t.from_id, t.to_id, t.route_json, t.route_back_json, "
                 "t.positions_json FROM traceroute_paths t "
-                "LEFT JOIN packet_observations o ON o.id = t.obs_id "
-                "WHERE t.ts >= ? AND (o.via_mqtt IS NULL OR o.via_mqtt = 0) "
+                "INNER JOIN packet_observations o ON o.id = t.obs_id "
+                "WHERE t.ts >= ? AND o.via_mqtt = 0 "
                 "ORDER BY t.ts DESC LIMIT ?",
                 (cut, tr_limit),
             ).fetchall()
@@ -230,14 +272,16 @@ def collect_lagebild_payload(
                 tr_by_obs[int(oid)] = tr
 
         node_rows = conn.execute(
-            "SELECT node_id, short_name, long_name, role, lat, lon, via_mqtt, last_heard, "
-            "position_src, position_ts FROM nodes "
-            "WHERE lat IS NOT NULL AND lon IS NOT NULL AND last_heard >= ?",
-            (cut,),
+            "SELECT node_id, short_name, role, lat, lon, via_mqtt, last_heard "
+            "FROM nodes "
+            "WHERE lat IS NOT NULL AND lon IS NOT NULL AND last_heard >= ? "
+            "AND lat BETWEEN ? AND ? AND lon BETWEEN ? AND ? "
+            "ORDER BY CASE WHEN role IN (2, 3, 4, 11) THEN 0 ELSE 1 END, "
+            "last_heard DESC LIMIT ?",
+            (cut, lat_min, lat_max, lon_min, lon_max, _NODES_ROW_CAP),
         ).fetchall()
 
         nodes_out: List[Dict[str, Any]] = []
-        clat, clon = float(center["lat"]), float(center["lon"])
         for n in node_rows:
             nlat, nlon = float(n["lat"]), float(n["lon"])
             dist = _haversine_km(clat, clon, nlat, nlon)
@@ -340,7 +384,7 @@ def render_lagebild_page(*, settings: Any = None) -> str:
     radius = _clamp_radius_km(getattr(settings, "lagebild_radius_km", 75))
     opacity = max(0, min(100, int(getattr(settings, "lagebild_map_opacity_default", 45) or 45)))
     return f"""
-<link rel="stylesheet" href="/static/portal/lagebild.css?v=4">
+<link rel="stylesheet" href="/static/portal/lagebild.css?v=5">
 <div class="lagebild" id="lagebild-root"
      data-api="/api/public/lagebild"
      data-radius="{radius}"
@@ -376,7 +420,7 @@ def render_lagebild_page(*, settings: Any = None) -> str:
   </div>
   <div class="lagebild-scope-wrap">
     <div class="lagebild-basemap" id="lagebild-basemap" aria-hidden="true"
-         data-tile-hook="pr4" style="opacity:{opacity / 100:.2f}"></div>
+         data-tile-hook="pr4" data-opacity="{opacity / 100:.2f}"></div>
     <canvas id="lagebild-canvas" width="900" height="900" aria-label="Lagebild Radar"></canvas>
     <div class="lagebild-n" aria-hidden="true">N</div>
   </div>
@@ -393,5 +437,5 @@ def render_lagebild_page(*, settings: Any = None) -> str:
     0 Nodes auf dem Lagebild · Letztes Paket — · 0 Pakete ohne Standort
   </p>
 </div>
-<script src="/static/portal/lagebild-radar.js?v=4"></script>
+<script src="/static/portal/lagebild-radar.js?v=5"></script>
 """

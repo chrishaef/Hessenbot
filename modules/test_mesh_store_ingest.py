@@ -260,14 +260,57 @@ class MeshStoreIngestTests(unittest.TestCase):
         conn = self.store.connect_readonly()
         try:
             row = conn.execute(
-                "SELECT route_json, route_back_json FROM traceroute_paths"
+                "SELECT obs_id, route_json, route_back_json FROM traceroute_paths"
             ).fetchone()
             self.assertIn(str(0x22222222), row["route_json"])
             self.assertIn(str(0x33333333), row["route_back_json"])
+            self.assertIsNotNone(row["obs_id"])
             obs = conn.execute(
-                "SELECT port FROM packet_observations WHERE port='TRACEROUTE'"
+                "SELECT id, port, from_id FROM packet_observations WHERE port='TRACEROUTE'"
             ).fetchone()
             self.assertIsNotNone(obs)
+            self.assertEqual(int(row["obs_id"]), int(obs["id"]))
+            self.assertEqual(int(obs["from_id"]), 0xABCDEF01)
+        finally:
+            conn.close()
+
+    def test_traceroute_obs_id_not_stolen_by_prior_observation(self) -> None:
+        """Writer must not attach traceroute to a previous non-TRACEROUTE observation."""
+        now = time.time()
+        self.store.enqueue_observation(
+            ObservationRecord(
+                ts=now,
+                from_id=1,
+                port="TEXT_MESSAGE",
+                via_mqtt=0,
+            )
+        )
+        pkt = {
+            "from": 55,
+            "to": 66,
+            "id": 901,
+            "rxTime": now,
+            "decoded": {
+                "portnum": "TRACEROUTE_APP",
+                "traceroute": {"route": [1], "routeBack": []},
+            },
+        }
+        self.assertTrue(ms_ingest.ingest_traceroute(pkt))
+        self.assertGreaterEqual(
+            _wait_rows(self.store, "SELECT COUNT(*) FROM traceroute_paths WHERE from_id=55"),
+            1,
+        )
+        conn = self.store.connect_readonly()
+        try:
+            row = conn.execute(
+                "SELECT t.obs_id, o.port, o.from_id "
+                "FROM traceroute_paths t "
+                "JOIN packet_observations o ON o.id = t.obs_id "
+                "WHERE t.from_id=55 ORDER BY t.id DESC LIMIT 1"
+            ).fetchone()
+            self.assertIsNotNone(row)
+            self.assertEqual(row["port"], "TRACEROUTE")
+            self.assertEqual(int(row["from_id"]), 55)
         finally:
             conn.close()
 
