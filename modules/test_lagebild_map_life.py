@@ -102,6 +102,43 @@ class LagebildRadarLifecycleTests(unittest.TestCase):
         self.assertTrue(row["hasLeaflet"])
         self.assertGreaterEqual(row["tileErrorsPeak"], 3)
 
+    def test_vector_tile_abort_does_not_fall_back(self) -> None:
+        row = _harness("vector-tile-abort-ignored")
+        self.assertEqual(row["glCreates"], 1)
+        self.assertEqual(row["glRemoves"], 0)
+        self.assertFalse(row["glGone"])
+        self.assertFalse(row["hasLeaflet"])
+        self.assertEqual(row["tileErrors"], 0)
+        self.assertEqual(row["engine"], "maplibre")
+
+    def test_vector_fetch_without_tile_does_not_fall_back(self) -> None:
+        row = _harness("vector-fetch-without-tile-ignored")
+        self.assertEqual(row["glCreates"], 1)
+        self.assertEqual(row["glRemoves"], 0)
+        self.assertFalse(row["glGone"])
+        self.assertFalse(row["hasLeaflet"])
+        self.assertEqual(row["tileErrors"], 0)
+        self.assertEqual(row["engine"], "maplibre")
+
+    def test_vector_style_load_resets_tile_error_counter(self) -> None:
+        row = _harness("vector-style-load-resets-tile-errors")
+        self.assertEqual(row["midErrors"], 2)
+        self.assertEqual(row["afterStyleLoad"], 0)
+        self.assertEqual(row["finalErrors"], 2)
+        self.assertFalse(row["glGone"])
+        self.assertEqual(row["glRemoves"], 0)
+
+    def test_vector_tile_error_classification(self) -> None:
+        row = _harness("vector-tile-error-classify")
+        self.assertTrue(row["abortName"])
+        self.assertTrue(row["abortMsg"])
+        self.assertTrue(row["tileFetch"])
+        self.assertTrue(row["tile404"])
+        self.assertFalse(row["tile200"])
+        self.assertFalse(row["noTileFetch"])
+        self.assertFalse(row["tileAbort"])
+        self.assertTrue(row["parseUrl"])
+
 
 if __name__ == "__main__":
     unittest.main()

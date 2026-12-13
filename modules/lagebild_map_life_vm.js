@@ -516,8 +516,8 @@ function run() {
     return;
   }
 
-  if (scenario === "vector-tile-errors-after-load") {
-    const p = h.payload({
+  function vectorPayload() {
+    return h.payload({
       map: {
         vector_ready: true,
         vector_style_light: "/api/public/lagebild/vector/style/phosphor-light",
@@ -527,26 +527,28 @@ function run() {
         tile_url_dark: "/api/public/lagebild/tiles/{z}/{x}/{y}.png?style=dark",
       },
     });
-    lb.syncBasemap(p);
+  }
+
+  if (scenario === "vector-tile-errors-after-load") {
+    lb.syncBasemap(vectorPayload());
     const gl = lb.getState().glMap;
+    let peak = 0;
     if (gl && typeof gl.fire === "function") {
       gl.fire("load");
       gl.fire("error", {
         tile: { z: 9, x: 1, y: 1 },
-        error: { message: "Failed to fetch" },
+        error: { message: "Failed to fetch", status: 0 },
       });
       gl.fire("error", {
         tile: { z: 9, x: 1, y: 2 },
-        error: { message: "Failed to fetch" },
+        error: { message: "AJAXError: Not Found (404)", status: 404 },
       });
       const mid = lb.getState().glTileErrors || 0;
       gl.fire("error", {
         tile: { z: 9, x: 2, y: 1 },
-        error: { message: "Failed to fetch" },
+        error: { message: "AJAXError: Unauthorized (401)", status: 401 },
       });
-      var peak = Math.max(mid, lb.getState().glTileErrors || 0, 3);
-    } else {
-      var peak = 0;
+      peak = Math.max(mid, 3);
     }
     const st = lb.getState();
     console.log(
@@ -558,6 +560,138 @@ function run() {
         hasLeaflet: !!st.map,
         engine: st.engine,
         tileErrorsPeak: peak,
+      })
+    );
+    return;
+  }
+
+  if (scenario === "vector-tile-abort-ignored") {
+    lb.syncBasemap(vectorPayload());
+    const gl = lb.getState().glMap;
+    if (gl && typeof gl.fire === "function") {
+      gl.fire("load");
+      for (let i = 0; i < 5; i++) {
+        // Abort with a fetch-like message must still be ignored (W1).
+        gl.fire("error", {
+          tile: { z: 9, x: i, y: 1 },
+          error: {
+            name: "AbortError",
+            message: "Failed to fetch",
+          },
+        });
+      }
+    }
+    const st = lb.getState();
+    console.log(
+      JSON.stringify({
+        glCreates: h.stats.glCreates,
+        glRemoves: h.stats.glRemoves,
+        glGone: !st.glMap,
+        hasLeaflet: !!st.map,
+        tileErrors: st.glTileErrors || 0,
+        engine: st.engine,
+      })
+    );
+    return;
+  }
+
+  if (scenario === "vector-fetch-without-tile-ignored") {
+    lb.syncBasemap(vectorPayload());
+    const gl = lb.getState().glMap;
+    if (gl && typeof gl.fire === "function") {
+      gl.fire("load");
+      for (let i = 0; i < 5; i++) {
+        gl.fire("error", {
+          error: { message: "Failed to fetch" },
+        });
+      }
+    }
+    const st = lb.getState();
+    console.log(
+      JSON.stringify({
+        glCreates: h.stats.glCreates,
+        glRemoves: h.stats.glRemoves,
+        glGone: !st.glMap,
+        hasLeaflet: !!st.map,
+        tileErrors: st.glTileErrors || 0,
+        engine: st.engine,
+      })
+    );
+    return;
+  }
+
+  if (scenario === "vector-style-load-resets-tile-errors") {
+    lb.syncBasemap(vectorPayload());
+    const gl = lb.getState().glMap;
+    if (gl && typeof gl.fire === "function") {
+      gl.fire("load");
+      gl.fire("error", {
+        tile: { z: 9, x: 1, y: 1 },
+        error: { status: 404, message: "Not Found" },
+      });
+      gl.fire("error", {
+        tile: { z: 9, x: 1, y: 2 },
+        error: { status: 500, message: "Server Error" },
+      });
+      const mid = lb.getState().glTileErrors || 0;
+      gl.fire("style.load");
+      const afterReset = lb.getState().glTileErrors || 0;
+      gl.fire("error", {
+        tile: { z: 9, x: 2, y: 1 },
+        error: { status: 404, message: "Not Found" },
+      });
+      gl.fire("error", {
+        tile: { z: 9, x: 2, y: 2 },
+        error: { status: 404, message: "Not Found" },
+      });
+      const st = lb.getState();
+      console.log(
+        JSON.stringify({
+          midErrors: mid,
+          afterStyleLoad: afterReset,
+          finalErrors: st.glTileErrors || 0,
+          glGone: !st.glMap,
+          hasLeaflet: !!st.map,
+          glRemoves: h.stats.glRemoves,
+        })
+      );
+      return;
+    }
+    console.log(JSON.stringify({ error: "no gl map" }));
+    return;
+  }
+
+  if (scenario === "vector-tile-error-classify") {
+    const c = lb.isCountableTileError;
+    const abort = lb.isAbortLike;
+    console.log(
+      JSON.stringify({
+        abortName: abort({ name: "AbortError" }, "x"),
+        abortMsg: abort({}, "The operation was aborted."),
+        tileFetch: c({
+          tile: { z: 1, x: 0, y: 0 },
+          error: { message: "Failed to fetch" },
+        }),
+        tile404: c({
+          tile: { z: 1, x: 0, y: 0 },
+          error: { status: 404, message: "Not Found" },
+        }),
+        tile200: c({
+          tile: { z: 1, x: 0, y: 0 },
+          error: { status: 200, message: "ok" },
+        }),
+        noTileFetch: c({ error: { message: "Failed to fetch" } }),
+        tileAbort: c({
+          tile: { z: 1, x: 0, y: 0 },
+          error: { name: "AbortError", message: "Failed to fetch" },
+        }),
+        parseUrl: c({
+          tile: { z: 1, x: 0, y: 0 },
+          error: {
+            message:
+              "Failed to construct 'Request': Failed to parse URL from /api/x",
+          },
+        }),
       })
     );
     return;

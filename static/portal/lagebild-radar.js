@@ -825,18 +825,67 @@
     if (state.payload) syncBasemap(state.payload);
   }
 
+  function vectorErrorMessage(err) {
+    if (!err) return "";
+    if (typeof err === "string") return err;
+    return err.message || err.statusText || String(err);
+  }
+
+  /** Zoom/pan/theme cancel — never counts toward raster fallback. */
+  function isAbortLike(err, msg) {
+    if (err && (err.name === "AbortError" || err.code === 20)) return true;
+    return /\babort(ed|ion)?\b/i.test(msg || "");
+  }
+
+  function tileHttpStatus(err) {
+    if (!err || typeof err !== "object") return 0;
+    var s = err.status;
+    if (typeof s !== "number" || !isFinite(s)) s = err.statusCode;
+    return typeof s === "number" && isFinite(s) ? s : 0;
+  }
+
+  function isHardTileHttpStatus(status) {
+    return (
+      status === 401 ||
+      status === 403 ||
+      status === 404 ||
+      (status >= 500 && status < 600)
+    );
+  }
+
+  function isTileNetworkFailure(msg) {
+    return (
+      /Failed to (parse URL|construct 'Request'|fetch)/i.test(msg) ||
+      /NetworkError|ERR_NETWORK|net::ERR|ECONN|ETIMEDOUT/i.test(msg) ||
+      /Unable to parse the tile/i.test(msg) ||
+      /AJAXError/i.test(msg)
+    );
+  }
+
+  /**
+   * After style load: only hard tile failures (HTTP 401/403/404/5xx or
+   * network/parse on a request that carries ev.tile). Abort and sprite/glyph
+   * errors without a tile must not force raster.
+   */
+  function isCountableTileError(ev) {
+    var err = ev && ev.error;
+    var msg = vectorErrorMessage(err);
+    if (isAbortLike(err, msg)) return false;
+    if (!(ev && ev.tile)) return false;
+    var status = tileHttpStatus(err);
+    if (status > 0) return isHardTileHttpStatus(status);
+    return isTileNetworkFailure(msg);
+  }
+
   function onVectorMapError(ev) {
     var err = ev && ev.error;
-    var msg = err && (err.message || String(err)) || "";
-    var isTile =
-      (ev && ev.tile) ||
-      /tiles?\b/i.test(msg) ||
-      /Failed to (parse URL|fetch)/i.test(msg);
+    var msg = vectorErrorMessage(err);
+    if (isAbortLike(err, msg)) return;
     if (!state.glStyleOk) {
       onVectorStyleError(false);
       return;
     }
-    if (!isTile) return;
+    if (!isCountableTileError(ev)) return;
     state.glTileErrors = (state.glTileErrors || 0) + 1;
     if (state.glTileErrors >= 3) {
       onVectorStyleError(true);
@@ -880,6 +929,7 @@
       });
       state.glMap.on("style.load", function () {
         state.glStyleOk = true;
+        state.glTileErrors = 0;
         applyVectorDetail();
       });
       state.glMap.on("error", onVectorMapError);
@@ -1207,5 +1257,7 @@
     vectorStyleUrl: vectorStyleUrl,
     absolutizeResourceUrl: absolutizeResourceUrl,
     vectorTransformRequest: vectorTransformRequest,
+    isCountableTileError: isCountableTileError,
+    isAbortLike: isAbortLike,
   };
 })();
