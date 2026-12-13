@@ -1,0 +1,872 @@
+# Lagebild MapLibre vector proxy — styles/glyphs/sprites/MVT, same-origin rewrite.
+from __future__ import annotations
+
+import json
+import os
+import re
+import threading
+import time
+import zlib
+from typing import Any, Dict, Optional, Tuple
+from urllib.parse import quote, unquote, urlparse
+
+from modules.lagebild_tiles import (
+    BACKOFF_429_S,
+    BACKOFF_5XX_S,
+    DEFAULT_CACHE_MB,
+    FETCH_TIMEOUT_S,
+    UPSTREAM_FAIL_LOG_INTERVAL_S,
+    ZOOM_MAX,
+    _executor,
+    cache_root,
+    clamp_cache_mb,
+    ensure_cache_dir,
+    tile_in_bot_region,
+    tile_user_agent,
+    _chmod_dir,
+    _chmod_file,
+    _maybe_trim_after_write,
+)
+from modules.log import logger
+from modules.paths import ensure_parent_dir
+
+VECTOR_ZOOM_MIN = 7
+# Native MVT ceiling matches raster (z8–11). View zoom may overscale in MapLibre.
+VECTOR_ZOOM_MAX = ZOOM_MAX
+MAX_VECTOR_BYTES = 2 * 1024 * 1024
+MAX_JSON_BYTES = 2 * 1024 * 1024
+ATTRIBUTION_VECTOR = "© OpenMapTiles © OpenStreetMap contributors"
+PROXY_TILES = "/api/public/lagebild/vector/tiles/{z}/{x}/{y}"
+PROXY_GLYPHS = "/api/public/lagebild/vector/glyphs/{fontstack}/{range}.pbf"
+PROXY_SPRITE = "/api/public/lagebild/vector/sprite/{variant}"
+_ALLOWED_STYLE_NAMES = frozenset({"osm", "dark", "phosphor-light", "phosphor-dark"})
+_COLOR_PAINT_KEYS = (
+    "background-color",
+    "fill-color",
+    "fill-outline-color",
+    "fill-extrusion-color",
+    "line-color",
+    "text-color",
+    "text-halo-color",
+    "icon-color",
+    "icon-halo-color",
+    "circle-color",
+    "circle-stroke-color",
+)
+_HEX_RE = re.compile(r"^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$")
+_FONTSTACK_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ,._-]{0,120}$")
+_RANGE_RE = re.compile(r"^\d{1,6}-\d{1,6}$")
+_VARIANT_RE = re.compile(r"^[a-z0-9-]{1,32}$")
+
+_inflight_lock = threading.Lock()
+_inflight: Dict[str, Dict[str, Any]] = {}
+_fetch_gate = threading.Lock()
+_next_fetch_ts = 0.0
+_backoff_until = 0.0
+_warn_fail_last = 0.0
+# Captured after a successful style fetch (hosts + templates). Never log these.
+_style_meta: Dict[str, Dict[str, Any]] = {}
+_meta_lock = threading.Lock()
+
+
+def vector_style_upstream(settings: Any, kind: str) -> str:
+    kind = "dark" if kind == "dark" else "osm"
+    env_key = "HESSENBOT_VECTOR_STYLE_DARK" if kind == "dark" else "HESSENBOT_VECTOR_STYLE_OSM"
+    env = (os.environ.get(env_key) or "").strip()
+    if env:
+        return env
+    if settings is None:
+        return ""
+    attr = "lagebild_vector_style_dark" if kind == "dark" else "lagebild_vector_style_osm"
+    return str(getattr(settings, attr, "") or "").strip()
+
+
+def _http_url(raw: str) -> bool:
+    try:
+        p = urlparse(raw)
+    except Exception:
+        return False
+    return p.scheme in ("http", "https") and bool(p.netloc)
+
+
+def vector_configured(settings: Any = None) -> bool:
+    if settings is None:
+        try:
+            import modules.settings as st
+
+            settings = st
+        except Exception:
+            return False
+    if not bool(getattr(settings, "lagebild_enabled", True)):
+        return False
+    return _http_url(vector_style_upstream(settings, "osm")) or _http_url(
+        vector_style_upstream(settings, "dark")
+    )
+
+
+def vector_attribution(settings: Any = None) -> str:
+    if settings is not None:
+        custom = str(getattr(settings, "lagebild_tile_attribution", "") or "").strip()
+        if custom:
+            return custom
+    if not vector_configured(settings):
+        return ""
+    return ATTRIBUTION_VECTOR
+
+
+def validate_vector_xyz(z: Any, x: Any, y: Any) -> Optional[Tuple[int, int, int]]:
+    try:
+        zi = int(z)
+        xi = int(x)
+        yi = int(y)
+    except (TypeError, ValueError):
+        return None
+    if zi < VECTOR_ZOOM_MIN or zi > VECTOR_ZOOM_MAX:
+        return None
+    n = 1 << zi
+    if xi < 0 or yi < 0 or xi >= n or yi >= n:
+        return None
+    return zi, xi, yi
+
+
+def _configured_hosts(settings: Any) -> set[str]:
+    hosts: set[str] = set()
+    for kind in ("osm", "dark"):
+        raw = vector_style_upstream(settings, kind)
+        if not _http_url(raw):
+            continue
+        hosts.add(urlparse(raw).netloc.lower())
+    return hosts
+
+
+def _host_allowed(url: str, settings: Any) -> bool:
+    try:
+        p = urlparse(url)
+    except Exception:
+        return False
+    if p.scheme not in ("http", "https") or not p.netloc:
+        return False
+    return p.netloc.lower() in _configured_hosts(settings)
+
+
+def _log_fail(status: int, *, reason: str = "") -> None:
+    global _warn_fail_last
+    now = time.time()
+    if now - _warn_fail_last < UPSTREAM_FAIL_LOG_INTERVAL_S:
+        return
+    _warn_fail_last = now
+    extra = f" ({reason})" if reason else ""
+    logger.warning("System: lagebild vector upstream HTTP %s%s", status, extra)
+
+
+def _request_headers(settings: Any, accept: str) -> Dict[str, str]:
+    return {
+        "User-Agent": tile_user_agent(settings),
+        "Accept": accept,
+        "Accept-Encoding": "gzip",
+    }
+
+
+def _apply_backoff(seconds: float) -> None:
+    global _backoff_until
+    until = time.time() + max(0.0, float(seconds))
+    if until > _backoff_until:
+        _backoff_until = until
+
+
+def _inflate_gzip_capped(data: bytes, cap: int) -> Optional[bytes]:
+    """Streaming inflate so a tiny gzip cannot expand past ``cap`` in RAM."""
+    if len(data) < 2 or data[0] != 0x1F or data[1] != 0x8B:
+        if len(data) > cap:
+            return None
+        return data
+    dobj = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    out = bytearray()
+    step = 16384
+    try:
+        for i in range(0, len(data), step):
+            out.extend(dobj.decompress(data[i : i + step]))
+            if len(out) > cap:
+                return None
+        out.extend(dobj.flush())
+    except Exception:
+        return None
+    if len(out) > cap:
+        return None
+    return bytes(out)
+
+
+def _read_capped(resp: Any, cap: int) -> Optional[bytes]:
+    cl = resp.headers.get("Content-Length")
+    if cl is not None:
+        try:
+            if int(cl) > cap:
+                return None
+        except (TypeError, ValueError):
+            pass
+    buf = bytearray()
+    try:
+        for chunk in resp.iter_content(chunk_size=16384):
+            if not chunk:
+                continue
+            buf.extend(chunk)
+            if len(buf) > cap:
+                return None
+    except Exception:
+        return None
+    if not buf:
+        return None
+    return _inflate_gzip_capped(bytes(buf), cap)
+
+
+def _fetch_url(url: str, *, settings: Any, cap: int, accept: str) -> Optional[bytes]:
+    """Serialized GET, no redirects. Caller must have checked host allowlist."""
+    global _next_fetch_ts
+    if not _host_allowed(url, settings):
+        logger.debug("System: lagebild vector rejected host")
+        return None
+    with _fetch_gate:
+        now = time.time()
+        if now < _backoff_until:
+            return None
+        wait = _next_fetch_ts - now
+        if wait > 0:
+            time.sleep(wait)
+        _next_fetch_ts = time.time() + 0.08
+        try:
+            import requests
+
+            resp = requests.get(
+                url,
+                timeout=FETCH_TIMEOUT_S,
+                headers=_request_headers(settings, accept),
+                stream=True,
+                allow_redirects=False,
+            )
+        except Exception:
+            logger.debug("System: lagebild vector fetch failed", exc_info=True)
+            return None
+        try:
+            status = int(resp.status_code)
+            if status in (301, 302, 303, 307, 308):
+                _log_fail(status, reason="redirect-ignored")
+                return None
+            if status == 429:
+                retry_after = resp.headers.get("Retry-After")
+                backoff = BACKOFF_429_S
+                if retry_after:
+                    try:
+                        backoff = max(backoff, float(retry_after))
+                    except (TypeError, ValueError):
+                        pass
+                _apply_backoff(backoff)
+                _log_fail(status, reason="backoff")
+                return None
+            if status >= 500:
+                _apply_backoff(BACKOFF_5XX_S)
+                _log_fail(status)
+                return None
+            if status != 200:
+                _log_fail(status)
+                return None
+            return _read_capped(resp, cap)
+        finally:
+            try:
+                resp.close()
+            except Exception:
+                pass
+
+
+def _singleflight(key: str, fn):
+    leader = False
+    with _inflight_lock:
+        entry = _inflight.get(key)
+        if entry is None:
+            entry = {"event": threading.Event(), "result": None}
+            _inflight[key] = entry
+            leader = True
+    if not leader:
+        entry["event"].wait(timeout=FETCH_TIMEOUT_S + 4.0)
+        return entry.get("result")
+    try:
+        result = fn()
+        entry["result"] = result
+        return result
+    finally:
+        entry["event"].set()
+        with _inflight_lock:
+            cur = _inflight.get(key)
+            if cur is entry:
+                _inflight.pop(key, None)
+
+
+def _cache_path(rel: str, *, root: str) -> Optional[str]:
+    candidate = os.path.normpath(os.path.join(root, "vector", rel))
+    base_abs = os.path.abspath(os.path.join(root, "vector"))
+    if not candidate.startswith(base_abs + os.sep) and candidate != base_abs:
+        return None
+    return candidate
+
+
+def _read_cache(rel: str, *, root: str) -> Optional[bytes]:
+    path = _cache_path(rel, root=root)
+    if not path or not os.path.isfile(path):
+        return None
+    try:
+        with open(path, "rb") as fh:
+            data = fh.read()
+        try:
+            os.utime(path, None)
+        except OSError:
+            pass
+        return data or None
+    except OSError:
+        return None
+
+
+def _write_cache(rel: str, data: bytes, *, root: str, max_mb: int) -> None:
+    if not data:
+        return
+    path = _cache_path(rel, root=root)
+    if not path:
+        return
+    ensure_parent_dir(path)
+    _chmod_dir(os.path.dirname(path))
+    tmp = path + ".tmp"
+    with open(tmp, "wb") as fh:
+        fh.write(data)
+    os.replace(tmp, path)
+    _chmod_file(path)
+    _maybe_trim_after_write(root, len(data), max_mb)
+
+
+def _valid_xyz_template(url: str, settings: Any) -> bool:
+    if not isinstance(url, str) or not _http_url(url):
+        return False
+    if "{z}" not in url or "{x}" not in url or "{y}" not in url:
+        return False
+    return _host_allowed(url, settings)
+
+
+def _pick_basemap_source(style: dict) -> Optional[dict]:
+    sources = style.get("sources")
+    if not isinstance(sources, dict):
+        return None
+    for name in ("basemap", "openmaptiles"):
+        src = sources.get(name)
+        if isinstance(src, dict) and src.get("type") == "vector":
+            return src
+    return None
+
+
+def _templates_from_source(src: dict, *, settings: Any) -> list[str]:
+    tiles: list[str] = []
+    for t in src.get("tiles") or []:
+        if _valid_xyz_template(t, settings):
+            tiles.append(t)
+    if tiles:
+        return tiles[:4]
+    url = src.get("url")
+    if not isinstance(url, str) or not _host_allowed(url, settings):
+        return []
+    body = _fetch_url(
+        url,
+        settings=settings,
+        cap=MAX_JSON_BYTES,
+        accept="application/json,application/vnd.mapbox.tile+json,*/*;q=0.5",
+    )
+    if not body:
+        return []
+    try:
+        tilejson = json.loads(body.decode("utf-8"))
+    except Exception:
+        return []
+    if not isinstance(tilejson, dict):
+        return []
+    for t in tilejson.get("tiles") or []:
+        if _valid_xyz_template(t, settings):
+            tiles.append(t)
+    return tiles[:4]
+
+
+def _extract_hosts_and_templates(
+    style: dict, style_url: str, *, settings: Any
+) -> Dict[str, Any]:
+    """Only basemap/openmaptiles templates on configured style hosts (no extra sources)."""
+    tiles: list[str] = []
+    src = _pick_basemap_source(style)
+    if src is not None:
+        tiles = _templates_from_source(src, settings=settings)
+    glyphs = str(style.get("glyphs") or "")
+    sprite = str(style.get("sprite") or "")
+    if glyphs and ("{fontstack}" not in glyphs or "{range}" not in glyphs):
+        glyphs = ""
+    if glyphs:
+        probe = glyphs.replace("{fontstack}", "x").replace("{range}", "0-0")
+        if not _host_allowed(probe, settings):
+            glyphs = ""
+    if sprite and (not sprite.startswith("http") or not _host_allowed(sprite, settings)):
+        sprite = ""
+    return {
+        "tile_templates": tiles,
+        "glyphs": glyphs,
+        "sprite": sprite,
+        "style_url": style_url,
+    }
+
+
+def _keep_basemap_sources(style: dict) -> dict:
+    sources = style.get("sources")
+    if not isinstance(sources, dict):
+        return style
+    keep: Dict[str, Any] = {}
+    for name in ("basemap", "openmaptiles"):
+        src = sources.get(name)
+        if isinstance(src, dict) and src.get("type") == "vector":
+            keep = {name: src}
+            break
+    style["sources"] = keep
+    keep_names = set(keep)
+    layers = style.get("layers")
+    if isinstance(layers, list):
+        out = []
+        for layer in layers:
+            if not isinstance(layer, dict):
+                continue
+            if layer.get("type") == "background":
+                out.append(layer)
+                continue
+            if layer.get("source") in keep_names:
+                out.append(layer)
+        style["layers"] = out
+    if "terrain" in style:
+        style.pop("terrain", None)
+    return style
+
+
+def _rewrite_to_proxy(style: dict, *, variant: str) -> dict:
+    sources = style.get("sources")
+    if isinstance(sources, dict):
+        for src in sources.values():
+            if not isinstance(src, dict):
+                continue
+            src.pop("url", None)
+            src["tiles"] = [PROXY_TILES]
+            src["type"] = "vector"
+            src["minzoom"] = VECTOR_ZOOM_MIN
+            src["maxzoom"] = VECTOR_ZOOM_MAX
+    style["glyphs"] = PROXY_GLYPHS
+    style["sprite"] = PROXY_SPRITE.format(variant=variant)
+    return style
+
+
+def _parse_rgb(color: str) -> Optional[Tuple[float, float, float, float]]:
+    c = color.strip()
+    m = _HEX_RE.match(c)
+    if m:
+        h = m.group(1)
+        if len(h) == 3:
+            r, g, b = (int(h[i] * 2, 16) for i in range(3))
+            a = 1.0
+        elif len(h) == 6:
+            r, g, b = int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+            a = 1.0
+        else:
+            r, g, b = int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+            a = int(h[6:8], 16) / 255.0
+        return r / 255.0, g / 255.0, b / 255.0, a
+    if c.startswith("rgba(") or c.startswith("rgb("):
+        inner = c[c.find("(") + 1 : c.rfind(")")]
+        parts = [p.strip() for p in inner.split(",")]
+        if len(parts) >= 3:
+            try:
+                r, g, b = float(parts[0]), float(parts[1]), float(parts[2])
+                a = float(parts[3]) if len(parts) > 3 else 1.0
+                if r > 1 or g > 1 or b > 1:
+                    r, g, b = r / 255.0, g / 255.0, b / 255.0
+                return r, g, b, a
+            except (TypeError, ValueError):
+                return None
+    return None
+
+
+def phosphor_css_color(color: str, *, dark: bool) -> str:
+    parsed = _parse_rgb(color)
+    if parsed is None:
+        return color
+    r, g, b, a = parsed
+    y = 0.299 * r + 0.587 * g + 0.114 * b
+    if dark:
+        nr, ng, nb = 0.02 + y * 0.08, 0.12 + y * 0.72, 0.08 + y * 0.22
+    else:
+        nr, ng, nb = 0.12 + y * 0.18, 0.35 + y * 0.55, 0.22 + y * 0.28
+    nr = max(0.0, min(1.0, nr))
+    ng = max(0.0, min(1.0, ng))
+    nb = max(0.0, min(1.0, nb))
+    if a < 0.999:
+        return f"rgba({int(nr * 255)},{int(ng * 255)},{int(nb * 255)},{round(a, 3)})"
+    return f"#{int(nr * 255):02x}{int(ng * 255):02x}{int(nb * 255):02x}"
+
+
+def _phosphorize_value(val: Any, *, dark: bool) -> Any:
+    if isinstance(val, str) and (val.startswith("#") or val.startswith("rgb") or val.startswith("hsl")):
+        return phosphor_css_color(val, dark=dark)
+    if isinstance(val, list):
+        return [_phosphorize_value(x, dark=dark) for x in val]
+    if isinstance(val, dict):
+        return {k: _phosphorize_value(v, dark=dark) for k, v in val.items()}
+    return val
+
+
+def phosphorize_style(style: dict, *, dark: bool) -> dict:
+    layers = style.get("layers")
+    if not isinstance(layers, list):
+        return style
+    for layer in layers:
+        if not isinstance(layer, dict):
+            continue
+        paint = layer.get("paint")
+        if not isinstance(paint, dict):
+            continue
+        for key in list(paint.keys()):
+            if key in _COLOR_PAINT_KEYS or str(key).endswith("-color"):
+                paint[key] = _phosphorize_value(paint[key], dark=dark)
+        if layer.get("type") == "background" and "background-color" not in paint:
+            paint["background-color"] = "#04140c" if dark else "#163524"
+    return style
+
+
+def _base_kind_for(name: str) -> str:
+    if name in ("dark", "phosphor-dark"):
+        return "dark"
+    return "osm"
+
+
+def _resolve_upstream_kind(settings: Any, wanted: str) -> str:
+    wanted = "dark" if wanted == "dark" else "osm"
+    if _http_url(vector_style_upstream(settings, wanted)):
+        return wanted
+    other = "osm" if wanted == "dark" else "dark"
+    if _http_url(vector_style_upstream(settings, other)):
+        return other
+    return wanted
+
+
+def rewrite_style_document(raw: dict, *, name: str, style_url: str) -> dict:
+    """Testable: drop extras, same-origin URLs, optional phosphor colors."""
+    style = json.loads(json.dumps(raw))
+    if not isinstance(style, dict):
+        return {}
+    style = _keep_basemap_sources(style)
+    variant = "dark" if "dark" in name else "osm"
+    style = _rewrite_to_proxy(style, variant=variant)
+    if name.startswith("phosphor"):
+        style = phosphorize_style(style, dark=("dark" in name))
+    dumped = json.dumps(style)
+    # Belt: no leftover absolute http(s) in tiles/glyphs/sprite.
+    if "http://" in dumped or "https://" in dumped:
+        style["sources"] = _rewrite_to_proxy(style, variant=variant).get("sources", style.get("sources"))
+        style["glyphs"] = PROXY_GLYPHS
+        style["sprite"] = PROXY_SPRITE.format(variant=variant)
+    return style
+
+
+def _load_upstream_style(settings: Any, kind: str) -> Optional[dict]:
+    url = vector_style_upstream(settings, kind)
+    if not _http_url(url):
+        return None
+
+    def _do() -> Optional[dict]:
+        body = _fetch_url(
+            url,
+            settings=settings,
+            cap=MAX_JSON_BYTES,
+            accept="application/json,application/vnd.mapbox.style+json,*/*;q=0.5",
+        )
+        if not body:
+            return None
+        try:
+            data = json.loads(body.decode("utf-8"))
+        except Exception:
+            return None
+        if not isinstance(data, dict):
+            return None
+        meta = _extract_hosts_and_templates(data, url, settings=settings)
+        with _meta_lock:
+            _style_meta[kind] = meta
+        _write_cached_style_json(kind, data, settings=settings)
+        return data
+
+    data = _singleflight(f"style:{kind}", _do)
+    if data is not None:
+        return data
+    cached = _read_cached_style_json(kind, settings=settings)
+    if cached is None:
+        return None
+    meta = _extract_hosts_and_templates(
+        cached, vector_style_upstream(settings, kind), settings=settings
+    )
+    with _meta_lock:
+        if kind not in _style_meta:
+            _style_meta[kind] = meta
+    return cached
+
+
+def _read_cached_style_json(kind: str, *, settings: Any) -> Optional[dict]:
+    root = cache_root(settings)
+    if not root:
+        return None
+    try:
+        ensure_cache_dir(root)
+    except OSError:
+        return None
+    raw = _read_cache(f"style/upstream-{kind}.json", root=root)
+    if not raw:
+        return None
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except Exception:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _write_cached_style_json(kind: str, data: dict, *, settings: Any) -> None:
+    root = cache_root(settings)
+    if not root:
+        return
+    try:
+        ensure_cache_dir(root)
+        max_mb = clamp_cache_mb(getattr(settings, "lagebild_tile_cache_mb", DEFAULT_CACHE_MB))
+        blob = json.dumps(data, separators=(",", ":")).encode("utf-8")
+        _write_cache(f"style/upstream-{kind}.json", blob, root=root, max_mb=max_mb)
+    except Exception:
+        logger.debug("System: lagebild vector style cache write failed", exc_info=True)
+
+
+def get_rewritten_style(name: str, *, settings: Any = None) -> Optional[bytes]:
+    if name not in _ALLOWED_STYLE_NAMES:
+        return None
+    if settings is None:
+        import modules.settings as st
+
+        settings = st
+    if not vector_configured(settings):
+        return None
+
+    def _do() -> Optional[bytes]:
+        kind = _resolve_upstream_kind(settings, _base_kind_for(name))
+        raw = _load_upstream_style(settings, kind)
+        if not raw:
+            return None
+        url = vector_style_upstream(settings, kind)
+        out = rewrite_style_document(raw, name=name, style_url=url)
+        return json.dumps(out, separators=(",", ":")).encode("utf-8")
+
+    fut = _executor.submit(_singleflight, f"style-doc:{name}", _do)
+    try:
+        return fut.result(timeout=FETCH_TIMEOUT_S + 8.0)
+    except Exception:
+        return None
+
+
+def _tile_template(settings: Any) -> str:
+    with _meta_lock:
+        for kind in ("osm", "dark"):
+            meta = _style_meta.get(kind) or {}
+            tpls = meta.get("tile_templates") or []
+            if tpls:
+                return str(tpls[0])
+    return ""
+
+
+def get_vector_tile_bytes(
+    z: Any,
+    x: Any,
+    y: Any,
+    *,
+    lat: Optional[float] = None,
+    lon: Optional[float] = None,
+    radius_km: float = 100.0,
+    settings: Any = None,
+) -> Optional[bytes]:
+    xyz = validate_vector_xyz(z, x, y)
+    if xyz is None:
+        return None
+    zi, xi, yi = xyz
+    if settings is None:
+        import modules.settings as st
+
+        settings = st
+    if lat is not None and lon is not None:
+        if not tile_in_bot_region(zi, xi, yi, lat=float(lat), lon=float(lon), radius_km=float(radius_km)):
+            return None
+    root = cache_root(settings)
+    rel = f"tiles/{zi}/{xi}/{yi}.pbf"
+    try:
+        ensure_cache_dir(root)
+    except OSError:
+        root = ""
+    if root:
+        cached = _read_cache(rel, root=root)
+        if cached is not None:
+            return cached
+    if not vector_configured(settings):
+        return None
+
+    def _do() -> Optional[bytes]:
+        if root:
+            hit = _read_cache(rel, root=root)
+            if hit is not None:
+                return hit
+        if not _style_meta:
+            _load_upstream_style(settings, _resolve_upstream_kind(settings, "osm"))
+        tmpl = _tile_template(settings)
+        if not tmpl or "{z}" not in tmpl:
+            return None
+        url = tmpl.replace("{z}", str(zi)).replace("{x}", str(xi)).replace("{y}", str(yi))
+        body = _fetch_url(
+            url,
+            settings=settings,
+            cap=MAX_VECTOR_BYTES,
+            accept="application/x-protobuf,application/vnd.mapbox-vector-tile,application/octet-stream,*/*;q=0.5",
+        )
+        if body and root:
+            try:
+                max_mb = clamp_cache_mb(getattr(settings, "lagebild_tile_cache_mb", DEFAULT_CACHE_MB))
+                _write_cache(rel, body, root=root, max_mb=max_mb)
+            except Exception:
+                logger.debug("System: lagebild vector cache write failed", exc_info=True)
+        return body
+
+    fut = _executor.submit(_singleflight, f"vtile:{zi}/{xi}/{yi}", _do)
+    try:
+        return fut.result(timeout=FETCH_TIMEOUT_S + 4.0)
+    except Exception:
+        return None
+
+
+def get_vector_glyphs(fontstack: str, range_id: str, *, settings: Any = None) -> Optional[bytes]:
+    stack = unquote(fontstack or "")
+    if not _FONTSTACK_RE.match(stack) or not _RANGE_RE.match(range_id or ""):
+        return None
+    if settings is None:
+        import modules.settings as st
+
+        settings = st
+    root = cache_root(settings)
+    safe = quote(stack, safe=" ")
+    rel = f"glyphs/{safe}/{range_id}.pbf"
+    try:
+        ensure_cache_dir(root)
+    except OSError:
+        root = ""
+    if root:
+        cached = _read_cache(rel, root=root)
+        if cached is not None:
+            return cached
+
+    def _do() -> Optional[bytes]:
+        if root:
+            hit = _read_cache(rel, root=root)
+            if hit is not None:
+                return hit
+        if not _style_meta:
+            _load_upstream_style(settings, _resolve_upstream_kind(settings, "osm"))
+        with _meta_lock:
+            glyphs = ""
+            for kind in ("osm", "dark"):
+                glyphs = str((_style_meta.get(kind) or {}).get("glyphs") or "")
+                if glyphs:
+                    break
+        if not glyphs:
+            return None
+        url = glyphs.replace("{fontstack}", quote(stack)).replace("{range}", range_id)
+        body = _fetch_url(
+            url,
+            settings=settings,
+            cap=MAX_VECTOR_BYTES,
+            accept="application/x-protobuf,application/octet-stream,*/*;q=0.5",
+        )
+        if body and root:
+            try:
+                max_mb = clamp_cache_mb(getattr(settings, "lagebild_tile_cache_mb", DEFAULT_CACHE_MB))
+                _write_cache(rel, body, root=root, max_mb=max_mb)
+            except Exception:
+                logger.debug("System: lagebild vector glyph cache write failed", exc_info=True)
+        return body
+
+    fut = _executor.submit(_singleflight, f"glyph:{safe}:{range_id}", _do)
+    try:
+        return fut.result(timeout=FETCH_TIMEOUT_S + 4.0)
+    except Exception:
+        return None
+
+
+def get_vector_sprite(variant: str, suffix: str, *, settings: Any = None) -> Optional[bytes]:
+    if variant not in ("osm", "dark"):
+        return None
+    if not _VARIANT_RE.match(variant or "") or suffix not in (".png", ".json", "@2x.png", "@2x.json"):
+        return None
+    if settings is None:
+        import modules.settings as st
+
+        settings = st
+    kind = "dark" if variant == "dark" else "osm"
+    root = cache_root(settings)
+    rel = f"sprite/{variant}{suffix}"
+    try:
+        ensure_cache_dir(root)
+    except OSError:
+        root = ""
+    if root:
+        cached = _read_cache(rel, root=root)
+        if cached is not None:
+            return cached
+
+    def _do() -> Optional[bytes]:
+        if root:
+            hit = _read_cache(rel, root=root)
+            if hit is not None:
+                return hit
+        resolved = _resolve_upstream_kind(settings, kind)
+        if not _style_meta.get(resolved):
+            _load_upstream_style(settings, resolved)
+        with _meta_lock:
+            sprite = str((_style_meta.get(resolved) or {}).get("sprite") or "")
+            if not sprite:
+                other = "osm" if resolved == "dark" else "dark"
+                sprite = str((_style_meta.get(other) or {}).get("sprite") or "")
+        if not sprite:
+            return None
+        url = sprite + suffix
+        accept = "image/png" if suffix.endswith(".png") else "application/json"
+        body = _fetch_url(url, settings=settings, cap=MAX_VECTOR_BYTES, accept=accept)
+        if body and root:
+            try:
+                max_mb = clamp_cache_mb(getattr(settings, "lagebild_tile_cache_mb", DEFAULT_CACHE_MB))
+                _write_cache(rel, body, root=root, max_mb=max_mb)
+            except Exception:
+                logger.debug("System: lagebild vector sprite cache write failed", exc_info=True)
+        return body
+
+    fut = _executor.submit(_singleflight, f"sprite:{variant}{suffix}", _do)
+    try:
+        return fut.result(timeout=FETCH_TIMEOUT_S + 4.0)
+    except Exception:
+        return None
+
+
+def proxy_vector_style_url(name: str) -> str:
+    return f"/api/public/lagebild/vector/style/{name}"
+
+
+def reset_vector_state_for_tests() -> None:
+    global _next_fetch_ts, _backoff_until, _warn_fail_last
+    with _fetch_gate:
+        _next_fetch_ts = 0.0
+        _backoff_until = 0.0
+    with _inflight_lock:
+        _inflight.clear()
+    with _meta_lock:
+        _style_meta.clear()
+    _warn_fail_last = 0.0

@@ -581,7 +581,12 @@ radiusKm = 75
 # Env: HESSENBOT_TILE_URL_LIGHT / HESSENBOT_TILE_URL_DARK
 tileUrlLight =
 tileUrlDark =
-# User-Agent for upstream fetches. Empty → "hessenbot". Set the real UA only in config.ini/ACP.
+# MapLibre style URLs (osm / dark). Empty = no vector basemap (raster fallback if tileUrl* set, else radar only).
+# Leave empty in the repo; put real URLs only in local config.ini / ACP (never commit them).
+# Env: HESSENBOT_VECTOR_STYLE_OSM / HESSENBOT_VECTOR_STYLE_DARK
+vectorStyleOsm =
+vectorStyleDark =
+# User-Agent for upstream fetches (raster + vector). Empty → "hessenbot". Set the real UA only in config.ini/ACP.
 # Env: HESSENBOT_TILE_USER_AGENT
 tileUserAgent =
 # Optional attribution override (default © OpenStreetMap contributors when tiles enabled).

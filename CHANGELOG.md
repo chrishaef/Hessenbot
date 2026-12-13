@@ -9,8 +9,14 @@ Notable changes for Hessenbot (Meshhessen). Format inspired by [Keep a Changelog
 - **Lagebild Linien**: Traceroutes als gestrichelter Hop-Pfad (Bot kräftig, mitgehörte fremde TR dünner/blasser); durchgezogen nur Bot↔Node; POSITION/Broadcast nur Marker; Direktfunk-Glow; TX nach Send-Return im Mesh-Store (`packet_id`-Dedup). Schema v4: `direct_rf`/`directed` an Observations, Unique-Index `packet_id`
 - **Lagebild Steuerung**: Historie/Live-Modus entfernt; Anzeigezeit per Regler 1–90 min (Radar-Sweep + Verblassen); Detail regelt sichtbare Kachel-Schärfe (Stufen z9–11) und Kontrast ohne Maßstabsänderung
 
+### Added
+
+- **Lagebild Vektorkacheln:** MapLibre (vendored) + Same-Origin-Proxy für Style/MVT/Glyphen/Sprites; Phosphor-Stil hell/dunkel; Detail schaltet Layer-Gruppen; Raster bleibt Fallback wenn Vektor nicht konfiguriert oder der Style scheitert (401/404)
+
 ### Fixed
 
+- **Lagebild Traceroute-Kette:** Antwort-Paket als Hin `to+route+from` (wie DM), nicht `from→route→to`; identischer Rückweg eine Kante je Paar; abweichender Rückweg nur Extra-Kanten
+- **Lagebild Vektor-Proxy:** native Kacheln max. z11 (kein öffentlicher z14-Abzug); 429-Backoff wie Raster; Gzip-Inflate mit Größenlimit; nur Basemap/OpenMapTiles auf Style-Host; Style-Cache bei Offline
 - **Lagebild Karte bleibt beim Radius:** eine Leaflet-Instanz; Radius nur `setView` (Maßstab 0,46); `radius_km` nicht in der Kachel-URL; `map.remove` nicht bei Poll/`tile_ready=false`; Theme wechselt die Schicht erst nach Laden der neuen Kacheln
 - **Lagebild Seitenhintergrund**: Partikel-Hintergrund wie Statistik/Befehle (`particles=True` / `bg-canvas`)
 - **Lagebild Kartenmaßstab**: Leaflet-Zoom = Radar km/px am Ring (0,46·Canvas); View-Zoom 7–14 mit Unter-Skalierung nativer Kacheln 8–11; Region-Pad; `lagebild-geo.js` + Geometrie-Tests

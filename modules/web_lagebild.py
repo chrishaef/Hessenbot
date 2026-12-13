@@ -262,7 +262,9 @@ def collect_lagebild_payload(
             event_station_ids,
             hop_vertices,
             line_class,
+            merge_traceroute_rows,
             parse_id_list,
+            traceroute_hop_ids,
             tr_scope,
         )
         from modules.mesh_store.ingest import local_bot_node_ids
@@ -337,7 +339,9 @@ def collect_lagebild_payload(
             ).fetchall()
         else:
             oh_tr_rows = []
-        tr_rows = list(bot_tr_rows) + list(oh_tr_rows)
+        tr_rows = merge_traceroute_rows(
+            list(bot_tr_rows) + list(oh_tr_rows), bot_ids=bot_ids
+        )
 
         # Dual-path: RF in window → green; else MQTT in window → purple.
         # MQTT-off still shows Dual-Nodes that were heard on Funk in the window.
@@ -494,18 +498,27 @@ def collect_lagebild_payload(
                 route_back=back_ids,
                 bot_ids=bot_ids,
             )
+            fwd_ids, back_seq = traceroute_hop_ids(
+                from_id=fid,
+                to_id=tid,
+                route=route_ids,
+                route_back=back_ids,
+                bot_ids=bot_ids,
+            )
             hops_fwd = hop_vertices(
                 from_id=fid,
                 to_id=tid,
                 route=route_ids,
+                ids=fwd_ids,
                 pos_by_id=pos_by_id,
                 bot_ids=bot_ids,
                 bot_center=bot_center,
             )
             hops_back = hop_vertices(
-                from_id=tid,
-                to_id=fid,
-                route=back_ids,
+                from_id=fid,
+                to_id=tid,
+                route=route_ids,
+                ids=back_seq,
                 pos_by_id=pos_by_id,
                 bot_ids=bot_ids,
                 bot_center=bot_center,
@@ -547,9 +560,7 @@ def collect_lagebild_payload(
                             "lon": _round_coord(h["lon"]),
                         }
                         for h in hops_back
-                    ]
-                    if back_ids
-                    else [],
+                    ],
                 }
             )
         bot_tr = [e for e in tr_events if e.get("tr_scope") == "bot"]
@@ -653,7 +664,8 @@ def render_lagebild_page(*, settings: Any = None) -> str:
     opacity = max(0, min(100, int(getattr(settings, "lagebild_map_opacity_default", 45) or 45)))
     return f"""
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css" crossorigin="">
-<link rel="stylesheet" href="/static/portal/lagebild.css?v=10">
+<link rel="stylesheet" href="/static/vendor/maplibre/maplibre-gl.css">
+<link rel="stylesheet" href="/static/portal/lagebild.css?v=11">
 <div class="lagebild" id="lagebild-root"
      data-api="/api/public/lagebild"
      data-radius="{radius}"
@@ -692,7 +704,7 @@ def render_lagebild_page(*, settings: Any = None) -> str:
     <li><span class="lagebild-leg-router" aria-hidden="true"></span> Router</li>
     <li><span class="lagebild-leg-mqtt" aria-hidden="true"></span> MQTT</li>
     <li><span class="lagebild-leg-line lagebild-leg-line--msg" aria-hidden="true"></span> Verkehr mit dem Bot</li>
-    <li><span class="lagebild-leg-line lagebild-leg-line--tr" aria-hidden="true"></span> Traceroute mit dem Bot</li>
+    <li><span class="lagebild-leg-line lagebild-leg-line--tr" aria-hidden="true"></span> Traceroute mit dem Bot (abweichender Rückweg versetzt)</li>
     <li><span class="lagebild-leg-line lagebild-leg-line--tr-oh" aria-hidden="true"></span> Mitgehörte Traceroute</li>
     <li><span class="lagebild-leg-line lagebild-leg-line--direct" aria-hidden="true"></span> Direktverbindung Funk</li>
     <li><span class="lagebild-leg-pulse" aria-hidden="true"></span> Gehört</li>
@@ -703,7 +715,9 @@ def render_lagebild_page(*, settings: Any = None) -> str:
   <p class="lagebild-attribution" id="lagebild-attribution" hidden></p>
 </div>
 <script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
-<script src="/static/portal/lagebild-geo.js?v=10"></script>
-<script src="/static/portal/lagebild-map-life.js?v=10"></script>
-<script src="/static/portal/lagebild-radar.js?v=10"></script>
+<script src="/static/vendor/maplibre/maplibre-gl.js"></script>
+<script src="/static/portal/lagebild-geo.js?v=11"></script>
+<script src="/static/portal/lagebild-map-life.js?v=11"></script>
+<script src="/static/portal/lagebild-vector-layers.js?v=11"></script>
+<script src="/static/portal/lagebild-radar.js?v=13"></script>
 """

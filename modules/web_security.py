@@ -144,6 +144,7 @@ def security_headers_for_request(
             "font-src 'self' https://cdn.jsdelivr.net data:; "
             "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
             "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
+            "worker-src 'self' blob:; "
             "connect-src 'self'"
         ),
     }

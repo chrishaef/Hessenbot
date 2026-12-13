@@ -37,12 +37,19 @@
     pollDebounceTimer: null,
     tileGen: 0,
     pendingOldLayers: [],
+    glMap: null,
+    glStyleUrl: "",
+    engine: "",
+    glStyleOk: false,
+    vectorFailedAt: 0,
   };
 
   var PREFS_KEY = "hessenbot-lagebild-prefs";
 
   var geo = typeof LagebildGeo !== "undefined" ? LagebildGeo : null;
   var mapLife = typeof LagebildMapLife !== "undefined" ? LagebildMapLife : null;
+  var vectorLayers =
+    typeof LagebildVectorLayers !== "undefined" ? LagebildVectorLayers : null;
   var TWO_PI = Math.PI * 2;
   var SWEEP_STEP = 0.012;
   var RADAR_RADIUS_FRAC = geo ? geo.RADAR_RADIUS_FRAC : 0.46;
@@ -139,6 +146,7 @@
       "lagebild-basemap--detail-2"
     );
     basemap.classList.add("lagebild-basemap--detail-" + tier);
+    applyVectorDetail(tier);
   }
 
   function applyDetailNativeZoom() {
@@ -492,12 +500,27 @@
         var overheard = ev.tr_scope === "overheard";
         var fwd = polylinePts(ev.route, center, radiusKm, cx, cy, r);
         var back = polylinePts(ev.route_back, center, radiusKm, cx, cy, r);
+        var edgeKey = function (pts) {
+          var keys = [];
+          var i;
+          for (i = 1; i < pts.length; i++) {
+            var a = pts[i - 1].id;
+            var b = pts[i].id;
+            if (a == null || b == null || a === b) continue;
+            keys.push(a < b ? a + "-" + b : b + "-" + a);
+          }
+          keys.sort();
+          return keys.join("|");
+        };
         var pk =
           "tr:" +
           (overheard ? "oh:" : "bot:") +
-          fwd.map(function (p) {
-            return p.id;
-          }).join(">");
+          (edgeKey(fwd) ||
+            fwd
+              .map(function (p) {
+                return p.id;
+              })
+              .join(">"));
         if (trMax[pk] != null && trMax[pk] >= vis.alpha) return;
         trMax[pk] = vis.alpha;
         ctx.globalAlpha = vis.alpha * (overheard ? 0.55 : 1);
@@ -506,25 +529,55 @@
         ctx.lineWidth = overheard ? 0.9 : 1.8;
         ctx.shadowBlur = 0;
         strokePolyline(ctx, fwd);
-        if (fwd.length >= 2) {
-          var last = fwd[fwd.length - 1];
-          var prev = fwd[fwd.length - 2];
-          ctx.setLineDash([]);
-          drawArrow(ctx, prev.x, prev.y, last.x, last.y, overheard ? 5 : 7);
-          ctx.setLineDash([6, 4]);
+        var si;
+        ctx.setLineDash([]);
+        for (si = 1; si < fwd.length; si++) {
+          drawArrow(ctx, fwd[si - 1].x, fwd[si - 1].y, fwd[si].x, fwd[si].y, overheard ? 5 : 7);
         }
-        if (back.length >= 2) {
-          ctx.setLineDash([3, 5]);
-          strokePolyline(ctx, back);
-          ctx.setLineDash([]);
-          drawArrow(
-            ctx,
-            back[back.length - 2].x,
-            back[back.length - 2].y,
-            back[back.length - 1].x,
-            back[back.length - 1].y,
-            overheard ? 5 : 7
-          );
+        var hi;
+        for (hi = 0; hi < fwd.length; hi++) {
+          if (payload.center && fwd[hi].id === payload.center.node_id) continue;
+          ctx.beginPath();
+          ctx.arc(fwd[hi].x, fwd[hi].y, overheard ? 2.2 : 3.2, 0, Math.PI * 2);
+          ctx.fillStyle = color;
+          ctx.globalAlpha = vis.alpha * (overheard ? 0.55 : 1);
+          ctx.fill();
+        }
+        var fwdPairs = {};
+        for (si = 1; si < fwd.length; si++) {
+          var fa = fwd[si - 1].id;
+          var fb = fwd[si].id;
+          if (fa == null || fb == null || fa === fb) continue;
+          fwdPairs[fa < fb ? fa + "-" + fb : fb + "-" + fa] = 1;
+        }
+        var extraSegs = [];
+        for (si = 1; si < back.length; si++) {
+          var ba = back[si - 1].id;
+          var bb = back[si].id;
+          if (ba == null || bb == null || ba === bb) continue;
+          var bk = ba < bb ? ba + "-" + bb : bb + "-" + ba;
+          if (!fwdPairs[bk]) extraSegs.push([back[si - 1], back[si]]);
+        }
+        if (extraSegs.length) {
+          ctx.globalAlpha = vis.alpha * (overheard ? 0.55 : 1);
+          extraSegs.forEach(function (seg) {
+            var dx = seg[1].x - seg[0].x;
+            var dy = seg[1].y - seg[0].y;
+            var len = Math.hypot(dx, dy) || 1;
+            var ox = (-dy / len) * 5;
+            var oy = (dx / len) * 5;
+            var x1 = seg[0].x + ox;
+            var y1 = seg[0].y + oy;
+            var x2 = seg[1].x + ox;
+            var y2 = seg[1].y + oy;
+            ctx.setLineDash([3, 5]);
+            ctx.beginPath();
+            ctx.moveTo(x1, y1);
+            ctx.lineTo(x2, y2);
+            ctx.stroke();
+            ctx.setLineDash([]);
+            drawArrow(ctx, x1, y1, x2, y2, overheard ? 5 : 7);
+          });
         }
         ctx.setLineDash([]);
         ctx.globalAlpha = 1;
@@ -681,6 +734,130 @@
     });
   }
 
+  function vectorStyleUrl(mapInfo) {
+    if (!mapInfo) return "";
+    if (portalTheme() === "dark") {
+      return mapInfo.vector_style_dark || mapInfo.vector_style_light || "";
+    }
+    return mapInfo.vector_style_light || mapInfo.vector_style_dark || "";
+  }
+
+  function vectorSupported() {
+    if (typeof maplibregl === "undefined") return false;
+    if (typeof maplibregl.supported === "function") {
+      try {
+        return !!maplibregl.supported();
+      } catch (e) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function applyVectorDetail(tier) {
+    if (!state.glMap || typeof state.glMap.getStyle !== "function") return;
+    if (vectorLayers && typeof state.glMap.isStyleLoaded === "function" && !state.glMap.isStyleLoaded()) {
+      return;
+    }
+    var t = tier;
+    if (t == null) t = geo ? geo.detailVisualTier(detailEl && detailEl.value) : 1;
+    var style = state.glMap.getStyle();
+    var layers = (style && style.layers) || [];
+    var i;
+    for (i = 0; i < layers.length; i++) {
+      var vis = vectorLayers ? vectorLayers.visibilityFor(layers[i], t) : "visible";
+      try {
+        state.glMap.setLayoutProperty(layers[i].id, "visibility", vis);
+      } catch (e2) {
+        /* ignore */
+      }
+    }
+  }
+
+  function dropGlMap() {
+    if (state.glMap && typeof state.glMap.remove === "function") {
+      try {
+        state.glMap.remove();
+      } catch (e0) {
+        /* ignore */
+      }
+    }
+    state.glMap = null;
+    state.glStyleUrl = "";
+    state.engine = "";
+    state.glStyleOk = false;
+  }
+
+  function vectorBlocked() {
+    return state.vectorFailedAt && Date.now() - state.vectorFailedAt < 60000;
+  }
+
+  function onVectorStyleError() {
+    if (state.glStyleOk) return;
+    state.vectorFailedAt = Date.now();
+    dropGlMap();
+    if (state.payload) syncBasemap(state.payload);
+  }
+
+  function syncVectorBasemap(data, lat, lon, zoom) {
+    var mapInfo = (data && data.map) || {};
+    var styleUrl = vectorStyleUrl(mapInfo);
+    if (!styleUrl || !vectorSupported() || vectorBlocked()) return false;
+    if (state.map && !state.glMap) return false;
+    basemap.classList.add("lagebild-basemap--tiles");
+    if (!state.glMap) {
+      try {
+        state.glMap = new maplibregl.Map({
+          container: basemap,
+          style: styleUrl,
+          center: [lon, lat],
+          zoom: zoom,
+          interactive: false,
+          attributionControl: false,
+          fadeDuration: 0,
+          maxTileCacheSize: 60,
+          antialias: false,
+          refreshExpiredTiles: false,
+        });
+      } catch (eCreate) {
+        state.vectorFailedAt = Date.now();
+        return false;
+      }
+      state.glStyleUrl = styleUrl;
+      state.engine = "maplibre";
+      state.glStyleOk = false;
+      state.glMap.on("load", function () {
+        state.glStyleOk = true;
+        state.vectorFailedAt = 0;
+        applyVectorDetail();
+      });
+      state.glMap.on("style.load", function () {
+        state.glStyleOk = true;
+        applyVectorDetail();
+      });
+      state.glMap.on("error", function () {
+        onVectorStyleError();
+      });
+      return true;
+    }
+    try {
+      state.glMap.jumpTo({ center: [lon, lat], zoom: zoom });
+    } catch (e) {
+      /* ignore */
+    }
+    if (state.glStyleUrl !== styleUrl) {
+      state.glStyleUrl = styleUrl;
+      try {
+        state.glMap.setStyle(styleUrl, { diff: true });
+      } catch (e3) {
+        /* keep previous style */
+      }
+    } else {
+      applyVectorDetail();
+    }
+    return true;
+  }
+
   function makeTileLayer(tileTpl, zminView, zNativeMin, zNativeMax, zmaxView) {
     return L.tileLayer(tileTpl, {
       minZoom: zminView,
@@ -697,7 +874,8 @@
   }
 
   function syncBasemap(data) {
-    if (!basemap || typeof L === "undefined") return;
+    if (!basemap) return;
+    if (data) state.payload = data;
     var mapInfo = (data && data.map) || {};
     if (attrEl) {
       if (mapInfo.attribution) {
@@ -709,8 +887,10 @@
       }
     }
     var baseTile = tileUrlForTheme(mapInfo);
-    if (!mapInfo.tile_ready || !baseTile) {
-      if (mapLife ? mapLife.keepMapWhenTilesUnready(!!state.map) : state.map) {
+    var hasGl = !!state.glMap;
+    var hasLeaflet = !!state.map;
+    if (!mapInfo.tile_ready && !mapInfo.vector_ready) {
+      if (mapLife ? mapLife.keepMapWhenTilesUnready(hasGl || hasLeaflet) : hasGl || hasLeaflet) {
         return;
       }
       basemap.classList.remove("lagebild-basemap--tiles");
@@ -739,6 +919,18 @@
       VIEW_ZOOM_MIN,
       VIEW_ZOOM_MAX
     );
+    if (
+      mapInfo.vector_ready &&
+      !vectorBlocked() &&
+      (hasGl || (!hasLeaflet && vectorSupported()))
+    ) {
+      if (syncVectorBasemap(data, lat, lon, zoom)) return;
+    }
+    if (typeof L === "undefined") return;
+    if (!baseTile) {
+      if (hasGl || hasLeaflet) return;
+      return;
+    }
     var tileTpl = mapTileTpl(baseTile);
     var key = mapIdentity(portalTheme(), lat, lon, tileTpl);
     basemap.classList.add("lagebild-basemap--tiles");
@@ -849,6 +1041,13 @@
         /* ignore */
       }
     }
+    if (state.glMap && typeof state.glMap.resize === "function") {
+      try {
+        state.glMap.resize();
+      } catch (eGl) {
+        /* ignore */
+      }
+    }
     if (state.payload) syncBasemap(state.payload);
   }
 
@@ -915,6 +1114,9 @@
   });
 
   window.addEventListener("resize", resize);
+  window.addEventListener("pagehide", function () {
+    dropGlMap();
+  });
   document.addEventListener("visibilitychange", onVisibility);
   document.addEventListener("hb-themechange", function () {
     if (state.payload) syncBasemap(state.payload);
@@ -956,5 +1158,7 @@
     mapIdentity: mapIdentity,
     mapTileTpl: mapTileTpl,
     syncBasemap: syncBasemap,
+    applyVectorDetail: applyVectorDetail,
+    vectorStyleUrl: vectorStyleUrl,
   };
 })();

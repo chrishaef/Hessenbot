@@ -610,7 +610,9 @@ class TileRouteTests(unittest.TestCase):
         self.assertIn('id="lagebild-root"', html)
         self.assertIn("/static/portal/lagebild-geo.js", html)
         self.assertIn("/static/portal/lagebild-map-life.js", html)
+        self.assertIn("/static/portal/lagebild-vector-layers.js", html)
         self.assertIn("/static/portal/lagebild-radar.js", html)
+        self.assertIn("/static/vendor/maplibre/maplibre-gl.js", html)
 
 
 class AcpConfigFieldTests(unittest.TestCase):
@@ -626,15 +628,21 @@ class AcpConfigFieldTests(unittest.TestCase):
         self.assertIn("lagebild", tmpl)
         self.assertIn("tileUrlLight", tmpl["lagebild"])
         self.assertIn("tileUrlDark", tmpl["lagebild"])
+        self.assertIn("vectorStyleOsm", tmpl["lagebild"])
+        self.assertIn("vectorStyleDark", tmpl["lagebild"])
         self.assertIn("tileUserAgent", tmpl["lagebild"])
         self.assertNotIn("tileAuth", tmpl["lagebild"])
         self.assertNotIn("tileUrl", tmpl["lagebild"])
         # Empty defaults — no real host in template.
         self.assertEqual((tmpl["lagebild"].get("tileUrlLight") or "").strip(), "")
         self.assertEqual((tmpl["lagebild"].get("tileUrlDark") or "").strip(), "")
+        self.assertEqual((tmpl["lagebild"].get("vectorStyleOsm") or "").strip(), "")
+        self.assertEqual((tmpl["lagebild"].get("vectorStyleDark") or "").strip(), "")
         html = build_settings_form_html(tmpl)
         self.assertIn("cfg__lagebild__tileUrlLight", html)
         self.assertIn("cfg__lagebild__tileUrlDark", html)
+        self.assertIn("cfg__lagebild__vectorStyleOsm", html)
+        self.assertIn("cfg__lagebild__vectorStyleDark", html)
         self.assertIn("cfg__lagebild__tileUserAgent", html)
         self.assertNotIn("meshhessenclient.de", html.lower())
         self.assertNotIn("openstreetmap.org", html.lower())

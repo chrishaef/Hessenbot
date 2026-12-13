@@ -107,10 +107,25 @@
   overflow: hidden;
 }
 
-.lagebild-basemap--tiles .leaflet-container {
+.lagebild-basemap--tiles .leaflet-container,
+.lagebild-basemap--tiles .maplibregl-map {
   background: transparent;
   width: 100%;
   height: 100%;
+}
+
+.lagebild-basemap--tiles .maplibregl-canvas,
+.lagebild-basemap--tiles .maplibregl-canvas-container {
+  width: 100% !important;
+  height: 100% !important;
+  border-radius: 50%;
+}
+
+.lagebild-basemap .maplibregl-ctrl-bottom-left,
+.lagebild-basemap .maplibregl-ctrl-bottom-right,
+.lagebild-basemap .maplibregl-ctrl-top-left,
+.lagebild-basemap .maplibregl-ctrl-top-right {
+  display: none;
 }
 
 .lagebild-basemap--tiles .leaflet-pane,

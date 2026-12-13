@@ -81,7 +81,17 @@ function el(init) {
 }
 
 function boot() {
-  const stats = { mapCreates: 0, mapRemoves: 0, layerAdds: 0, layerRemoves: 0, maps: [] };
+  const stats = {
+    mapCreates: 0,
+    mapRemoves: 0,
+    layerAdds: 0,
+    layerRemoves: 0,
+    maps: [],
+    glCreates: 0,
+    glRemoves: 0,
+    jumpTo: 0,
+    setStyle: 0,
+  };
 
   const root = el({ id: "lagebild-root", attrs: { "data-api": "/api/public/lagebild" } });
   const canvas = el({ id: "lagebild-canvas", width: 350, height: 350 });
@@ -237,6 +247,58 @@ function boot() {
         return new TileLayer(url, opts);
       },
     },
+    maplibregl: {
+      supported: function () {
+        return true;
+      },
+      Map: function (opts) {
+        stats.glCreates += 1;
+        this.styleUrl = opts && opts.style;
+        this.center = opts && opts.center;
+        this.zoom = opts && opts.zoom;
+        this.removed = false;
+        this.layout = {};
+        this._style = {
+          layers: [
+            { id: "water", "source-layer": "water" },
+            { id: "building", "source-layer": "building" },
+          ],
+        };
+        this.jumpTo = function (o) {
+          stats.jumpTo += 1;
+          this.center = o.center;
+          this.zoom = o.zoom;
+        };
+        this.setStyle = function (u) {
+          stats.setStyle += 1;
+          this.styleUrl = u;
+        };
+        this.remove = function () {
+          stats.glRemoves += 1;
+          this.removed = true;
+        };
+        this._handlers = {};
+        this.on = function (ev, fn) {
+          (this._handlers[ev] || (this._handlers[ev] = [])).push(fn);
+        };
+        this.fire = function (ev) {
+          (this._handlers[ev] || []).slice().forEach(function (fn) {
+            fn({ type: ev });
+          });
+        };
+        this.resize = function () {};
+        this.getStyle = function () {
+          return this._style;
+        };
+        this.isStyleLoaded = function () {
+          return true;
+        };
+        this.setLayoutProperty = function (id, _k, v) {
+          this.layout[id] = v;
+        };
+        stats.glMap = this;
+      },
+    },
     LagebildGeo: undefined,
     LagebildMapLife: undefined,
     module: undefined,
@@ -252,6 +314,7 @@ function boot() {
   }
   load("lagebild-geo.js");
   load("lagebild-map-life.js");
+  load("lagebild-vector-layers.js");
   load("lagebild-radar.js");
 
   function payload(overrides) {
@@ -363,6 +426,81 @@ function run() {
           return map._layers[k] === first;
         }),
         url: h.currentUrl(),
+      })
+    );
+    return;
+  }
+
+  if (scenario === "vector-radius") {
+    const p = h.payload({
+      map: {
+        vector_ready: true,
+        vector_style_light: "/api/public/lagebild/vector/style/phosphor-light",
+        vector_style_dark: "/api/public/lagebild/vector/style/phosphor-dark",
+        tile_ready: false,
+      },
+    });
+    lb.syncBasemap(p);
+    const gl1 = lb.getState().glMap;
+    const z0 = gl1 && gl1.zoom;
+    h.ids["lagebild-radius"].value = "30";
+    lb.syncBasemap(p);
+    const z1 = lb.getState().glMap && lb.getState().glMap.zoom;
+    h.ids["lagebild-radius"].value = "100";
+    lb.syncBasemap(p);
+    h.html.theme = "dark";
+    lb.syncBasemap(p);
+    lb.syncBasemap(
+      h.payload({
+        map: {
+          vector_ready: false,
+          tile_ready: false,
+          tile_url_light: "",
+          tile_url_dark: "",
+        },
+      })
+    );
+    const gl = lb.getState().glMap;
+    console.log(
+      JSON.stringify({
+        leafletCreates: h.stats.mapCreates,
+        glCreates: h.stats.glCreates,
+        glRemoves: h.stats.glRemoves,
+        jumpTo: h.stats.jumpTo,
+        setStyle: h.stats.setStyle,
+        sameGl: gl1 === gl,
+        zoomChanged: z0 !== z1,
+        styleHasRadius: /radius_km=/.test(String(gl && gl.styleUrl)),
+        engine: lb.getState().engine,
+        styleUrl: gl && gl.styleUrl,
+      })
+    );
+    return;
+  }
+
+  if (scenario === "vector-style-error") {
+    const p = h.payload({
+      map: {
+        vector_ready: true,
+        vector_style_light: "/api/public/lagebild/vector/style/phosphor-light",
+        vector_style_dark: "/api/public/lagebild/vector/style/phosphor-dark",
+        tile_ready: true,
+        tile_url_light: "/api/public/lagebild/tiles/{z}/{x}/{y}.png?style=light",
+        tile_url_dark: "/api/public/lagebild/tiles/{z}/{x}/{y}.png?style=dark",
+      },
+    });
+    lb.syncBasemap(p);
+    const gl = lb.getState().glMap;
+    if (gl && typeof gl.fire === "function") gl.fire("error");
+    const st = lb.getState();
+    console.log(
+      JSON.stringify({
+        glCreates: h.stats.glCreates,
+        glRemoves: h.stats.glRemoves,
+        leafletCreates: h.stats.mapCreates,
+        glGone: !st.glMap,
+        hasLeaflet: !!st.map,
+        engine: st.engine,
       })
     );
     return;

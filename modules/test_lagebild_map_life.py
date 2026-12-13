@@ -64,6 +64,27 @@ class LagebildRadarLifecycleTests(unittest.TestCase):
         self.assertTrue(row["firstGone"])
         self.assertIn("style=dark", row["url"] or "")
 
+    def test_vector_radius_uses_jumpto_without_teardown(self) -> None:
+        row = _harness("vector-radius")
+        self.assertEqual(row["leafletCreates"], 0)
+        self.assertEqual(row["glCreates"], 1)
+        self.assertEqual(row["glRemoves"], 0)
+        self.assertGreaterEqual(row["jumpTo"], 2)
+        self.assertGreaterEqual(row["setStyle"], 1)
+        self.assertTrue(row["sameGl"])
+        self.assertTrue(row["zoomChanged"])
+        self.assertFalse(row["styleHasRadius"])
+        self.assertEqual(row["engine"], "maplibre")
+        self.assertNotIn("radius_km", row["styleUrl"] or "")
+
+    def test_vector_style_error_falls_back_to_raster(self) -> None:
+        row = _harness("vector-style-error")
+        self.assertEqual(row["glCreates"], 1)
+        self.assertEqual(row["glRemoves"], 1)
+        self.assertTrue(row["glGone"])
+        self.assertGreaterEqual(row["leafletCreates"], 1)
+        self.assertTrue(row["hasLeaflet"])
+
 
 if __name__ == "__main__":
     unittest.main()
