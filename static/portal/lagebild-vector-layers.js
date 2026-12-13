@@ -1,4 +1,4 @@
-/* Detail-Gruppen für OpenMapTiles/MapLibre-Layer (Lagebild). */
+/* CRT-Ebenen für OpenMapTiles/MapLibre (Lagebild) — Sichtbarkeit folgt dem Phosphor-Stil. */
 (function (root) {
   "use strict";
 
@@ -56,40 +56,48 @@
     return "other";
   }
 
-  function groupsForTier(tier) {
-    var t = Number(tier);
-    if (!isFinite(t)) t = 1;
-    t = Math.max(0, Math.min(2, Math.floor(t)));
-    var g = {
+  /** Fixed CRT groups (Detail-Regler entfernt): Netz + Orte, kein Gebäude/POI/Label-Salat. */
+  function groupsForCrt() {
+    return {
       land: true,
       water: true,
+      waterway: true,
       roads_major: true,
+      roads_mid: true,
+      roads_minor: true,
       places_major: true,
+      places_mid: true,
+      places_minor: false,
+      road_labels: false,
+      building: false,
+      poi: false,
       boundary: true,
-      other: t >= 1,
+      other: true,
     };
-    if (t >= 1) {
-      g.waterway = true;
-      g.roads_mid = true;
-      g.places_mid = true;
-    }
-    if (t >= 2) {
-      g.building = true;
-      g.roads_minor = true;
-      g.poi = true;
-      g.road_labels = true;
-      g.places_minor = true;
-    }
-    return g;
   }
 
-  function visibilityFor(layer, tier) {
-    var allowed = groupsForTier(tier);
-    return allowed[groupOf(layer)] ? "visible" : "none";
+  /** @deprecated Detail-Stufen entfallen; Alias auf CRT-Gruppen. */
+  function groupsForTier(_tier) {
+    return groupsForCrt();
+  }
+
+  function visibilityFor(layer, _tier) {
+    var allowed = groupsForCrt();
+    var g = groupOf(layer);
+    if (!allowed[g]) return "none";
+    // Style-Mute (phosphorize_style) nicht wieder einschalten.
+    try {
+      var layout = layer && layer.layout;
+      if (layout && layout.visibility === "none") return "none";
+    } catch (e) {
+      /* ignore */
+    }
+    return "visible";
   }
 
   var api = {
     groupOf: groupOf,
+    groupsForCrt: groupsForCrt,
     groupsForTier: groupsForTier,
     visibilityFor: visibilityFor,
   };

@@ -130,10 +130,6 @@
     return windowMinutes() * 60;
   }
 
-  function detailFixed() {
-    return DETAIL_FIXED;
-  }
-
   function detailNativeZoom() {
     if (geo) return geo.detailNativeZoomTier(DETAIL_FIXED);
     return 11;
@@ -141,14 +137,14 @@
 
   function applyDetailVisuals() {
     if (!basemap) return;
-    var tier = geo ? geo.detailVisualTier(DETAIL_FIXED) : 2;
+    // Raster sharpness class only (fixed max detail); vector visibility = CRT groups.
     basemap.classList.remove(
       "lagebild-basemap--detail-0",
       "lagebild-basemap--detail-1",
       "lagebild-basemap--detail-2"
     );
-    basemap.classList.add("lagebild-basemap--detail-" + tier);
-    applyVectorDetail(tier);
+    basemap.classList.add("lagebild-basemap--detail-2");
+    applyVectorCrtVisibility();
   }
 
   function applyDetailNativeZoom() {
@@ -767,24 +763,29 @@
     return true;
   }
 
-  function applyVectorDetail(tier) {
+  /** Apply CRT layer visibility (buildings/POI/dense labels stay none). */
+  function applyVectorCrtVisibility() {
     if (!state.glMap || typeof state.glMap.getStyle !== "function") return;
     if (vectorLayers && typeof state.glMap.isStyleLoaded === "function" && !state.glMap.isStyleLoaded()) {
       return;
     }
-    var t = tier;
-    if (t == null) t = geo ? geo.detailVisualTier(DETAIL_FIXED) : 2;
     var style = state.glMap.getStyle();
     var layers = (style && style.layers) || [];
     var i;
     for (i = 0; i < layers.length; i++) {
-      var vis = vectorLayers ? vectorLayers.visibilityFor(layers[i], t) : "visible";
+      var ly = layers[i];
+      var vis = vectorLayers ? vectorLayers.visibilityFor(ly) : "visible";
       try {
-        state.glMap.setLayoutProperty(layers[i].id, "visibility", vis);
+        state.glMap.setLayoutProperty(ly.id, "visibility", vis);
       } catch (e2) {
         /* ignore */
       }
     }
+  }
+
+  /** @deprecated Alias — Detail-Stufen entfernt. */
+  function applyVectorDetail() {
+    applyVectorCrtVisibility();
   }
 
   function dropGlMap() {
@@ -1260,6 +1261,7 @@
     mapTileTpl: mapTileTpl,
     syncBasemap: syncBasemap,
     applyVectorDetail: applyVectorDetail,
+    applyVectorCrtVisibility: applyVectorCrtVisibility,
     vectorStyleUrl: vectorStyleUrl,
     absolutizeResourceUrl: absolutizeResourceUrl,
     vectorTransformRequest: vectorTransformRequest,

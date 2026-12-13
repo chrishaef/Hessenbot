@@ -107,8 +107,6 @@ function boot() {
     "lagebild-window-label": el({ id: "lagebild-window-label" }),
     "lagebild-map-opacity": el({ id: "lagebild-map-opacity", value: "45" }),
     "lagebild-map-label": el({ id: "lagebild-map-label" }),
-    "lagebild-detail": el({ id: "lagebild-detail", value: "50" }),
-    "lagebild-detail-label": el({ id: "lagebild-detail-label" }),
     "lagebild-radius": el({ id: "lagebild-radius", value: "75" }),
     "lagebild-radius-label": el({ id: "lagebild-radius-label" }),
     "lagebild-mqtt": el({ id: "lagebild-mqtt", checked: false }),

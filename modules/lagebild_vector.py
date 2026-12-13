@@ -623,34 +623,35 @@ def phosphor_css_color(
     """Map CSS color onto the Meshhessen-Client CRT phosphor ramp.
 
     Lagebild always targets dark land + bright roads/labels (client MapToPhosphor
-    inverts light raster tiles). ``dark`` softens the overall ramp for phosphor-light.
+    inverts light raster tiles). ``dark`` is the CRT strength; light is only slightly softer.
     """
     parsed = _parse_rgb(color)
     if parsed is None:
         return color
     r, g, b, a = parsed
     _h, _s, l = _rgb_to_hsl(r, g, b)
-    soft = 1.0 if dark else 0.78
+    # Light theme CRT stays bright enough (review M3); only a tiny soft factor.
+    soft = 1.0 if dark else 0.94
     # CRT polarity: invert lightness so pale land collapses and dark strokes glow.
     v = max(0.0, min(1.0, 1.0 - l))
     v = v**1.35  # client uses pow(v, 1.5) after invert
     role = role or _PHOS_ROLE_AUTO
     if role == _PHOS_ROLE_LAND:
-        # Subtle green land/forest fills (client nature-park shading), never competing with roads.
-        level = 0.06 + v * 0.28
-        a = min(a, 0.55) if a > 0.05 else a
+        # Subtle mottled land/forest (client midFrac); never competing with roads.
+        level = 0.12 + v * 0.34
+        a = min(a, 0.62) if a > 0.05 else a
     elif role == _PHOS_ROLE_WATER:
         level = 0.10 + v * 0.22
         a = min(a if a < 0.999 else 0.7, 0.75)
     elif role == _PHOS_ROLE_ROAD_MAJOR:
-        level = 0.62 + max(v, 0.45) * 0.38
-        a = max(a, 0.92)
+        level = 0.82 + max(v, 0.55) * 0.18
+        a = max(a, 0.95)
     elif role == _PHOS_ROLE_ROAD:
-        level = 0.48 + max(v, 0.35) * 0.42
-        a = max(a, 0.88)
+        level = 0.62 + max(v, 0.4) * 0.34
+        a = max(a, 0.9)
     elif role == _PHOS_ROLE_LABEL:
-        level = 0.72 + max(v, 0.5) * 0.28
-        a = max(a, 0.92)
+        level = 0.78 + max(v, 0.55) * 0.22
+        a = max(a, 0.94)
     elif role == _PHOS_ROLE_BOUNDARY:
         level = 0.28 + v * 0.35
         a = min(a if a < 0.999 else 0.7, 0.75)
@@ -702,18 +703,89 @@ def _scale_width_value(val: Any, factor: float) -> Any:
     return val
 
 
+def _ensure_lagebild_road_width(val: Any, *, min_w: float) -> Any:
+    """Guarantee visible stroke width around Lagebild view zoom (≈ z8–10)."""
+    min_w = max(0.2, float(min_w))
+    if isinstance(val, (int, float)) and not isinstance(val, bool):
+        return max(float(val), min_w)
+    if isinstance(val, dict) and isinstance(val.get("stops"), list):
+        stops = []
+        for stop in val["stops"]:
+            if isinstance(stop, (list, tuple)) and len(stop) >= 2:
+                z, w = stop[0], stop[1]
+                if isinstance(w, (int, float)) and not isinstance(w, bool):
+                    try:
+                        zf = float(z)
+                    except (TypeError, ValueError):
+                        zf = 99.0
+                    if zf <= 11:
+                        w = max(float(w), min_w)
+                    stops.append([z, w])
+                else:
+                    stops.append(list(stop))
+            else:
+                stops.append(stop)
+        # Prepend low-zoom floor when OSM hides the class until z12+.
+        first_z = None
+        for stop in stops:
+            if isinstance(stop, (list, tuple)) and len(stop) >= 1:
+                try:
+                    first_z = float(stop[0])
+                    break
+                except (TypeError, ValueError):
+                    pass
+        if first_z is None or first_z > 9.5:
+            stops = [[8, min_w], [9.5, min_w]] + stops
+        out = dict(val)
+        out["stops"] = stops
+        return out
+    if isinstance(val, list) and len(val) >= 2 and val[0] == "interpolate":
+        out = list(val)
+        for i in range(3, len(out)):
+            if (i - 3) % 2 == 1:
+                out[i] = _ensure_lagebild_road_width(out[i], min_w=min_w)
+        return out
+    return val
+
+
+def _lagebild_road_width(val: Any, *, major: bool) -> Any:
+    fac = 1.7 if major else 1.4
+    min_w = 1.35 if major else 0.65
+    return _ensure_lagebild_road_width(_scale_width_value(val, fac), min_w=min_w)
+
+
+def _label_density_muted(layer: dict) -> bool:
+    """Hide dense place/road-name labels (client raster stays sparse)."""
+    sl = str(layer.get("source-layer") or "").lower()
+    lid = str(layer.get("id") or "").lower()
+    if sl == "transportation_name" or "road-label" in lid or "highway-name" in lid:
+        return True
+    if sl == "place" or lid.startswith("place-"):
+        if any(k in lid for k in ("city", "town", "state", "country", "village", "suburb", "hamlet")):
+            return False
+        flt = str(layer.get("filter") or "").lower()
+        if any(k in flt for k in ("city", "town", "state", "country", "village", "suburb", "hamlet", "capital")):
+            return False
+        return True
+    return False
+
+
 def phosphorize_style(style: dict, *, dark: bool) -> dict:
     """CRT phosphor like Meshhessen-Client Lagebild: dark land, bright roads/labels."""
     layers = style.get("layers")
     if not isinstance(layers, list):
         return style
-    bg = _ramp_color(0.0, soft=1.0 if dark else 0.85)
+    soft_bg = 1.0 if dark else 0.94
+    bg = _ramp_color(0.0, soft=soft_bg)
     for layer in layers:
         if not isinstance(layer, dict):
             continue
         role = _layer_phosphor_role(layer)
-        # Drop building/POI clutter; client raster has no building footprints.
-        if role == _PHOS_ROLE_MUTE:
+        mute = role == _PHOS_ROLE_MUTE or (
+            role == _PHOS_ROLE_LABEL and _label_density_muted(layer)
+        )
+        # Drop building/POI/dense labels; client raster has no building footprints.
+        if mute:
             layout = layer.get("layout")
             if not isinstance(layout, dict):
                 layout = {}
@@ -730,18 +802,22 @@ def phosphorize_style(style: dict, *, dark: bool) -> dict:
                 _PHOS_ROLE_ROAD,
                 _PHOS_ROLE_ROAD_MAJOR,
             ):
-                # Slightly thicker at Lagebild zoom (≈ z8–10) so the net matches raster CRT.
-                fac = 1.65 if role == _PHOS_ROLE_ROAD_MAJOR else 1.35
-                paint[key] = _scale_width_value(paint[key], fac)
+                paint[key] = _lagebild_road_width(
+                    paint[key], major=(role == _PHOS_ROLE_ROAD_MAJOR)
+                )
             elif key in ("fill-opacity", "line-opacity") and role == _PHOS_ROLE_LAND:
-                paint[key] = _phosphorize_opacity_cap(paint[key], 0.45)
+                paint[key] = _phosphorize_opacity_cap(paint[key], 0.55)
             elif key in ("fill-opacity",) and role == _PHOS_ROLE_WATER:
                 paint[key] = _phosphorize_opacity_cap(paint[key], 0.8)
+            elif key == "line-opacity" and role in (_PHOS_ROLE_ROAD, _PHOS_ROLE_ROAD_MAJOR):
+                # Keep roads opaque enough that alpha mutations stay testable/visible.
+                if isinstance(paint[key], (int, float)) and not isinstance(paint[key], bool):
+                    paint[key] = max(float(paint[key]), 0.9)
         if layer.get("type") == "background":
             paint["background-color"] = bg
-        if layer.get("type") == "symbol" and role == _PHOS_ROLE_LABEL:
+        if layer.get("type") == "symbol" and role == _PHOS_ROLE_LABEL and not mute:
             # Readable phosphor labels: bright text, dark halo (client glow analogue).
-            paint["text-color"] = _ramp_color(0.92 if dark else 0.85, soft=1.0 if dark else 0.9)
+            paint["text-color"] = _ramp_color(0.94 if dark else 0.9, soft=1.0 if dark else 0.96)
             paint["text-halo-color"] = "rgba(1,5,3,0.92)"
             if "text-halo-width" not in paint:
                 paint["text-halo-width"] = 1.4
@@ -778,7 +854,10 @@ def _phosphorize_opacity_cap(val: Any, cap: float) -> Any:
 
 
 def _base_kind_for(name: str) -> str:
-    if name in ("dark", "phosphor-dark"):
+    # CRT phosphor always prefers the richer OSM style (review M2); dark falls back if needed.
+    if name.startswith("phosphor"):
+        return "osm"
+    if name == "dark":
         return "dark"
     return "osm"
 
@@ -799,7 +878,13 @@ def rewrite_style_document(raw: dict, *, name: str, style_url: str) -> dict:
     if not isinstance(style, dict):
         return {}
     style = _keep_basemap_sources(style)
-    variant = "dark" if "dark" in name else "osm"
+    # Phosphor CRT uses OSM base → osm sprites; plain dark keeps dark sprites.
+    if name.startswith("phosphor"):
+        variant = "osm"
+    elif "dark" in name:
+        variant = "dark"
+    else:
+        variant = "osm"
     style = _rewrite_to_proxy(style, variant=variant)
     if name.startswith("phosphor"):
         style = phosphorize_style(style, dark=("dark" in name))
