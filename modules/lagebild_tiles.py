@@ -17,11 +17,12 @@ ZOOM_MIN = 8
 ZOOM_MAX = 11
 DEFAULT_CACHE_DIR = "data/maptiles"
 DEFAULT_CACHE_MB = 100
-# Empty tileUrl = radar-only (no silent OSM). Operators set OSM or Meshhessen explicitly.
+# Empty tile URLs = radar-only (no silent default upstream).
 DEFAULT_UPSTREAM = ""
-DEFAULT_USER_AGENT = (
-    "Hessenbot/2.0.0 (+https://github.com/chrishaef/Hessenbot; tile-cache)"
-)
+# Meshhessen whitelist name; override via config/env when needed.
+DEFAULT_USER_AGENT = "hessenbot"
+STYLE_LIGHT = "light"
+STYLE_DARK = "dark"
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 MAX_TILE_BYTES = 512 * 1024  # hard cap per upstream body (W1)
 FETCH_TIMEOUT_S = 4.0
@@ -52,6 +53,11 @@ def clamp_cache_mb(raw: Any, default: int = DEFAULT_CACHE_MB) -> int:
     return max(16, min(512, val))
 
 
+def normalize_style(raw: Any) -> str:
+    s = str(raw or "").strip().lower()
+    return STYLE_DARK if s == STYLE_DARK else STYLE_LIGHT
+
+
 def cache_root(settings: Any = None) -> str:
     if settings is None:
         try:
@@ -68,8 +74,9 @@ def cache_root(settings: Any = None) -> str:
     return path_in_repo(rel)
 
 
-def upstream_template(settings: Any = None) -> str:
-    """Configured upstream URL template. Empty → no tiles (radar only)."""
+def upstream_template(settings: Any = None, style: Any = STYLE_LIGHT) -> str:
+    """Configured upstream URL for light/dark. Empty → no tiles for that style."""
+    sty = normalize_style(style)
     if settings is None:
         try:
             import modules.settings as st
@@ -77,12 +84,16 @@ def upstream_template(settings: Any = None) -> str:
             settings = st
         except Exception:
             return DEFAULT_UPSTREAM
-    raw = str(getattr(settings, "lagebild_tile_url", "") or "").strip()
-    return raw
+    if sty == STYLE_DARK:
+        return str(getattr(settings, "lagebild_tile_url_dark", "") or "").strip()
+    return str(getattr(settings, "lagebild_tile_url_light", "") or "").strip()
 
 
-def tiles_configured(settings: Any = None) -> bool:
-    tmpl = upstream_template(settings)
+def tiles_configured(settings: Any = None, style: Any = None) -> bool:
+    """True if the given style (or any style when style is None) has a valid template."""
+    if style is None:
+        return tiles_configured(settings, STYLE_LIGHT) or tiles_configured(settings, STYLE_DARK)
+    tmpl = upstream_template(settings, style)
     return bool(tmpl) and "{z}" in tmpl and "{x}" in tmpl and "{y}" in tmpl
 
 
@@ -104,23 +115,6 @@ def tile_user_agent(settings: Any = None) -> str:
     return DEFAULT_USER_AGENT
 
 
-def tile_auth_header(settings: Any = None) -> str:
-    """Optional Authorization (or other) header value. Prefer env; never log."""
-    env = (os.environ.get("HESSENBOT_TILE_AUTH") or "").strip()
-    if env:
-        return env
-    if settings is None:
-        try:
-            import modules.settings as st
-
-            settings = st
-        except Exception:
-            settings = None
-    if settings is None:
-        return ""
-    return str(getattr(settings, "lagebild_tile_auth", "") or "").strip()
-
-
 def tile_attribution(settings: Any = None) -> str:
     if settings is None:
         try:
@@ -133,18 +127,15 @@ def tile_attribution(settings: Any = None) -> str:
         custom = str(getattr(settings, "lagebild_tile_attribution", "") or "").strip()
         if custom:
             return custom
-    tmpl = upstream_template(settings)
-    if not tmpl:
+    if not tiles_configured(settings):
         return ""
-    if "openstreetmap.org" in tmpl.lower() or "osm" in tmpl.lower():
-        return ATTRIBUTION
-    # Own/Meshhessen styles usually still use OSM geography.
     return ATTRIBUTION
 
 
-def proxy_tile_url_template() -> str:
+def proxy_tile_url_template(style: Any = STYLE_LIGHT) -> str:
     """Browser-facing URL (same-origin) — keeps CSP img-src 'self'."""
-    return "/api/public/lagebild/tiles/{z}/{x}/{y}.png"
+    sty = normalize_style(style)
+    return f"/api/public/lagebild/tiles/{{z}}/{{x}}/{{y}}.png?style={sty}"
 
 
 def map_attribution(settings: Any = None) -> str:
@@ -170,11 +161,14 @@ def _tile_rel_parts(z: int, x: int, y: int) -> Tuple[str, str, str]:
     return str(z), str(x), f"{y}.png"
 
 
-def cache_file_path(z: int, x: int, y: int, *, root: Optional[str] = None) -> str:
+def cache_file_path(
+    z: int, x: int, y: int, *, root: Optional[str] = None, style: Any = STYLE_LIGHT
+) -> str:
+    sty = normalize_style(style)
     base = root or cache_root()
     zs, xs, yname = _tile_rel_parts(z, x, y)
-    # Normpath + containment check against traversal.
-    candidate = os.path.normpath(os.path.join(base, zs, xs, yname))
+    # Normpath + containment check against traversal (style is a fixed enum).
+    candidate = os.path.normpath(os.path.join(base, sty, zs, xs, yname))
     base_abs = os.path.abspath(base)
     if not candidate.startswith(base_abs + os.sep) and candidate != base_abs:
         raise ValueError("tile path escapes cache root")
@@ -282,7 +276,7 @@ def ensure_cache_dir(root: Optional[str] = None) -> str:
 
 
 def trim_cache(root: Optional[str] = None, *, max_mb: Optional[int] = None) -> int:
-    """Delete oldest tiles by mtime until under max_mb. Returns bytes removed."""
+    """Delete oldest tiles by mtime until under max_mb (shared across styles)."""
     global _cache_bytes_est, _cache_bytes_root
     base = root or cache_root()
     if max_mb is None:
@@ -333,9 +327,11 @@ def trim_cache(root: Optional[str] = None, *, max_mb: Optional[int] = None) -> i
     return removed
 
 
-def read_cached_tile(z: int, x: int, y: int, *, root: Optional[str] = None) -> Optional[bytes]:
+def read_cached_tile(
+    z: int, x: int, y: int, *, root: Optional[str] = None, style: Any = STYLE_LIGHT
+) -> Optional[bytes]:
     try:
-        path = cache_file_path(z, x, y, root=root)
+        path = cache_file_path(z, x, y, root=root, style=style)
     except ValueError:
         return None
     if not os.path.isfile(path):
@@ -369,7 +365,6 @@ def _maybe_trim_after_write(root: str, added: int, max_mb: Optional[int]) -> Non
     if not over and not periodic:
         return
     _writes_since_trim = 0
-    # Recalculate from disk when over estimate or every N writes (W5).
     actual = _dir_size_bytes(root)
     _cache_bytes_est = actual
     if actual > limit:
@@ -377,11 +372,19 @@ def _maybe_trim_after_write(root: str, added: int, max_mb: Optional[int]) -> Non
 
 
 def write_cached_tile(
-    z: int, x: int, y: int, data: bytes, *, root: Optional[str] = None, max_mb: Optional[int] = None
+    z: int,
+    x: int,
+    y: int,
+    data: bytes,
+    *,
+    root: Optional[str] = None,
+    max_mb: Optional[int] = None,
+    style: Any = STYLE_LIGHT,
 ) -> None:
     if not data:
         return
-    path = cache_file_path(z, x, y, root=root)
+    base = root or cache_root()
+    path = cache_file_path(z, x, y, root=base, style=style)
     ensure_parent_dir(path)
     _chmod_dir(os.path.dirname(path))
     tmp = path + ".tmp"
@@ -389,31 +392,14 @@ def write_cached_tile(
         fh.write(data)
     os.replace(tmp, path)
     _chmod_file(path)
-    base = root or os.path.dirname(os.path.dirname(os.path.dirname(path)))
     _maybe_trim_after_write(base, len(data), max_mb)
 
 
 def _request_headers(settings: Any = None) -> Dict[str, str]:
-    headers = {
+    return {
         "User-Agent": tile_user_agent(settings),
         "Accept": "image/png,image/*;q=0.8,*/*;q=0.5",
     }
-    auth = tile_auth_header(settings)
-    if auth:
-        # Accept full "Bearer …" or raw token → Authorization: Bearer …
-        if ":" in auth and not auth.lower().startswith("bearer "):
-            # "Header-Name: value" form
-            name, _, value = auth.partition(":")
-            name, value = name.strip(), value.strip()
-            if name and value:
-                headers[name] = value
-            else:
-                headers["Authorization"] = auth
-        elif auth.lower().startswith("bearer ") or " " in auth:
-            headers["Authorization"] = auth
-        else:
-            headers["Authorization"] = f"Bearer {auth}"
-    return headers
 
 
 def _apply_backoff(seconds: float) -> None:
@@ -464,11 +450,9 @@ def _fetch_upstream_http(
     if parsed.scheme not in ("https", "http") or not parsed.netloc:
         logger.debug("System: lagebild tile rejected non-http URL")
         return None
-    # Prefer https; allow http only for local/dev templates.
     with _fetch_gate:
         now = time.time()
         if now < _backoff_until:
-            # Cool-down after 429/5xx — do not hammer upstream; caller gets 404 (radar ok).
             return None
         wait = _next_fetch_ts - now
         if wait > 0:
@@ -490,7 +474,6 @@ def _fetch_upstream_http(
         try:
             status = int(resp.status_code)
             if status in (301, 302, 303, 307, 308):
-                # Do not follow redirects (W2) — host must stay pinned to template.
                 logger.debug(
                     "System: lagebild tile upstream redirect %s ignored for z=%s x=%s y=%s",
                     status,
@@ -553,11 +536,11 @@ def fetch_upstream_tile(
     *,
     template: Optional[str] = None,
     settings: Any = None,
+    style: Any = STYLE_LIGHT,
 ) -> Optional[bytes]:
-    tmpl = template if template is not None else upstream_template(settings)
+    tmpl = template if template is not None else upstream_template(settings, style)
     if not tmpl or "{z}" not in tmpl or "{x}" not in tmpl or "{y}" not in tmpl:
         return None
-    # Run HTTP+sleep off the Flask request thread (W3).
     fut = _executor.submit(
         _fetch_upstream_http, z, x, y, template=tmpl, settings=settings
     )
@@ -568,8 +551,8 @@ def fetch_upstream_tile(
         return None
 
 
-def _tile_key(z: int, x: int, y: int) -> str:
-    return f"{z}/{x}/{y}"
+def _tile_key(z: int, x: int, y: int, style: str) -> str:
+    return f"{normalize_style(style)}/{z}/{x}/{y}"
 
 
 def get_tile_bytes(
@@ -582,8 +565,10 @@ def get_tile_bytes(
     radius_km: float = 75.0,
     settings: Any = None,
     allow_upstream: bool = True,
+    style: Any = STYLE_LIGHT,
 ) -> Optional[bytes]:
     """Cache-first tile. Fail-soft: None → caller returns 404 (radar grid remains)."""
+    sty = normalize_style(style)
     xyz = validate_tile_xyz(z, x, y)
     if xyz is None:
         return None
@@ -599,16 +584,15 @@ def get_tile_bytes(
         cache_ok = False
         logger.debug("System: lagebild tile cache dir unavailable", exc_info=True)
     if cache_ok:
-        cached = read_cached_tile(zi, xi, yi, root=root)
+        cached = read_cached_tile(zi, xi, yi, root=root, style=sty)
         if cached is not None:
             return cached
     if not allow_upstream:
         return None
-    # Empty / invalid tileUrl → radar only (W4); no silent OSM fallback.
-    if not tiles_configured(settings):
+    if not tiles_configured(settings, sty):
         return None
-    # Singleflight per z/x/y (W3): one upstream fetch, waiters share result.
-    key = _tile_key(zi, xi, yi)
+    # Singleflight per style/z/x/y (W3).
+    key = _tile_key(zi, xi, yi, sty)
     leader = False
     with _inflight_lock:
         entry = _inflight.get(key)
@@ -621,18 +605,16 @@ def get_tile_bytes(
         result = entry.get("result")
         if result is not None:
             return result
-        # Leader may have failed; try cache once more (another write).
         if cache_ok:
-            return read_cached_tile(zi, xi, yi, root=root)
+            return read_cached_tile(zi, xi, yi, root=root, style=sty)
         return None
     try:
-        # Re-check cache after winning the race (another leader may have finished).
         if cache_ok:
-            cached = read_cached_tile(zi, xi, yi, root=root)
+            cached = read_cached_tile(zi, xi, yi, root=root, style=sty)
             if cached is not None:
                 entry["result"] = cached
                 return cached
-        data = fetch_upstream_tile(zi, xi, yi, settings=settings)
+        data = fetch_upstream_tile(zi, xi, yi, settings=settings, style=sty)
         if data is None:
             entry["result"] = None
             return None
@@ -643,7 +625,7 @@ def get_tile_bytes(
                     if settings is not None
                     else DEFAULT_CACHE_MB
                 )
-                write_cached_tile(zi, xi, yi, data, root=root, max_mb=max_mb)
+                write_cached_tile(zi, xi, yi, data, root=root, max_mb=max_mb, style=sty)
             except Exception:
                 logger.debug("System: lagebild tile cache write failed", exc_info=True)
         entry["result"] = data
@@ -675,11 +657,16 @@ def map_payload_fields(
     z = zoom_for_radius_km(radius_km, lat)
     z = min(z, detail_max_zoom(detail))
     z = max(ZOOM_MIN, min(ZOOM_MAX, z))
-    # tile_ready only when Lagebild on AND an upstream template is configured (W4).
-    ready = bool(enabled) and tiles_configured(settings)
+    light_ok = bool(enabled) and tiles_configured(settings, STYLE_LIGHT)
+    dark_ok = bool(enabled) and tiles_configured(settings, STYLE_DARK)
+    ready = light_ok or dark_ok
+    light_url = proxy_tile_url_template(STYLE_LIGHT) if light_ok else ""
+    dark_url = proxy_tile_url_template(STYLE_DARK) if dark_ok else ""
     return {
         "opacity_default": opacity,
-        "tile_url": proxy_tile_url_template() if ready else "",
+        "tile_url": light_url or dark_url,
+        "tile_url_light": light_url,
+        "tile_url_dark": dark_url,
         "tile_ready": ready,
         "attribution": map_attribution(settings) if ready else "",
         "zoom": z,

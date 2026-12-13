@@ -398,6 +398,21 @@
     return api + "?" + q.toString();
   }
 
+  function portalTheme() {
+    return document.documentElement.getAttribute("data-bs-theme") === "dark"
+      ? "dark"
+      : "light";
+  }
+
+  function tileUrlForTheme(mapInfo) {
+    var theme = portalTheme();
+    var url =
+      theme === "dark"
+        ? mapInfo.tile_url_dark || mapInfo.tile_url_light || mapInfo.tile_url || ""
+        : mapInfo.tile_url_light || mapInfo.tile_url_dark || mapInfo.tile_url || "";
+    return url || "";
+  }
+
   function syncBasemap(data) {
     if (!basemap || typeof L === "undefined") return;
     var mapInfo = (data && data.map) || {};
@@ -410,7 +425,8 @@
         attrEl.hidden = true;
       }
     }
-    if (!mapInfo.tile_ready || !mapInfo.tile_url) {
+    var baseTile = tileUrlForTheme(mapInfo);
+    if (!mapInfo.tile_ready || !baseTile) {
       if (state.map) {
         try {
           state.map.remove();
@@ -439,11 +455,11 @@
     if (!isFinite(zmax)) zmax = 11;
     var radiusKm = Number(mapInfo.radius_km) || Number(radiusEl && radiusEl.value) || 75;
     var tileTpl =
-      mapInfo.tile_url +
-      (mapInfo.tile_url.indexOf("?") >= 0 ? "&" : "?") +
+      baseTile +
+      (baseTile.indexOf("?") >= 0 ? "&" : "?") +
       "radius_km=" +
       encodeURIComponent(String(radiusKm));
-    var key = [lat, lon, zoom, zmin, zmax, tileTpl].join("|");
+    var key = [portalTheme(), lat, lon, zoom, zmin, zmax, tileTpl].join("|");
     basemap.classList.add("lagebild-basemap--tiles");
     if (!state.map) {
       state.map = L.map(basemap, {
@@ -573,6 +589,21 @@
 
   window.addEventListener("resize", resize);
   document.addEventListener("visibilitychange", onVisibility);
+  document.addEventListener("hb-themechange", function () {
+    if (state.payload) syncBasemap(state.payload);
+  });
+  if (typeof MutationObserver !== "undefined") {
+    try {
+      new MutationObserver(function () {
+        if (state.payload) syncBasemap(state.payload);
+      }).observe(document.documentElement, {
+        attributes: true,
+        attributeFilter: ["data-bs-theme"],
+      });
+    } catch (e) {
+      /* ignore */
+    }
+  }
   updateLabels();
   resize();
   schedulePoll();

@@ -573,6 +573,9 @@ def create_app(
         except (TypeError, ValueError):
             radius_km = 75
         radius_km = max(30, min(100, radius_km))
+        style = (request.args.get("style") or "light").strip().lower()
+        if style != "dark":
+            style = "light"
         center = resolve_bot_center()
         data = get_tile_bytes(
             z,
@@ -582,6 +585,7 @@ def create_app(
             lon=float(center.get("lon") or 9.0),
             radius_km=radius_km,
             allow_upstream=True,
+            style=style,
         )
         if not data:
             return ("", 404)

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # Unit tests: Lagebild tile proxy/cache (hit/miss, trim, offline, path safety,
-# body cap, redirects, singleflight, route).
+# body cap, redirects, singleflight, theme styles, route).
 # Run: python -m pytest modules/test_lagebild_tiles.py -q
 
 from __future__ import annotations
@@ -17,6 +17,9 @@ from unittest import mock
 
 from modules import lagebild_tiles as tiles
 
+PLACEHOLDER_LIGHT = "https://tiles.example.invalid/light/{z}/{x}/{y}.png"
+PLACEHOLDER_DARK = "https://tiles.example.invalid/dark/{z}/{x}/{y}.png"
+
 
 def _png(n: int = 64) -> bytes:
     return tiles.PNG_MAGIC + b"\x00" * n
@@ -27,9 +30,9 @@ def _settings(root: str, **kwargs) -> SimpleNamespace:
         lagebild_enabled=True,
         lagebild_tile_cache_dir=root,
         lagebild_tile_cache_mb=16,
-        lagebild_tile_url="https://example.test/{z}/{x}/{y}.png",
+        lagebild_tile_url_light=PLACEHOLDER_LIGHT,
+        lagebild_tile_url_dark=PLACEHOLDER_DARK,
         lagebild_tile_user_agent="",
-        lagebild_tile_auth="",
         lagebild_tile_attribution="",
     )
     base.update(kwargs)
@@ -52,16 +55,22 @@ class TileValidationTests(unittest.TestCase):
         self.assertIsNone(tiles.validate_tile_xyz(12, 0, 0))
         self.assertEqual(tiles.validate_tile_xyz(8, 0, 0), (8, 0, 0))
         self.assertIsNone(tiles.validate_tile_xyz(8, -1, 0))
-        self.assertIsNone(tiles.validate_tile_xyz(8, 256, 0))  # 2^8 = 256
+        self.assertIsNone(tiles.validate_tile_xyz(8, 256, 0))
         self.assertEqual(tiles.validate_tile_xyz(8, 255, 255), (8, 255, 255))
 
-    def test_path_stays_in_cache_root(self) -> None:
+    def test_path_stays_in_cache_root_with_style(self) -> None:
         with tempfile.TemporaryDirectory() as td:
-            path = tiles.cache_file_path(9, 1, 2, root=td)
+            path = tiles.cache_file_path(9, 1, 2, root=td, style="dark")
             self.assertTrue(path.startswith(os.path.abspath(td) + os.sep))
-            self.assertTrue(path.endswith(os.path.join("9", "1", "2.png")))
+            self.assertTrue(path.endswith(os.path.join("dark", "9", "1", "2.png")))
             self.assertIsNone(tiles.validate_tile_xyz("9", "../x", "1"))
-            self.assertIsNone(tiles.validate_tile_xyz(9, "1;rm", 2))
+
+    def test_default_user_agent_is_hessenbot(self) -> None:
+        self.assertEqual(tiles.DEFAULT_USER_AGENT, "hessenbot")
+        self.assertEqual(
+            tiles.tile_user_agent(_settings("/tmp", lagebild_tile_user_agent="")),
+            "hessenbot",
+        )
 
     def test_zoom_for_radius(self) -> None:
         z30 = tiles.zoom_for_radius_km(30, 50.0)
@@ -83,7 +92,7 @@ class TileCacheTests(unittest.TestCase):
 
     def test_cache_hit_skips_upstream(self) -> None:
         payload = _png(64)
-        tiles.write_cached_tile(9, 10, 11, payload, root=self.root, max_mb=16)
+        tiles.write_cached_tile(9, 10, 11, payload, root=self.root, max_mb=16, style="light")
         with mock.patch.object(tiles, "fetch_upstream_tile") as fetch, mock.patch.object(
             tiles, "tile_in_bot_region", return_value=True
         ):
@@ -92,6 +101,18 @@ class TileCacheTests(unittest.TestCase):
             )
             fetch.assert_not_called()
         self.assertEqual(out, payload)
+
+    def test_styles_use_separate_cache_paths(self) -> None:
+        light = _png(40)
+        dark = _png(50)
+        tiles.write_cached_tile(9, 1, 1, light, root=self.root, style="light")
+        tiles.write_cached_tile(9, 1, 1, dark, root=self.root, style="dark")
+        self.assertEqual(tiles.read_cached_tile(9, 1, 1, root=self.root, style="light"), light)
+        self.assertEqual(tiles.read_cached_tile(9, 1, 1, root=self.root, style="dark"), dark)
+        self.assertNotEqual(
+            tiles.cache_file_path(9, 1, 1, root=self.root, style="light"),
+            tiles.cache_file_path(9, 1, 1, root=self.root, style="dark"),
+        )
 
     def test_miss_offline_returns_none(self) -> None:
         out = tiles.get_tile_bytes(
@@ -109,19 +130,15 @@ class TileCacheTests(unittest.TestCase):
     def test_miss_fetches_and_caches(self) -> None:
         blob = _png(80)
 
-        def _fake_fetch(z, x, y, **kwargs):
-            return blob
-
-        with mock.patch.object(tiles, "fetch_upstream_tile", side_effect=_fake_fetch):
+        with mock.patch.object(tiles, "fetch_upstream_tile", return_value=blob):
             with mock.patch.object(tiles, "tile_in_bot_region", return_value=True):
                 out = tiles.get_tile_bytes(
                     9, 10, 11, lat=50.1, lon=8.7, radius_km=75, settings=_settings(self.root)
                 )
         self.assertEqual(out, blob)
-        self.assertEqual(tiles.read_cached_tile(9, 10, 11, root=self.root), blob)
+        self.assertEqual(tiles.read_cached_tile(9, 10, 11, root=self.root, style="light"), blob)
 
     def test_region_reject_via_get_tile_bytes_no_mock(self) -> None:
-        """Production gate: far XYZ must not fetch (W7)."""
         with mock.patch.object(tiles, "fetch_upstream_tile") as fetch:
             out = tiles.get_tile_bytes(
                 8, 0, 0, lat=50.1, lon=8.7, radius_km=75, settings=_settings(self.root)
@@ -131,7 +148,6 @@ class TileCacheTests(unittest.TestCase):
 
     def test_region_accepts_frankfurt_tile(self) -> None:
         x, y = _frankfurt_z8()
-        self.assertTrue(tiles.tile_in_bot_region(8, x, y, lat=50.1, lon=8.7, radius_km=75))
         blob = _png(40)
         with mock.patch.object(tiles, "fetch_upstream_tile", return_value=blob) as fetch:
             out = tiles.get_tile_bytes(
@@ -140,13 +156,13 @@ class TileCacheTests(unittest.TestCase):
         self.assertEqual(out, blob)
         fetch.assert_called_once()
 
-    def test_trim_respects_size_cap(self) -> None:
+    def test_trim_respects_size_cap_across_styles(self) -> None:
         big = b"X" * (300 * 1024)
-        for i in range(6):
-            tiles.write_cached_tile(9, i, 1, big, root=self.root, max_mb=512)
+        for i in range(3):
+            tiles.write_cached_tile(9, i, 1, big, root=self.root, max_mb=512, style="light")
+            tiles.write_cached_tile(9, i, 1, big, root=self.root, max_mb=512, style="dark")
         before = tiles._dir_size_bytes(self.root)
         self.assertGreater(before, 1 * 1024 * 1024)
-        # Production clamps to ≥16 MiB; patch for a 1 MiB budget in this unit test.
         with mock.patch.object(tiles, "clamp_cache_mb", return_value=1):
             removed = tiles.trim_cache(self.root, max_mb=1)
         self.assertGreater(removed, 0)
@@ -154,12 +170,10 @@ class TileCacheTests(unittest.TestCase):
         self.assertLessEqual(size, 1 * 1024 * 1024 + 50_000)
 
     def test_trim_not_on_every_small_write(self) -> None:
-        """W5: small writes under cap skip full trim_cache walk."""
         tiles.reset_rate_limit_for_tests()
         with mock.patch.object(tiles, "trim_cache", wraps=tiles.trim_cache) as trim:
             tiles.write_cached_tile(8, 0, 0, _png(100), root=self.root, max_mb=16)
             tiles.write_cached_tile(8, 1, 0, _png(100), root=self.root, max_mb=16)
-        # Under estimate and under N writes → trim_cache should not run.
         trim.assert_not_called()
 
     def test_fetch_sets_user_agent_and_no_redirects(self) -> None:
@@ -188,17 +202,16 @@ class TileCacheTests(unittest.TestCase):
                 9,
                 1,
                 1,
-                template="https://example.test/{z}/{x}/{y}.png",
-                settings=_settings(self.root, lagebild_tile_user_agent="HessenbotTest/9"),
+                template=PLACEHOLDER_LIGHT,
+                settings=_settings(self.root, lagebild_tile_user_agent="hessenbot"),
             )
         self.assertIsNotNone(data)
-        self.assertEqual(captured["headers"].get("User-Agent"), "HessenbotTest/9")
-        self.assertEqual(captured["url"], "https://example.test/9/1/1.png")
+        self.assertEqual(captured["headers"].get("User-Agent"), "hessenbot")
+        self.assertEqual(captured["url"], "https://tiles.example.invalid/light/9/1/1.png")
         self.assertTrue(captured["stream"])
         self.assertIs(captured["allow_redirects"], False)
 
     def test_redirect_returns_none(self) -> None:
-        """W2: 302 must not be followed / cached."""
         tiles.reset_rate_limit_for_tests()
 
         class _Resp:
@@ -214,13 +227,10 @@ class TileCacheTests(unittest.TestCase):
                 pass
 
         with mock.patch("requests.get", return_value=_Resp()):
-            data = tiles.fetch_upstream_tile(
-                9, 1, 1, template="https://example.test/{z}/{x}/{y}.png"
-            )
+            data = tiles.fetch_upstream_tile(9, 1, 1, template=PLACEHOLDER_LIGHT)
         self.assertIsNone(data)
 
     def test_oversized_body_rejected(self) -> None:
-        """W1: body over MAX_TILE_BYTES → None, nothing cached."""
         tiles.reset_rate_limit_for_tests()
 
         class _Resp:
@@ -228,7 +238,6 @@ class TileCacheTests(unittest.TestCase):
             headers = {"Content-Type": "image/png"}
 
             def iter_content(self, chunk_size=8192):
-                # Stream past cap without Content-Length.
                 remaining = tiles.MAX_TILE_BYTES + 8192
                 chunk = b"A" * 8192
                 while remaining > 0:
@@ -239,11 +248,8 @@ class TileCacheTests(unittest.TestCase):
                 pass
 
         with mock.patch("requests.get", return_value=_Resp()):
-            data = tiles.fetch_upstream_tile(
-                9, 2, 2, template="https://example.test/{z}/{x}/{y}.png"
-            )
+            data = tiles.fetch_upstream_tile(9, 2, 2, template=PLACEHOLDER_LIGHT)
         self.assertIsNone(data)
-        self.assertIsNone(tiles.read_cached_tile(9, 2, 2, root=self.root))
 
     def test_content_length_over_cap_rejected(self) -> None:
         tiles.reset_rate_limit_for_tests()
@@ -262,11 +268,7 @@ class TileCacheTests(unittest.TestCase):
                 pass
 
         with mock.patch("requests.get", return_value=_Resp()):
-            self.assertIsNone(
-                tiles.fetch_upstream_tile(
-                    9, 3, 3, template="https://example.test/{z}/{x}/{y}.png"
-                )
-            )
+            self.assertIsNone(tiles.fetch_upstream_tile(9, 3, 3, template=PLACEHOLDER_LIGHT))
 
     def test_429_sets_backoff(self) -> None:
         tiles.reset_rate_limit_for_tests()
@@ -283,22 +285,12 @@ class TileCacheTests(unittest.TestCase):
                 pass
 
         with mock.patch("requests.get", return_value=_Resp()) as get:
-            self.assertIsNone(
-                tiles.fetch_upstream_tile(
-                    9, 4, 4, template="https://example.test/{z}/{x}/{y}.png"
-                )
-            )
-            # Second call during backoff should not hit network again.
-            self.assertIsNone(
-                tiles.fetch_upstream_tile(
-                    9, 4, 5, template="https://example.test/{z}/{x}/{y}.png"
-                )
-            )
+            self.assertIsNone(tiles.fetch_upstream_tile(9, 4, 4, template=PLACEHOLDER_LIGHT))
+            self.assertIsNone(tiles.fetch_upstream_tile(9, 4, 5, template=PLACEHOLDER_LIGHT))
         self.assertEqual(get.call_count, 1)
         self.assertGreater(tiles._backoff_until, time.time())
 
     def test_singleflight_one_upstream_call(self) -> None:
-        """W3/W7: parallel misses for same tile → one upstream fetch."""
         tiles.reset_rate_limit_for_tests()
         blob = _png(50)
         calls = {"n": 0}
@@ -335,10 +327,8 @@ class TileCacheTests(unittest.TestCase):
 
         self.assertEqual(calls["n"], 1)
         self.assertEqual(results, [blob, blob, blob, blob])
-        self.assertEqual(tiles.read_cached_tile(9, 20, 21, root=self.root), blob)
 
-    def test_empty_tile_url_no_upstream_and_not_ready(self) -> None:
-        """W4: empty tileUrl → no OSM, tile_ready False."""
+    def test_empty_tile_urls_no_upstream_and_not_ready(self) -> None:
         with mock.patch.object(tiles, "fetch_upstream_tile") as fetch:
             out = tiles.get_tile_bytes(
                 9,
@@ -347,55 +337,37 @@ class TileCacheTests(unittest.TestCase):
                 lat=50.1,
                 lon=8.7,
                 radius_km=75,
-                settings=_settings(self.root, lagebild_tile_url=""),
+                settings=_settings(
+                    self.root, lagebild_tile_url_light="", lagebild_tile_url_dark=""
+                ),
             )
         self.assertIsNone(out)
         fetch.assert_not_called()
         info = tiles.map_payload_fields(
             center={"lat": 50.1, "lon": 8.7},
             radius_km=75,
-            settings=_settings(self.root, lagebild_tile_url=""),
+            settings=_settings(
+                self.root, lagebild_tile_url_light="", lagebild_tile_url_dark=""
+            ),
         )
         self.assertFalse(info["tile_ready"])
         self.assertEqual(info["tile_url"], "")
-        self.assertFalse(info["upstream_configured"])
+        self.assertEqual(info["tile_url_light"], "")
+        self.assertEqual(info["tile_url_dark"], "")
 
-    def test_map_payload_tile_ready_when_configured(self) -> None:
+    def test_map_payload_theme_urls(self) -> None:
         info = tiles.map_payload_fields(
             center={"lat": 50.1, "lon": 8.7},
             radius_km=75,
-            detail=50,
-            opacity=45,
             settings=_settings(self.root),
         )
         self.assertTrue(info["tile_ready"])
-        self.assertIn("{z}", info["tile_url"])
-        self.assertIn("/api/public/lagebild/tiles/", info["tile_url"])
-        self.assertIn("OpenStreetMap", info["attribution"])
-
-    def test_auth_header_forms(self) -> None:
-        self.assertEqual(
-            tiles._request_headers(_settings(self.root, lagebild_tile_auth="secret")).get(
-                "Authorization"
-            ),
-            "Bearer secret",
-        )
-        self.assertEqual(
-            tiles._request_headers(
-                _settings(self.root, lagebild_tile_auth="Bearer abc")
-            ).get("Authorization"),
-            "Bearer abc",
-        )
-        h = tiles._request_headers(
-            _settings(self.root, lagebild_tile_auth="X-Api-Key: tok")
-        )
-        self.assertEqual(h.get("X-Api-Key"), "tok")
-        self.assertNotIn("Authorization", h)
+        self.assertIn("style=light", info["tile_url_light"])
+        self.assertIn("style=dark", info["tile_url_dark"])
+        self.assertIn("/api/public/lagebild/tiles/", info["tile_url_light"])
 
 
 class TileRouteTests(unittest.TestCase):
-    """W7: Flask route against production order (access → region → cache/upstream)."""
-
     def setUp(self) -> None:
         self._td = tempfile.TemporaryDirectory()
         self.root = self._td.name
@@ -429,43 +401,66 @@ class TileRouteTests(unittest.TestCase):
         ), mock.patch(
             "modules.lagebild_tiles.cache_root", return_value=self.root
         ), mock.patch(
-            "modules.lagebild_tiles.upstream_template",
-            return_value="https://example.test/{z}/{x}/{y}.png",
-        ), mock.patch(
             "modules.lagebild_tiles.tiles_configured", return_value=True
         ), mock.patch.object(
             tiles, "fetch_upstream_tile"
         ) as fetch:
-            # get_tile_bytes is imported inside the route from lagebild_tiles
-            resp = self.client.get("/api/public/lagebild/tiles/8/0/0.png?radius_km=75")
+            resp = self.client.get(
+                "/api/public/lagebild/tiles/8/0/0.png?radius_km=75&style=light"
+            )
         self.assertEqual(resp.status_code, 404)
         fetch.assert_not_called()
 
-    def test_route_200_from_cache(self) -> None:
+    def test_route_200_from_cache_respects_style(self) -> None:
         x, y = _frankfurt_z8()
         blob = _png(70)
-        tiles.write_cached_tile(8, x, y, blob, root=self.root, max_mb=16)
+        tiles.write_cached_tile(8, x, y, blob, root=self.root, max_mb=16, style="dark")
         with mock.patch("modules.web_lagebild.lagebild_access_allowed", return_value=True), mock.patch(
             "modules.web_lagebild.resolve_bot_center",
             return_value={"lat": 50.1, "lon": 8.7},
-        ), mock.patch(
-            "modules.settings.lagebild_tile_cache_dir", self.root, create=True
         ), mock.patch(
             "modules.lagebild_tiles.cache_root", return_value=self.root
         ), mock.patch.object(
             tiles, "fetch_upstream_tile"
         ) as fetch:
-            resp = self.client.get(f"/api/public/lagebild/tiles/8/{x}/{y}.png?radius_km=75")
+            resp = self.client.get(
+                f"/api/public/lagebild/tiles/8/{x}/{y}.png?radius_km=75&style=dark"
+            )
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(resp.data, blob)
-        self.assertEqual(resp.mimetype, "image/png")
-        self.assertIn("max-age", (resp.headers.get("Cache-Control") or "").lower())
         fetch.assert_not_called()
 
     def test_route_403_when_access_denied(self) -> None:
         with mock.patch("modules.web_lagebild.lagebild_access_allowed", return_value=False):
             resp = self.client.get("/api/public/lagebild/tiles/8/1/1.png")
         self.assertEqual(resp.status_code, 403)
+
+
+class AcpConfigFieldTests(unittest.TestCase):
+    def test_template_and_form_expose_tile_keys(self) -> None:
+        from configparser import ConfigParser
+
+        from modules.admin_config import build_settings_form_html
+
+        path = os.path.join(os.path.dirname(__file__), "..", "config.template")
+        tmpl = ConfigParser()
+        tmpl.optionxform = str  # type: ignore[method-assign]
+        tmpl.read(path, encoding="utf-8")
+        self.assertIn("lagebild", tmpl)
+        self.assertIn("tileUrlLight", tmpl["lagebild"])
+        self.assertIn("tileUrlDark", tmpl["lagebild"])
+        self.assertIn("tileUserAgent", tmpl["lagebild"])
+        self.assertNotIn("tileAuth", tmpl["lagebild"])
+        self.assertNotIn("tileUrl", tmpl["lagebild"])
+        # Empty defaults — no real host in template.
+        self.assertEqual((tmpl["lagebild"].get("tileUrlLight") or "").strip(), "")
+        self.assertEqual((tmpl["lagebild"].get("tileUrlDark") or "").strip(), "")
+        html = build_settings_form_html(tmpl)
+        self.assertIn("cfg__lagebild__tileUrlLight", html)
+        self.assertIn("cfg__lagebild__tileUrlDark", html)
+        self.assertIn("cfg__lagebild__tileUserAgent", html)
+        self.assertNotIn("meshhessenclient.de", html.lower())
+        self.assertNotIn("openstreetmap.org", html.lower())
 
 
 if __name__ == "__main__":

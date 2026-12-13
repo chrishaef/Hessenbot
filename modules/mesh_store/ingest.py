@@ -151,6 +151,81 @@ def lookup_local_position(node_id: int) -> Optional[tuple[float, float]]:
     return hit[0], hit[1]
 
 
+def lookup_store_position(node_id: int) -> Optional[tuple[float, float]]:
+    """Persisted POSITION_APP coords from mesh_store.nodes (survives process restart)."""
+    store = _active_store()
+    if store is None:
+        return None
+    try:
+        conn = store.connect_readonly()
+        try:
+            row = conn.execute(
+                "SELECT lat, lon FROM nodes WHERE node_id=? "
+                "AND lat IS NOT NULL AND lon IS NOT NULL",
+                (int(node_id),),
+            ).fetchone()
+            if row is None:
+                return None
+            return float(row["lat"]), float(row["lon"])
+        finally:
+            conn.close()
+    except Exception:
+        return None
+
+
+def lookup_radio_nodedb(node_id: int) -> dict[str, Any]:
+    """Local meshtasticd/Bot NodeDB only — never mesh-map dumps.
+
+    Returns optional keys: lat, lon, alt, short_name, long_name, role.
+    """
+    out: dict[str, Any] = {}
+    try:
+        import modules.system as sysmod
+
+        nid = int(node_id)
+        # Fresh GPS from live interfaces (≤24h); no mesh-map fallback.
+        try:
+            fresh = sysmod._nodedb_fresh_position(nid, nodeInt=1, round_digits=5)
+        except Exception:
+            fresh = None
+        if fresh:
+            out["lat"] = float(fresh[0])
+            out["lon"] = float(fresh[1])
+            if fresh[2] is not None:
+                out["alt"] = float(fresh[2])
+        # shortName / role from the same NodeDB entry.
+        for iface_num in getattr(sysmod, "_enabled_interface_order", lambda _n: (1, 2))(1):
+            interface = getattr(sysmod, f"interface{iface_num}", None)
+            if interface is None or not getattr(interface, "nodes", None):
+                continue
+            for node in interface.nodes.values():
+                if node.get("num") != nid:
+                    continue
+                user = node.get("user") if isinstance(node.get("user"), dict) else {}
+                short = (user.get("shortName") or user.get("short_name") or "").strip()
+                long_n = (user.get("longName") or user.get("long_name") or "").strip()
+                if short:
+                    out["short_name"] = short
+                if long_n:
+                    out["long_name"] = long_n
+                role = parse_node_role(user.get("role"))
+                if role is not None:
+                    out["role"] = role
+                # Position even if freshness helper missed (still in NodeDB).
+                if "lat" not in out:
+                    pos = node.get("position") if isinstance(node.get("position"), dict) else {}
+                    lat, lon, alt = _coords_from_position_dict(pos)
+                    if lat is not None and lon is not None:
+                        out["lat"] = lat
+                        out["lon"] = lon
+                        if alt is not None:
+                            out["alt"] = alt
+                return out
+    except Exception:
+        logger.debug("System: mesh_store NodeDB lookup failed", exc_info=True)
+    return out
+
+
 def _packet_ts(packet: dict) -> float:
     decoded = packet.get("decoded") if isinstance(packet.get("decoded"), dict) else {}
     for key in ("rxTime", "rx_time"):
@@ -305,11 +380,76 @@ def _coords_from_position_dict(position: dict) -> tuple[Optional[float], Optiona
 
 
 def _observation_geo(from_id: int) -> tuple[Optional[float], Optional[float]]:
-    """Attach lat/lon only from locally heard positions; else None (packet still counted)."""
+    """Attach lat/lon from local knowledge only (never mesh-map dumps).
+
+    Order: process POSITION_APP cache → mesh_store.nodes → live radio NodeDB.
+    """
     hit = lookup_local_position(from_id)
-    if not hit:
-        return None, None
-    return hit[0], hit[1]
+    if hit:
+        return hit[0], hit[1]
+    hit = lookup_store_position(from_id)
+    if hit:
+        remember_local_position(from_id, hit[0], hit[1])
+        return hit[0], hit[1]
+    ndb = lookup_radio_nodedb(from_id)
+    lat, lon = ndb.get("lat"), ndb.get("lon")
+    if lat is not None and lon is not None:
+        remember_local_position(from_id, float(lat), float(lon))
+        return float(lat), float(lon)
+    return None, None
+
+
+def _touch_node_heard(
+    store: MeshStore,
+    packet: dict,
+    *,
+    via: int,
+    hops: Optional[int] = None,
+    short_name: Optional[str] = None,
+    long_name: Optional[str] = None,
+    role: Optional[int] = None,
+    lat: Optional[float] = None,
+    lon: Optional[float] = None,
+    alt: Optional[float] = None,
+    position_src: Optional[str] = None,
+) -> None:
+    """Update nodes row on any ingested packet so HF last-hop flips via_mqtt and fills gaps."""
+    from_id = _as_int(packet.get("from"))
+    if from_id is None:
+        return
+    ts = _packet_ts(packet)
+    ndb = lookup_radio_nodedb(from_id)
+    if not short_name:
+        short_name = ndb.get("short_name")
+    if not long_name:
+        long_name = ndb.get("long_name")
+    if role is None:
+        role = ndb.get("role")
+    if lat is None or lon is None:
+        nlat, nlon = ndb.get("lat"), ndb.get("lon")
+        if nlat is not None and nlon is not None:
+            lat, lon = float(nlat), float(nlon)
+            if alt is None and ndb.get("alt") is not None:
+                alt = float(ndb["alt"])
+            if position_src is None:
+                position_src = "nodedb"
+            remember_local_position(from_id, lat, lon, ts)
+    store.enqueue_upsert_node(
+        NodeRecord(
+            node_id=from_id,
+            short_name=short_name,
+            long_name=long_name,
+            role=role,
+            lat=lat,
+            lon=lon,
+            alt=alt,
+            position_src=position_src,
+            position_ts=ts if lat is not None and lon is not None else None,
+            hops_away=hops,
+            via_mqtt=via,
+            last_heard=ts,
+        )
+    )
 
 
 def _enqueue_observation(
@@ -326,6 +466,11 @@ def _enqueue_observation(
         return False
     if from_lat is None and from_lon is None:
         from_lat, from_lon = _observation_geo(from_id)
+    to_id = _as_int(packet.get("to"))
+    to_lat = to_lon = None
+    # Unicast destination coords when known (broadcast stays null → UI line to bot).
+    if to_id is not None and to_id not in (0, 0xFFFFFFFF):
+        to_lat, to_lon = _observation_geo(to_id)
     decoded = packet.get("decoded") if isinstance(packet.get("decoded"), dict) else {}
     want = decoded.get("wantResponse", decoded.get("want_response"))
     reply = decoded.get("replyId", decoded.get("reply_id"))
@@ -333,7 +478,7 @@ def _enqueue_observation(
         ObservationRecord(
             ts=_packet_ts(packet),
             from_id=from_id,
-            to_id=_as_int(packet.get("to")),
+            to_id=to_id,
             port=port,
             hops=_hops_from_packet(packet, hop_count),
             via_mqtt=_via_mqtt_int(packet),
@@ -342,38 +487,58 @@ def _enqueue_observation(
             is_reply=1 if reply else (0 if reply is not None else None),
             from_lat=from_lat,
             from_lon=from_lon,
+            to_lat=to_lat,
+            to_lon=to_lon,
         )
     )
+
+
+def _user_dict_from_packet(packet: dict) -> dict:
+    decoded = packet.get("decoded") if isinstance(packet.get("decoded"), dict) else {}
+    user = decoded.get("user")
+    if isinstance(user, dict):
+        return user
+    # Rare: library may attach user at packet top-level after expand.
+    user = packet.get("user")
+    return user if isinstance(user, dict) else {}
 
 
 def ingest_nodeinfo(packet: dict) -> bool:
     store = _active_store()
     if store is None:
         return False
-    decoded = packet.get("decoded") if isinstance(packet.get("decoded"), dict) else {}
-    user = decoded.get("user") if isinstance(decoded.get("user"), dict) else {}
+    user = _user_dict_from_packet(packet)
     from_id = _as_int(packet.get("from"))
     if from_id is None:
         return False
     role_i = parse_node_role(user.get("role"))
     hw_i = parse_hw_model(user.get("hwModel", user.get("hw_model")))
-    ts = _packet_ts(packet)
     via = _via_mqtt_int(packet)
     hops = _hops_from_packet(packet)
+    short = user.get("shortName") or user.get("short_name")
+    long_n = user.get("longName") or user.get("long_name")
+    # Fill lat from NodeDB so NODEINFO-only RF nodes appear on the map.
+    lat, lon = _observation_geo(from_id)
     store.enqueue_upsert_node(
         NodeRecord(
             node_id=from_id,
-            short_name=user.get("shortName") or user.get("short_name"),
-            long_name=user.get("longName") or user.get("long_name"),
+            short_name=short,
+            long_name=long_n,
             role=role_i,
             hw_model=hw_i,
+            lat=lat,
+            lon=lon,
+            position_src="nodedb" if lat is not None else None,
+            position_ts=_packet_ts(packet) if lat is not None else None,
             hops_away=hops,
             via_mqtt=via,
-            last_heard=ts,
+            last_heard=_packet_ts(packet),
             public_key=user.get("publicKey") or user.get("public_key"),
         )
     )
-    return _enqueue_observation(store, packet, port="NODEINFO", hop_count=hops)
+    return _enqueue_observation(
+        store, packet, port="NODEINFO", hop_count=hops, from_lat=lat, from_lon=lon
+    )
 
 
 def ingest_position(packet: dict) -> bool:
@@ -389,11 +554,18 @@ def ingest_position(packet: dict) -> bool:
     ts = _packet_ts(packet)
     via = _via_mqtt_int(packet)
     hops = _hops_from_packet(packet)
+    ndb = lookup_radio_nodedb(from_id)
+    short = ndb.get("short_name")
+    long_n = ndb.get("long_name")
+    role_i = ndb.get("role")
     if lat is not None and lon is not None:
         remember_local_position(from_id, lat, lon, ts)
         store.enqueue_upsert_node(
             NodeRecord(
                 node_id=from_id,
+                short_name=short,
+                long_name=long_n,
+                role=role_i,
                 lat=lat,
                 lon=lon,
                 alt=alt,
@@ -405,15 +577,9 @@ def ingest_position(packet: dict) -> bool:
             )
         )
     else:
-        # Heard without usable coords — still touch last_heard / hops, no fake geo.
-        store.enqueue_upsert_node(
-            NodeRecord(
-                node_id=from_id,
-                hops_away=hops,
-                via_mqtt=via,
-                last_heard=ts,
-            )
-        )
+        # No coords in packet — try NodeDB before leaving geo empty.
+        _touch_node_heard(store, packet, via=via, hops=hops)
+        lat, lon = _observation_geo(from_id)
     return _enqueue_observation(
         store,
         packet,
@@ -428,6 +594,10 @@ def ingest_text(packet: dict, *, hop_count: Optional[int] = None) -> bool:
     store = _active_store()
     if store is None:
         return False
+    via = _via_mqtt_int(packet)
+    hops = _hops_from_packet(packet, hop_count)
+    # RF/MQTT text: touch node (via_mqtt + NodeDB shortName/position) before observation.
+    _touch_node_heard(store, packet, via=via, hops=hops)
     # Message body is intentionally not stored (schema has no text column).
     return _enqueue_observation(
         store, packet, port="TEXT_MESSAGE", hop_count=hop_count
@@ -478,6 +648,9 @@ def ingest_telemetry(packet: dict) -> bool:
             ):
                 enqueued = True
     # localStats is own-radio counters — not node telemetry for Lagebild/monitoring.
+    via = _via_mqtt_int(packet)
+    hops = _hops_from_packet(packet)
+    _touch_node_heard(store, packet, via=via, hops=hops)
     obs = _enqueue_observation(store, packet, port="TELEMETRY")
     return enqueued or obs
 
@@ -545,6 +718,9 @@ def ingest_traceroute(packet: dict) -> bool:
         )
         snr_b_json = _json_list(as_dict.get("snrBack") or as_dict.get("snr_back"))
     ts = _packet_ts(packet)
+    via = _via_mqtt_int(packet)
+    hops = _hops_from_packet(packet)
+    _touch_node_heard(store, packet, via=via, hops=hops)
     # Observation first so the writer can link traceroute.obs_id → lastrowid
     # (production order; enqueueing traceroute before observation left obs_id NULL).
     ok = _enqueue_observation(store, packet, port="TRACEROUTE")
@@ -571,6 +747,18 @@ def try_ingest_after_dedup(packet: dict, *, hop_count: Optional[int] = None) -> 
             return False
         decoded = packet.get("decoded") if isinstance(packet.get("decoded"), dict) else {}
         portnum = decoded.get("portnum", "")
+        # MessageToDict uses names; tolerate raw PortNum ints from alternate paths.
+        if isinstance(portnum, int):
+            _PORT_INT = {
+                1: "TEXT_MESSAGE_APP",
+                3: "POSITION_APP",
+                4: "NODEINFO_APP",
+                7: "TRACEROUTE_APP",
+                67: "TELEMETRY_APP",
+            }
+            portnum = _PORT_INT.get(portnum, str(portnum))
+        else:
+            portnum = str(portnum or "")
         if portnum == "NODEINFO_APP":
             return ingest_nodeinfo(packet)
         if portnum == "TEXT_MESSAGE_APP":
