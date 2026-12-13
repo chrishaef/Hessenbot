@@ -42,6 +42,7 @@
     engine: "",
     glStyleOk: false,
     vectorFailedAt: 0,
+    glTileErrors: 0,
   };
 
   var PREFS_KEY = "hessenbot-lagebild-prefs";
@@ -786,17 +787,109 @@
     state.glStyleUrl = "";
     state.engine = "";
     state.glStyleOk = false;
+    state.glTileErrors = 0;
   }
 
   function vectorBlocked() {
     return state.vectorFailedAt && Date.now() - state.vectorFailedAt < 60000;
   }
 
-  function onVectorStyleError() {
-    if (state.glStyleOk) return;
+  /** MapLibre workers cannot resolve root-relative tile URLs — make them absolute. */
+  function absolutizeResourceUrl(url) {
+    if (!url || typeof url !== "string") return url;
+    if (
+      url.indexOf("http://") === 0 ||
+      url.indexOf("https://") === 0 ||
+      url.indexOf("blob:") === 0 ||
+      url.indexOf("data:") === 0
+    ) {
+      return url;
+    }
+    var origin =
+      typeof window !== "undefined" && window.location && window.location.origin
+        ? window.location.origin
+        : "";
+    if (!origin || origin === "null") return url;
+    if (url.charAt(0) === "/") return origin + url;
+    return origin + "/" + url;
+  }
+
+  function vectorTransformRequest(url) {
+    return { url: absolutizeResourceUrl(url) };
+  }
+
+  function onVectorStyleError(force) {
+    if (state.glStyleOk && !force) return;
     state.vectorFailedAt = Date.now();
     dropGlMap();
     if (state.payload) syncBasemap(state.payload);
+  }
+
+  function vectorErrorMessage(err) {
+    if (!err) return "";
+    if (typeof err === "string") return err;
+    return err.message || err.statusText || String(err);
+  }
+
+  /** Zoom/pan/theme cancel — never counts toward raster fallback. */
+  function isAbortLike(err, msg) {
+    if (err && (err.name === "AbortError" || err.code === 20)) return true;
+    return /\babort(ed|ion)?\b/i.test(msg || "");
+  }
+
+  function tileHttpStatus(err) {
+    if (!err || typeof err !== "object") return 0;
+    var s = err.status;
+    if (typeof s !== "number" || !isFinite(s)) s = err.statusCode;
+    return typeof s === "number" && isFinite(s) ? s : 0;
+  }
+
+  function isHardTileHttpStatus(status) {
+    return (
+      status === 401 ||
+      status === 403 ||
+      status === 404 ||
+      (status >= 500 && status < 600)
+    );
+  }
+
+  function isTileNetworkFailure(msg) {
+    return (
+      /Failed to (parse URL|construct 'Request'|fetch)/i.test(msg) ||
+      /NetworkError|ERR_NETWORK|net::ERR|ECONN|ETIMEDOUT/i.test(msg) ||
+      /Unable to parse the tile/i.test(msg) ||
+      /AJAXError/i.test(msg)
+    );
+  }
+
+  /**
+   * After style load: only hard tile failures (HTTP 401/403/404/5xx or
+   * network/parse on a request that carries ev.tile). Abort and sprite/glyph
+   * errors without a tile must not force raster.
+   */
+  function isCountableTileError(ev) {
+    var err = ev && ev.error;
+    var msg = vectorErrorMessage(err);
+    if (isAbortLike(err, msg)) return false;
+    if (!(ev && ev.tile)) return false;
+    var status = tileHttpStatus(err);
+    if (status > 0) return isHardTileHttpStatus(status);
+    return isTileNetworkFailure(msg);
+  }
+
+  function onVectorMapError(ev) {
+    var err = ev && ev.error;
+    var msg = vectorErrorMessage(err);
+    if (isAbortLike(err, msg)) return;
+    if (!state.glStyleOk) {
+      onVectorStyleError(false);
+      return;
+    }
+    if (!isCountableTileError(ev)) return;
+    state.glTileErrors = (state.glTileErrors || 0) + 1;
+    if (state.glTileErrors >= 3) {
+      onVectorStyleError(true);
+    }
   }
 
   function syncVectorBasemap(data, lat, lon, zoom) {
@@ -818,6 +911,7 @@
           maxTileCacheSize: 60,
           antialias: false,
           refreshExpiredTiles: false,
+          transformRequest: vectorTransformRequest,
         });
       } catch (eCreate) {
         state.vectorFailedAt = Date.now();
@@ -826,18 +920,19 @@
       state.glStyleUrl = styleUrl;
       state.engine = "maplibre";
       state.glStyleOk = false;
+      state.glTileErrors = 0;
       state.glMap.on("load", function () {
         state.glStyleOk = true;
         state.vectorFailedAt = 0;
+        state.glTileErrors = 0;
         applyVectorDetail();
       });
       state.glMap.on("style.load", function () {
         state.glStyleOk = true;
+        state.glTileErrors = 0;
         applyVectorDetail();
       });
-      state.glMap.on("error", function () {
-        onVectorStyleError();
-      });
+      state.glMap.on("error", onVectorMapError);
       return true;
     }
     try {
@@ -1160,5 +1255,9 @@
     syncBasemap: syncBasemap,
     applyVectorDetail: applyVectorDetail,
     vectorStyleUrl: vectorStyleUrl,
+    absolutizeResourceUrl: absolutizeResourceUrl,
+    vectorTransformRequest: vectorTransformRequest,
+    isCountableTileError: isCountableTileError,
+    isAbortLike: isAbortLike,
   };
 })();

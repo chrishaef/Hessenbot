@@ -76,6 +76,14 @@ class LagebildRadarLifecycleTests(unittest.TestCase):
         self.assertFalse(row["styleHasRadius"])
         self.assertEqual(row["engine"], "maplibre")
         self.assertNotIn("radius_km", row["styleUrl"] or "")
+        self.assertTrue(row["transformRequest"])
+        sample = row.get("transformSample") or {}
+        self.assertTrue(
+            str(sample.get("url") or "").startswith(
+                "https://bot.example.invalid/api/public/lagebild/vector/tiles/"
+            ),
+            sample,
+        )
 
     def test_vector_style_error_falls_back_to_raster(self) -> None:
         row = _harness("vector-style-error")
@@ -84,6 +92,52 @@ class LagebildRadarLifecycleTests(unittest.TestCase):
         self.assertTrue(row["glGone"])
         self.assertGreaterEqual(row["leafletCreates"], 1)
         self.assertTrue(row["hasLeaflet"])
+
+    def test_vector_tile_errors_after_load_fall_back_to_raster(self) -> None:
+        row = _harness("vector-tile-errors-after-load")
+        self.assertEqual(row["glCreates"], 1)
+        self.assertEqual(row["glRemoves"], 1)
+        self.assertTrue(row["glGone"])
+        self.assertGreaterEqual(row["leafletCreates"], 1)
+        self.assertTrue(row["hasLeaflet"])
+        self.assertGreaterEqual(row["tileErrorsPeak"], 3)
+
+    def test_vector_tile_abort_does_not_fall_back(self) -> None:
+        row = _harness("vector-tile-abort-ignored")
+        self.assertEqual(row["glCreates"], 1)
+        self.assertEqual(row["glRemoves"], 0)
+        self.assertFalse(row["glGone"])
+        self.assertFalse(row["hasLeaflet"])
+        self.assertEqual(row["tileErrors"], 0)
+        self.assertEqual(row["engine"], "maplibre")
+
+    def test_vector_fetch_without_tile_does_not_fall_back(self) -> None:
+        row = _harness("vector-fetch-without-tile-ignored")
+        self.assertEqual(row["glCreates"], 1)
+        self.assertEqual(row["glRemoves"], 0)
+        self.assertFalse(row["glGone"])
+        self.assertFalse(row["hasLeaflet"])
+        self.assertEqual(row["tileErrors"], 0)
+        self.assertEqual(row["engine"], "maplibre")
+
+    def test_vector_style_load_resets_tile_error_counter(self) -> None:
+        row = _harness("vector-style-load-resets-tile-errors")
+        self.assertEqual(row["midErrors"], 2)
+        self.assertEqual(row["afterStyleLoad"], 0)
+        self.assertEqual(row["finalErrors"], 2)
+        self.assertFalse(row["glGone"])
+        self.assertEqual(row["glRemoves"], 0)
+
+    def test_vector_tile_error_classification(self) -> None:
+        row = _harness("vector-tile-error-classify")
+        self.assertTrue(row["abortName"])
+        self.assertTrue(row["abortMsg"])
+        self.assertTrue(row["tileFetch"])
+        self.assertTrue(row["tile404"])
+        self.assertFalse(row["tile200"])
+        self.assertFalse(row["noTileFetch"])
+        self.assertFalse(row["tileAbort"])
+        self.assertTrue(row["parseUrl"])
 
 
 if __name__ == "__main__":

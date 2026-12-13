@@ -123,6 +123,30 @@ class VectorRewriteTests(unittest.TestCase):
         b = int(c[5:7], 16)
         self.assertGreater(g, b)
 
+    def test_phosphor_keeps_lightness_contrast(self) -> None:
+        dark_road = vec.phosphor_css_color("#111111", dark=True)
+        light_land = vec.phosphor_css_color("#eeeeee", dark=True)
+        bg = vec.phosphor_css_color("#1a1a2e", dark=True)
+        hsl_boundary = vec.phosphor_css_color("hsl(0, 0%, 60%)", dark=True)
+        hsla_road = vec.phosphor_css_color("hsla(0, 0%, 85%, 0.53)", dark=True)
+
+        def lum(hex_color: str) -> float:
+            h = hex_color.lstrip("#")
+            if hex_color.startswith("rgba"):
+                inner = hex_color[hex_color.find("(") + 1 : hex_color.rfind(")")]
+                parts = [p.strip() for p in inner.split(",")]
+                r, g, b = float(parts[0]), float(parts[1]), float(parts[2])
+                return 0.299 * r + 0.587 * g + 0.114 * b
+            r, g, b = int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+            return 0.299 * r + 0.587 * g + 0.114 * b
+
+        self.assertLess(lum(dark_road), lum(light_land))
+        self.assertGreater(abs(lum(dark_road) - lum(bg)), 8)
+        self.assertGreater(abs(lum(light_land) - lum(bg)), 20)
+        self.assertNotEqual(hsl_boundary, "hsl(0, 0%, 60%)")
+        self.assertTrue(hsla_road.startswith("rgba(") or hsla_road.startswith("#"))
+        self.assertGreater(lum(hsla_road), lum(dark_road))
+
 
 # Anonymized Meshhessen vector style shape (paths only; host is example.invalid).
 _REAL_SHAPE_SOURCES = (
