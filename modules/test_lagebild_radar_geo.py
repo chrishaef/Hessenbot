@@ -45,6 +45,17 @@ class RadarGeoPythonTests(unittest.TestCase):
         geo_wrong = geo.geo_radius_km_at_view(lat, 8.0, r_px)
         self.assertLess(geo_wrong, 60.0)
 
+    def test_detail_native_zoom_tiers(self) -> None:
+        self.assertEqual(geo.detail_native_zoom_tier(0), 9)
+        self.assertEqual(geo.detail_native_zoom_tier(34), 9)
+        self.assertEqual(geo.detail_native_zoom_tier(50), 10)
+        self.assertEqual(geo.detail_native_zoom_tier(100), 11)
+
+    def test_window_minutes_api(self) -> None:
+        self.assertEqual(geo.parse_window_seconds(window_min=60), 3600)
+        self.assertEqual(geo.parse_window_seconds(window_min=1), 60)
+        self.assertEqual(geo.parse_window_seconds(window_s=300), 300)
+
     def test_kassel_outside_30km_on_ring(self) -> None:
         bot_lat, bot_lon = 50.35, 8.75
         kassel_lat, kassel_lon = 51.31, 9.49

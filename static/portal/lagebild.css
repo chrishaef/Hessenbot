@@ -127,8 +127,23 @@
 }
 
 .lagebild-basemap .leaflet-tile-pane {
-  /* Dimmed further by element opacity from Karte-% slider. */
-  filter: saturate(0.55) brightness(0.75);
+  transition: filter 0.35s ease;
+}
+
+/* Detail tier: sharpness/contrast (Mercator scale unchanged; cf. mh_windowsclient phosphor remap). */
+.lagebild-basemap--detail-0 .leaflet-tile-pane {
+  filter: saturate(0.38) brightness(0.62) contrast(1.1);
+}
+.lagebild-basemap--detail-1 .leaflet-tile-pane {
+  filter: saturate(0.5) brightness(0.72) contrast(1.05);
+}
+.lagebild-basemap--detail-2 .leaflet-tile-pane {
+  filter: saturate(0.65) brightness(0.85) contrast(1);
+}
+
+.lagebild-basemap--detail-0.lagebild-basemap--tiles .leaflet-tile {
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
 }
 
 .lagebild-basemap--tiles .leaflet-tile {

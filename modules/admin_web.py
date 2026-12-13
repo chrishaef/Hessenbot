@@ -500,11 +500,17 @@ def create_app(
 
         if not lagebild_access_allowed(current_user=current_user):
             return jsonify({"error": "forbidden"}), 403
-        live = request.args.get("live", "1") not in ("0", "false", "False")
+        window_min_arg = request.args.get("window_min")
+        window_min: int | None = None
+        if window_min_arg is not None and str(window_min_arg).strip() != "":
+            try:
+                window_min = int(window_min_arg)
+            except (TypeError, ValueError):
+                window_min = None
         try:
-            window_s = int(request.args.get("window_s", "60"))
+            window_s = int(request.args.get("window_s", "3600"))
         except (TypeError, ValueError):
-            window_s = 60
+            window_s = 3600
         try:
             radius_km = int(request.args.get("radius_km", "75"))
         except (TypeError, ValueError):
@@ -517,9 +523,9 @@ def create_app(
         try:
             payload = collect_lagebild_payload(
                 window_s=window_s,
+                window_min=window_min,
                 radius_km=radius_km,
                 include_mqtt=include_mqtt,
-                live=live,
                 detail=detail,
             )
         except Exception:
@@ -532,8 +538,9 @@ def create_app(
             payload = {
                 "error": "lagebild_unavailable",
                 "ts": __import__("time").time(),
-                "live": live,
+                "live": True,
                 "window_s": window_s,
+                "window_min": int(round(window_s / 60)) if window_s else 60,
                 "radius_km": radius_km,
                 "include_mqtt": include_mqtt,
                 "detail": detail,
