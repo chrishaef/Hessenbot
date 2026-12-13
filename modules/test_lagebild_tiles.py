@@ -244,10 +244,10 @@ class TileCacheTests(unittest.TestCase):
                 1,
                 1,
                 template=PLACEHOLDER_LIGHT,
-                settings=_settings(self.root, lagebild_tile_user_agent="hessenbot"),
+                settings=_settings(self.root, lagebild_tile_user_agent="TestTileUA/1.0"),
             )
         self.assertIsNotNone(data)
-        self.assertEqual(captured["headers"].get("User-Agent"), "hessenbot")
+        self.assertEqual(captured["headers"].get("User-Agent"), "TestTileUA/1.0")
         self.assertEqual(captured["url"], "https://tiles.example.invalid/light/9/1/1.png")
         self.assertTrue(captured["stream"])
         self.assertIs(captured["allow_redirects"], False)
@@ -270,6 +270,35 @@ class TileCacheTests(unittest.TestCase):
         with mock.patch("requests.get", return_value=_Resp()):
             data = tiles.fetch_upstream_tile(9, 1, 1, template=PLACEHOLDER_LIGHT)
         self.assertIsNone(data)
+
+    def test_upstream_401_logs_throttled_warning(self) -> None:
+        tiles.reset_rate_limit_for_tests()
+
+        class _Resp:
+            status_code = 401
+            headers = {"Content-Type": "text/html"}
+
+            def iter_content(self, chunk_size=8192):
+                yield b"<html>401</html>"
+
+            def close(self):
+                pass
+
+        with mock.patch("requests.get", return_value=_Resp()), mock.patch.object(
+            tiles.logger, "warning"
+        ) as warn:
+            self.assertIsNone(
+                tiles.fetch_upstream_tile(9, 1, 1, template=PLACEHOLDER_LIGHT)
+            )
+            self.assertIsNone(
+                tiles.fetch_upstream_tile(9, 1, 2, template=PLACEHOLDER_LIGHT)
+            )
+        self.assertEqual(warn.call_count, 1)
+        msg = warn.call_args[0][0] % warn.call_args[0][1:]
+        self.assertIn("401", msg)
+        self.assertNotIn("tiles.example.invalid", msg)
+        self.assertNotIn("User-Agent", msg)
+        self.assertNotIn("host=", msg)
 
     def test_oversized_body_rejected(self) -> None:
         tiles.reset_rate_limit_for_tests()

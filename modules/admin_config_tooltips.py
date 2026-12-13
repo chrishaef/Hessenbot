@@ -286,7 +286,7 @@ BEHAVIOR: Dict[TooltipKey, str] = {
     ("lagebild", "radiusKm"): "Standard-Radar-Radius in km (30–100).",
     ("lagebild", "tileUrlLight"): "Upstream-URL helles Portal-Theme mit {z}/{x}/{y}. Leer = für Hell keine Basiskarte. Nur On-Demand über den Proxy; Env HESSENBOT_TILE_URL_LIGHT. Keine URL ins Repo committen.",
     ("lagebild", "tileUrlDark"): "Upstream-URL dunkles Portal-Theme mit {z}/{x}/{y}. Leer = für Dunkel keine Basiskarte (Fallback Hell falls gesetzt). Env HESSENBOT_TILE_URL_DARK.",
-    ("lagebild", "tileUserAgent"): "User-Agent für Upstream-Abrufe. Leer = hessenbot. Env HESSENBOT_TILE_USER_AGENT.",
+    ("lagebild", "tileUserAgent"): "User-Agent für Upstream-Abrufe. Leer = hessenbot. Wirksamer Wert nur in config.ini/ACP setzen (nicht im Repo). Env HESSENBOT_TILE_USER_AGENT.",
     ("lagebild", "tileAttribution"): "Attribution-Text unter der Karte. Leer = © OpenStreetMap contributors (wenn Tiles an).",
     ("lagebild", "tileCacheMb"): "Max. Größe des lokalen Kachel-Caches in MiB (16–512). Bei Überschreitung älteste Kacheln löschen.",
     ("lagebild", "tileCacheDir"): "Verzeichnis für gecachte Kacheln (z. B. data/maptiles). Nicht committen.",

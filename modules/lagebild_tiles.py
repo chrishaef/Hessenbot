@@ -19,7 +19,7 @@ DEFAULT_CACHE_DIR = "data/maptiles"
 DEFAULT_CACHE_MB = 100
 # Empty tile URLs = radar-only (no silent default upstream).
 DEFAULT_UPSTREAM = ""
-# Meshhessen whitelist name; override via config/env when needed.
+# Neutral fallback; production UA belongs in ACP/config.ini (not a repo secret).
 DEFAULT_USER_AGENT = "hessenbot"
 STYLE_LIGHT = "light"
 STYLE_DARK = "dark"
@@ -30,6 +30,7 @@ FETCH_TIMEOUT_S = 4.0
 MIN_FETCH_INTERVAL_S = 0.12
 BACKOFF_429_S = 30.0
 BACKOFF_5XX_S = 10.0
+UPSTREAM_FAIL_LOG_INTERVAL_S = 60.0
 TRIM_CHECK_EVERY_N_WRITES = 32
 ATTRIBUTION = "© OpenStreetMap contributors"
 
@@ -42,6 +43,7 @@ _cache_bytes_est = 0
 _cache_bytes_root: Optional[str] = None
 _writes_since_trim = 0
 _warn_429_last = 0.0
+_warn_upstream_fail_last = 0.0
 _executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="lagebild-tile")
 
 
@@ -432,6 +434,17 @@ def _apply_backoff(seconds: float) -> None:
         _backoff_until = until
 
 
+def _log_upstream_fail(status: int, *, reason: str = "") -> None:
+    """Throttled warning: HTTP status only (no UA, URL, host, or secrets)."""
+    global _warn_upstream_fail_last
+    now = time.time()
+    if now - _warn_upstream_fail_last < UPSTREAM_FAIL_LOG_INTERVAL_S:
+        return
+    _warn_upstream_fail_last = now
+    extra = f" ({reason})" if reason else ""
+    logger.warning("System: lagebild tile upstream HTTP %s%s", status, extra)
+
+
 def _read_body_capped(resp: Any, cap: int = MAX_TILE_BYTES) -> Optional[bytes]:
     """Stream response body with hard size cap (W1)."""
     cl = resp.headers.get("Content-Length")
@@ -497,13 +510,7 @@ def _fetch_upstream_http(
         try:
             status = int(resp.status_code)
             if status in (301, 302, 303, 307, 308):
-                logger.debug(
-                    "System: lagebild tile upstream redirect %s ignored for z=%s x=%s y=%s",
-                    status,
-                    z,
-                    x,
-                    y,
-                )
+                _log_upstream_fail(status, reason="redirect-ignored")
                 return None
             if status == 429:
                 retry_after = resp.headers.get("Retry-After")
@@ -524,27 +531,19 @@ def _fetch_upstream_http(
                 return None
             if status >= 500:
                 _apply_backoff(BACKOFF_5XX_S)
-                logger.debug(
-                    "System: lagebild tile upstream HTTP %s for z=%s x=%s y=%s",
-                    status,
-                    z,
-                    x,
-                    y,
-                )
+                _log_upstream_fail(status)
                 return None
             if status != 200:
-                logger.debug(
-                    "System: lagebild tile upstream HTTP %s for z=%s x=%s y=%s",
-                    status,
-                    z,
-                    x,
-                    y,
-                )
+                _log_upstream_fail(status)
                 return None
             ctype = (resp.headers.get("Content-Type") or "").lower()
             if "html" in ctype or "json" in ctype or ("image/" in ctype and "png" not in ctype):
+                _log_upstream_fail(status, reason="bad-content-type")
                 return None
-            return _read_body_capped(resp)
+            body = _read_body_capped(resp)
+            if body is None:
+                _log_upstream_fail(status, reason="body-cap-or-not-png")
+            return body
         finally:
             try:
                 resp.close()
@@ -704,7 +703,7 @@ def map_payload_fields(
 
 def reset_rate_limit_for_tests() -> None:
     global _next_fetch_ts, _backoff_until, _cache_bytes_est, _cache_bytes_root
-    global _writes_since_trim, _warn_429_last
+    global _writes_since_trim, _warn_429_last, _warn_upstream_fail_last
     with _fetch_gate:
         _next_fetch_ts = 0.0
         _backoff_until = 0.0
@@ -714,3 +713,4 @@ def reset_rate_limit_for_tests() -> None:
     _cache_bytes_root = None
     _writes_since_trim = 0
     _warn_429_last = 0.0
+    _warn_upstream_fail_last = 0.0

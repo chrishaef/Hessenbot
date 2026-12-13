@@ -4,10 +4,14 @@ Notable changes for Hessenbot (Meshhessen). Format inspired by [Keep a Changelog
 
 ## [Unreleased]
 
+### Fixed
+
+- **Lagebild Tile-Proxy**: gedrosseltes Warning-Log bei Upstream-Fehlern (HTTP-Status, ohne UA/URL/Host/Secrets)
+
 ### Added
 
 - **sqlite3 als Systemabhängigkeit**: apt-Paket `sqlite3` in den Installer-Basispaketen, in `install.sh` und bei Fehlen idempotent in `update.sh` (`sudo -n`, `DEBIAN_FRONTEND=noninteractive`, Lock-/Netz-Timeouts; Fehler non-fatal); auch im Docker-Image. Für Mesh-Store-Backups/Diagnose (`sqlite3 data/mesh_store.db ".backup …"`)
-- **Lagebild Tile-Cache (PR-4)**: Same-Origin-Proxy `/api/public/lagebild/tiles/{z}/{x}/{y}.png` mit lokalem LRU-Cache (`data/maptiles/`, `tileCacheMb`), Zoom 8–11 um Bot-Radius; getrennte Upstream-URLs für hell/dunkel (`tileUrlLight`/`tileUrlDark`, leer = nur Radar); User-Agent `tileUserAgent` (Default `hessenbot`); Theme-Wechsel schaltet die Kartenschicht; Streaming mit Body-Cap, keine Redirects, Singleflight, 429-Backoff; Offline-Cache-Hit; Miss → Radar/Gitter. Leaflet-Basisschicht, Karte-% dimmt Tiles. Config/ACP + Rechte in `set-permissions.sh`
+- **Lagebild Tile-Cache (PR-4)**: Same-Origin-Proxy `/api/public/lagebild/tiles/{z}/{x}/{y}.png` mit lokalem LRU-Cache (`data/maptiles/`, `tileCacheMb`), Zoom 8–11 um Bot-Radius; getrennte Upstream-URLs für hell/dunkel (`tileUrlLight`/`tileUrlDark`, leer = nur Radar); User-Agent `tileUserAgent` (Default `hessenbot`; wirksamer Wert nur in config.ini/ACP); Theme-Wechsel schaltet die Kartenschicht; Streaming mit Body-Cap, keine Redirects, Singleflight, 429-Backoff; Offline-Cache-Hit; Miss → Radar/Gitter. Leaflet-Basisschicht, Karte-% dimmt Tiles. Config/ACP + Rechte in `set-permissions.sh`
 - **Lagebild Dual-Pfad (Schema v3)**: `nodes.last_heard_rf` / `last_heard_mqtt` speichern Funk- und MQTT-Last-Hop getrennt (sticky `via_mqtt` bleibt); Lagebild-Farbe grün wenn RF im Zeitfenster, sonst lila; MQTT-Checkbox aus lässt Dual-Nodes als Funk sichtbar; Beobachtungs-Linien behalten eigenes `via_mqtt`. Migration: RF-Backfill nur aus Obs mit `via_mqtt=0` (kein `last_heard`-Fallback → kein falsches Grün); Aggregat/`GROUP BY` + Batches, Dauer-Log; Readonly überspringt Migrate wenn Writer läuft
 - **Lagebild Ingest**: Beobachtungs-Koordinaten aus POSITION-Cache, `mesh_store.nodes` und lokaler Radio-NodeDB (kein Mesh-Map); Node-`via_mqtt` nach Last-Hop mit sticky HF; NodeDB/SQLite TTL-Cache im RX-Pfad; Unicast-Ziele mit bekannter Position bekommen `to_lat`/`to_lon`; Tile-UA sanitized, `tile_ready` nur bei http(s)
 - **Lagebild (Radar)**: öffentliches Portal `/lagebild` mit Kreis-Radar, Live/Historie, Radius 30–100 km, Karten-/Detailregler, MQTT-Checkbox; Router immer bei Gehörtwerden (Raute), Shortname-Labels, Legende; Live-Anzeige erst nach Sweep-Überfahrt, danach Verblassen bis Fensterende. JSON-API aus Mesh-Store (BBox/Limit, Center-Cache; Koordinaten auf 5 Dezimalen gerundet, Filter intern ungerundet). Default `access=public`; optional `users` + Permission. Config `[lagebild]`; Mesh-Store Schema v2 (`via_mqtt,ts`-Index, Node-Stale-Retention/`nodeRetainDays`, Traceroute `obs_id` nach Observation-Enqueue)
