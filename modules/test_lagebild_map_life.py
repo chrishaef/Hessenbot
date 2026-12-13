@@ -1,0 +1,69 @@
+#!/usr/bin/env python3
+# Unit tests: Lagebild basemap identity + radar.js lifecycle (node/vm).
+# Run: python -m pytest modules/test_lagebild_map_life.py -q
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import unittest
+
+
+_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+_HELPER = os.path.join(_ROOT, "static", "portal", "lagebild-map-life.js")
+_HARNESS = os.path.join(os.path.dirname(__file__), "lagebild_map_life_vm.js")
+
+
+def _node(args: list[str]) -> str:
+    node = shutil.which("node")
+    if not node:
+        raise unittest.SkipTest("node not on PATH")
+    return subprocess.check_output([node, *args], text=True, cwd=_ROOT)
+
+
+def _harness(scenario: str) -> dict:
+    raw = _node([_HARNESS, scenario]).strip()
+    return json.loads(raw)
+
+
+class LagebildMapLifeHelperTests(unittest.TestCase):
+    def test_identity_ignores_radius_and_zoom(self) -> None:
+        script = f"""
+const m = require({json.dumps(_HELPER)});
+const a = m.identityKey({{ theme: "dark", lat: 50.11, lon: 8.68, tileTpl: "/t/{{z}}.png?style=dark", radiusKm: 30, zoom: 9 }});
+const b = m.identityKey({{ theme: "dark", lat: 50.11, lon: 8.68, tileTpl: "/t/{{z}}.png?style=dark", radiusKm: 100, zoom: 7 }});
+const c = m.identityKey({{ theme: "light", lat: 50.11, lon: 8.68, tileTpl: "/t/{{z}}.png?style=light", radiusKm: 30, zoom: 9 }});
+console.log(JSON.stringify({{ same: a === b, themeDiff: a !== c }}));
+"""
+        row = json.loads(_node(["-e", script]).strip())
+        self.assertTrue(row["same"])
+        self.assertTrue(row["themeDiff"])
+
+
+class LagebildRadarLifecycleTests(unittest.TestCase):
+    def test_radius_ticks_keep_map_and_omit_radius_from_url(self) -> None:
+        row = _harness("radius-and-unready")
+        self.assertEqual(row["mapCreates"], 1)
+        self.assertEqual(row["mapRemoves"], 0)
+        self.assertTrue(row["sameMap"])
+        self.assertTrue(row["sameLayer"])
+        self.assertFalse(row["urlHasRadius"])
+        self.assertFalse(row["urlAfter100"])
+        self.assertNotIn("radius_km", row["url"] or "")
+        self.assertTrue(row["zoomChanged"])
+        self.assertEqual(row["layerCount"], 1)
+
+    def test_theme_race_drops_orphan_layers(self) -> None:
+        row = _harness("theme-race")
+        self.assertEqual(row["mapCreates"], 1)
+        self.assertEqual(row["mapRemoves"], 0)
+        self.assertEqual(row["layerCount"], 1)
+        self.assertTrue(row["currentIsLast"])
+        self.assertTrue(row["firstGone"])
+        self.assertIn("style=dark", row["url"] or "")
+
+
+if __name__ == "__main__":
+    unittest.main()

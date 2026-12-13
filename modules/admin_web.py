@@ -578,9 +578,13 @@ def create_app(
         if not lagebild_access_allowed(current_user=current_user):
             return ("Forbidden", 403)
         try:
-            radius_km = int(request.args.get("radius_km", "75"))
+            radius_arg = request.args.get("radius_km")
+            if radius_arg is None or str(radius_arg).strip() == "":
+                radius_km = 100
+            else:
+                radius_km = int(radius_arg)
         except (TypeError, ValueError):
-            radius_km = 75
+            radius_km = 100
         radius_km = max(30, min(100, radius_km))
         style = (request.args.get("style") or "light").strip().lower()
         if style != "dark":
