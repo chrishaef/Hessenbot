@@ -18,6 +18,7 @@ Notable changes for Hessenbot (Meshhessen). Format inspired by [Keep a Changelog
 - **Lagebild Traceroute-Kette:** Antwort-Paket als Hin `to+route+from` (wie DM), nicht `from→route→to`; identischer Rückweg eine Kante je Paar; abweichender Rückweg nur Extra-Kanten
 - **Lagebild Vektor-Proxy:** native Kacheln max. z11 (kein öffentlicher z14-Abzug); 429-Backoff wie Raster; Gzip-Inflate mit Größenlimit; nur Basemap/OpenMapTiles auf Style-Host; Style-Cache bei Offline
 - **Lagebild Vektorkarte leer/grün:** MapLibre-Worker braucht absolute Kachel-URLs (`transformRequest`); Phosphor behält Helligkeitskontrast; nach wiederholten echten Tile-Fehlern (HTTP/Netz, kein Abort) Fallback auf Raster/Radar
+- **Lagebild Traceroute RF/MQTT:** Hop-Segmente per SNR-Heuristik (0≈MQTT magenta, sonst Funk grün); Checkbox filtert Trace-Obs nicht mehr (keine Bot–Ziel-Sehne); Antworten nur per MQTT-Last-Hop ausgeblendet; Schema `last_hop_mqtt`
 - **Lagebild Karte bleibt beim Radius:** eine Leaflet-Instanz; Radius nur `setView` (Maßstab 0,46); `radius_km` nicht in der Kachel-URL; `map.remove` nicht bei Poll/`tile_ready=false`; Theme wechselt die Schicht erst nach Laden der neuen Kacheln
 - **Lagebild Seitenhintergrund**: Partikel-Hintergrund wie Statistik/Befehle (`particles=True` / `bg-canvas`)
 - **Lagebild Kartenmaßstab**: Leaflet-Zoom = Radar km/px am Ring (0,46·Canvas); View-Zoom 7–14 mit Unter-Skalierung nativer Kacheln 8–11; Region-Pad; `lagebild-geo.js` + Geometrie-Tests

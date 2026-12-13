@@ -289,6 +289,7 @@
       if (!h || h.lat == null || h.lon == null) continue;
       var p = project(h.lat, h.lon, center, radiusKm, cx, cy, r);
       p.id = h.id;
+      if (h.edge_via) p.edge_via = h.edge_via;
       pts.push(p);
     }
     return pts;
@@ -524,24 +525,51 @@
               .join(">"));
         if (trMax[pk] != null && trMax[pk] >= vis.alpha) return;
         trMax[pk] = vis.alpha;
-        ctx.globalAlpha = vis.alpha * (overheard ? 0.55 : 1);
-        ctx.strokeStyle = color;
-        ctx.setLineDash([6, 4]);
-        ctx.lineWidth = overheard ? 0.9 : 1.8;
-        ctx.shadowBlur = 0;
-        strokePolyline(ctx, fwd);
+        var trAlpha = vis.alpha * (overheard ? 0.55 : 1);
+        var trWidth = overheard ? 0.9 : 1.8;
+        var arrowSz = overheard ? 5 : 7;
+        function edgeColor(via) {
+          if (via === "mqtt") return mqttColor();
+          return hfColor();
+        }
+        function strokeTrSeg(a, b, via, dash) {
+          ctx.globalAlpha = trAlpha;
+          ctx.strokeStyle = edgeColor(via);
+          ctx.setLineDash(dash);
+          ctx.lineWidth = trWidth;
+          ctx.shadowBlur = 0;
+          ctx.beginPath();
+          ctx.moveTo(a.x, a.y);
+          ctx.lineTo(b.x, b.y);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          drawArrow(ctx, a.x, a.y, b.x, b.y, arrowSz);
+        }
         var si;
-        ctx.setLineDash([]);
         for (si = 1; si < fwd.length; si++) {
-          drawArrow(ctx, fwd[si - 1].x, fwd[si - 1].y, fwd[si].x, fwd[si].y, overheard ? 5 : 7);
+          var viaFwd =
+            (ev.route && ev.route[si] && ev.route[si].edge_via) ||
+            (fwd[si] && fwd[si].edge_via) ||
+            "rf";
+          strokeTrSeg(fwd[si - 1], fwd[si], viaFwd, [6, 4]);
         }
         var hi;
         for (hi = 0; hi < fwd.length; hi++) {
           if (payload.center && fwd[hi].id === payload.center.node_id) continue;
+          var hopVia =
+            (ev.route && ev.route[hi] && ev.route[hi].edge_via) ||
+            (hi > 0 && ev.route && ev.route[hi] && ev.route[hi].edge_via);
+          var prevVia =
+            hi > 0 && ev.route && ev.route[hi] ? ev.route[hi].edge_via : null;
+          var markMqtt = prevVia === "mqtt";
+          if (!markMqtt && hi + 1 < (ev.route || []).length) {
+            var nextVia = ev.route[hi + 1] && ev.route[hi + 1].edge_via;
+            markMqtt = nextVia === "mqtt";
+          }
           ctx.beginPath();
           ctx.arc(fwd[hi].x, fwd[hi].y, overheard ? 2.2 : 3.2, 0, Math.PI * 2);
-          ctx.fillStyle = color;
-          ctx.globalAlpha = vis.alpha * (overheard ? 0.55 : 1);
+          ctx.fillStyle = markMqtt ? mqttColor() : hfColor();
+          ctx.globalAlpha = trAlpha;
           ctx.fill();
         }
         var fwdPairs = {};
@@ -551,34 +579,25 @@
           if (fa == null || fb == null || fa === fb) continue;
           fwdPairs[fa < fb ? fa + "-" + fb : fb + "-" + fa] = 1;
         }
-        var extraSegs = [];
         for (si = 1; si < back.length; si++) {
           var ba = back[si - 1].id;
           var bb = back[si].id;
           if (ba == null || bb == null || ba === bb) continue;
           var bk = ba < bb ? ba + "-" + bb : bb + "-" + ba;
-          if (!fwdPairs[bk]) extraSegs.push([back[si - 1], back[si]]);
-        }
-        if (extraSegs.length) {
-          ctx.globalAlpha = vis.alpha * (overheard ? 0.55 : 1);
-          extraSegs.forEach(function (seg) {
-            var dx = seg[1].x - seg[0].x;
-            var dy = seg[1].y - seg[0].y;
-            var len = Math.hypot(dx, dy) || 1;
-            var ox = (-dy / len) * 5;
-            var oy = (dx / len) * 5;
-            var x1 = seg[0].x + ox;
-            var y1 = seg[0].y + oy;
-            var x2 = seg[1].x + ox;
-            var y2 = seg[1].y + oy;
-            ctx.setLineDash([3, 5]);
-            ctx.beginPath();
-            ctx.moveTo(x1, y1);
-            ctx.lineTo(x2, y2);
-            ctx.stroke();
-            ctx.setLineDash([]);
-            drawArrow(ctx, x1, y1, x2, y2, overheard ? 5 : 7);
-          });
+          if (fwdPairs[bk]) continue;
+          var viaBack =
+            (ev.route_back && ev.route_back[si] && ev.route_back[si].edge_via) || "rf";
+          var dx = back[si].x - back[si - 1].x;
+          var dy = back[si].y - back[si - 1].y;
+          var len = Math.hypot(dx, dy) || 1;
+          var ox = (-dy / len) * 5;
+          var oy = (dx / len) * 5;
+          strokeTrSeg(
+            { x: back[si - 1].x + ox, y: back[si - 1].y + oy },
+            { x: back[si].x + ox, y: back[si].y + oy },
+            viaBack,
+            [3, 5]
+          );
         }
         ctx.setLineDash([]);
         ctx.globalAlpha = 1;

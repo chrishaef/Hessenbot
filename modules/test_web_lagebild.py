@@ -1227,6 +1227,140 @@ class LagebildDualPathDisplayTests(unittest.TestCase):
         )
         self.assertEqual(len(undirected_hop_edges(fwd_ids)), 3)
 
+    def test_vm01_mixed_snr_survives_mqtt_checkbox_off(self) -> None:
+        """Chris VM01: sticky via_mqtt=1 must not collapse to Bot–Ziel chord."""
+        now = time.time()
+        bot = 0x066DB290
+        vm = 0xC24C2BA4
+        fsh1 = int("e1dc4ec9", 16)
+        ot06 = int("a24adbbe", 16)
+        mn01 = int("ede55588", 16)
+        vm02 = int("33c55370", 16)
+        mhr7 = int("958dd8a6", 16)
+        n3060 = int("6c696c79", 16)
+        nodes = (
+            (bot, 50.11, 8.68, "MHB"),
+            (fsh1, 50.20, 8.70, "fsh1"),
+            (ot06, 50.35, 8.72, "Ot06"),
+            (mn01, 50.55, 8.75, "MN01"),
+            (vm, 50.70, 8.78, "VM01"),
+            (vm02, 50.60, 8.90, "VM02"),
+            (mhr7, 50.25, 8.95, "MHR7"),
+            (n3060, 50.18, 8.80, "3060"),
+        )
+        for nid, lat, lon, name in nodes:
+            self.store.enqueue_upsert_node(
+                NodeRecord(
+                    node_id=nid,
+                    short_name=name,
+                    lat=lat,
+                    lon=lon,
+                    via_mqtt=0,
+                    last_heard=now,
+                    role=0,
+                )
+            )
+        # Empty TX request (Funk) — previously became the chord when reply filtered.
+        self.store.enqueue_observation(
+            ObservationRecord(
+                ts=now - 1,
+                from_id=bot,
+                to_id=vm,
+                port="TRACEROUTE",
+                via_mqtt=0,
+                last_hop_mqtt=0,
+                packet_id=9001,
+            )
+        )
+        self.store.enqueue_traceroute(
+            TracerouteRecord(
+                ts=now - 1,
+                from_id=bot,
+                to_id=vm,
+                route_json="[]",
+                route_back_json="[]",
+            )
+        )
+        # Hop-rich reply crossed MQTT (sticky via) but last hop was Funk.
+        self.store.enqueue_observation(
+            ObservationRecord(
+                ts=now,
+                from_id=vm,
+                to_id=bot,
+                port="TRACEROUTE",
+                via_mqtt=1,
+                last_hop_mqtt=0,
+                packet_id=9002,
+            )
+        )
+        self.store.enqueue_traceroute(
+            TracerouteRecord(
+                ts=now,
+                from_id=vm,
+                to_id=bot,
+                route_json=f"[{fsh1},{ot06},{mn01}]",
+                route_back_json=f"[{vm02},{mhr7},{n3060}]",
+                snr_towards_json="[0,-32,0,40]",
+                snr_back_json="[48,-48,32,0]",
+            )
+        )
+        time.sleep(0.25)
+        payload_off = self._payload_at_bot(bot, include_mqtt=False, radius_km=100)
+        payload_on = self._payload_at_bot(bot, include_mqtt=True, radius_km=100)
+        for label, payload in (("off", payload_off), ("on", payload_on)):
+            tr = [e for e in payload["events"] if e["port"] == "TRACEROUTE"]
+            self.assertEqual(len(tr), 1, label)
+            fwd = [h["id"] for h in tr[0]["route"]]
+            back = [h["id"] for h in tr[0]["route_back"]]
+            self.assertEqual(fwd, [bot, fsh1, ot06, mn01, vm], label)
+            self.assertEqual(back, [vm, vm02, mhr7, n3060, bot], label)
+            vias = [h.get("edge_via") for h in tr[0]["route"][1:]]
+            self.assertEqual(vias, ["mqtt", "rf", "mqtt", "rf"], label)
+            node_ids = {n["id"] for n in payload["nodes"]}
+            self.assertTrue({fsh1, ot06, mn01, vm, vm02, mhr7, n3060} <= node_ids, label)
+
+    def test_traceroute_hidden_when_last_hop_mqtt(self) -> None:
+        now = time.time()
+        bot, peer, hop = 99, 8, 5
+        for nid, lat, lon in ((peer, 50.14, 8.70), (hop, 50.13, 8.69)):
+            self.store.enqueue_upsert_node(
+                NodeRecord(
+                    node_id=nid,
+                    short_name=f"N{nid}",
+                    lat=lat,
+                    lon=lon,
+                    via_mqtt=0,
+                    last_heard=now,
+                    role=0,
+                )
+            )
+        self.store.enqueue_observation(
+            ObservationRecord(
+                ts=now,
+                from_id=peer,
+                to_id=bot,
+                port="TRACEROUTE",
+                via_mqtt=1,
+                last_hop_mqtt=1,
+                packet_id=9100,
+            )
+        )
+        self.store.enqueue_traceroute(
+            TracerouteRecord(
+                ts=now,
+                from_id=peer,
+                to_id=bot,
+                route_json=f"[{hop}]",
+                route_back_json="[]",
+                snr_towards_json="[8,12]",
+                snr_back_json="[]",
+            )
+        )
+        time.sleep(0.2)
+        payload = self._payload_at_bot(bot)
+        tr = [e for e in payload["events"] if e["port"] == "TRACEROUTE"]
+        self.assertEqual(tr, [])
+
 
 class LagebildCenterTests(unittest.TestCase):
     def setUp(self) -> None:

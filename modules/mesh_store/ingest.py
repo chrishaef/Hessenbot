@@ -723,6 +723,7 @@ def _enqueue_observation(
             port=port,
             hops=hops,
             via_mqtt=_via_mqtt_int(packet),
+            last_hop_mqtt=_node_via_mqtt_int(packet),
             packet_id=_as_int(packet.get("id")),
             want_response=1 if want else (0 if want is not None else None),
             is_reply=1 if reply else (0 if reply is not None else None),

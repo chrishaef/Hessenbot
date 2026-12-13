@@ -259,12 +259,17 @@ def collect_lagebild_payload(
             OVERHEARD_DETAIL_MIN,
             TR_LIMIT_BOT,
             TR_LIMIT_OVERHEARD,
+            edge_transports_for_path,
             event_station_ids,
+            hop_marker_via_mqtt,
             hop_vertices,
             line_class,
             merge_traceroute_rows,
             parse_id_list,
+            parse_snr_list,
+            path_edge_payload,
             traceroute_hop_ids,
+            traceroute_should_display,
             tr_scope,
         )
         from modules.mesh_store.ingest import local_bot_node_ids
@@ -302,10 +307,12 @@ def collect_lagebild_payload(
             (cut, lat_min, lat_max, lon_min, lon_max, event_limit),
         ).fetchall()
 
-        tr_sql_mqtt = "" if include_mqtt else " AND (o.via_mqtt = 0 OR o.via_mqtt IS NULL) "
+        # Do not filter TR by sticky obs.via_mqtt — that dropped hop-rich replies and
+        # left empty TX requests as Bot–Ziel chords when "MQTT einbeziehen" was off.
         tr_select = (
             "SELECT t.obs_id, t.ts, t.from_id, t.to_id, t.route_json, t.route_back_json, "
-            "t.positions_json, o.via_mqtt, o.hops, o.direct_rf, o.packet_id, "
+            "t.snr_towards_json, t.snr_back_json, t.positions_json, "
+            "o.via_mqtt, o.last_hop_mqtt, o.hops, o.direct_rf, o.packet_id, "
             "COALESCE(o.from_lat, fn.lat) AS eff_from_lat, "
             "COALESCE(o.from_lon, fn.lon) AS eff_from_lon, "
             "COALESCE(o.to_lat, tn.lat) AS eff_to_lat, "
@@ -326,14 +333,14 @@ def collect_lagebild_payload(
             oh_pred = "1"
             id_twice = ()
         bot_tr_rows = conn.execute(
-            f"{tr_select} WHERE t.ts >= ?{tr_sql_mqtt} AND {bot_pred} "
+            f"{tr_select} WHERE t.ts >= ? AND {bot_pred} "
             "ORDER BY t.ts DESC LIMIT ?",
             (cut, *id_twice, TR_LIMIT_BOT),
         ).fetchall()
         oh_limit = 0 if detail < OVERHEARD_DETAIL_MIN else TR_LIMIT_OVERHEARD
         if oh_limit:
             oh_tr_rows = conn.execute(
-                f"{tr_select} WHERE t.ts >= ?{tr_sql_mqtt} AND {oh_pred} "
+                f"{tr_select} WHERE t.ts >= ? AND {oh_pred} "
                 "ORDER BY t.ts DESC LIMIT ?",
                 (cut, *id_twice, oh_limit),
             ).fetchall()
@@ -486,11 +493,30 @@ def collect_lagebild_payload(
                     pos_by_id[nid] = (float(nlat), float(nlon))
 
         tr_events: List[Dict[str, Any]] = []
+        hop_via_override: Dict[int, int] = {}
         for tr in tr_rows:
             fid = int(tr["from_id"])
             tid = int(tr["to_id"]) if tr["to_id"] is not None else 0
             route_ids = parse_id_list(tr["route_json"])
             back_ids = parse_id_list(tr["route_back_json"])
+            snr_t = parse_snr_list(tr["snr_towards_json"])
+            snr_b = parse_snr_list(tr["snr_back_json"])
+            last_hop = 0
+            try:
+                last_hop = int(tr["last_hop_mqtt"] or 0)
+            except (TypeError, ValueError, KeyError):
+                last_hop = 0
+            if not traceroute_should_display(
+                from_id=fid,
+                to_id=tid,
+                route=route_ids,
+                route_back=back_ids,
+                snr_towards=snr_t,
+                snr_back=snr_b,
+                bot_ids=bot_ids,
+                last_hop_mqtt=last_hop,
+            ):
+                continue
             scope = tr_scope(
                 from_id=fid,
                 to_id=tid,
@@ -525,6 +551,67 @@ def collect_lagebild_payload(
             )
             if len(hops_fwd) < 2 and len(hops_back) < 2:
                 continue
+            # Align SNR lists to protobuf route (not resolved vertices — gaps ok).
+            fwd_tr = edge_transports_for_path(
+                fwd_ids, route_ids=route_ids, snr_raw=snr_t
+            )
+            back_tr = edge_transports_for_path(
+                back_seq, route_ids=back_ids, snr_raw=snr_b
+            )
+            # Map transports onto resolved vertices (skip missing-pos holes).
+            def _edge_via_for_vertices(
+                full_ids: List[int], transports: List[str], verts: List[Dict[str, Any]]
+            ) -> List[str]:
+                id_to_t: Dict[tuple, str] = {}
+                for i in range(1, len(full_ids)):
+                    a, b = full_ids[i - 1], full_ids[i]
+                    key = (a, b) if a < b else (b, a)
+                    t = transports[i - 1] if i - 1 < len(transports) else "unknown"
+                    id_to_t[key] = t
+                out_t: List[str] = []
+                for i in range(1, len(verts)):
+                    a = int(verts[i - 1]["id"])
+                    b = int(verts[i]["id"])
+                    key = (a, b) if a < b else (b, a)
+                    out_t.append(id_to_t.get(key, "unknown"))
+                return out_t
+
+            fwd_edge = _edge_via_for_vertices(fwd_ids, fwd_tr, hops_fwd)
+            back_edge = _edge_via_for_vertices(back_seq, back_tr, hops_back)
+            route_out = path_edge_payload(
+                [
+                    {
+                        "id": h["id"],
+                        "lat": _round_coord(h["lat"]),
+                        "lon": _round_coord(h["lon"]),
+                    }
+                    for h in hops_fwd
+                ],
+                fwd_edge,
+            )
+            back_out = path_edge_payload(
+                [
+                    {
+                        "id": h["id"],
+                        "lat": _round_coord(h["lat"]),
+                        "lon": _round_coord(h["lon"]),
+                    }
+                    for h in hops_back
+                ],
+                back_edge,
+            )
+            for hid in set(fwd_ids) | set(back_seq):
+                if hid in bot_ids:
+                    continue
+                mv = hop_marker_via_mqtt(
+                    hid,
+                    fwd_ids=fwd_ids,
+                    fwd_transport=fwd_tr,
+                    back_ids=back_seq,
+                    back_transport=back_tr,
+                )
+                if mv:
+                    hop_via_override[hid] = 1
             via = int(tr["via_mqtt"] or 0) if tr["via_mqtt"] is not None else 0
             a0 = hops_fwd[0] if hops_fwd else hops_back[0]
             b0 = hops_fwd[-1] if hops_fwd else hops_back[-1]
@@ -545,22 +632,8 @@ def collect_lagebild_payload(
                     "dir": None,
                     "line_class": "tr",
                     "tr_scope": scope,
-                    "route": [
-                        {
-                            "id": h["id"],
-                            "lat": _round_coord(h["lat"]),
-                            "lon": _round_coord(h["lon"]),
-                        }
-                        for h in hops_fwd
-                    ],
-                    "route_back": [
-                        {
-                            "id": h["id"],
-                            "lat": _round_coord(h["lat"]),
-                            "lon": _round_coord(h["lon"]),
-                        }
-                        for h in hops_back
-                    ],
+                    "route": route_out,
+                    "route_back": back_out,
                 }
             )
         bot_tr = [e for e in tr_events if e.get("tr_scope") == "bot"]
@@ -570,6 +643,9 @@ def collect_lagebild_payload(
         events_out.extend(bot_tr)
 
         by_id: Dict[int, Dict[str, Any]] = {int(n["id"]): n for n in nodes_out}
+        for nid, via_f in hop_via_override.items():
+            if nid in by_id and via_f:
+                by_id[nid]["via_mqtt"] = 1
         needed: set[int] = set()
         for ev in events_out:
             for nid in event_station_ids(ev, bot_ids):
@@ -593,7 +669,7 @@ def collect_lagebild_payload(
                     lat_v = lon_v = None
                     short = ""
                     role = None
-                    via = int(ev.get("via_mqtt") or 0)
+                    via = int(hop_via_override.get(nid) or ev.get("via_mqtt") or 0)
                     if n is not None:
                         lat_v, lon_v = float(n["lat"]), float(n["lon"])
                         short = n["short_name"] or ""
@@ -624,6 +700,8 @@ def collect_lagebild_payload(
                         "is_router": is_router,
                         "dist_km": round(dist, 2),
                     }
+            nodes_out = list(by_id.values())
+        else:
             nodes_out = list(by_id.values())
 
         return {
@@ -704,7 +782,7 @@ def render_lagebild_page(*, settings: Any = None) -> str:
     <li><span class="lagebild-leg-router" aria-hidden="true"></span> Router</li>
     <li><span class="lagebild-leg-mqtt" aria-hidden="true"></span> MQTT</li>
     <li><span class="lagebild-leg-line lagebild-leg-line--msg" aria-hidden="true"></span> Verkehr mit dem Bot</li>
-    <li><span class="lagebild-leg-line lagebild-leg-line--tr" aria-hidden="true"></span> Traceroute mit dem Bot (abweichender Rückweg versetzt)</li>
+    <li><span class="lagebild-leg-line lagebild-leg-line--tr" aria-hidden="true"></span> Traceroute Funk (gestrichelt; MQTT-Abschnitte magenta)</li>
     <li><span class="lagebild-leg-line lagebild-leg-line--tr-oh" aria-hidden="true"></span> Mitgehörte Traceroute</li>
     <li><span class="lagebild-leg-line lagebild-leg-line--direct" aria-hidden="true"></span> Direktverbindung Funk</li>
     <li><span class="lagebild-leg-pulse" aria-hidden="true"></span> Gehört</li>
@@ -719,5 +797,5 @@ def render_lagebild_page(*, settings: Any = None) -> str:
 <script src="/static/portal/lagebild-geo.js?v=11"></script>
 <script src="/static/portal/lagebild-map-life.js?v=11"></script>
 <script src="/static/portal/lagebild-vector-layers.js?v=11"></script>
-<script src="/static/portal/lagebild-radar.js?v=15"></script>
+<script src="/static/portal/lagebild-radar.js?v=16"></script>
 """

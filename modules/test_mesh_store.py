@@ -381,6 +381,35 @@ class MeshStoreSchemaTests(unittest.TestCase):
         )
         conn.commit()
 
+    def test_migrate_v4_adds_last_hop_mqtt(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "mesh_store.db")
+            conn = connect_db(path)
+            try:
+                migrate(conn)
+                conn.execute(
+                    "ALTER TABLE packet_observations DROP COLUMN last_hop_mqtt"
+                )
+                conn.execute(
+                    "UPDATE schema_meta SET value='4' WHERE key='schema_version'"
+                )
+                conn.commit()
+                cols = {
+                    str(r[1])
+                    for r in conn.execute("PRAGMA table_info(packet_observations)").fetchall()
+                }
+                self.assertNotIn("last_hop_mqtt", cols)
+                self.assertEqual(read_schema_version(conn), 4)
+                migrate(conn)
+                self.assertEqual(read_schema_version(conn), SCHEMA_VERSION)
+                cols = {
+                    str(r[1])
+                    for r in conn.execute("PRAGMA table_info(packet_observations)").fetchall()
+                }
+                self.assertIn("last_hop_mqtt", cols)
+            finally:
+                conn.close()
+
     def test_migrate_v3_filled_db_to_v4(self) -> None:
         """Real v3 obs table (no direct_rf) + duplicates → v4 unique; resume-safe."""
         with tempfile.TemporaryDirectory() as td:

@@ -7,12 +7,16 @@ from __future__ import annotations
 import unittest
 
 from modules.lagebild_lines import (
+    classify_snr_raw,
+    edge_transports_for_path,
     extra_return_edges,
+    hop_marker_via_mqtt,
     hop_vertices,
     line_class,
     merge_traceroute_rows,
     parse_id_list,
     traceroute_hop_ids,
+    traceroute_should_display,
     undirected_hop_edges,
     tr_scope,
 )
@@ -192,6 +196,98 @@ class LagebildLinesTests(unittest.TestCase):
         )
         self.assertEqual(fwd, [origin, hop, bot])
         self.assertEqual(back, [])
+
+    def test_snr_classify_mqtt_heuristic_and_unknown(self) -> None:
+        self.assertEqual(classify_snr_raw(0), "mqtt")
+        self.assertEqual(classify_snr_raw(-128), "unknown")
+        self.assertEqual(classify_snr_raw(-32), "rf")
+        self.assertEqual(classify_snr_raw(40), "rf")
+
+    def test_chris_vm01_mixed_segments(self) -> None:
+        bot, vm = 0x066DB290, 0xC24C2BA4
+        fsh1 = int("e1dc4ec9", 16)
+        ot06 = int("a24adbbe", 16)
+        mn01 = int("ede55588", 16)
+        route = [fsh1, ot06, mn01]
+        snr_t = [0, -32, 0, 40]
+        vm02, mhr7, n3060 = 0x33C55370, 0x958DD8A6, 0x6C696C79
+        back = [vm02, mhr7, n3060]
+        snr_b = [48, -48, 32, 0]
+        fwd, back_ids = traceroute_hop_ids(
+            from_id=vm, to_id=bot, route=route, route_back=back, bot_ids={bot}
+        )
+        self.assertEqual(
+            edge_transports_for_path(fwd, route_ids=route, snr_raw=snr_t),
+            ["mqtt", "rf", "mqtt", "rf"],
+        )
+        self.assertEqual(
+            edge_transports_for_path(back_ids, route_ids=back, snr_raw=snr_b),
+            ["rf", "rf", "rf", "mqtt"],
+        )
+        self.assertTrue(
+            traceroute_should_display(
+                from_id=vm,
+                to_id=bot,
+                route=route,
+                route_back=back,
+                snr_towards=snr_t,
+                snr_back=snr_b,
+                bot_ids={bot},
+                last_hop_mqtt=0,
+            )
+        )
+        self.assertFalse(
+            traceroute_should_display(
+                from_id=vm,
+                to_id=bot,
+                route=route,
+                route_back=back,
+                snr_towards=snr_t,
+                snr_back=snr_b,
+                bot_ids={bot},
+                last_hop_mqtt=1,
+            )
+        )
+        self.assertFalse(
+            traceroute_should_display(
+                from_id=vm,
+                to_id=bot,
+                route=route,
+                route_back=back,
+                snr_towards=[0, 0, 0, 0],
+                snr_back=[0, 0, 0, 0],
+                bot_ids={bot},
+                last_hop_mqtt=0,
+            )
+        )
+        self.assertTrue(
+            traceroute_should_display(
+                from_id=bot,
+                to_id=vm,
+                route=[],
+                route_back=[],
+                snr_towards=[],
+                snr_back=[],
+                bot_ids={bot},
+                last_hop_mqtt=0,
+            )
+        )
+        self.assertEqual(
+            hop_marker_via_mqtt(
+                fsh1, fwd_ids=fwd, fwd_transport=["mqtt", "rf", "mqtt", "rf"]
+            ),
+            1,
+        )
+        self.assertEqual(
+            hop_marker_via_mqtt(
+                mhr7,
+                fwd_ids=fwd,
+                fwd_transport=["mqtt", "rf", "mqtt", "rf"],
+                back_ids=back_ids,
+                back_transport=["rf", "rf", "rf", "mqtt"],
+            ),
+            0,
+        )
 
 
 if __name__ == "__main__":
