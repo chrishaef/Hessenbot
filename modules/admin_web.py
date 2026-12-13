@@ -606,6 +606,94 @@ def create_app(
         resp.headers["Cache-Control"] = "public, max-age=86400"
         return resp
 
+    @app.route("/api/public/lagebild/vector/style/<name>")
+    @limiter.limit("60 per minute")
+    def api_public_lagebild_vector_style(name: str):
+        from flask import Response
+
+        from modules.lagebild_vector import get_rewritten_style
+        from modules.web_lagebild import lagebild_access_allowed
+
+        if not lagebild_access_allowed(current_user=current_user):
+            return ("Forbidden", 403)
+        data = get_rewritten_style(name)
+        if not data:
+            return ("", 404)
+        resp = Response(data, mimetype="application/json")
+        resp.headers["Cache-Control"] = "public, max-age=300"
+        return resp
+
+    @app.route("/api/public/lagebild/vector/tiles/<int:z>/<int:x>/<int:y>")
+    @limiter.limit("120 per minute")
+    def api_public_lagebild_vector_tile(z: int, x: int, y: int):
+        from flask import Response
+
+        from modules.lagebild_vector import get_vector_tile_bytes
+        from modules.web_lagebild import lagebild_access_allowed, resolve_bot_center
+
+        if not lagebild_access_allowed(current_user=current_user):
+            return ("Forbidden", 403)
+        center = resolve_bot_center()
+        data = get_vector_tile_bytes(
+            z,
+            x,
+            y,
+            lat=float(center.get("lat") or 50.0),
+            lon=float(center.get("lon") or 9.0),
+            radius_km=100,
+        )
+        if not data:
+            return ("", 404)
+        resp = Response(data, mimetype="application/x-protobuf")
+        resp.headers["Cache-Control"] = "public, max-age=86400"
+        return resp
+
+    @app.route("/api/public/lagebild/vector/glyphs/<path:fontstack>/<range_id>.pbf")
+    @limiter.limit("120 per minute")
+    def api_public_lagebild_vector_glyphs(fontstack: str, range_id: str):
+        from flask import Response
+
+        from modules.lagebild_vector import get_vector_glyphs
+        from modules.web_lagebild import lagebild_access_allowed
+
+        if not lagebild_access_allowed(current_user=current_user):
+            return ("Forbidden", 403)
+        data = get_vector_glyphs(fontstack, range_id)
+        if not data:
+            return ("", 404)
+        resp = Response(data, mimetype="application/x-protobuf")
+        resp.headers["Cache-Control"] = "public, max-age=86400"
+        return resp
+
+    @app.route("/api/public/lagebild/vector/sprite/<name>@2x.png")
+    @app.route("/api/public/lagebild/vector/sprite/<name>@2x.json")
+    @app.route("/api/public/lagebild/vector/sprite/<name>.png")
+    @app.route("/api/public/lagebild/vector/sprite/<name>.json")
+    @limiter.limit("60 per minute")
+    def api_public_lagebild_vector_sprite(name: str):
+        from flask import Response
+
+        from modules.lagebild_vector import get_vector_sprite
+        from modules.web_lagebild import lagebild_access_allowed
+
+        if not lagebild_access_allowed(current_user=current_user):
+            return ("Forbidden", 403)
+        path = request.path
+        suffix = ".png"
+        if path.endswith("@2x.json"):
+            suffix = "@2x.json"
+        elif path.endswith("@2x.png"):
+            suffix = "@2x.png"
+        elif path.endswith(".json"):
+            suffix = ".json"
+        data = get_vector_sprite(name, suffix)
+        if not data:
+            return ("", 404)
+        mime = "image/png" if suffix.endswith(".png") else "application/json"
+        resp = Response(data, mimetype=mime)
+        resp.headers["Cache-Control"] = "public, max-age=86400"
+        return resp
+
     @app.route("/api/public/dashboard-live")
     @limiter.limit("30 per minute")
     def api_public_dashboard_live():

@@ -715,16 +715,31 @@ def map_payload_fields(
     native_max = min(ZOOM_MAX, detail_max_zoom(detail))
     light_ok = bool(enabled) and tiles_configured(settings, STYLE_LIGHT)
     dark_ok = bool(enabled) and tiles_configured(settings, STYLE_DARK)
-    ready = light_ok or dark_ok
+    from modules.lagebild_vector import (
+        proxy_vector_style_url,
+        vector_attribution,
+        vector_configured,
+    )
+
+    vector_ok = bool(enabled) and vector_configured(settings)
+    ready = vector_ok or light_ok or dark_ok
     light_url = proxy_tile_url_template(STYLE_LIGHT) if light_ok else ""
     dark_url = proxy_tile_url_template(STYLE_DARK) if dark_ok else ""
+    attr = ""
+    if vector_ok:
+        attr = vector_attribution(settings)
+    elif ready:
+        attr = map_attribution(settings)
     return {
         "opacity_default": opacity,
         "tile_url": light_url or dark_url,
         "tile_url_light": light_url,
         "tile_url_dark": dark_url,
+        "vector_ready": vector_ok,
+        "vector_style_light": proxy_vector_style_url("phosphor-light") if vector_ok else "",
+        "vector_style_dark": proxy_vector_style_url("phosphor-dark") if vector_ok else "",
         "tile_ready": ready,
-        "attribution": map_attribution(settings) if ready else "",
+        "attribution": attr,
         "zoom": z,
         "zoom_min": ZOOM_MIN,
         # Native tile ceiling; client may overscale above this to match radar km/px.

@@ -653,7 +653,8 @@ def render_lagebild_page(*, settings: Any = None) -> str:
     opacity = max(0, min(100, int(getattr(settings, "lagebild_map_opacity_default", 45) or 45)))
     return f"""
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css" crossorigin="">
-<link rel="stylesheet" href="/static/portal/lagebild.css?v=10">
+<link rel="stylesheet" href="/static/vendor/maplibre/maplibre-gl.css">
+<link rel="stylesheet" href="/static/portal/lagebild.css?v=11">
 <div class="lagebild" id="lagebild-root"
      data-api="/api/public/lagebild"
      data-radius="{radius}"
@@ -703,7 +704,9 @@ def render_lagebild_page(*, settings: Any = None) -> str:
   <p class="lagebild-attribution" id="lagebild-attribution" hidden></p>
 </div>
 <script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
-<script src="/static/portal/lagebild-geo.js?v=10"></script>
-<script src="/static/portal/lagebild-map-life.js?v=10"></script>
-<script src="/static/portal/lagebild-radar.js?v=10"></script>
+<script src="/static/vendor/maplibre/maplibre-gl.js"></script>
+<script src="/static/portal/lagebild-geo.js?v=11"></script>
+<script src="/static/portal/lagebild-map-life.js?v=11"></script>
+<script src="/static/portal/lagebild-vector-layers.js?v=11"></script>
+<script src="/static/portal/lagebild-radar.js?v=11"></script>
 """

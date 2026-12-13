@@ -788,6 +788,14 @@ try:
         os.environ.get('HESSENBOT_TILE_USER_AGENT', '').strip()
         or (config.get('lagebild', 'tileUserAgent', fallback='') or '').strip()
     )
+    lagebild_vector_style_osm = (
+        os.environ.get('HESSENBOT_VECTOR_STYLE_OSM', '').strip()
+        or (config.get('lagebild', 'vectorStyleOsm', fallback='') or '').strip()
+    )
+    lagebild_vector_style_dark = (
+        os.environ.get('HESSENBOT_VECTOR_STYLE_DARK', '').strip()
+        or (config.get('lagebild', 'vectorStyleDark', fallback='') or '').strip()
+    )
     lagebild_tile_attribution = (
         config.get('lagebild', 'tileAttribution', fallback='') or ''
     ).strip()

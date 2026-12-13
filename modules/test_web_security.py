@@ -122,6 +122,7 @@ class SecurityHeaderTests(unittest.TestCase):
         h = ws.security_headers_for_request(req, enabled=True, trust_cloudflare=True)
         self.assertEqual(h.get("X-Frame-Options"), "DENY")
         self.assertIn("frame-ancestors 'none'", h.get("Content-Security-Policy", ""))
+        self.assertIn("worker-src 'self' blob:", h.get("Content-Security-Policy", ""))
         self.assertEqual(h.get("X-Content-Type-Options"), "nosniff")
         self.assertIn("Strict-Transport-Security", h)
 

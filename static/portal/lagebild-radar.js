@@ -37,12 +37,17 @@
     pollDebounceTimer: null,
     tileGen: 0,
     pendingOldLayers: [],
+    glMap: null,
+    glStyleUrl: "",
+    engine: "",
   };
 
   var PREFS_KEY = "hessenbot-lagebild-prefs";
 
   var geo = typeof LagebildGeo !== "undefined" ? LagebildGeo : null;
   var mapLife = typeof LagebildMapLife !== "undefined" ? LagebildMapLife : null;
+  var vectorLayers =
+    typeof LagebildVectorLayers !== "undefined" ? LagebildVectorLayers : null;
   var TWO_PI = Math.PI * 2;
   var SWEEP_STEP = 0.012;
   var RADAR_RADIUS_FRAC = geo ? geo.RADAR_RADIUS_FRAC : 0.46;
@@ -139,6 +144,7 @@
       "lagebild-basemap--detail-2"
     );
     basemap.classList.add("lagebild-basemap--detail-" + tier);
+    applyVectorDetail(tier);
   }
 
   function applyDetailNativeZoom() {
@@ -681,6 +687,93 @@
     });
   }
 
+  function vectorStyleUrl(mapInfo) {
+    if (!mapInfo) return "";
+    if (portalTheme() === "dark") {
+      return mapInfo.vector_style_dark || mapInfo.vector_style_light || "";
+    }
+    return mapInfo.vector_style_light || mapInfo.vector_style_dark || "";
+  }
+
+  function vectorSupported() {
+    if (typeof maplibregl === "undefined") return false;
+    if (typeof maplibregl.supported === "function") {
+      try {
+        return !!maplibregl.supported();
+      } catch (e) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function applyVectorDetail(tier) {
+    if (!state.glMap || typeof state.glMap.getStyle !== "function") return;
+    if (vectorLayers && typeof state.glMap.isStyleLoaded === "function" && !state.glMap.isStyleLoaded()) {
+      return;
+    }
+    var t = tier;
+    if (t == null) t = geo ? geo.detailVisualTier(detailEl && detailEl.value) : 1;
+    var style = state.glMap.getStyle();
+    var layers = (style && style.layers) || [];
+    var i;
+    for (i = 0; i < layers.length; i++) {
+      var vis = vectorLayers ? vectorLayers.visibilityFor(layers[i], t) : "visible";
+      try {
+        state.glMap.setLayoutProperty(layers[i].id, "visibility", vis);
+      } catch (e2) {
+        /* ignore */
+      }
+    }
+  }
+
+  function syncVectorBasemap(data, lat, lon, zoom) {
+    var mapInfo = (data && data.map) || {};
+    var styleUrl = vectorStyleUrl(mapInfo);
+    if (!styleUrl || !vectorSupported()) return false;
+    if (state.map && !state.glMap) return false;
+    basemap.classList.add("lagebild-basemap--tiles");
+    if (!state.glMap) {
+      state.glMap = new maplibregl.Map({
+        container: basemap,
+        style: styleUrl,
+        center: [lon, lat],
+        zoom: zoom,
+        interactive: false,
+        attributionControl: false,
+        fadeDuration: 0,
+        maxTileCacheSize: 60,
+        antialias: false,
+        refreshExpiredTiles: false,
+      });
+      state.glStyleUrl = styleUrl;
+      state.engine = "maplibre";
+      state.glMap.on("load", function () {
+        applyVectorDetail();
+      });
+      state.glMap.on("style.load", function () {
+        applyVectorDetail();
+      });
+      return true;
+    }
+    try {
+      state.glMap.jumpTo({ center: [lon, lat], zoom: zoom });
+    } catch (e) {
+      /* ignore */
+    }
+    if (state.glStyleUrl !== styleUrl) {
+      state.glStyleUrl = styleUrl;
+      try {
+        state.glMap.setStyle(styleUrl, { diff: true });
+      } catch (e3) {
+        /* keep previous style */
+      }
+    } else {
+      applyVectorDetail();
+    }
+    return true;
+  }
+
   function makeTileLayer(tileTpl, zminView, zNativeMin, zNativeMax, zmaxView) {
     return L.tileLayer(tileTpl, {
       minZoom: zminView,
@@ -697,7 +790,7 @@
   }
 
   function syncBasemap(data) {
-    if (!basemap || typeof L === "undefined") return;
+    if (!basemap) return;
     var mapInfo = (data && data.map) || {};
     if (attrEl) {
       if (mapInfo.attribution) {
@@ -709,8 +802,10 @@
       }
     }
     var baseTile = tileUrlForTheme(mapInfo);
-    if (!mapInfo.tile_ready || !baseTile) {
-      if (mapLife ? mapLife.keepMapWhenTilesUnready(!!state.map) : state.map) {
+    var hasGl = !!state.glMap;
+    var hasLeaflet = !!state.map;
+    if (!mapInfo.tile_ready && !mapInfo.vector_ready) {
+      if (mapLife ? mapLife.keepMapWhenTilesUnready(hasGl || hasLeaflet) : hasGl || hasLeaflet) {
         return;
       }
       basemap.classList.remove("lagebild-basemap--tiles");
@@ -739,6 +834,14 @@
       VIEW_ZOOM_MIN,
       VIEW_ZOOM_MAX
     );
+    if (mapInfo.vector_ready && (hasGl || (!hasLeaflet && vectorSupported()))) {
+      if (syncVectorBasemap(data, lat, lon, zoom)) return;
+    }
+    if (typeof L === "undefined") return;
+    if (!baseTile) {
+      if (hasGl || hasLeaflet) return;
+      return;
+    }
     var tileTpl = mapTileTpl(baseTile);
     var key = mapIdentity(portalTheme(), lat, lon, tileTpl);
     basemap.classList.add("lagebild-basemap--tiles");
@@ -956,5 +1059,7 @@
     mapIdentity: mapIdentity,
     mapTileTpl: mapTileTpl,
     syncBasemap: syncBasemap,
+    applyVectorDetail: applyVectorDetail,
+    vectorStyleUrl: vectorStyleUrl,
   };
 })();

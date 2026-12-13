@@ -9,6 +9,10 @@ Notable changes for Hessenbot (Meshhessen). Format inspired by [Keep a Changelog
 - **Lagebild Linien**: Traceroutes als gestrichelter Hop-Pfad (Bot kräftig, mitgehörte fremde TR dünner/blasser); durchgezogen nur Bot↔Node; POSITION/Broadcast nur Marker; Direktfunk-Glow; TX nach Send-Return im Mesh-Store (`packet_id`-Dedup). Schema v4: `direct_rf`/`directed` an Observations, Unique-Index `packet_id`
 - **Lagebild Steuerung**: Historie/Live-Modus entfernt; Anzeigezeit per Regler 1–90 min (Radar-Sweep + Verblassen); Detail regelt sichtbare Kachel-Schärfe (Stufen z9–11) und Kontrast ohne Maßstabsänderung
 
+### Added
+
+- **Lagebild Vektorkacheln:** MapLibre (vendored) + Same-Origin-Proxy für Style/MVT/Glyphen/Sprites; Phosphor-Stil hell/dunkel; Detail schaltet Layer-Gruppen; Raster bleibt Fallback wenn Vektor nicht konfiguriert
+
 ### Fixed
 
 - **Lagebild Karte bleibt beim Radius:** eine Leaflet-Instanz; Radius nur `setView` (Maßstab 0,46); `radius_km` nicht in der Kachel-URL; `map.remove` nicht bei Poll/`tile_ready=false`; Theme wechselt die Schicht erst nach Laden der neuen Kacheln
