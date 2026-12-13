@@ -716,8 +716,8 @@ try:
     dataPersistence_enabled = config.getboolean('dataPersistence', 'enabled', fallback=True) # default True
     dataPersistence_interval = config.getint('dataPersistence', 'interval', fallback=300) # default 300 seconds (5 minutes)
 
-    # Shared mesh observation / telemetry SQLite store (Lagebild foundation).
-    # Default enabled=False: no DB file, no behaviour change until PR-2+ wires ingest.
+    # Shared mesh observation / telemetry SQLite store (Lagebild + ingest).
+    # Default enabled=False: no DB file / no RX ingest (no silent behaviour change).
     mesh_store_enabled = config.getboolean('meshStore', 'enabled', fallback=False)
     mesh_store_db = (
         config.get('meshStore', 'db', fallback='data/mesh_store.db') or 'data/mesh_store.db'
@@ -746,6 +746,13 @@ try:
         mesh_store_telemetry_raw_retain_hours = 1
     if mesh_store_telemetry_raw_retain_hours > 87600:
         mesh_store_telemetry_raw_retain_hours = 87600
+    mesh_store_retention_interval_seconds = config.getint(
+        'meshStore', 'retentionIntervalSeconds', fallback=3600
+    )
+    if mesh_store_retention_interval_seconds < 60:
+        mesh_store_retention_interval_seconds = 60
+    if mesh_store_retention_interval_seconds > 604800:
+        mesh_store_retention_interval_seconds = 604800
 except Exception as e:
     print(f"System: Error reading config file: {e}")
     print("System: Check the config.ini against config.template file for missing sections or values.")

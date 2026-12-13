@@ -113,6 +113,7 @@ class MeshStoreConfig:
     packet_retain_days: int = 30
     telemetry_retain_days: int = 90
     telemetry_raw_retain_hours: int = 72
+    retention_interval_seconds: int = 3600
     queue_maxsize: int = 10_000
     batch_size: int = 100
     flush_interval_s: float = 0.5
@@ -186,6 +187,13 @@ def config_from_module_settings(settings: Any) -> MeshStoreConfig:
         telemetry_retain_days=max(1, int(getattr(settings, "mesh_store_telemetry_retain_days", 90) or 90)),
         telemetry_raw_retain_hours=max(
             1, int(getattr(settings, "mesh_store_telemetry_raw_retain_hours", 72) or 72)
+        ),
+        retention_interval_seconds=max(
+            60,
+            min(
+                86400 * 7,
+                int(getattr(settings, "mesh_store_retention_interval_seconds", 3600) or 3600),
+            ),
         ),
     )
 
@@ -284,6 +292,7 @@ class MeshStore:
         self._q: queue.Queue[Optional[tuple[str, Any]]] = queue.Queue(maxsize=max(1, cfg.queue_maxsize))
         self._thread: Optional[threading.Thread] = None
         self._stop = threading.Event()
+        self._retention_pending = threading.Event()
         self._started = False
         self._lock = threading.Lock()
         self._drop_lock = threading.Lock()
@@ -394,7 +403,11 @@ class MeshStore:
         return self._enqueue("telemetry", record)
 
     def enqueue_retention(self) -> bool:
-        return self._enqueue("retention", None)
+        """Mark retention pending outside the RX queue so floods cannot starve it."""
+        if not self.cfg.enabled or not self._started:
+            return False
+        self._retention_pending.set()
+        return True
 
     def run_retention_now(self) -> dict[str, int]:
         """Run retention synchronously (tests / maintenance)."""
@@ -423,6 +436,12 @@ class MeshStore:
                     kind,
                 )
             return False
+
+    def _run_pending_retention(self, conn: sqlite3.Connection) -> None:
+        if not self._retention_pending.is_set():
+            return
+        self._retention_pending.clear()
+        self._apply_retention(conn)
 
     def _open_writer_conn(self) -> sqlite3.Connection:
         conn = connect_db(self.db_path, busy_timeout_ms=self.cfg.busy_timeout_ms)
@@ -459,14 +478,17 @@ class MeshStore:
                             batch.clear()
                             last_flush = time.monotonic()
                             consecutive_errors = 0
+                        self._run_pending_retention(conn)
                         if self._stop.is_set():
                             break
                         continue
                     kind, payload = item
+                    # Legacy "retention" queue items (pre-pending-flag) still supported.
                     if kind == "retention":
                         if batch:
                             self._flush_batch(conn, batch)
                             batch.clear()
+                        self._retention_pending.clear()
                         self._apply_retention(conn)
                         last_flush = time.monotonic()
                         consecutive_errors = 0
@@ -480,6 +502,7 @@ class MeshStore:
                         batch.clear()
                         last_flush = time.monotonic()
                         consecutive_errors = 0
+                        self._run_pending_retention(conn)
                 except (sqlite3.Error, MeshStoreError):
                     consecutive_errors += 1
                     logger.exception(
@@ -522,6 +545,7 @@ class MeshStore:
                         if batch:
                             self._flush_batch(conn, batch)
                             batch.clear()
+                        self._retention_pending.clear()
                         self._apply_retention(conn)
                     else:
                         batch.append((kind, payload))
@@ -541,6 +565,10 @@ class MeshStore:
                         conn.rollback()
                     except sqlite3.Error:
                         pass
+            try:
+                self._run_pending_retention(conn)
+            except (sqlite3.Error, MeshStoreError):
+                logger.exception("System: mesh_store retention on stop failed")
         finally:
             if conn is not None:
                 try:

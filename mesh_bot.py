@@ -1738,6 +1738,15 @@ def onReceive(packet, interface):
                         transport_mechanism,
                     )
 
+            # Mesh-store: TEXT after hop enrichment (message body not stored).
+            if my_settings.mesh_store_enabled:
+                try:
+                    from modules.mesh_store.ingest import try_ingest_after_dedup
+
+                    try_ingest_after_dedup(packet, hop_count=hop_count)
+                except Exception as e:
+                    logger.debug(f"System: mesh_store text ingest failed: {e}")
+
             if (
                 hop_start == hop_limit
                 and "lora" in str(transport_mechanism).lower()
@@ -2014,6 +2023,16 @@ def onReceive(packet, interface):
                         readMe = f"DM from {get_name_from_number(message_from_id, 'short', rxNode)}: {message_string}"
                         tts_read_queue.append(readMe)
         else:
+            # Mesh-store after dedup (NODEINFO/POSITION/TELEMETRY/TRACEROUTE).
+            # MQTT rate counting stays before dedup (record_rx); observations are
+            # logical packets and must not double-insert MQTT+UDP copies.
+            if my_settings.mesh_store_enabled:
+                try:
+                    from modules.mesh_store.ingest import try_ingest_after_dedup
+
+                    try_ingest_after_dedup(packet)
+                except Exception as e:
+                    logger.debug(f"System: mesh_store metadata ingest failed: {e}")
             # Evaluate non TEXT_MESSAGE_APP packets
             consumeMetadata(packet, rxNode, channel_number)
     except Exception as e:
@@ -2040,6 +2059,13 @@ async def main():
         if my_settings.web_admin_enabled:
             from modules.admin_web import start_admin_web_background
             start_admin_web_background()
+        if my_settings.mesh_store_enabled:
+            try:
+                from modules.mesh_store.ingest import start_from_settings
+
+                start_from_settings(my_settings)
+            except Exception as e:
+                logger.debug(f"System: mesh_store start failed: {e}")
         # Create core tasks
         tasks.append(asyncio.create_task(start_rx(), name="mesh_rx"))
         tasks.append(asyncio.create_task(watchdog(), name="watchdog"))
@@ -2047,6 +2073,16 @@ async def main():
         # Add optional tasks
         if my_settings.dataPersistence_enabled:
             tasks.append(asyncio.create_task(dataPersistenceLoop(), name="data_persistence"))
+        if my_settings.mesh_store_enabled:
+            # N4: dedicated cadence; persistence loop also ticks (interval-gated).
+            from modules.mesh_store.ingest import mesh_store_retention_loop
+
+            tasks.append(
+                asyncio.create_task(
+                    mesh_store_retention_loop(my_settings),
+                    name="mesh_store_retention",
+                )
+            )
 
         if my_settings.file_monitor_enabled:
             tasks.append(asyncio.create_task(handleFileWatcher(), name="file_monitor"))

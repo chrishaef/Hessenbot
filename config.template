@@ -552,7 +552,7 @@ interval = 300
 
 [meshStore]
 # Shared SQLite store for mesh observations / traceroute paths / telemetry
-# (Lagebild + later monitoring). False = no DB file created (default: no behaviour change).
+# (Lagebild + later monitoring). False = no DB/ingest (default: no behaviour change).
 enabled = False
 # Path under the repo (or absolute). Created on first start() when enabled; do not commit.
 db = data/mesh_store.db
@@ -563,6 +563,8 @@ packetRetainDays = 30
 # Keep telemetry samples this many days (clamped 1–3650; raw-hours reserved for later downsampling).
 telemetryRetainDays = 90
 telemetryRawRetainHours = 72
+# How often to enqueue retention/trim while the bot runs (seconds, clamped 60–604800).
+retentionIntervalSeconds = 3600
 
 [webAdmin]
 # Flask UI: http://<host>:<port>/ = Statistik (öffentlich), /admin = Login-Backend; /login → /admin

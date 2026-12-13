@@ -1,5 +1,6 @@
 # Shared SQLite mesh store (Lagebild observations + telemetry foundation).
-# PR-1: schema, WAL, writer queue, retention — no RX ingest yet.
+# PR-1: schema, WAL, writer queue, retention.
+# PR-2: RX ingest + retention scheduler.
 
 from __future__ import annotations
 
@@ -14,6 +15,8 @@ from modules.mesh_store.store import (
     TelemetryRecord,
     TracerouteRecord,
     config_from_module_settings,
+    get_or_create_store,
+    reset_default_store_for_tests,
 )
 
 __all__ = [
@@ -27,4 +30,6 @@ __all__ = [
     "TracerouteRecord",
     "NodeRecord",
     "config_from_module_settings",
+    "get_or_create_store",
+    "reset_default_store_for_tests",
 ]
