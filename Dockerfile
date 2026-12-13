@@ -14,7 +14,8 @@ RUN apt-get update && \
         gettext \
         tzdata \
         locales \
-        nano && \
+        nano \
+        sqlite3 && \
     sed -i 's/^# *\(en_US.UTF-8 UTF-8\)/\1/' /etc/locale.gen && \
     locale-gen en_US.UTF-8 && \
     rm -rf /var/lib/apt/lists/*

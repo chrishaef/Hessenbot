@@ -89,6 +89,7 @@ Vollständige Modul-Tabelle: [modules/README.md](../modules/README.md).
 | Scheduler | `schedule` | Intervall-Jobs |
 | Radio-Daemon | `meshtasticd` | OBS Debian, TCP 4403 |
 | ACP-User | SQLite | `data/web_admin_users.db` |
+| Mesh-Store / Diagnose | CLI `sqlite3` (apt) | Backups z. B. `sqlite3 data/mesh_store.db ".backup …"` |
 | Container | Docker / Compose | optional, siehe `Dockerfile` |
 
 Abhängigkeiten: [`requirements.txt`](../requirements.txt). Pinning erfolgt über die installierte Umgebung, nicht über Lockfile.

@@ -47,6 +47,12 @@ class UpdateHbPythonTests(unittest.TestCase):
         self.assertNotIn("python3 -m modules.config_backup_prune", text)
         self.assertNotIn("python3 -m modules.bootstrap_pw_migrate", text)
 
+    def test_update_sh_ensures_sqlite3_nonfatal(self):
+        text = _UPDATE_SH.read_text(encoding="utf-8")
+        self.assertIn("command -v sqlite3", text)
+        self.assertIn("apt-get install -y --no-install-recommends sqlite3", text)
+        self.assertIn("WARN: could not install sqlite3 (non-fatal).", text)
+
     def test_prefers_venv_python_over_system(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)

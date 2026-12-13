@@ -14,7 +14,7 @@ install_base_packages() {
     step "Basispakete"
     apt_run update
     apt_run install --no-install-recommends \
-        ca-certificates curl gnupg git openssl \
+        ca-certificates curl gnupg git openssl sqlite3 \
         python3 python3-venv python3-dev build-essential libffi-dev
 }
 

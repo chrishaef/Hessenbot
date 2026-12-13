@@ -178,6 +178,11 @@ then
     printf "curl not found, trying 'apt-get install curl'\n"
     sudo apt-get install curl
 fi
+if ! command -v sqlite3 &> /dev/null
+then
+    printf "sqlite3 not found, trying 'apt-get install sqlite3'\n"
+    sudo apt-get install sqlite3
+fi
 
 # check if we are in /opt/Hessenbot
 if [[ "$program_path" != "/opt/Hessenbot" ]]; then
