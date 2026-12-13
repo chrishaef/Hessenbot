@@ -288,15 +288,16 @@ def collect_lagebild_payload(
 
         # Dual-path: RF in window → green; else MQTT in window → purple.
         # MQTT-off still shows Dual-Nodes that were heard on Funk in the window.
+        # Prefer bare `>= ?` (NULL fails the compare) so indexes stay usable (K1).
         if include_mqtt:
             node_window_sql = (
-                "AND (COALESCE(last_heard_rf, 0) >= ? OR COALESCE(last_heard_mqtt, 0) >= ? "
+                "AND (last_heard_rf >= ? OR last_heard_mqtt >= ? "
                 "OR (role IN (2, 3, 4, 11) AND last_heard >= ?))"
             )
             node_params: tuple = (cut, cut, cut, lat_min, lat_max, lon_min, lon_max, _NODES_ROW_CAP)
         else:
             node_window_sql = (
-                "AND (COALESCE(last_heard_rf, 0) >= ? "
+                "AND (last_heard_rf >= ? "
                 "OR (role IN (2, 3, 4, 11) AND last_heard >= ?))"
             )
             node_params = (cut, cut, lat_min, lat_max, lon_min, lon_max, _NODES_ROW_CAP)
@@ -344,14 +345,6 @@ def collect_lagebild_payload(
                     "short_name": n["short_name"] or "",
                     "via_mqtt": via,
                     "last_heard": display_heard,
-                    "last_heard_rf": (
-                        float(n["last_heard_rf"]) if n["last_heard_rf"] is not None else None
-                    ),
-                    "last_heard_mqtt": (
-                        float(n["last_heard_mqtt"])
-                        if n["last_heard_mqtt"] is not None
-                        else None
-                    ),
                     "is_router": is_router,
                     "dist_km": round(dist, 2),
                 }

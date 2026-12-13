@@ -312,8 +312,21 @@ def _nodes_has_column(conn: sqlite3.Connection, name: str) -> bool:
     return name in cols
 
 
+_V3_BACKFILL_BATCH = 5_000
+
+
 def _migrate_to_v3(conn: sqlite3.Connection) -> None:
-    """Add last_heard_rf/mqtt and backfill from sticky via_mqtt + observations."""
+    """Add last_heard_rf/mqtt; backfill RF only from pure-RF obs (via_mqtt=0).
+
+    Observation ``via_mqtt`` is the path bit (crossed MQTT), not last-hop transport.
+    - ``last_heard_rf``: only MAX(ts) where obs.via_mqtt=0. Never copy ``last_heard``
+      (sticky HF Dual-Nodes often have MQTT-fresh ``last_heard`` → false green).
+    - ``last_heard_mqtt``: MAX(ts) where obs.via_mqtt=1 (weak path-bit hint), then
+      sticky ``via_mqtt=1`` nodes may copy ``last_heard`` when still NULL.
+    Aggregates observations once (GROUP BY), then batched UPDATEs against the temp
+    table so start/migrate does not run per-node scans on the full obs table.
+    """
+    t0 = time.time()
     if not _nodes_has_column(conn, "last_heard_rf"):
         conn.execute("ALTER TABLE nodes ADD COLUMN last_heard_rf REAL")
     if not _nodes_has_column(conn, "last_heard_mqtt"):
@@ -324,35 +337,90 @@ def _migrate_to_v3(conn: sqlite3.Connection) -> None:
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_nodes_last_heard_mqtt ON nodes(last_heard_mqtt)"
     )
-    # Best-effort: obs.via_mqtt is path-bit (crossed MQTT), not last-hop. Use as hint,
-    # then fall back to sticky node.via_mqtt + last_heard for rows still empty.
-    conn.execute(
-        """
-        UPDATE nodes SET last_heard_rf = (
-          SELECT MAX(ts) FROM packet_observations
-          WHERE from_id = nodes.node_id AND via_mqtt = 0
-        )
-        WHERE last_heard_rf IS NULL
-        """
-    )
-    conn.execute(
-        """
-        UPDATE nodes SET last_heard_mqtt = (
-          SELECT MAX(ts) FROM packet_observations
-          WHERE from_id = nodes.node_id AND via_mqtt = 1
-        )
-        WHERE last_heard_mqtt IS NULL
-        """
-    )
-    conn.execute(
-        "UPDATE nodes SET last_heard_rf = last_heard "
-        "WHERE last_heard_rf IS NULL AND via_mqtt = 0"
-    )
-    conn.execute(
-        "UPDATE nodes SET last_heard_mqtt = last_heard "
-        "WHERE last_heard_mqtt IS NULL AND via_mqtt = 1"
-    )
     conn.commit()
+
+    conn.execute("DROP TABLE IF EXISTS _mesh_v3_obs_max")
+    conn.execute(
+        """
+        CREATE TEMP TABLE _mesh_v3_obs_max AS
+        SELECT from_id AS node_id,
+               MAX(CASE WHEN via_mqtt = 0 THEN ts END) AS max_rf,
+               MAX(CASE WHEN via_mqtt = 1 THEN ts END) AS max_mqtt
+        FROM packet_observations
+        GROUP BY from_id
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_mesh_v3_obs_max_node "
+        "ON _mesh_v3_obs_max(node_id)"
+    )
+
+    node_ids = [
+        int(r[0])
+        for r in conn.execute(
+            "SELECT node_id FROM nodes WHERE last_heard_rf IS NULL OR last_heard_mqtt IS NULL "
+            "ORDER BY node_id"
+        ).fetchall()
+    ]
+    filled_rf = 0
+    filled_mqtt = 0
+    for i in range(0, len(node_ids), _V3_BACKFILL_BATCH):
+        batch = node_ids[i : i + _V3_BACKFILL_BATCH]
+        placeholders = ",".join("?" * len(batch))
+        cur = conn.execute(
+            f"""
+            UPDATE nodes SET last_heard_rf = (
+              SELECT max_rf FROM _mesh_v3_obs_max
+              WHERE _mesh_v3_obs_max.node_id = nodes.node_id
+            )
+            WHERE last_heard_rf IS NULL
+              AND node_id IN ({placeholders})
+              AND EXISTS (
+                SELECT 1 FROM _mesh_v3_obs_max o
+                WHERE o.node_id = nodes.node_id AND o.max_rf IS NOT NULL
+              )
+            """,
+            batch,
+        )
+        filled_rf += int(cur.rowcount or 0)
+        cur = conn.execute(
+            f"""
+            UPDATE nodes SET last_heard_mqtt = (
+              SELECT max_mqtt FROM _mesh_v3_obs_max
+              WHERE _mesh_v3_obs_max.node_id = nodes.node_id
+            )
+            WHERE last_heard_mqtt IS NULL
+              AND node_id IN ({placeholders})
+              AND EXISTS (
+                SELECT 1 FROM _mesh_v3_obs_max o
+                WHERE o.node_id = nodes.node_id AND o.max_mqtt IS NOT NULL
+              )
+            """,
+            batch,
+        )
+        filled_mqtt += int(cur.rowcount or 0)
+        # Sticky MQTT-only: last_heard is trustworthy when via_mqtt stayed 1.
+        # Never do the same for RF (W1).
+        cur = conn.execute(
+            f"""
+            UPDATE nodes SET last_heard_mqtt = last_heard
+            WHERE last_heard_mqtt IS NULL AND via_mqtt = 1
+              AND node_id IN ({placeholders})
+            """,
+            batch,
+        )
+        filled_mqtt += int(cur.rowcount or 0)
+        conn.commit()
+
+    conn.execute("DROP TABLE IF EXISTS _mesh_v3_obs_max")
+    conn.commit()
+    logger.info(
+        "System: mesh_store v3 backfill nodes=%s rf_rows=%s mqtt_rows=%s took=%.2fs",
+        len(node_ids),
+        filled_rf,
+        filled_mqtt,
+        time.time() - t0,
+    )
 
 
 class MeshStore:
@@ -444,10 +512,17 @@ class MeshStore:
         logger.info("System: mesh_store writer stopped path=%s", self.db_path)
 
     def connect_readonly(self) -> sqlite3.Connection:
-        """Open a short-lived connection for reads (caller closes)."""
+        """Open a short-lived connection for reads (caller closes).
+
+        When the writer is already running, skip migrate — ``start()`` owns
+        schema upgrades (incl. heavy v3 backfill). Otherwise migrate so a
+        standalone read of an older file still upgrades safely.
+        """
         if not self.cfg.enabled and not os.path.isfile(self.db_path):
             raise FileNotFoundError(self.db_path)
         conn = connect_db(self.db_path, busy_timeout_ms=self.cfg.busy_timeout_ms)
+        if self._started:
+            return conn
         try:
             migrate(conn)
         except SchemaTooNewError:
