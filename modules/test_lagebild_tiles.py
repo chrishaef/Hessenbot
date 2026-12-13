@@ -507,6 +507,8 @@ class TileCacheTests(unittest.TestCase):
         self.assertIn("style=light", info["tile_url_light"])
         self.assertIn("style=dark", info["tile_url_dark"])
         self.assertIn("/api/public/lagebild/tiles/", info["tile_url_light"])
+        self.assertNotIn("radius_km", info["tile_url_light"])
+        self.assertNotIn("radius_km", info["tile_url_dark"])
 
 
 class TileRouteTests(unittest.TestCase):
@@ -572,6 +574,25 @@ class TileRouteTests(unittest.TestCase):
         self.assertEqual(resp.data, blob)
         fetch.assert_not_called()
 
+    def test_route_without_radius_query_uses_max_region(self) -> None:
+        x, y = _frankfurt_z8()
+        blob = _png(71)
+        tiles.write_cached_tile(8, x, y, blob, root=self.root, max_mb=16, style="light")
+        with mock.patch("modules.web_lagebild.lagebild_access_allowed", return_value=True), mock.patch(
+            "modules.web_lagebild.resolve_bot_center",
+            return_value={"lat": 50.1, "lon": 8.7},
+        ), mock.patch(
+            "modules.lagebild_tiles.cache_root", return_value=self.root
+        ), mock.patch.object(
+            tiles, "fetch_upstream_tile"
+        ) as fetch:
+            resp = self.client.get(
+                f"/api/public/lagebild/tiles/8/{x}/{y}.png?style=light"
+            )
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.data, blob)
+        fetch.assert_not_called()
+
     def test_route_403_when_access_denied(self) -> None:
         with mock.patch("modules.web_lagebild.lagebild_access_allowed", return_value=False):
             resp = self.client.get("/api/public/lagebild/tiles/8/1/1.png")
@@ -589,6 +610,8 @@ class TileRouteTests(unittest.TestCase):
         self.assertIn("particles-page", html)
         self.assertIn('id="lagebild-root"', html)
         self.assertIn("/static/portal/lagebild-geo.js", html)
+        self.assertIn("/static/portal/lagebild-map-life.js", html)
+        self.assertIn("/static/portal/lagebild-radar.js", html)
 
 
 class AcpConfigFieldTests(unittest.TestCase):

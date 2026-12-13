@@ -11,6 +11,7 @@ Notable changes for Hessenbot (Meshhessen). Format inspired by [Keep a Changelog
 
 ### Fixed
 
+- **Lagebild Karte bleibt beim Radius:** eine Leaflet-Instanz; Radius nur `setView` (Maßstab 0,46); `radius_km` nicht in der Kachel-URL; `map.remove` nicht bei Poll/`tile_ready=false`; Theme wechselt die Schicht erst nach Laden der neuen Kacheln
 - **Lagebild Seitenhintergrund**: Partikel-Hintergrund wie Statistik/Befehle (`particles=True` / `bg-canvas`)
 - **Lagebild Kartenmaßstab**: Leaflet-Zoom = Radar km/px am Ring (0,46·Canvas); View-Zoom 7–14 mit Unter-Skalierung nativer Kacheln 8–11; Region-Pad; `lagebild-geo.js` + Geometrie-Tests
 - **Lagebild ohne Paket-Koordinaten**: Beobachtungen nutzen bei der Abfrage die letzte bekannte Node-Position aus `mesh_store.nodes`; „ohne Standort“ nur wenn auch dort unbekannt
