@@ -90,11 +90,18 @@ class MeshStoreSchemaTests(unittest.TestCase):
                 self.assertIn("idx_po_via_mqtt_ts", indexes)
                 self.assertIn("idx_nodes_last_heard_rf", indexes)
                 self.assertIn("idx_nodes_last_heard_mqtt", indexes)
+                self.assertIn("idx_po_packet_id", indexes)
                 cols = {
                     str(r[1]) for r in conn.execute("PRAGMA table_info(nodes)").fetchall()
                 }
                 self.assertIn("last_heard_rf", cols)
                 self.assertIn("last_heard_mqtt", cols)
+                obs_cols = {
+                    str(r[1])
+                    for r in conn.execute("PRAGMA table_info(packet_observations)").fetchall()
+                }
+                self.assertIn("direct_rf", obs_cols)
+                self.assertIn("directed", obs_cols)
                 jm = conn.execute("PRAGMA journal_mode").fetchone()[0]
                 self.assertEqual(str(jm).lower(), "wal")
                 av = int(conn.execute("PRAGMA auto_vacuum").fetchone()[0])
@@ -332,6 +339,104 @@ class MeshStoreSchemaTests(unittest.TestCase):
                 conn.commit()
                 with self.assertRaises(SchemaTooNewError):
                     migrate(conn)
+            finally:
+                conn.close()
+
+    def _downgrade_obs_to_v3_shape(self, conn: sqlite3.Connection) -> None:
+        """Strip v4 obs columns/index so migrate(v3→v4) must ALTER."""
+        conn.execute("PRAGMA foreign_keys=OFF")
+        conn.executescript(
+            """
+            DROP INDEX IF EXISTS idx_po_packet_id;
+            CREATE TABLE packet_observations_v3 (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              ts REAL NOT NULL,
+              from_id INTEGER NOT NULL,
+              to_id INTEGER,
+              port TEXT NOT NULL,
+              hops INTEGER,
+              via_mqtt INTEGER NOT NULL DEFAULT 0,
+              packet_id INTEGER,
+              want_response INTEGER,
+              is_reply INTEGER,
+              from_lat REAL,
+              from_lon REAL,
+              to_lat REAL,
+              to_lon REAL
+            );
+            INSERT INTO packet_observations_v3
+              SELECT id, ts, from_id, to_id, port, hops, via_mqtt, packet_id,
+                     want_response, is_reply, from_lat, from_lon, to_lat, to_lon
+              FROM packet_observations;
+            DROP TABLE packet_observations;
+            ALTER TABLE packet_observations_v3 RENAME TO packet_observations;
+            CREATE INDEX IF NOT EXISTS idx_po_ts ON packet_observations(ts);
+            CREATE INDEX IF NOT EXISTS idx_po_from_ts ON packet_observations(from_id, ts);
+            CREATE INDEX IF NOT EXISTS idx_po_port_ts ON packet_observations(port, ts);
+            CREATE INDEX IF NOT EXISTS idx_po_via_mqtt_ts ON packet_observations(via_mqtt, ts);
+            """
+        )
+        conn.execute(
+            "UPDATE schema_meta SET value='3' WHERE key='schema_version'"
+        )
+        conn.commit()
+
+    def test_migrate_v3_filled_db_to_v4(self) -> None:
+        """Real v3 obs table (no direct_rf) + duplicates → v4 unique; resume-safe."""
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "mesh_store.db")
+            conn = connect_db(path)
+            try:
+                migrate(conn)
+                now = time.time()
+                self._downgrade_obs_to_v3_shape(conn)
+                cols = {
+                    str(r[1])
+                    for r in conn.execute("PRAGMA table_info(packet_observations)").fetchall()
+                }
+                self.assertNotIn("direct_rf", cols)
+                self.assertEqual(read_schema_version(conn), 3)
+                conn.execute(
+                    "INSERT INTO packet_observations(ts, from_id, port, via_mqtt, packet_id) "
+                    "VALUES (?,?,?,0,?)",
+                    (now, 7, "TEXT_MESSAGE", 4242),
+                )
+                conn.execute(
+                    "INSERT INTO packet_observations(ts, from_id, port, via_mqtt, packet_id) "
+                    "VALUES (?,?,?,0,?)",
+                    (now + 1, 7, "TEXT_MESSAGE", 4242),
+                )
+                conn.commit()
+                n_before = conn.execute(
+                    "SELECT COUNT(*) FROM packet_observations WHERE packet_id=4242"
+                ).fetchone()[0]
+                self.assertEqual(int(n_before), 2)
+                migrate(conn)
+                self.assertEqual(read_schema_version(conn), SCHEMA_VERSION)
+                cols = {
+                    str(r[1])
+                    for r in conn.execute("PRAGMA table_info(packet_observations)").fetchall()
+                }
+                self.assertIn("direct_rf", cols)
+                self.assertIn("directed", cols)
+                n_after = conn.execute(
+                    "SELECT COUNT(*) FROM packet_observations WHERE packet_id=4242"
+                ).fetchone()[0]
+                self.assertEqual(int(n_after), 1)
+                conn.execute(
+                    "UPDATE schema_meta SET value='3' WHERE key='schema_version'"
+                )
+                conn.commit()
+                migrate(conn)
+                migrate(conn)
+                self.assertEqual(read_schema_version(conn), SCHEMA_VERSION)
+                indexes = {
+                    r[0]
+                    for r in conn.execute(
+                        "SELECT name FROM sqlite_master WHERE type='index'"
+                    ).fetchall()
+                }
+                self.assertIn("idx_po_packet_id", indexes)
             finally:
                 conn.close()
 

@@ -819,6 +819,144 @@ class MeshStoreIngestTests(unittest.TestCase):
         )
         self.assertIsNone(store)
 
+    def test_direct_rf_zero_hops_radio_not_mqtt(self) -> None:
+        radio = {
+            "from": 0x10,
+            "to": 0x11,
+            "id": 501,
+            "hopStart": 3,
+            "hopLimit": 3,
+            "hopsAway": 0,
+            "viaMqtt": False,
+            "transport_mechanism": "TRANSPORT_LORA",
+            "decoded": {"portnum": "TEXT_MESSAGE_APP", "payload": b"hi"},
+        }
+        mqtt = {
+            "from": 0x12,
+            "to": 0x11,
+            "id": 502,
+            "hopStart": 3,
+            "hopLimit": 3,
+            "hopsAway": 0,
+            "viaMqtt": True,
+            "transport_mechanism": "TRANSPORT_MQTT",
+            "decoded": {"portnum": "TEXT_MESSAGE_APP", "payload": b"hi"},
+        }
+        self.assertTrue(ms_ingest.try_ingest_after_dedup(radio, hop_count=0))
+        self.assertTrue(ms_ingest.try_ingest_after_dedup(mqtt, hop_count=0))
+        self.assertGreaterEqual(
+            _wait_rows(self.store, "SELECT COUNT(*) FROM packet_observations WHERE packet_id IN (501,502)", 2),
+            2,
+        )
+        conn = self.store.connect_readonly()
+        try:
+            rf = conn.execute(
+                "SELECT direct_rf FROM packet_observations WHERE packet_id=501"
+            ).fetchone()
+            mq = conn.execute(
+                "SELECT direct_rf FROM packet_observations WHERE packet_id=502"
+            ).fetchone()
+            self.assertEqual(int(rf["direct_rf"]), 1)
+            self.assertEqual(int(mq["direct_rf"]), 0)
+        finally:
+            conn.close()
+
+    def test_tx_then_rx_echo_dedup_same_packet_id(self) -> None:
+        self.assertTrue(
+            ms_ingest.ingest_own_tx(
+                from_id=99,
+                to_id=5,
+                port="TEXT_MESSAGE",
+                packet_id=777001,
+                ts=time.time() - 1,
+            )
+        )
+        self.assertGreaterEqual(
+            _wait_rows(
+                self.store,
+                "SELECT COUNT(*) FROM packet_observations WHERE packet_id=777001",
+            ),
+            1,
+        )
+        echo = {
+            "from": 99,
+            "to": 5,
+            "id": 777001,
+            "hopStart": 3,
+            "hopLimit": 3,
+            "hopsAway": 0,
+            "viaMqtt": False,
+            "transport_mechanism": "TRANSPORT_LORA",
+            "decoded": {"portnum": "TEXT_MESSAGE_APP", "payload": b"echo"},
+        }
+        ms_ingest.try_ingest_after_dedup(echo, hop_count=0)
+        time.sleep(0.25)
+        conn = self.store.connect_readonly()
+        try:
+            n = conn.execute(
+                "SELECT COUNT(*) AS c FROM packet_observations WHERE packet_id=777001"
+            ).fetchone()["c"]
+            self.assertEqual(int(n), 1)
+            row = conn.execute(
+                "SELECT from_id, directed, hops, direct_rf, via_mqtt "
+                "FROM packet_observations WHERE packet_id=777001"
+            ).fetchone()
+            self.assertEqual(int(row["from_id"]), 99)
+            self.assertEqual(int(row["directed"]), 1)
+            self.assertEqual(int(row["hops"]), 0)
+            self.assertEqual(int(row["direct_rf"]), 1)
+            self.assertEqual(int(row["via_mqtt"]), 0)
+        finally:
+            conn.close()
+
+    def test_channel_reply_tx_directed_to_requester(self) -> None:
+        self.assertTrue(
+            ms_ingest.ingest_own_tx(
+                from_id=99,
+                to_id=44,
+                port="TEXT_MESSAGE",
+                packet_id=888001,
+                directed=1,
+            )
+        )
+        self.assertGreaterEqual(
+            _wait_rows(
+                self.store,
+                "SELECT COUNT(*) FROM packet_observations WHERE packet_id=888001 AND directed=1 AND to_id=44",
+            ),
+            1,
+        )
+
+    def test_traceroute_message_to_dict_camel_case(self) -> None:
+        pkt = {
+            "from": 0xABC,
+            "to": 0xDEF,
+            "id": 88,
+            "decoded": {
+                "portnum": "TRACEROUTE_APP",
+                "traceroute": {
+                    "route": [0x1, 0x2],
+                    "routeBack": [0x2],
+                    "snrTowards": [1, 2, 3],
+                    "snrBack": [4, 5],
+                },
+            },
+        }
+        self.assertTrue(ms_ingest.try_ingest_after_dedup(pkt))
+        self.assertGreaterEqual(
+            _wait_rows(self.store, "SELECT COUNT(*) FROM traceroute_paths WHERE from_id=2748"),
+            1,
+        )
+        conn = self.store.connect_readonly()
+        try:
+            row = conn.execute(
+                "SELECT route_json, route_back_json FROM traceroute_paths WHERE from_id=2748"
+            ).fetchone()
+            self.assertIn(str(0x1), row["route_json"])
+            self.assertIn(str(0x2), row["route_back_json"])
+        finally:
+            conn.close()
+
 
 if __name__ == "__main__":
     unittest.main()

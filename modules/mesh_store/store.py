@@ -12,7 +12,7 @@ from typing import Any, Optional
 from modules.log import logger
 from modules.paths import ensure_parent_dir, path_in_repo
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 _REQUIRED_V1_TABLES = (
     "schema_meta",
     "nodes",
@@ -160,6 +160,8 @@ class ObservationRecord:
     from_lon: Optional[float] = None
     to_lat: Optional[float] = None
     to_lon: Optional[float] = None
+    direct_rf: int = 0
+    directed: int = 0
 
 
 @dataclass(frozen=True)
@@ -304,12 +306,58 @@ def migrate(conn: sqlite3.Connection) -> int:
         _set_schema_version(conn, 3)
         version = 3
         logger.info("System: mesh_store migrated to schema_version=%s", version)
+    if version < 4:
+        _migrate_to_v4(conn)
+        _set_schema_version(conn, 4)
+        version = 4
+        logger.info("System: mesh_store migrated to schema_version=%s", version)
     return version
 
 
 def _nodes_has_column(conn: sqlite3.Connection, name: str) -> bool:
     cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(nodes)").fetchall()}
     return name in cols
+
+
+def _obs_has_column(conn: sqlite3.Connection, name: str) -> bool:
+    cols = {
+        str(r[1])
+        for r in conn.execute("PRAGMA table_info(packet_observations)").fetchall()
+    }
+    return name in cols
+
+
+def _migrate_to_v4(conn: sqlite3.Connection) -> None:
+    """direct_rf/directed flags + unique packet_id for TX/RX dedup.
+
+    Idempotent: ADD COLUMN only if missing; duplicate packet_id rows collapsed
+    before the unique index so a filled v3 DB resumes after a partial run.
+    """
+    if not _obs_has_column(conn, "direct_rf"):
+        conn.execute(
+            "ALTER TABLE packet_observations ADD COLUMN direct_rf INTEGER NOT NULL DEFAULT 0"
+        )
+    if not _obs_has_column(conn, "directed"):
+        conn.execute(
+            "ALTER TABLE packet_observations ADD COLUMN directed INTEGER NOT NULL DEFAULT 0"
+        )
+    conn.commit()
+    conn.execute(
+        """
+        DELETE FROM packet_observations
+        WHERE packet_id IS NOT NULL
+          AND id NOT IN (
+            SELECT MIN(id) FROM packet_observations
+            WHERE packet_id IS NOT NULL
+            GROUP BY packet_id
+          )
+        """
+    )
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_po_packet_id "
+        "ON packet_observations(packet_id) WHERE packet_id IS NOT NULL"
+    )
+    conn.commit()
 
 
 _V3_BACKFILL_BATCH = 5_000
@@ -737,10 +785,10 @@ class MeshStore:
                 if kind == "upsert_node":
                     self._write_node(conn, payload)
                 elif kind == "observation":
-                    self._write_observation(conn, payload)
+                    last_obs_id = self._write_observation(conn, payload)
                     try:
-                        last_obs_id = int(conn.execute("SELECT last_insert_rowid()").fetchone()[0])
-                    except (TypeError, ValueError, IndexError):
+                        last_obs_id = int(last_obs_id) if last_obs_id is not None else None
+                    except (TypeError, ValueError):
                         last_obs_id = None
                     last_obs_port = str(getattr(payload, "port", "") or "")
                     try:
@@ -846,13 +894,40 @@ class MeshStore:
             ),
         )
 
-    def _write_observation(self, conn: sqlite3.Connection, r: ObservationRecord) -> None:
+    def _write_observation(self, conn: sqlite3.Connection, r: ObservationRecord) -> Optional[int]:
+        if r.packet_id is not None:
+            existing = conn.execute(
+                "SELECT id FROM packet_observations WHERE packet_id=? LIMIT 1",
+                (int(r.packet_id),),
+            ).fetchone()
+            if existing is not None:
+                oid = int(existing["id"])
+                prev = conn.execute(
+                    "SELECT hops, via_mqtt, direct_rf FROM packet_observations WHERE id=?",
+                    (oid,),
+                ).fetchone()
+                old_hops = prev["hops"] if prev else None
+                old_via = int(prev["via_mqtt"] or 0) if prev else 0
+                old_direct = int(prev["direct_rf"] or 0) if prev else 0
+                new_hops = r.hops
+                new_via = 1 if r.via_mqtt else 0
+                new_direct = 1 if r.direct_rf else 0
+                hops = old_hops if old_hops is not None else new_hops
+                # RF (0) wins; never rewrite a Funk row to MQTT.
+                via = 0 if old_via == 0 or new_via == 0 else 1
+                direct = 1 if (old_direct or new_direct) and via == 0 else 0
+                conn.execute(
+                    "UPDATE packet_observations SET hops=?, via_mqtt=?, direct_rf=? WHERE id=?",
+                    (hops, via, direct, oid),
+                )
+                return oid
         conn.execute(
             """
             INSERT INTO packet_observations(
               ts, from_id, to_id, port, hops, via_mqtt, packet_id,
-              want_response, is_reply, from_lat, from_lon, to_lat, to_lon
-            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+              want_response, is_reply, from_lat, from_lon, to_lat, to_lon,
+              direct_rf, directed
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             """,
             (
                 float(r.ts),
@@ -868,10 +943,24 @@ class MeshStore:
                 r.from_lon,
                 r.to_lat,
                 r.to_lon,
+                1 if r.direct_rf else 0,
+                1 if r.directed else 0,
             ),
         )
+        row = conn.execute("SELECT last_insert_rowid()").fetchone()
+        try:
+            return int(row[0]) if row is not None else None
+        except (TypeError, ValueError):
+            return None
 
     def _write_traceroute(self, conn: sqlite3.Connection, r: TracerouteRecord) -> None:
+        if r.obs_id is not None:
+            dup = conn.execute(
+                "SELECT id FROM traceroute_paths WHERE obs_id=? LIMIT 1",
+                (int(r.obs_id),),
+            ).fetchone()
+            if dup is not None:
+                return
         conn.execute(
             """
             INSERT INTO traceroute_paths(

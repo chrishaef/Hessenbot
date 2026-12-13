@@ -390,6 +390,176 @@ def _as_float(value: Any) -> Optional[float]:
         return None
 
 
+def compute_direct_rf(packet: dict, hops: Optional[int]) -> int:
+    """LoRa last hop from the sender itself (0 mesh hops). Never MQTT, never TX-only."""
+    if hops is None:
+        return 0
+    try:
+        if int(hops) != 0:
+            return 0
+    except (TypeError, ValueError):
+        return 0
+    if _via_mqtt_int(packet) or _node_via_mqtt_int(packet):
+        return 0
+    relay = packet.get("relayNode", packet.get("relay_node"))
+    if relay is not None:
+        try:
+            if int(relay) != 0:
+                return 0
+        except (TypeError, ValueError):
+            return 0
+    return 1
+
+
+def local_bot_node_ids() -> set[int]:
+    ids: set[int] = set()
+    try:
+        import modules.system as sm
+
+        for i in range(1, 10):
+            raw = sm.__dict__.get(f"myNodeNum{i}")
+            if raw:
+                ids.add(int(raw))
+    except Exception:
+        pass
+    return ids
+
+
+def _broadcast_to(to_id: Optional[int]) -> bool:
+    return to_id is None or int(to_id) in (0, 0xFFFFFFFF)
+
+
+def compute_directed(
+    *,
+    port: str,
+    from_id: Optional[int],
+    to_id: Optional[int],
+    override: Optional[int] = None,
+    bot_ids: Optional[set[int]] = None,
+) -> int:
+    if override is not None:
+        return 1 if override else 0
+    if port in ("POSITION", "TELEMETRY", "TRACEROUTE"):
+        return 0
+    bots = bot_ids if bot_ids is not None else local_bot_node_ids()
+    if not bots:
+        return 0
+    fid = int(from_id) if from_id is not None else None
+    tid = int(to_id) if to_id is not None else None
+    if fid in bots and not _broadcast_to(tid):
+        return 1
+    if tid in bots:
+        return 1
+    return 0
+
+
+def _bot_center_latlon() -> tuple[Optional[float], Optional[float]]:
+    try:
+        import modules.settings as st
+
+        lat = float(getattr(st, "latitudeValue", 0) or 0)
+        lon = float(getattr(st, "longitudeValue", 0) or 0)
+        if lat or lon:
+            return lat, lon
+    except Exception:
+        pass
+    return None, None
+
+
+def upsert_bot_node(store: MeshStore, node_id: int) -> None:
+    """Touch bot last_heard; keep radio names/GPS via COALESCE (no BOT overwrite)."""
+    ts = time.time()
+    store.enqueue_upsert_node(
+        NodeRecord(
+            node_id=int(node_id),
+            via_mqtt=0,
+            last_heard=ts,
+        )
+    )
+
+
+def ingest_own_tx(
+    *,
+    from_id: Optional[int],
+    to_id: Optional[int],
+    port: str,
+    packet_id: Optional[int] = None,
+    node_int: int = 1,
+    traceroute: Optional[dict] = None,
+    want_response: Optional[int] = None,
+    ts: Optional[float] = None,
+    directed: Optional[int] = None,
+) -> bool:
+    """Record a successful radio send (sendData/sendText return). ACK is not required.
+
+    Never raises. Dedup vs later RX echo is ``packet_id`` unique on the writer.
+    TX is never ``direct_rf``.
+    """
+    try:
+        store = _active_store()
+        if store is None or from_id is None:
+            return False
+        now = float(ts) if ts is not None else time.time()
+        upsert_bot_node(store, int(from_id))
+        from_lat, from_lon = _bot_center_latlon()
+        hit = lookup_local_position(int(from_id))
+        if hit:
+            from_lat, from_lon = hit[0], hit[1]
+        to_lat = to_lon = None
+        dest = _as_int(to_id)
+        if dest is not None and not _broadcast_to(dest):
+            hit_to = lookup_local_position(dest)
+            if hit_to:
+                to_lat, to_lon = hit_to[0], hit_to[1]
+        directed = compute_directed(
+            port=port,
+            from_id=int(from_id),
+            to_id=dest,
+            override=directed,
+            bot_ids={int(from_id)} | local_bot_node_ids(),
+        )
+        ok = store.enqueue_observation(
+            ObservationRecord(
+                ts=now,
+                from_id=int(from_id),
+                to_id=dest,
+                port=str(port),
+                hops=None,
+                via_mqtt=0,
+                packet_id=_as_int(packet_id),
+                want_response=want_response,
+                is_reply=None,
+                from_lat=from_lat,
+                from_lon=from_lon,
+                to_lat=to_lat,
+                to_lon=to_lon,
+                direct_rf=0,
+                directed=directed,
+            )
+        )
+        if port == "TRACEROUTE":
+            route_json = route_back_json = None
+            if isinstance(traceroute, dict):
+                route_json = _json_list(traceroute.get("route"))
+                route_back_json = _json_list(
+                    traceroute.get("routeBack") or traceroute.get("route_back")
+                )
+            store.enqueue_traceroute(
+                TracerouteRecord(
+                    ts=now,
+                    from_id=int(from_id),
+                    to_id=int(dest or 0),
+                    route_json=route_json,
+                    route_back_json=route_back_json,
+                )
+            )
+        _ = node_int
+        return ok
+    except Exception:
+        logger.debug("System: mesh_store TX ingest failed", exc_info=True)
+        return False
+
+
 def _hops_from_packet(packet: dict, hop_count: Optional[int] = None) -> Optional[int]:
     if hop_count is not None:
         try:
@@ -530,6 +700,7 @@ def _enqueue_observation(
     hop_count: Optional[int] = None,
     from_lat: Optional[float] = None,
     from_lon: Optional[float] = None,
+    directed: Optional[int] = None,
 ) -> bool:
     from_id = _as_int(packet.get("from"))
     if from_id is None:
@@ -538,19 +709,19 @@ def _enqueue_observation(
         from_lat, from_lon = _observation_geo(from_id)
     to_id = _as_int(packet.get("to"))
     to_lat = to_lon = None
-    # Unicast destination coords when known (broadcast stays null → UI line to bot).
     if to_id is not None and to_id not in (0, 0xFFFFFFFF):
         to_lat, to_lon = _observation_geo(to_id)
     decoded = packet.get("decoded") if isinstance(packet.get("decoded"), dict) else {}
     want = decoded.get("wantResponse", decoded.get("want_response"))
     reply = decoded.get("replyId", decoded.get("reply_id"))
+    hops = _hops_from_packet(packet, hop_count)
     return store.enqueue_observation(
         ObservationRecord(
             ts=_packet_ts(packet),
             from_id=from_id,
             to_id=to_id,
             port=port,
-            hops=_hops_from_packet(packet, hop_count),
+            hops=hops,
             via_mqtt=_via_mqtt_int(packet),
             packet_id=_as_int(packet.get("id")),
             want_response=1 if want else (0 if want is not None else None),
@@ -559,6 +730,10 @@ def _enqueue_observation(
             from_lon=from_lon,
             to_lat=to_lat,
             to_lon=to_lon,
+            direct_rf=compute_direct_rf(packet, hops),
+            directed=compute_directed(
+                port=port, from_id=from_id, to_id=to_id, override=directed
+            ),
         )
     )
 
@@ -663,7 +838,9 @@ def ingest_position(packet: dict) -> bool:
     )
 
 
-def ingest_text(packet: dict, *, hop_count: Optional[int] = None) -> bool:
+def ingest_text(
+    packet: dict, *, hop_count: Optional[int] = None, directed: Optional[int] = None
+) -> bool:
     store = _active_store()
     if store is None:
         return False
@@ -673,7 +850,7 @@ def ingest_text(packet: dict, *, hop_count: Optional[int] = None) -> bool:
     _touch_node_heard(store, packet, via=via_node, hops=hops)
     # Message body is intentionally not stored (schema has no text column).
     return _enqueue_observation(
-        store, packet, port="TEXT_MESSAGE", hop_count=hop_count
+        store, packet, port="TEXT_MESSAGE", hop_count=hop_count, directed=directed
     )
 
 
@@ -811,7 +988,9 @@ def ingest_traceroute(packet: dict) -> bool:
     return ok
 
 
-def try_ingest_after_dedup(packet: dict, *, hop_count: Optional[int] = None) -> bool:
+def try_ingest_after_dedup(
+    packet: dict, *, hop_count: Optional[int] = None, directed: Optional[int] = None
+) -> bool:
     """Ingest one RX packet after unwrap+dedup. Never raises into onReceive."""
     try:
         if _active_store() is None:
@@ -826,7 +1005,7 @@ def try_ingest_after_dedup(packet: dict, *, hop_count: Optional[int] = None) -> 
                 1: "TEXT_MESSAGE_APP",
                 3: "POSITION_APP",
                 4: "NODEINFO_APP",
-                7: "TRACEROUTE_APP",
+                70: "TRACEROUTE_APP",
                 67: "TELEMETRY_APP",
             }
             portnum = _PORT_INT.get(portnum, str(portnum))
@@ -835,7 +1014,7 @@ def try_ingest_after_dedup(packet: dict, *, hop_count: Optional[int] = None) -> 
         if portnum == "NODEINFO_APP":
             return ingest_nodeinfo(packet)
         if portnum == "TEXT_MESSAGE_APP":
-            return ingest_text(packet, hop_count=hop_count)
+            return ingest_text(packet, hop_count=hop_count, directed=directed)
         if portnum == "POSITION_APP":
             return ingest_position(packet)
         if portnum == "TELEMETRY_APP":

@@ -16,6 +16,7 @@ from modules.mesh_store import (
     MeshStoreConfig,
     NodeRecord,
     ObservationRecord,
+    TracerouteRecord,
 )
 from modules.mesh_store import ingest as ms_ingest
 from modules import web_lagebild as lb
@@ -723,6 +724,337 @@ class LagebildDualPathDisplayTests(unittest.TestCase):
         self.assertEqual(node["via_mqtt"], 1)  # purple — no RF in window
         self.assertAlmostEqual(node["last_heard"], t_mqtt, places=1)
         self.assertFalse(any(n["id"] == 703 for n in off["nodes"]))
+
+    def test_position_has_no_directed_line(self) -> None:
+        now = time.time()
+        self.store.enqueue_observation(
+            ObservationRecord(
+                ts=now,
+                from_id=1,
+                to_id=99,
+                port="POSITION",
+                via_mqtt=0,
+                from_lat=50.12,
+                from_lon=8.68,
+                to_lat=50.11,
+                to_lon=8.68,
+                directed=0,
+            )
+        )
+        time.sleep(0.15)
+        with mock.patch.object(
+            lb,
+            "resolve_bot_center",
+            return_value={"lat": 50.11, "lon": 8.68, "node_id": 99},
+        ), mock.patch.object(lb, "_active_mesh_store", return_value=self.store), mock.patch(
+            "modules.mesh_store.ingest.local_bot_node_ids", return_value={99}
+        ):
+            payload = lb.collect_lagebild_payload(
+                window_s=120, radius_km=30, include_mqtt=False, detail=80
+            )
+        pos = [e for e in payload["events"] if e["port"] == "POSITION"]
+        self.assertTrue(pos)
+        self.assertEqual(pos[0]["line_class"], "heard")
+        self.assertFalse(pos[0]["directed"])
+
+    def test_nodeinfo_event_union_marker_without_last_heard_rf(self) -> None:
+        """Chris Nodeinfo: Linie/Event ohne last_heard_rf → trotzdem Marker."""
+        now = time.time()
+        self.store.enqueue_upsert_node(
+            NodeRecord(
+                node_id=44,
+                short_name="NIFO",
+                lat=50.12,
+                lon=8.67,
+                via_mqtt=1,
+                last_heard=now,
+                role=0,
+            )
+        )
+        self.store.enqueue_observation(
+            ObservationRecord(
+                ts=now,
+                from_id=44,
+                to_id=99,
+                port="NODEINFO",
+                via_mqtt=0,
+                from_lat=50.12,
+                from_lon=8.67,
+                to_lat=50.11,
+                to_lon=8.68,
+                directed=1,
+            )
+        )
+        time.sleep(0.2)
+        with mock.patch.object(
+            lb,
+            "resolve_bot_center",
+            return_value={"lat": 50.11, "lon": 8.68, "node_id": 99},
+        ), mock.patch.object(lb, "_active_mesh_store", return_value=self.store), mock.patch(
+            "modules.mesh_store.ingest.local_bot_node_ids", return_value={99}
+        ):
+            payload = lb.collect_lagebild_payload(
+                window_s=120, radius_km=30, include_mqtt=False, detail=80
+            )
+        ids = {n["id"] for n in payload["nodes"]}
+        self.assertIn(44, ids)
+        evs = [e for e in payload["events"] if e["from_id"] == 44]
+        self.assertTrue(evs)
+        self.assertEqual(evs[0]["line_class"], "directed")
+
+    def test_traceroute_hops_skip_unknown_and_keep_without_from_lat(self) -> None:
+        now = time.time()
+        for nid, lat, lon, name in (
+            (5, 50.13, 8.69, "HOP"),
+            (8, 50.14, 8.70, "DST"),
+        ):
+            self.store.enqueue_upsert_node(
+                NodeRecord(
+                    node_id=nid,
+                    short_name=name,
+                    lat=lat,
+                    lon=lon,
+                    via_mqtt=0,
+                    last_heard=now,
+                    role=0,
+                )
+            )
+        self.store.enqueue_observation(
+            ObservationRecord(
+                ts=now,
+                from_id=99,
+                to_id=8,
+                port="TRACEROUTE",
+                via_mqtt=0,
+            )
+        )
+        self.store.enqueue_traceroute(
+            TracerouteRecord(
+                ts=now,
+                from_id=99,
+                to_id=8,
+                route_json="[999001,5]",
+                route_back_json="[]",
+            )
+        )
+        time.sleep(0.2)
+        with mock.patch.object(
+            lb,
+            "resolve_bot_center",
+            return_value={"lat": 50.11, "lon": 8.68, "node_id": 99},
+        ), mock.patch.object(lb, "_active_mesh_store", return_value=self.store), mock.patch(
+            "modules.mesh_store.ingest.local_bot_node_ids", return_value={99}
+        ):
+            payload = lb.collect_lagebild_payload(
+                window_s=120, radius_km=30, include_mqtt=False, detail=80
+            )
+        tr = [e for e in payload["events"] if e["port"] == "TRACEROUTE"]
+        self.assertTrue(tr, "TR without from_lat must still appear via hop positions")
+        self.assertEqual(tr[0]["tr_scope"], "bot")
+        hop_ids = [h["id"] for h in tr[0]["route"]]
+        self.assertNotIn(999001, hop_ids)
+        self.assertIn(5, hop_ids)
+        self.assertIn(8, hop_ids)
+        self.assertIn(99, hop_ids)
+        node_ids = {n["id"] for n in payload["nodes"]}
+        self.assertIn(5, node_ids)
+        self.assertIn(8, node_ids)
+
+    def test_overheard_traceroute_thinner_scope(self) -> None:
+        now = time.time()
+        for nid, lat, lon in ((21, 50.12, 8.68), (22, 50.13, 8.69)):
+            self.store.enqueue_upsert_node(
+                NodeRecord(
+                    node_id=nid,
+                    short_name=f"N{nid}",
+                    lat=lat,
+                    lon=lon,
+                    via_mqtt=0,
+                    last_heard=now,
+                    role=0,
+                )
+            )
+        self.store.enqueue_observation(
+            ObservationRecord(
+                ts=now,
+                from_id=21,
+                to_id=22,
+                port="TRACEROUTE",
+                via_mqtt=0,
+                from_lat=50.12,
+                from_lon=8.68,
+            )
+        )
+        self.store.enqueue_traceroute(
+            TracerouteRecord(
+                ts=now,
+                from_id=21,
+                to_id=22,
+                route_json="[]",
+                route_back_json="[]",
+            )
+        )
+        time.sleep(0.2)
+        with mock.patch.object(
+            lb,
+            "resolve_bot_center",
+            return_value={"lat": 50.11, "lon": 8.68, "node_id": 99},
+        ), mock.patch.object(lb, "_active_mesh_store", return_value=self.store), mock.patch(
+            "modules.mesh_store.ingest.local_bot_node_ids", return_value={99}
+        ):
+            payload = lb.collect_lagebild_payload(
+                window_s=120, radius_km=30, include_mqtt=False, detail=80
+            )
+            low = lb.collect_lagebild_payload(
+                window_s=120, radius_km=30, include_mqtt=False, detail=10
+            )
+        oh = [e for e in payload["events"] if e.get("tr_scope") == "overheard"]
+        self.assertTrue(oh)
+        self.assertFalse(
+            any(e.get("tr_scope") == "overheard" for e in low["events"])
+        )
+
+    def test_channel_bot_reply_line_class_directed(self) -> None:
+        now = time.time()
+        self.store.enqueue_observation(
+            ObservationRecord(
+                ts=now,
+                from_id=99,
+                to_id=44,
+                port="TEXT_MESSAGE",
+                via_mqtt=0,
+                from_lat=50.11,
+                from_lon=8.68,
+                to_lat=50.12,
+                to_lon=8.67,
+                directed=1,
+            )
+        )
+        time.sleep(0.15)
+        with mock.patch.object(
+            lb,
+            "resolve_bot_center",
+            return_value={"lat": 50.11, "lon": 8.68, "node_id": 99},
+        ), mock.patch.object(lb, "_active_mesh_store", return_value=self.store), mock.patch(
+            "modules.mesh_store.ingest.local_bot_node_ids", return_value={99}
+        ):
+            payload = lb.collect_lagebild_payload(
+                window_s=120, radius_km=30, include_mqtt=False, detail=80
+            )
+        evs = [e for e in payload["events"] if e["from_id"] == 99 and e["port"] == "TEXT_MESSAGE"]
+        self.assertTrue(evs)
+        self.assertEqual(evs[0]["line_class"], "directed")
+        self.assertEqual(evs[0]["dir"], "out")
+        self.assertEqual(evs[0]["to_id"], 44)
+
+    def test_bot_traceroute_survives_newer_overheard_flood(self) -> None:
+        now = time.time()
+        self.store.enqueue_upsert_node(
+            NodeRecord(
+                node_id=8, short_name="DST", lat=50.14, lon=8.70, via_mqtt=0, last_heard=now, role=0
+            )
+        )
+        self.store.enqueue_observation(
+            ObservationRecord(ts=now - 200, from_id=99, to_id=8, port="TRACEROUTE", via_mqtt=0)
+        )
+        self.store.enqueue_traceroute(
+            TracerouteRecord(ts=now - 200, from_id=99, to_id=8, route_json="[]", route_back_json="[]")
+        )
+        for i in range(200):
+            fid = 3000 + i
+            self.store.enqueue_upsert_node(
+                NodeRecord(
+                    node_id=fid,
+                    short_name="X",
+                    lat=50.12,
+                    lon=8.68,
+                    via_mqtt=1,
+                    last_heard=now,
+                    role=0,
+                )
+            )
+            ts = now - i * 0.001
+            self.store.enqueue_observation(
+                ObservationRecord(
+                    ts=ts,
+                    from_id=fid,
+                    to_id=fid + 1,
+                    port="TRACEROUTE",
+                    via_mqtt=1,
+                    from_lat=50.12,
+                    from_lon=8.68,
+                )
+            )
+            self.store.enqueue_traceroute(
+                TracerouteRecord(
+                    ts=ts,
+                    from_id=fid,
+                    to_id=8,
+                    route_json="[]",
+                    route_back_json="[]",
+                )
+            )
+        time.sleep(0.4)
+        with mock.patch.object(
+            lb,
+            "resolve_bot_center",
+            return_value={"lat": 50.11, "lon": 8.68, "node_id": 99},
+        ), mock.patch.object(lb, "_active_mesh_store", return_value=self.store), mock.patch(
+            "modules.mesh_store.ingest.local_bot_node_ids", return_value={99}
+        ):
+            payload = lb.collect_lagebild_payload(
+                window_s=3600, radius_km=30, include_mqtt=True, detail=80
+            )
+        bot = [e for e in payload["events"] if e.get("tr_scope") == "bot" and e["from_id"] == 99]
+        self.assertTrue(bot, "Bot !trace must not be displaced by newer overheard TR")
+        tr_idx = [i for i, e in enumerate(payload["events"]) if e["port"] == "TRACEROUTE"]
+        oh_idx = [
+            i
+            for i, e in enumerate(payload["events"])
+            if e.get("tr_scope") == "overheard"
+        ]
+        bot_idx = [
+            i for i, e in enumerate(payload["events"]) if e.get("tr_scope") == "bot"
+        ]
+        if oh_idx and bot_idx:
+            self.assertLess(max(oh_idx), min(bot_idx), "Bot TR must paint last (on top)")
+        _ = tr_idx
+
+    def test_hop_coordinates_rounded_to_5_decimals(self) -> None:
+        now = time.time()
+        raw_lat, raw_lon = 50.123456789, 8.987654321
+        self.store.enqueue_upsert_node(
+            NodeRecord(
+                node_id=8,
+                short_name="DST",
+                lat=raw_lat,
+                lon=raw_lon,
+                via_mqtt=0,
+                last_heard=now,
+                role=0,
+            )
+        )
+        self.store.enqueue_observation(
+            ObservationRecord(ts=now, from_id=99, to_id=8, port="TRACEROUTE", via_mqtt=0)
+        )
+        self.store.enqueue_traceroute(
+            TracerouteRecord(ts=now, from_id=99, to_id=8, route_json="[]", route_back_json="[]")
+        )
+        time.sleep(0.15)
+        with mock.patch.object(
+            lb,
+            "resolve_bot_center",
+            return_value={"lat": 50.11, "lon": 8.68, "node_id": 99},
+        ), mock.patch.object(lb, "_active_mesh_store", return_value=self.store), mock.patch(
+            "modules.mesh_store.ingest.local_bot_node_ids", return_value={99}
+        ):
+            payload = lb.collect_lagebild_payload(
+                window_s=120, radius_km=30, include_mqtt=False, detail=80
+            )
+        tr = [e for e in payload["events"] if e["port"] == "TRACEROUTE"][0]
+        hop = next(h for h in tr["route"] if h["id"] == 8)
+        self.assertEqual(hop["lat"], round(raw_lat, 5))
+        self.assertEqual(hop["lon"], round(raw_lon, 5))
 
 
 class LagebildCenterTests(unittest.TestCase):

@@ -301,12 +301,18 @@ def run_traceroute(dest_id: int, node_int: int, channel: int, hop_limit: int = _
             interface._acknowledgment.receivedTraceRoute = True
         except Exception:
             pass
+        try:
+            from modules.mesh_store.ingest import try_ingest_after_dedup
+
+            try_ingest_after_dedup(p)
+        except Exception:
+            pass
 
     route_msg = mesh_pb2.RouteDiscovery()
     node_count = len(interface.nodes) if interface.nodes else 0
     wait_factor = max(1, min(max(node_count - 1, 0), hop_limit))
 
-    interface.sendData(
+    sent = interface.sendData(
         route_msg,
         destinationId=dest,
         portNum=portnums_pb2.PortNum.TRACEROUTE_APP,
@@ -319,6 +325,23 @@ def run_traceroute(dest_id: int, node_int: int, channel: int, hop_limit: int = _
         from modules.link_status import record_outbound
 
         record_outbound(node_int)
+    except Exception:
+        pass
+    try:
+        from_id = sys.__dict__.get(f"myNodeNum{node_int}")
+        dest_int = int(dest_id)
+        from modules.mesh_store.ingest import ingest_own_tx
+        from modules.system import _extract_mesh_packet_id
+
+        if from_id:
+            ingest_own_tx(
+                from_id=int(from_id),
+                to_id=dest_int,
+                port="TRACEROUTE",
+                packet_id=_extract_mesh_packet_id(sent),
+                node_int=node_int,
+                want_response=1,
+            )
     except Exception:
         pass
     interface.waitForTraceRoute(wait_factor)

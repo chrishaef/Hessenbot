@@ -1607,6 +1607,35 @@ def onReceive(packet, interface):
 
     # CHECK with ban_hammer() if the node is banned
     if str(message_from_id) in my_settings.bbs_ban_list or str(message_from_id) in my_settings.autoBanlist:
+        # Lagebild: gebannte Nodes trotzdem erfassen (exaktes Abbild); keine Antwort.
+        if my_settings.mesh_store_enabled:
+            try:
+                from modules.mesh_store.ingest import try_ingest_after_dedup
+                from modules.system import messageTrap
+
+                _directed = None
+                _dec = packet.get("decoded") if isinstance(packet.get("decoded"), dict) else {}
+                if str(_dec.get("portnum") or "") == "TEXT_MESSAGE_APP":
+                    _raw = _dec.get("payload", b"")
+                    if isinstance(_raw, bytes):
+                        _txt = _raw.decode("utf-8", errors="replace")
+                    else:
+                        _txt = str(_raw or "")
+                    _bots = [
+                        n
+                        for n in (
+                            myNodeNum1, myNodeNum2, myNodeNum3, myNodeNum4,
+                            myNodeNum5, myNodeNum6, myNodeNum7, myNodeNum8, myNodeNum9,
+                        )
+                        if n
+                    ]
+                    _to = packet.get("to")
+                    _dm = _to in _bots
+                    if messageTrap(_txt, require_bang=not _dm) or _dm:
+                        _directed = 1
+                try_ingest_after_dedup(packet, directed=_directed)
+            except Exception as e:
+                logger.debug(f"System: mesh_store ingest for banned node failed: {e}")
         logger.warning(f"System: Banned Node {message_from_id} tried to send a message. Ignored. Try adding to node firmware-blocklist")
         return
 
@@ -1635,7 +1664,6 @@ def onReceive(packet, interface):
             )
             rx_time = decoded.get('rxTime', time.time())
 
-            # check if the packet is from us (ignore echo of our own replies; e.g. !metar → "METAR …" retriggers trap)
             _my_nodes = [
                 n for n in (
                     myNodeNum1, myNodeNum2, myNodeNum3, myNodeNum4,
@@ -1643,12 +1671,6 @@ def onReceive(packet, interface):
                 )
                 if n
             ]
-            if message_from_id in _my_nodes:
-                # MQTT/Kanal-Echo eigener Antworten — normal, kein Betriebsfehler
-                logger.debug(
-                    f"System: Packet from self {message_from_id} loop or traffic replay detected"
-                )
-                return
 
             # get the signal strength and snr if available
             if packet.get('rxSnr') or packet.get('rxRssi'):
@@ -1742,10 +1764,24 @@ def onReceive(packet, interface):
             if my_settings.mesh_store_enabled:
                 try:
                     from modules.mesh_store.ingest import try_ingest_after_dedup
+                    from modules.system import messageTrap
 
-                    try_ingest_after_dedup(packet, hop_count=hop_count)
+                    _to = packet.get("to")
+                    _is_dm_us = _to in _my_nodes
+                    _broadcast = _to in (None, 0, 0xFFFFFFFF)
+                    _is_cmd = bool(messageTrap(message_string, require_bang=not _is_dm_us))
+                    _from_us = message_from_id in _my_nodes
+                    _directed = 1 if (_is_cmd or _is_dm_us or (_from_us and not _broadcast)) else 0
+                    try_ingest_after_dedup(packet, hop_count=hop_count, directed=_directed)
                 except Exception as e:
                     logger.debug(f"System: mesh_store text ingest failed: {e}")
+
+            if message_from_id in _my_nodes:
+                # MQTT/Kanal-Echo eigener Antworten — nach TX-Ingest ignorieren (kein Retrigger)
+                logger.debug(
+                    f"System: Packet from self {message_from_id} loop or traffic replay detected"
+                )
+                return
 
             if (
                 hop_start == hop_limit
@@ -1913,7 +1949,12 @@ def onReceive(packet, interface):
                                 message_from_id, rxNode, "test", hop, snr, rssi, False, channel_number
                             )
                             send_message(
-                                _test_resp, channel_number, 0, rxNode, reply_id=packet_id
+                                _test_resp,
+                                channel_number,
+                                0,
+                                rxNode,
+                                reply_id=packet_id,
+                                directed_to=message_from_id,
                             )
                 elif messageTrap(message_string, require_bang=True):
                     # message is for us to respond to, or is it...
@@ -1956,7 +1997,25 @@ def onReceive(packet, interface):
                                 send_message(auto_response(message_string, snr, rssi, hop, pkiStatus, message_from_id, channel_number, rxNode, isDM, reply_id=packet_id), channel_number, message_from_id, rxNode, reply_id=packet_id)
                             else:
                                 # respond to channel message on the channel itself
-                                send_message(auto_response(message_string, snr, rssi, hop, pkiStatus, message_from_id, channel_number, rxNode, isDM, reply_id=packet_id), channel_number, 0, rxNode, reply_id=packet_id)
+                                send_message(
+                                    auto_response(
+                                        message_string,
+                                        snr,
+                                        rssi,
+                                        hop,
+                                        pkiStatus,
+                                        message_from_id,
+                                        channel_number,
+                                        rxNode,
+                                        isDM,
+                                        reply_id=packet_id,
+                                    ),
+                                    channel_number,
+                                    0,
+                                    rxNode,
+                                    reply_id=packet_id,
+                                    directed_to=message_from_id,
+                                )
 
                 else:
                     # message is not for us to respond to
