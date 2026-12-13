@@ -50,6 +50,7 @@ _PROTECTED_BASENAMES = frozenset(
         "users.db",
         "web_admin_users.db",
         "web_users.db",
+        "mesh_store.db",
     }
 )
 

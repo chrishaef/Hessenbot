@@ -1,0 +1,624 @@
+# SQLite mesh store: WAL, schema migrations, background writer queue, retention.
+from __future__ import annotations
+
+import os
+import queue
+import sqlite3
+import threading
+import time
+from dataclasses import dataclass
+from typing import Any, Optional
+
+from modules.paths import ensure_parent_dir, path_in_repo
+
+SCHEMA_VERSION = 1
+
+_SCHEMA_V1_SQL = """
+CREATE TABLE IF NOT EXISTS schema_meta (
+  key TEXT PRIMARY KEY NOT NULL,
+  value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS nodes (
+  node_id INTEGER PRIMARY KEY NOT NULL,
+  short_name TEXT,
+  long_name TEXT,
+  role INTEGER,
+  hw_model INTEGER,
+  lat REAL,
+  lon REAL,
+  alt REAL,
+  position_src TEXT,
+  position_ts REAL,
+  hops_away INTEGER,
+  via_mqtt INTEGER NOT NULL DEFAULT 0,
+  last_heard REAL NOT NULL,
+  first_seen REAL NOT NULL,
+  public_key TEXT,
+  updated_at REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS packet_observations (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts REAL NOT NULL,
+  from_id INTEGER NOT NULL,
+  to_id INTEGER,
+  port TEXT NOT NULL,
+  hops INTEGER,
+  via_mqtt INTEGER NOT NULL DEFAULT 0,
+  packet_id INTEGER,
+  want_response INTEGER,
+  is_reply INTEGER,
+  from_lat REAL,
+  from_lon REAL,
+  to_lat REAL,
+  to_lon REAL
+);
+CREATE INDEX IF NOT EXISTS idx_po_ts ON packet_observations(ts);
+CREATE INDEX IF NOT EXISTS idx_po_from_ts ON packet_observations(from_id, ts);
+CREATE INDEX IF NOT EXISTS idx_po_port_ts ON packet_observations(port, ts);
+
+CREATE TABLE IF NOT EXISTS traceroute_paths (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  obs_id INTEGER REFERENCES packet_observations(id) ON DELETE CASCADE,
+  ts REAL NOT NULL,
+  from_id INTEGER NOT NULL,
+  to_id INTEGER NOT NULL,
+  route_json TEXT,
+  route_back_json TEXT,
+  snr_towards_json TEXT,
+  snr_back_json TEXT,
+  positions_json TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_tr_ts ON traceroute_paths(ts);
+CREATE INDEX IF NOT EXISTS idx_tr_obs ON traceroute_paths(obs_id);
+
+CREATE TABLE IF NOT EXISTS telemetry_samples (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts REAL NOT NULL,
+  node_id INTEGER NOT NULL,
+  metric TEXT NOT NULL,
+  value REAL NOT NULL,
+  unit TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_tel_node_metric_ts ON telemetry_samples(node_id, metric, ts);
+"""
+
+
+@dataclass(frozen=True)
+class MeshStoreConfig:
+    """Runtime options for the mesh store (from config / tests)."""
+
+    enabled: bool = False
+    db_path: str = "data/mesh_store.db"
+    max_mb: int = 512
+    packet_retain_days: int = 30
+    telemetry_retain_days: int = 90
+    telemetry_raw_retain_hours: int = 72
+    queue_maxsize: int = 10_000
+    batch_size: int = 100
+    flush_interval_s: float = 0.5
+    busy_timeout_ms: int = 5000
+
+
+@dataclass(frozen=True)
+class NodeRecord:
+    node_id: int
+    short_name: Optional[str] = None
+    long_name: Optional[str] = None
+    role: Optional[int] = None
+    hw_model: Optional[int] = None
+    lat: Optional[float] = None
+    lon: Optional[float] = None
+    alt: Optional[float] = None
+    position_src: Optional[str] = None
+    position_ts: Optional[float] = None
+    hops_away: Optional[int] = None
+    via_mqtt: int = 0
+    last_heard: Optional[float] = None
+    public_key: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class ObservationRecord:
+    ts: float
+    from_id: int
+    port: str
+    to_id: Optional[int] = None
+    hops: Optional[int] = None
+    via_mqtt: int = 0
+    packet_id: Optional[int] = None
+    want_response: Optional[int] = None
+    is_reply: Optional[int] = None
+    from_lat: Optional[float] = None
+    from_lon: Optional[float] = None
+    to_lat: Optional[float] = None
+    to_lon: Optional[float] = None
+
+
+@dataclass(frozen=True)
+class TracerouteRecord:
+    ts: float
+    from_id: int
+    to_id: int
+    route_json: Optional[str] = None
+    route_back_json: Optional[str] = None
+    snr_towards_json: Optional[str] = None
+    snr_back_json: Optional[str] = None
+    positions_json: Optional[str] = None
+    obs_id: Optional[int] = None
+
+
+@dataclass(frozen=True)
+class TelemetryRecord:
+    ts: float
+    node_id: int
+    metric: str
+    value: float
+    unit: Optional[str] = None
+
+
+def config_from_module_settings(settings: Any) -> MeshStoreConfig:
+    """Build MeshStoreConfig from modules.settings attributes (fallbacks safe)."""
+    return MeshStoreConfig(
+        enabled=bool(getattr(settings, "mesh_store_enabled", False)),
+        db_path=str(getattr(settings, "mesh_store_db", "data/mesh_store.db") or "data/mesh_store.db"),
+        max_mb=max(16, int(getattr(settings, "mesh_store_max_mb", 512) or 512)),
+        packet_retain_days=max(1, int(getattr(settings, "mesh_store_packet_retain_days", 30) or 30)),
+        telemetry_retain_days=max(1, int(getattr(settings, "mesh_store_telemetry_retain_days", 90) or 90)),
+        telemetry_raw_retain_hours=max(
+            1, int(getattr(settings, "mesh_store_telemetry_raw_retain_hours", 72) or 72)
+        ),
+    )
+
+
+def _resolve_db_path(rel_or_abs: str) -> str:
+    return path_in_repo(rel_or_abs)
+
+
+def _chmod_store_files(db_path: str) -> None:
+    """Owner-only mode for DB and WAL/SHM sidecars when present."""
+    for path in (db_path, f"{db_path}-wal", f"{db_path}-shm"):
+        if not os.path.isfile(path):
+            continue
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
+
+
+def connect_db(db_path: str, *, busy_timeout_ms: int = 5000) -> sqlite3.Connection:
+    """Open SQLite with WAL and foreign keys; create parent dir + mode 600."""
+    ensure_parent_dir(db_path)
+    created = not os.path.isfile(db_path)
+    conn = sqlite3.connect(db_path, timeout=max(1.0, busy_timeout_ms / 1000.0), check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys=ON")
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA synchronous=NORMAL")
+    conn.execute(f"PRAGMA busy_timeout={int(busy_timeout_ms)}")
+    if created:
+        _chmod_store_files(db_path)
+    else:
+        _chmod_store_files(db_path)
+    return conn
+
+
+def read_schema_version(conn: sqlite3.Connection) -> int:
+    row = conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='schema_meta'"
+    ).fetchone()
+    if not row:
+        return 0
+    meta = conn.execute(
+        "SELECT value FROM schema_meta WHERE key='schema_version'"
+    ).fetchone()
+    if not meta:
+        return 0
+    try:
+        return int(meta["value"])
+    except (TypeError, ValueError):
+        return 0
+
+
+def migrate(conn: sqlite3.Connection) -> int:
+    """Apply schema migrations up to SCHEMA_VERSION. Returns resulting version."""
+    conn.execute("PRAGMA foreign_keys=ON")
+    version = read_schema_version(conn)
+    if version < 1:
+        conn.executescript(_SCHEMA_V1_SQL)
+        conn.execute(
+            "INSERT INTO schema_meta(key, value) VALUES('schema_version', ?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (str(SCHEMA_VERSION),),
+        )
+        conn.commit()
+        version = SCHEMA_VERSION
+    elif version > SCHEMA_VERSION:
+        raise RuntimeError(
+            f"mesh_store schema_version={version} newer than code ({SCHEMA_VERSION})"
+        )
+    return version
+
+
+class MeshStore:
+    """Thread-safe writer queue in front of a WAL SQLite database."""
+
+    def __init__(self, cfg: MeshStoreConfig) -> None:
+        self.cfg = cfg
+        self.db_path = _resolve_db_path(cfg.db_path)
+        self._q: queue.Queue[Optional[tuple[str, Any]]] = queue.Queue(maxsize=max(1, cfg.queue_maxsize))
+        self._thread: Optional[threading.Thread] = None
+        self._stop = threading.Event()
+        self._started = False
+        self._lock = threading.Lock()
+        self._dropped = 0
+        self._writer_conn: Optional[sqlite3.Connection] = None
+
+    @property
+    def dropped_count(self) -> int:
+        return self._dropped
+
+    def start(self) -> None:
+        """Migrate schema and start the background writer (idempotent)."""
+        if not self.cfg.enabled:
+            return
+        with self._lock:
+            if self._started:
+                return
+            conn = connect_db(self.db_path, busy_timeout_ms=self.cfg.busy_timeout_ms)
+            try:
+                migrate(conn)
+            finally:
+                conn.close()
+            _chmod_store_files(self.db_path)
+            self._stop.clear()
+            self._thread = threading.Thread(
+                target=self._writer_loop,
+                name="mesh-store-writer",
+                daemon=True,
+            )
+            self._thread.start()
+            self._started = True
+
+    def stop(self, timeout: float = 5.0) -> None:
+        """Flush and stop the writer thread."""
+        with self._lock:
+            if not self._started:
+                return
+            self._stop.set()
+            try:
+                self._q.put_nowait(None)
+            except queue.Full:
+                pass
+            thread = self._thread
+            self._thread = None
+            self._started = False
+        if thread is not None:
+            thread.join(timeout=timeout)
+
+    def connect_readonly(self) -> sqlite3.Connection:
+        """Open a short-lived connection for reads (caller closes)."""
+        if not self.cfg.enabled and not os.path.isfile(self.db_path):
+            raise FileNotFoundError(self.db_path)
+        conn = connect_db(self.db_path, busy_timeout_ms=self.cfg.busy_timeout_ms)
+        migrate(conn)
+        return conn
+
+    def schema_version(self) -> int:
+        conn = self.connect_readonly()
+        try:
+            return read_schema_version(conn)
+        finally:
+            conn.close()
+
+    def enqueue_upsert_node(self, record: NodeRecord) -> bool:
+        return self._enqueue("upsert_node", record)
+
+    def enqueue_observation(self, record: ObservationRecord) -> bool:
+        return self._enqueue("observation", record)
+
+    def enqueue_traceroute(self, record: TracerouteRecord) -> bool:
+        return self._enqueue("traceroute", record)
+
+    def enqueue_telemetry(self, record: TelemetryRecord) -> bool:
+        return self._enqueue("telemetry", record)
+
+    def enqueue_retention(self) -> bool:
+        return self._enqueue("retention", None)
+
+    def run_retention_now(self) -> dict[str, int]:
+        """Run retention synchronously (tests / maintenance)."""
+        conn = connect_db(self.db_path, busy_timeout_ms=self.cfg.busy_timeout_ms)
+        try:
+            migrate(conn)
+            return self._apply_retention(conn)
+        finally:
+            conn.close()
+            _chmod_store_files(self.db_path)
+
+    def _enqueue(self, kind: str, payload: Any) -> bool:
+        if not self.cfg.enabled or not self._started:
+            return False
+        try:
+            self._q.put_nowait((kind, payload))
+            return True
+        except queue.Full:
+            self._dropped += 1
+            return False
+
+    def _writer_loop(self) -> None:
+        conn = connect_db(self.db_path, busy_timeout_ms=self.cfg.busy_timeout_ms)
+        self._writer_conn = conn
+        try:
+            migrate(conn)
+            batch: list[tuple[str, Any]] = []
+            last_flush = time.monotonic()
+            while not self._stop.is_set():
+                timeout = self.cfg.flush_interval_s
+                try:
+                    item = self._q.get(timeout=timeout)
+                except queue.Empty:
+                    item = None
+                if item is None:
+                    if batch:
+                        self._flush_batch(conn, batch)
+                        batch.clear()
+                        last_flush = time.monotonic()
+                    if self._stop.is_set():
+                        break
+                    continue
+                kind, payload = item
+                if kind == "retention":
+                    if batch:
+                        self._flush_batch(conn, batch)
+                        batch.clear()
+                    self._apply_retention(conn)
+                    last_flush = time.monotonic()
+                    continue
+                batch.append((kind, payload))
+                if (
+                    len(batch) >= self.cfg.batch_size
+                    or (time.monotonic() - last_flush) >= self.cfg.flush_interval_s
+                ):
+                    self._flush_batch(conn, batch)
+                    batch.clear()
+                    last_flush = time.monotonic()
+            # Drain remaining queue items after stop signal.
+            while True:
+                try:
+                    item = self._q.get_nowait()
+                except queue.Empty:
+                    break
+                if item is None:
+                    continue
+                kind, payload = item
+                if kind == "retention":
+                    if batch:
+                        self._flush_batch(conn, batch)
+                        batch.clear()
+                    self._apply_retention(conn)
+                else:
+                    batch.append((kind, payload))
+            if batch:
+                self._flush_batch(conn, batch)
+        finally:
+            try:
+                conn.close()
+            except sqlite3.Error:
+                pass
+            self._writer_conn = None
+            _chmod_store_files(self.db_path)
+
+    def _flush_batch(self, conn: sqlite3.Connection, batch: list[tuple[str, Any]]) -> None:
+        try:
+            for kind, payload in batch:
+                if kind == "upsert_node":
+                    self._write_node(conn, payload)
+                elif kind == "observation":
+                    self._write_observation(conn, payload)
+                elif kind == "traceroute":
+                    self._write_traceroute(conn, payload)
+                elif kind == "telemetry":
+                    self._write_telemetry(conn, payload)
+            conn.commit()
+        except sqlite3.Error:
+            try:
+                conn.rollback()
+            except sqlite3.Error:
+                pass
+            raise
+
+    def _write_node(self, conn: sqlite3.Connection, r: NodeRecord) -> None:
+        now = time.time()
+        last_heard = float(r.last_heard if r.last_heard is not None else now)
+        existing = conn.execute(
+            "SELECT first_seen FROM nodes WHERE node_id=?", (int(r.node_id),)
+        ).fetchone()
+        first_seen = float(existing["first_seen"]) if existing else last_heard
+        conn.execute(
+            """
+            INSERT INTO nodes(
+              node_id, short_name, long_name, role, hw_model,
+              lat, lon, alt, position_src, position_ts,
+              hops_away, via_mqtt, last_heard, first_seen, public_key, updated_at
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            ON CONFLICT(node_id) DO UPDATE SET
+              short_name=COALESCE(excluded.short_name, nodes.short_name),
+              long_name=COALESCE(excluded.long_name, nodes.long_name),
+              role=COALESCE(excluded.role, nodes.role),
+              hw_model=COALESCE(excluded.hw_model, nodes.hw_model),
+              lat=COALESCE(excluded.lat, nodes.lat),
+              lon=COALESCE(excluded.lon, nodes.lon),
+              alt=COALESCE(excluded.alt, nodes.alt),
+              position_src=COALESCE(excluded.position_src, nodes.position_src),
+              position_ts=COALESCE(excluded.position_ts, nodes.position_ts),
+              hops_away=COALESCE(excluded.hops_away, nodes.hops_away),
+              via_mqtt=excluded.via_mqtt,
+              last_heard=MAX(nodes.last_heard, excluded.last_heard),
+              public_key=COALESCE(excluded.public_key, nodes.public_key),
+              updated_at=excluded.updated_at
+            """,
+            (
+                int(r.node_id),
+                r.short_name,
+                r.long_name,
+                r.role,
+                r.hw_model,
+                r.lat,
+                r.lon,
+                r.alt,
+                r.position_src,
+                r.position_ts,
+                r.hops_away,
+                1 if r.via_mqtt else 0,
+                last_heard,
+                first_seen,
+                r.public_key,
+                now,
+            ),
+        )
+
+    def _write_observation(self, conn: sqlite3.Connection, r: ObservationRecord) -> None:
+        conn.execute(
+            """
+            INSERT INTO packet_observations(
+              ts, from_id, to_id, port, hops, via_mqtt, packet_id,
+              want_response, is_reply, from_lat, from_lon, to_lat, to_lon
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+            """,
+            (
+                float(r.ts),
+                int(r.from_id),
+                r.to_id,
+                str(r.port),
+                r.hops,
+                1 if r.via_mqtt else 0,
+                r.packet_id,
+                r.want_response,
+                r.is_reply,
+                r.from_lat,
+                r.from_lon,
+                r.to_lat,
+                r.to_lon,
+            ),
+        )
+
+    def _write_traceroute(self, conn: sqlite3.Connection, r: TracerouteRecord) -> None:
+        conn.execute(
+            """
+            INSERT INTO traceroute_paths(
+              obs_id, ts, from_id, to_id, route_json, route_back_json,
+              snr_towards_json, snr_back_json, positions_json
+            ) VALUES (?,?,?,?,?,?,?,?,?)
+            """,
+            (
+                r.obs_id,
+                float(r.ts),
+                int(r.from_id),
+                int(r.to_id),
+                r.route_json,
+                r.route_back_json,
+                r.snr_towards_json,
+                r.snr_back_json,
+                r.positions_json,
+            ),
+        )
+
+    def _write_telemetry(self, conn: sqlite3.Connection, r: TelemetryRecord) -> None:
+        conn.execute(
+            """
+            INSERT INTO telemetry_samples(ts, node_id, metric, value, unit)
+            VALUES (?,?,?,?,?)
+            """,
+            (float(r.ts), int(r.node_id), str(r.metric), float(r.value), r.unit),
+        )
+
+    def _apply_retention(self, conn: sqlite3.Connection) -> dict[str, int]:
+        now = time.time()
+        packet_cut = now - (self.cfg.packet_retain_days * 86400.0)
+        # PR-1: purge telemetry older than telemetry_retain_days.
+        # telemetry_raw_retain_hours is reserved for later downsampling stages.
+        tel_cut = now - (self.cfg.telemetry_retain_days * 86400.0)
+
+        cur = conn.execute("DELETE FROM packet_observations WHERE ts < ?", (packet_cut,))
+        deleted_obs = int(cur.rowcount or 0)
+        cur = conn.execute("DELETE FROM traceroute_paths WHERE ts < ?", (packet_cut,))
+        deleted_tr = int(cur.rowcount or 0)
+        cur = conn.execute("DELETE FROM telemetry_samples WHERE ts < ?", (tel_cut,))
+        deleted_tel = int(cur.rowcount or 0)
+
+        trimmed = self._trim_to_max_mb(conn)
+        conn.commit()
+        _chmod_store_files(self.db_path)
+        return {
+            "deleted_observations": deleted_obs,
+            "deleted_traceroutes": deleted_tr,
+            "deleted_telemetry": deleted_tel,
+            "trimmed_rows": trimmed,
+        }
+
+    def _db_size_bytes(self) -> int:
+        total = 0
+        for path in (self.db_path, f"{self.db_path}-wal", f"{self.db_path}-shm"):
+            try:
+                total += os.path.getsize(path)
+            except OSError:
+                pass
+        return total
+
+    def _trim_to_max_mb(self, conn: sqlite3.Connection) -> int:
+        """Delete oldest telemetry then observations until under max_mb."""
+        limit = max(1, int(self.cfg.max_mb)) * 1024 * 1024
+        trimmed = 0
+        # Checkpoint so size reflects committed data more closely.
+        try:
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        except sqlite3.Error:
+            pass
+        while self._db_size_bytes() > limit:
+            cur = conn.execute(
+                "DELETE FROM telemetry_samples WHERE id IN ("
+                "SELECT id FROM telemetry_samples ORDER BY ts ASC LIMIT 500)"
+            )
+            n = int(cur.rowcount or 0)
+            if n == 0:
+                cur = conn.execute(
+                    "DELETE FROM packet_observations WHERE id IN ("
+                    "SELECT id FROM packet_observations ORDER BY ts ASC LIMIT 500)"
+                )
+                n = int(cur.rowcount or 0)
+            if n == 0:
+                break
+            trimmed += n
+            conn.commit()
+            try:
+                conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            except sqlite3.Error:
+                pass
+        return trimmed
+
+
+# Optional process-wide store (PR-2+ may wire start from mesh_bot).
+_default_store: Optional[MeshStore] = None
+_default_lock = threading.Lock()
+
+
+def get_or_create_store(cfg: MeshStoreConfig) -> MeshStore:
+    """Return a started singleton when enabled; always returns a MeshStore instance."""
+    global _default_store
+    with _default_lock:
+        if _default_store is None:
+            _default_store = MeshStore(cfg)
+            if cfg.enabled:
+                _default_store.start()
+        return _default_store
+
+
+def reset_default_store_for_tests() -> None:
+    """Stop and clear the singleton (unit tests only)."""
+    global _default_store
+    with _default_lock:
+        if _default_store is not None:
+            _default_store.stop()
+        _default_store = None

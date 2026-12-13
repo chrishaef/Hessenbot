@@ -145,4 +145,34 @@ do
   chmod 600 "$db"
 done
 
-echo "Permissions set for $TARGET_USER on data/, logs/, config.ini (600), users.db (600), and runtime text files."
+# Mesh store (Lagebild/telemetry): owner-only like users.db, incl. WAL/SHM sidecars.
+mesh_store_rel="$(
+  if [ -n "$HB_PYTHON" ]; then
+    PYTHONPATH="$REPO_ROOT" "$HB_PYTHON" -c "
+import configparser
+c = configparser.ConfigParser()
+c.read('${REPO_ROOT}/config.ini', encoding='utf-8')
+print((c.get('meshStore', 'db', fallback='data/mesh_store.db') or '').strip() or 'data/mesh_store.db')
+" 2>/dev/null || echo "data/mesh_store.db"
+  else
+    echo "data/mesh_store.db"
+  fi
+)"
+case "$mesh_store_rel" in
+  /*) mesh_store_path="$mesh_store_rel" ;;
+  *) mesh_store_path="$REPO_ROOT/$mesh_store_rel" ;;
+esac
+for db in \
+  "$mesh_store_path" \
+  "${mesh_store_path}-wal" \
+  "${mesh_store_path}-shm" \
+  "$REPO_ROOT/data/mesh_store.db" \
+  "$REPO_ROOT/data/mesh_store.db-wal" \
+  "$REPO_ROOT/data/mesh_store.db-shm"
+do
+  [ -f "$db" ] || continue
+  chown "$TARGET_USER:$TARGET_USER" "$db"
+  chmod 600 "$db"
+done
+
+echo "Permissions set for $TARGET_USER on data/, logs/, config.ini (600), users.db (600), mesh_store.db (600), and runtime text files."
