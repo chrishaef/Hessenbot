@@ -171,7 +171,7 @@ def collect_lagebild_payload(
     window_min: Optional[int] = None,
     radius_km: int = 75,
     include_mqtt: bool = False,
-    detail: int = 50,
+    detail: int = 100,
     live: bool = True,  # ignored; kept for call-site compatibility
 ) -> Dict[str, Any]:
     import modules.settings as st
@@ -745,7 +745,7 @@ def render_lagebild_page(*, settings: Any = None) -> str:
     return f"""
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css" crossorigin="">
 <link rel="stylesheet" href="/static/vendor/maplibre/maplibre-gl.css">
-<link rel="stylesheet" href="/static/portal/lagebild.css?v=11">
+<link rel="stylesheet" href="/static/portal/lagebild.css?v=14">
 <div class="lagebild" id="lagebild-root"
      data-api="/api/public/lagebild"
      data-radius="{radius}"
@@ -758,10 +758,6 @@ def render_lagebild_page(*, settings: Any = None) -> str:
     <div class="lagebild-ctrl lagebild-ctrl--grow">
       <label for="lagebild-map-opacity" id="lagebild-map-label">Karte {opacity} %</label>
       <input type="range" id="lagebild-map-opacity" min="0" max="100" step="5" value="{opacity}">
-    </div>
-    <div class="lagebild-ctrl lagebild-ctrl--grow">
-      <label for="lagebild-detail" id="lagebild-detail-label">Detail 50 %</label>
-      <input type="range" id="lagebild-detail" min="0" max="100" step="5" value="50">
     </div>
     <div class="lagebild-ctrl lagebild-ctrl--grow">
       <label for="lagebild-radius" id="lagebild-radius-label">Radius {radius} km</label>
@@ -796,8 +792,8 @@ def render_lagebild_page(*, settings: Any = None) -> str:
 </div>
 <script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
 <script src="/static/vendor/maplibre/maplibre-gl.js"></script>
-<script src="/static/portal/lagebild-geo.js?v=11"></script>
-<script src="/static/portal/lagebild-map-life.js?v=11"></script>
-<script src="/static/portal/lagebild-vector-layers.js?v=11"></script>
-<script src="/static/portal/lagebild-radar.js?v=16"></script>
+<script src="/static/portal/lagebild-geo.js?v=14"></script>
+<script src="/static/portal/lagebild-map-life.js?v=14"></script>
+<script src="/static/portal/lagebild-vector-layers.js?v=14"></script>
+<script src="/static/portal/lagebild-radar.js?v=19"></script>
 """
