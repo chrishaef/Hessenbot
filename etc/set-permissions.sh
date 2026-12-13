@@ -175,4 +175,28 @@ do
   chmod 600 "$db"
 done
 
-echo "Permissions set for $TARGET_USER on data/, logs/, config.ini (600), users.db (600), mesh_store.db (600), and runtime text files."
+# Lagebild tile cache (PR-4): directory 700, tile files 600 when present.
+maptiles_rel="$(
+  if [ -n "$HB_PYTHON" ]; then
+    PYTHONPATH="$REPO_ROOT" "$HB_PYTHON" -c "
+import configparser
+c = configparser.ConfigParser()
+c.read('${REPO_ROOT}/config.ini', encoding='utf-8')
+print((c.get('lagebild', 'tileCacheDir', fallback='data/maptiles') or '').strip() or 'data/maptiles')
+" 2>/dev/null || echo "data/maptiles"
+  else
+    echo "data/maptiles"
+  fi
+)"
+case "$maptiles_rel" in
+  /*) maptiles_path="$maptiles_rel" ;;
+  *) maptiles_path="$REPO_ROOT/$maptiles_rel" ;;
+esac
+for tiles_dir in "$maptiles_path" "$REPO_ROOT/data/maptiles"; do
+  [ -d "$tiles_dir" ] || continue
+  chown -R "$TARGET_USER:$TARGET_USER" "$tiles_dir"
+  find "$tiles_dir" -type d -exec chmod 700 {} +
+  find "$tiles_dir" -type f -exec chmod 600 {} +
+done
+
+echo "Permissions set for $TARGET_USER on data/, logs/, config.ini (600), users.db (600), mesh_store.db (600), maptiles/, and runtime text files."

@@ -187,7 +187,6 @@ def collect_lagebild_payload(
     center = resolve_bot_center()
     opacity = int(getattr(st, "lagebild_map_opacity_default", 45) or 45)
     opacity = max(0, min(100, opacity))
-    tile_url = str(getattr(st, "lagebild_tile_url", "") or "").strip()
     now = time.time()
     cut = now - float(window_s)
 
@@ -196,6 +195,15 @@ def collect_lagebild_payload(
         "lon": _round_coord(float(center["lon"])),
         "node_id": center.get("node_id", 0),
     }
+    from modules.lagebild_tiles import map_payload_fields
+
+    map_info = map_payload_fields(
+        center=center,
+        radius_km=radius_km,
+        detail=detail,
+        opacity=opacity,
+        settings=st,
+    )
     empty = {
         "ts": now,
         "live": live,
@@ -212,12 +220,7 @@ def collect_lagebild_payload(
             "packets_without_position": 0,
             "store_enabled": bool(getattr(st, "mesh_store_enabled", False)),
         },
-        "map": {
-            "opacity_default": opacity,
-            "tile_url": tile_url,
-            "tile_ready": False,  # PR-4 cache hook
-            "attribution": "© OpenStreetMap contributors",
-        },
+        "map": map_info,
     }
 
     store = _active_mesh_store()
@@ -381,12 +384,7 @@ def collect_lagebild_payload(
                 "packets_without_position": int(without_pos),
                 "store_enabled": True,
             },
-            "map": {
-                "opacity_default": opacity,
-                "tile_url": tile_url,
-                "tile_ready": False,
-                "attribution": "© OpenStreetMap contributors",
-            },
+            "map": map_info,
         }
     finally:
         try:
@@ -402,7 +400,8 @@ def render_lagebild_page(*, settings: Any = None) -> str:
     radius = _clamp_radius_km(getattr(settings, "lagebild_radius_km", 75))
     opacity = max(0, min(100, int(getattr(settings, "lagebild_map_opacity_default", 45) or 45)))
     return f"""
-<link rel="stylesheet" href="/static/portal/lagebild.css?v=5">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css" crossorigin="">
+<link rel="stylesheet" href="/static/portal/lagebild.css?v=6">
 <div class="lagebild" id="lagebild-root"
      data-api="/api/public/lagebild"
      data-radius="{radius}"
@@ -454,6 +453,8 @@ def render_lagebild_page(*, settings: Any = None) -> str:
   <p class="lagebild-status" id="lagebild-status" role="status">
     0 Nodes auf dem Lagebild · Letztes Paket — · 0 Pakete ohne Standort
   </p>
+  <p class="lagebild-attribution" id="lagebild-attribution" hidden></p>
 </div>
-<script src="/static/portal/lagebild-radar.js?v=5"></script>
+<script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+<script src="/static/portal/lagebild-radar.js?v=6"></script>
 """

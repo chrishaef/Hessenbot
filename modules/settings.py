@@ -772,13 +772,21 @@ try:
     if lagebild_radius_km > 100:
         lagebild_radius_km = 100
     lagebild_tile_url = (
-        config.get('lagebild', 'tileUrl', fallback='') or ''
+        config.get(
+            'lagebild',
+            'tileUrl',
+            fallback='https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+        )
+        or 'https://tile.openstreetmap.org/{z}/{x}/{y}.png'
     ).strip()
     lagebild_tile_cache_mb = config.getint('lagebild', 'tileCacheMb', fallback=100)
     if lagebild_tile_cache_mb < 16:
         lagebild_tile_cache_mb = 16
     if lagebild_tile_cache_mb > 512:
         lagebild_tile_cache_mb = 512
+    lagebild_tile_cache_dir = (
+        config.get('lagebild', 'tileCacheDir', fallback='data/maptiles') or 'data/maptiles'
+    ).strip() or 'data/maptiles'
     lagebild_map_opacity_default = config.getint(
         'lagebild', 'mapOpacityDefault', fallback=45
     )

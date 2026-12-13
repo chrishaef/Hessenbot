@@ -284,8 +284,9 @@ BEHAVIOR: Dict[TooltipKey, str] = {
     ("lagebild", "enabled"): "True: Menüpunkt und Seite /lagebild. Daten kommen erst bei [meshStore] enabled=True.",
     ("lagebild", "access"): "public = für alle; users = nur eingeloggt mit Permission Lagebild (Admin immer).",
     ("lagebild", "radiusKm"): "Standard-Radar-Radius in km (30–100).",
-    ("lagebild", "tileUrl"): "Kachel-URL für die Basiskarte (PR-4). Leer = nur Radar/Gitter.",
-    ("lagebild", "tileCacheMb"): "Geplante Kachel-Cache-Größe in MiB (PR-4, 16–512).",
+    ("lagebild", "tileUrl"): "Upstream-Kachel-URL mit {z}/{x}/{y}. Leer fällt auf OSM-Default. Nur On-Demand über den Proxy (kein Bulk); Attribution beachten.",
+    ("lagebild", "tileCacheMb"): "Max. Größe des lokalen Kachel-Caches in MiB (16–512). Bei Überschreitung älteste Kacheln löschen.",
+    ("lagebild", "tileCacheDir"): "Verzeichnis für gecachte Kacheln (z. B. data/maptiles). Nicht committen.",
     ("lagebild", "mapOpacityDefault"): "Standard-Kartentransparenz in Prozent (0–100).",
     # ── webAdmin ──
     ("webAdmin", "enabled"): "True: Web-UI unter /admin (Login); / zeigt öffentliche Statistik.",

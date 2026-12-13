@@ -575,10 +575,13 @@ enabled = True
 access = public
 # Default radar radius in km (clamped 30–100).
 radiusKm = 75
-# Tile URL for PR-4 basemap (empty = grid only until tile cache).
-tileUrl =
-# Soft tile-cache budget in MiB for PR-4 (clamped 16–512).
+# Upstream tile template with {z}/{x}/{y}. Default OSM on-demand (no bulk seed).
+# OSM Tile Usage Policy: identify app, cache ok, attribution required. Prefer own/Meshhessen tiles if available.
+tileUrl = https://tile.openstreetmap.org/{z}/{x}/{y}.png
+# Soft tile-cache budget in MiB under tileCacheDir (clamped 16–512); LRU trim when exceeded.
 tileCacheMb = 100
+# Local tile cache directory (relative to repo or absolute). Not committed; chmod via set-permissions.
+tileCacheDir = data/maptiles
 # Default basemap opacity percent (0–100).
 mapOpacityDefault = 45
 
