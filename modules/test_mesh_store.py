@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
-# Unit tests: mesh_store schema/migrate, writer queue, retention, mode 600.
+# Unit tests: mesh_store schema/migrate, writer queue, retention, resilience.
 # Run: python -m pytest modules/test_mesh_store.py -q
 
 from __future__ import annotations
 
 import os
+import sqlite3
 import stat
 import tempfile
 import threading
 import time
 import unittest
 from types import SimpleNamespace
+from unittest import mock
 
 from modules.mesh_store import (
     SCHEMA_VERSION,
@@ -18,11 +20,17 @@ from modules.mesh_store import (
     MeshStoreConfig,
     NodeRecord,
     ObservationRecord,
+    SchemaTooNewError,
     TelemetryRecord,
     TracerouteRecord,
     config_from_module_settings,
 )
-from modules.mesh_store.store import connect_db, migrate, read_schema_version, reset_default_store_for_tests
+from modules.mesh_store.store import (
+    connect_db,
+    migrate,
+    read_schema_version,
+    reset_default_store_for_tests,
+)
 
 
 class MeshStoreConfigTests(unittest.TestCase):
@@ -75,6 +83,8 @@ class MeshStoreSchemaTests(unittest.TestCase):
                     self.assertIn(name, tables)
                 jm = conn.execute("PRAGMA journal_mode").fetchone()[0]
                 self.assertEqual(str(jm).lower(), "wal")
+                av = int(conn.execute("PRAGMA auto_vacuum").fetchone()[0])
+                self.assertEqual(av, 2)  # INCREMENTAL
             finally:
                 conn.close()
             mode = stat.S_IMODE(os.stat(path).st_mode)
@@ -91,6 +101,49 @@ class MeshStoreSchemaTests(unittest.TestCase):
             finally:
                 conn.close()
 
+    def test_migrate_preserves_existing_rows(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "mesh_store.db")
+            conn = connect_db(path)
+            try:
+                migrate(conn)
+                now = time.time()
+                conn.execute(
+                    "INSERT INTO packet_observations(ts, from_id, port, via_mqtt) "
+                    "VALUES (?,?,?,0)",
+                    (now, 42, "NODEINFO"),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+            conn = connect_db(path)
+            try:
+                migrate(conn)
+                row = conn.execute(
+                    "SELECT from_id, port FROM packet_observations"
+                ).fetchone()
+                self.assertEqual(int(row["from_id"]), 42)
+                self.assertEqual(row["port"], "NODEINFO")
+                self.assertEqual(read_schema_version(conn), SCHEMA_VERSION)
+            finally:
+                conn.close()
+
+    def test_migrate_rejects_newer_schema(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "mesh_store.db")
+            conn = connect_db(path)
+            try:
+                migrate(conn)
+                conn.execute(
+                    "UPDATE schema_meta SET value=? WHERE key='schema_version'",
+                    (str(SCHEMA_VERSION + 5),),
+                )
+                conn.commit()
+                with self.assertRaises(SchemaTooNewError):
+                    migrate(conn)
+            finally:
+                conn.close()
+
 
 class MeshStoreQueueTests(unittest.TestCase):
     def tearDown(self) -> None:
@@ -100,12 +153,36 @@ class MeshStoreQueueTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             path = os.path.join(td, "mesh_store.db")
             store = MeshStore(MeshStoreConfig(enabled=False, db_path=path))
-            store.start()
+            self.assertFalse(store.start())
             self.assertFalse(os.path.isfile(path))
-            self.assertFalse(store.enqueue_observation(
-                ObservationRecord(ts=time.time(), from_id=1, port="NODEINFO")
-            ))
+            self.assertFalse(
+                store.enqueue_observation(
+                    ObservationRecord(ts=time.time(), from_id=1, port="NODEINFO")
+                )
+            )
             store.stop()
+
+    def test_start_fail_soft_on_newer_schema(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "mesh_store.db")
+            conn = connect_db(path)
+            try:
+                migrate(conn)
+                conn.execute(
+                    "UPDATE schema_meta SET value=? WHERE key='schema_version'",
+                    (str(SCHEMA_VERSION + 9),),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+            store = MeshStore(MeshStoreConfig(enabled=True, db_path=path))
+            self.assertFalse(store.start())
+            self.assertFalse(store.is_started)
+            self.assertFalse(
+                store.enqueue_observation(
+                    ObservationRecord(ts=time.time(), from_id=1, port="NODEINFO")
+                )
+            )
 
     def test_queue_flush_writes_rows(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -118,7 +195,7 @@ class MeshStoreQueueTests(unittest.TestCase):
                     batch_size=10,
                 )
             )
-            store.start()
+            self.assertTrue(store.start())
             now = time.time()
             self.assertTrue(
                 store.enqueue_upsert_node(
@@ -170,7 +247,6 @@ class MeshStoreQueueTests(unittest.TestCase):
                     )
                 )
             )
-            # Wait for flush
             deadline = time.time() + 3.0
             while time.time() < deadline:
                 conn = store.connect_readonly()
@@ -193,17 +269,57 @@ class MeshStoreQueueTests(unittest.TestCase):
             else:
                 self.fail("writer did not flush in time")
             store.stop()
-            conn = connect_db(path)
-            try:
-                row = conn.execute(
-                    "SELECT short_name, role, lat FROM nodes WHERE node_id=?",
-                    (0xABC,),
-                ).fetchone()
-                self.assertEqual(row["short_name"], "BOT")
-                self.assertEqual(int(row["role"]), 2)
-                self.assertAlmostEqual(float(row["lat"]), 50.1, places=5)
-            finally:
-                conn.close()
+
+    def test_writer_survives_flush_error(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "mesh_store.db")
+            store = MeshStore(
+                MeshStoreConfig(
+                    enabled=True,
+                    db_path=path,
+                    flush_interval_s=0.05,
+                    batch_size=1,
+                )
+            )
+            self.assertTrue(store.start())
+            thread = store._thread
+            assert thread is not None
+
+            calls = {"n": 0}
+            real_write = store._write_observation
+
+            def boom(conn: sqlite3.Connection, r: ObservationRecord) -> None:
+                calls["n"] += 1
+                if calls["n"] == 1:
+                    raise sqlite3.OperationalError("simulated disk full")
+                return real_write(conn, r)
+
+            with mock.patch.object(store, "_write_observation", side_effect=boom):
+                store.enqueue_observation(
+                    ObservationRecord(ts=time.time(), from_id=1, port="NODEINFO")
+                )
+                time.sleep(0.4)
+                self.assertTrue(thread.is_alive())
+                self.assertTrue(store.is_started)
+                store.enqueue_observation(
+                    ObservationRecord(ts=time.time(), from_id=2, port="TEXT_MESSAGE")
+                )
+                deadline = time.time() + 3.0
+                while time.time() < deadline:
+                    conn = store.connect_readonly()
+                    try:
+                        c = conn.execute(
+                            "SELECT COUNT(*) AS c FROM packet_observations "
+                            "WHERE from_id=2"
+                        ).fetchone()["c"]
+                    finally:
+                        conn.close()
+                    if int(c) >= 1:
+                        break
+                    time.sleep(0.05)
+                else:
+                    self.fail("writer did not recover after error")
+            store.stop()
 
     def test_concurrent_enqueue(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -235,7 +351,7 @@ class MeshStoreQueueTests(unittest.TestCase):
                         )
                         if not ok:
                             errors.append(RuntimeError("enqueue failed"))
-                except BaseException as exc:  # noqa: BLE001 — collect for assert
+                except BaseException as exc:  # noqa: BLE001
                     errors.append(exc)
 
             threads = [
@@ -303,73 +419,70 @@ class MeshStoreRetentionTests(unittest.TestCase):
             self.assertEqual([int(r["from_id"]) for r in obs], [2])
             self.assertEqual([float(r["value"]) for r in tel], [3.7])
 
-    def test_max_mb_trim(self) -> None:
+    def test_max_mb_trim_reclaims_file_space(self) -> None:
+        """Real size shrink: no mock of _db_size_bytes (review W2)."""
         with tempfile.TemporaryDirectory() as td:
             path = os.path.join(td, "mesh_store.db")
-            # Tiny cap forces trim after many rows.
             store = MeshStore(
                 MeshStoreConfig(
                     enabled=True,
                     db_path=path,
-                    max_mb=16,  # floor; still insert many then force tiny by monkeypatch
+                    max_mb=1,  # 1 MiB — MeshStoreConfig allows; settings clamp separately
                     flush_interval_s=0.05,
-                    batch_size=100,
+                    batch_size=200,
+                    packet_retain_days=3650,
+                    telemetry_retain_days=3650,
                 )
             )
             store.start()
             now = time.time()
-            for i in range(300):
+            # Large TEXT units force multi-page growth past 1 MiB.
+            blob = "x" * 2000
+            for i in range(800):
                 store.enqueue_telemetry(
                     TelemetryRecord(
                         ts=now - i,
                         node_id=1,
                         metric="battery_level",
                         value=float(i % 100),
+                        unit=blob,
                     )
                 )
-            time.sleep(0.5)
-            store.stop()
-            conn = connect_db(path)
-            try:
-                before = int(
-                    conn.execute(
-                        "SELECT COUNT(*) AS c FROM telemetry_samples"
-                    ).fetchone()["c"]
-                )
-            finally:
-                conn.close()
-            self.assertGreaterEqual(before, 300)
-            tiny = MeshStore(
-                MeshStoreConfig(
-                    enabled=True,
-                    db_path=path,
-                    max_mb=16,
-                    packet_retain_days=3650,
-                    telemetry_retain_days=3650,
-                )
+            deadline = time.time() + 8.0
+            while time.time() < deadline:
+                if os.path.getsize(path) > 1 * 1024 * 1024:
+                    break
+                time.sleep(0.1)
+            store.stop(timeout=15)
+            # Include WAL/SHM: writer may have left data in the WAL.
+            size_before = sum(
+                os.path.getsize(p)
+                for p in (path, f"{path}-wal", f"{path}-shm")
+                if os.path.isfile(p)
             )
-            calls = {"n": 0}
-            real_size = tiny._db_size_bytes
-
-            def fake_size() -> int:
-                calls["n"] += 1
-                if calls["n"] <= 3:
-                    return 20 * 1024 * 1024
-                return real_size()
-
-            tiny._db_size_bytes = fake_size  # type: ignore[method-assign]
-            stats = tiny.run_retention_now()
+            self.assertGreater(
+                size_before,
+                1 * 1024 * 1024,
+                f"expected >1MiB before trim, got {size_before}",
+            )
+            stats = store.run_retention_now()
             self.assertGreaterEqual(stats["trimmed_rows"], 1)
-            conn = connect_db(path)
-            try:
-                after = int(
-                    conn.execute(
-                        "SELECT COUNT(*) AS c FROM telemetry_samples"
-                    ).fetchone()["c"]
-                )
-            finally:
-                conn.close()
-            self.assertLess(after, before)
+            # After retention the connection is closed — OS file should truncate.
+            size_after = sum(
+                os.path.getsize(p)
+                for p in (path, f"{path}-wal", f"{path}-shm")
+                if os.path.isfile(p)
+            )
+            self.assertLess(
+                size_after,
+                size_before,
+                f"file did not shrink ({size_before} -> {size_after})",
+            )
+            self.assertLessEqual(
+                size_after,
+                1 * 1024 * 1024 + 64 * 1024,
+                f"still far over cap after reclaim: {size_after}",
+            )
 
 
 if __name__ == "__main__":

@@ -556,11 +556,11 @@ interval = 300
 enabled = False
 # Path under the repo (or absolute). Created on first start() when enabled; do not commit.
 db = data/mesh_store.db
-# Soft size cap in MiB; retention also deletes oldest rows when exceeded.
+# Soft size cap in MiB (clamped 16–32768); retention deletes oldest rows and reclaims space.
 maxMb = 512
-# Keep packet observations / traceroute paths this many days.
+# Keep packet observations / traceroute paths this many days (clamped 1–3650).
 packetRetainDays = 30
-# Keep telemetry samples this many days (raw-hours reserved for later downsampling).
+# Keep telemetry samples this many days (clamped 1–3650; raw-hours reserved for later downsampling).
 telemetryRetainDays = 90
 telemetryRawRetainHours = 72
 

@@ -725,19 +725,27 @@ try:
     mesh_store_max_mb = config.getint('meshStore', 'maxMb', fallback=512)
     if mesh_store_max_mb < 16:
         mesh_store_max_mb = 16
+    if mesh_store_max_mb > 32768:
+        mesh_store_max_mb = 32768
     mesh_store_packet_retain_days = config.getint('meshStore', 'packetRetainDays', fallback=30)
     if mesh_store_packet_retain_days < 1:
         mesh_store_packet_retain_days = 1
+    if mesh_store_packet_retain_days > 3650:
+        mesh_store_packet_retain_days = 3650
     mesh_store_telemetry_retain_days = config.getint(
         'meshStore', 'telemetryRetainDays', fallback=90
     )
     if mesh_store_telemetry_retain_days < 1:
         mesh_store_telemetry_retain_days = 1
+    if mesh_store_telemetry_retain_days > 3650:
+        mesh_store_telemetry_retain_days = 3650
     mesh_store_telemetry_raw_retain_hours = config.getint(
         'meshStore', 'telemetryRawRetainHours', fallback=72
     )
     if mesh_store_telemetry_raw_retain_hours < 1:
         mesh_store_telemetry_raw_retain_hours = 1
+    if mesh_store_telemetry_raw_retain_hours > 87600:
+        mesh_store_telemetry_raw_retain_hours = 87600
 except Exception as e:
     print(f"System: Error reading config file: {e}")
     print("System: Check the config.ini against config.template file for missing sections or values.")

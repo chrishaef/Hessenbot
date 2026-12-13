@@ -9,9 +9,19 @@ import time
 from dataclasses import dataclass
 from typing import Any, Optional
 
+from modules.log import logger
 from modules.paths import ensure_parent_dir, path_in_repo
 
 SCHEMA_VERSION = 1
+_REQUIRED_V1_TABLES = (
+    "schema_meta",
+    "nodes",
+    "packet_observations",
+    "traceroute_paths",
+    "telemetry_samples",
+)
+_WRITER_ERROR_BACKOFF_S = 0.5
+_WRITER_RECONNECT_AFTER = 3
 
 _SCHEMA_V1_SQL = """
 CREATE TABLE IF NOT EXISTS schema_meta (
@@ -83,6 +93,14 @@ CREATE TABLE IF NOT EXISTS telemetry_samples (
 );
 CREATE INDEX IF NOT EXISTS idx_tel_node_metric_ts ON telemetry_samples(node_id, metric, ts);
 """
+
+
+class MeshStoreError(Exception):
+    """Base error for mesh_store operations."""
+
+
+class SchemaTooNewError(MeshStoreError):
+    """Database schema_version is newer than this code understands."""
 
 
 @dataclass(frozen=True)
@@ -193,14 +211,14 @@ def connect_db(db_path: str, *, busy_timeout_ms: int = 5000) -> sqlite3.Connecti
     created = not os.path.isfile(db_path)
     conn = sqlite3.connect(db_path, timeout=max(1.0, busy_timeout_ms / 1000.0), check_same_thread=False)
     conn.row_factory = sqlite3.Row
+    # auto_vacuum only takes effect on an empty DB before tables exist.
+    if created:
+        conn.execute("PRAGMA auto_vacuum=INCREMENTAL")
     conn.execute("PRAGMA foreign_keys=ON")
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA synchronous=NORMAL")
     conn.execute(f"PRAGMA busy_timeout={int(busy_timeout_ms)}")
-    if created:
-        _chmod_store_files(db_path)
-    else:
-        _chmod_store_files(db_path)
+    _chmod_store_files(db_path)
     return conn
 
 
@@ -221,12 +239,27 @@ def read_schema_version(conn: sqlite3.Connection) -> int:
         return 0
 
 
+def _required_tables_present(conn: sqlite3.Connection) -> bool:
+    names = {
+        str(r[0])
+        for r in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'"
+        ).fetchall()
+    }
+    return all(t in names for t in _REQUIRED_V1_TABLES)
+
+
 def migrate(conn: sqlite3.Connection) -> int:
-    """Apply schema migrations up to SCHEMA_VERSION. Returns resulting version."""
+    """Apply schema migrations up to SCHEMA_VERSION. Returns resulting version.
+
+    Raises SchemaTooNewError if the on-disk version is newer than this code.
+    """
     conn.execute("PRAGMA foreign_keys=ON")
     version = read_schema_version(conn)
     if version < 1:
         conn.executescript(_SCHEMA_V1_SQL)
+        if not _required_tables_present(conn):
+            raise MeshStoreError("mesh_store migration v1 incomplete (tables missing)")
         conn.execute(
             "INSERT INTO schema_meta(key, value) VALUES('schema_version', ?) "
             "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
@@ -234,8 +267,9 @@ def migrate(conn: sqlite3.Connection) -> int:
         )
         conn.commit()
         version = SCHEMA_VERSION
+        logger.info("System: mesh_store migrated to schema_version=%s", version)
     elif version > SCHEMA_VERSION:
-        raise RuntimeError(
+        raise SchemaTooNewError(
             f"mesh_store schema_version={version} newer than code ({SCHEMA_VERSION})"
         )
     return version
@@ -252,26 +286,44 @@ class MeshStore:
         self._stop = threading.Event()
         self._started = False
         self._lock = threading.Lock()
+        self._drop_lock = threading.Lock()
         self._dropped = 0
         self._writer_conn: Optional[sqlite3.Connection] = None
 
     @property
     def dropped_count(self) -> int:
-        return self._dropped
+        with self._drop_lock:
+            return self._dropped
 
-    def start(self) -> None:
-        """Migrate schema and start the background writer (idempotent)."""
+    @property
+    def is_started(self) -> bool:
+        with self._lock:
+            return self._started
+
+    def start(self) -> bool:
+        """Migrate schema and start the background writer (idempotent).
+
+        Returns True if the writer is running. Failures are logged; the bot must
+        not crash — the store simply stays inactive.
+        """
         if not self.cfg.enabled:
-            return
+            return False
         with self._lock:
             if self._started:
-                return
-            conn = connect_db(self.db_path, busy_timeout_ms=self.cfg.busy_timeout_ms)
+                return True
             try:
-                migrate(conn)
-            finally:
-                conn.close()
-            _chmod_store_files(self.db_path)
+                conn = connect_db(self.db_path, busy_timeout_ms=self.cfg.busy_timeout_ms)
+                try:
+                    ver = migrate(conn)
+                finally:
+                    conn.close()
+                _chmod_store_files(self.db_path)
+            except SchemaTooNewError as exc:
+                logger.error("System: mesh_store start aborted: %s", exc)
+                return False
+            except Exception:
+                logger.exception("System: mesh_store start failed (store disabled)")
+                return False
             self._stop.clear()
             self._thread = threading.Thread(
                 target=self._writer_loop,
@@ -280,29 +332,46 @@ class MeshStore:
             )
             self._thread.start()
             self._started = True
+            logger.info(
+                "System: mesh_store writer started path=%s schema=%s",
+                self.db_path,
+                ver,
+            )
+            return True
 
-    def stop(self, timeout: float = 5.0) -> None:
+    def stop(self, timeout: float = 10.0) -> None:
         """Flush and stop the writer thread."""
         with self._lock:
             if not self._started:
                 return
             self._stop.set()
-            try:
-                self._q.put_nowait(None)
-            except queue.Full:
-                pass
+            # Ensure a sentinel can be queued even when the queue is full (K6).
+            while True:
+                try:
+                    self._q.put_nowait(None)
+                    break
+                except queue.Full:
+                    try:
+                        self._q.get_nowait()
+                    except queue.Empty:
+                        break
             thread = self._thread
             self._thread = None
             self._started = False
         if thread is not None:
             thread.join(timeout=timeout)
+        logger.info("System: mesh_store writer stopped path=%s", self.db_path)
 
     def connect_readonly(self) -> sqlite3.Connection:
         """Open a short-lived connection for reads (caller closes)."""
         if not self.cfg.enabled and not os.path.isfile(self.db_path):
             raise FileNotFoundError(self.db_path)
         conn = connect_db(self.db_path, busy_timeout_ms=self.cfg.busy_timeout_ms)
-        migrate(conn)
+        try:
+            migrate(conn)
+        except SchemaTooNewError:
+            # Still allow reads of existing tables; caller sees current version.
+            pass
         return conn
 
     def schema_version(self) -> int:
@@ -344,14 +413,37 @@ class MeshStore:
             self._q.put_nowait((kind, payload))
             return True
         except queue.Full:
-            self._dropped += 1
+            with self._drop_lock:
+                self._dropped += 1
+                dropped = self._dropped
+            if dropped == 1 or dropped % 100 == 0:
+                logger.warning(
+                    "System: mesh_store queue full — dropped=%s (latest kind=%s)",
+                    dropped,
+                    kind,
+                )
             return False
 
-    def _writer_loop(self) -> None:
+    def _open_writer_conn(self) -> sqlite3.Connection:
         conn = connect_db(self.db_path, busy_timeout_ms=self.cfg.busy_timeout_ms)
-        self._writer_conn = conn
+        migrate(conn)
+        return conn
+
+    def _writer_loop(self) -> None:
+        consecutive_errors = 0
+        conn: Optional[sqlite3.Connection] = None
         try:
-            migrate(conn)
+            while conn is None and not self._stop.is_set():
+                try:
+                    conn = self._open_writer_conn()
+                    self._writer_conn = conn
+                except Exception:
+                    logger.exception(
+                        "System: mesh_store writer open failed — retrying"
+                    )
+                    time.sleep(_WRITER_ERROR_BACKOFF_S)
+            if conn is None:
+                return
             batch: list[tuple[str, Any]] = []
             last_flush = time.monotonic()
             while not self._stop.is_set():
@@ -360,30 +452,62 @@ class MeshStore:
                     item = self._q.get(timeout=timeout)
                 except queue.Empty:
                     item = None
-                if item is None:
-                    if batch:
+                try:
+                    if item is None:
+                        if batch:
+                            self._flush_batch(conn, batch)
+                            batch.clear()
+                            last_flush = time.monotonic()
+                            consecutive_errors = 0
+                        if self._stop.is_set():
+                            break
+                        continue
+                    kind, payload = item
+                    if kind == "retention":
+                        if batch:
+                            self._flush_batch(conn, batch)
+                            batch.clear()
+                        self._apply_retention(conn)
+                        last_flush = time.monotonic()
+                        consecutive_errors = 0
+                        continue
+                    batch.append((kind, payload))
+                    if (
+                        len(batch) >= self.cfg.batch_size
+                        or (time.monotonic() - last_flush) >= self.cfg.flush_interval_s
+                    ):
                         self._flush_batch(conn, batch)
                         batch.clear()
                         last_flush = time.monotonic()
-                    if self._stop.is_set():
-                        break
-                    continue
-                kind, payload = item
-                if kind == "retention":
-                    if batch:
-                        self._flush_batch(conn, batch)
-                        batch.clear()
-                    self._apply_retention(conn)
-                    last_flush = time.monotonic()
-                    continue
-                batch.append((kind, payload))
-                if (
-                    len(batch) >= self.cfg.batch_size
-                    or (time.monotonic() - last_flush) >= self.cfg.flush_interval_s
-                ):
-                    self._flush_batch(conn, batch)
+                        consecutive_errors = 0
+                except (sqlite3.Error, MeshStoreError):
+                    consecutive_errors += 1
+                    logger.exception(
+                        "System: mesh_store writer error (consecutive=%s) — batch discarded",
+                        consecutive_errors,
+                    )
                     batch.clear()
-                    last_flush = time.monotonic()
+                    try:
+                        conn.rollback()
+                    except sqlite3.Error:
+                        pass
+                    if consecutive_errors >= _WRITER_RECONNECT_AFTER:
+                        try:
+                            conn.close()
+                        except sqlite3.Error:
+                            pass
+                        try:
+                            conn = self._open_writer_conn()
+                            self._writer_conn = conn
+                            consecutive_errors = 0
+                            logger.info("System: mesh_store writer reconnected")
+                        except Exception:
+                            logger.exception(
+                                "System: mesh_store reconnect failed — backing off"
+                            )
+                            time.sleep(_WRITER_ERROR_BACKOFF_S)
+                    else:
+                        time.sleep(_WRITER_ERROR_BACKOFF_S)
             # Drain remaining queue items after stop signal.
             while True:
                 try:
@@ -393,20 +517,36 @@ class MeshStore:
                 if item is None:
                     continue
                 kind, payload = item
-                if kind == "retention":
-                    if batch:
-                        self._flush_batch(conn, batch)
-                        batch.clear()
-                    self._apply_retention(conn)
-                else:
-                    batch.append((kind, payload))
+                try:
+                    if kind == "retention":
+                        if batch:
+                            self._flush_batch(conn, batch)
+                            batch.clear()
+                        self._apply_retention(conn)
+                    else:
+                        batch.append((kind, payload))
+                except (sqlite3.Error, MeshStoreError):
+                    logger.exception("System: mesh_store drain error — discarding")
+                    batch.clear()
+                    try:
+                        conn.rollback()
+                    except sqlite3.Error:
+                        pass
             if batch:
-                self._flush_batch(conn, batch)
+                try:
+                    self._flush_batch(conn, batch)
+                except (sqlite3.Error, MeshStoreError):
+                    logger.exception("System: mesh_store final flush failed")
+                    try:
+                        conn.rollback()
+                    except sqlite3.Error:
+                        pass
         finally:
-            try:
-                conn.close()
-            except sqlite3.Error:
-                pass
+            if conn is not None:
+                try:
+                    conn.close()
+                except sqlite3.Error:
+                    pass
             self._writer_conn = None
             _chmod_store_files(self.db_path)
 
@@ -547,18 +687,47 @@ class MeshStore:
         deleted_tr = int(cur.rowcount or 0)
         cur = conn.execute("DELETE FROM telemetry_samples WHERE ts < ?", (tel_cut,))
         deleted_tel = int(cur.rowcount or 0)
+        conn.commit()
 
         trimmed = self._trim_to_max_mb(conn)
-        conn.commit()
         _chmod_store_files(self.db_path)
-        return {
+        stats = {
             "deleted_observations": deleted_obs,
             "deleted_traceroutes": deleted_tr,
             "deleted_telemetry": deleted_tel,
             "trimmed_rows": trimmed,
         }
+        if any(stats[k] for k in stats):
+            logger.info(
+                "System: mesh_store retention obs=%s tr=%s tel=%s trimmed=%s size_mb=%.2f",
+                deleted_obs,
+                deleted_tr,
+                deleted_tel,
+                trimmed,
+                self._db_size_bytes(conn) / (1024 * 1024),
+            )
+        return stats
 
-    def _db_size_bytes(self) -> int:
+    def _db_size_bytes(self, conn: Optional[sqlite3.Connection] = None) -> int:
+        """Approximate on-disk usage (logical pages + WAL when a connection is open).
+
+        Under WAL, ``os.path.getsize`` on the main file can lag after
+        ``incremental_vacuum`` until connections close; prefer page_count when
+        available so trim/reclaim decisions see the real shrink.
+        """
+        if conn is not None:
+            try:
+                page_count = int(conn.execute("PRAGMA page_count").fetchone()[0])
+                page_size = int(conn.execute("PRAGMA page_size").fetchone()[0])
+                logical = page_count * page_size
+                wal = 0
+                try:
+                    wal = os.path.getsize(f"{self.db_path}-wal")
+                except OSError:
+                    pass
+                return logical + wal
+            except (sqlite3.Error, TypeError, ValueError):
+                pass
         total = 0
         for path in (self.db_path, f"{self.db_path}-wal", f"{self.db_path}-shm"):
             try:
@@ -567,16 +736,48 @@ class MeshStore:
                 pass
         return total
 
-    def _trim_to_max_mb(self, conn: sqlite3.Connection) -> int:
-        """Delete oldest telemetry then observations until under max_mb."""
-        limit = max(1, int(self.cfg.max_mb)) * 1024 * 1024
-        trimmed = 0
-        # Checkpoint so size reflects committed data more closely.
+    def _reclaim_space(self, conn: sqlite3.Connection) -> None:
+        """Return free pages after deletes (incremental or full VACUUM).
+
+        ``PRAGMA incremental_vacuum`` yields one row per freed page — the cursor
+        must be consumed or SQLite may leave freelist pages untouched.
+        """
         try:
-            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
         except sqlite3.Error:
             pass
-        while self._db_size_bytes() > limit:
+        try:
+            mode_row = conn.execute("PRAGMA auto_vacuum").fetchone()
+            mode = int(mode_row[0]) if mode_row else 0
+        except (sqlite3.Error, TypeError, ValueError):
+            mode = 0
+        try:
+            if mode == 2:
+                # Free all freelist pages (omit N / use negative = all).
+                conn.execute("PRAGMA incremental_vacuum").fetchall()
+                conn.commit()
+            else:
+                conn.commit()
+                conn.execute("VACUUM")
+            try:
+                conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+            except sqlite3.Error:
+                pass
+        except sqlite3.Error:
+            logger.exception("System: mesh_store space reclaim failed")
+
+    def _trim_to_max_mb(self, conn: sqlite3.Connection) -> int:
+        """Delete oldest rows and reclaim file space until under max_mb."""
+        limit = max(1, int(self.cfg.max_mb)) * 1024 * 1024
+        trimmed = 0
+        try:
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+        except sqlite3.Error:
+            pass
+
+        stagnant_rounds = 0
+        while self._db_size_bytes(conn) > limit:
+            size_before = self._db_size_bytes(conn)
             cur = conn.execute(
                 "DELETE FROM telemetry_samples WHERE id IN ("
                 "SELECT id FROM telemetry_samples ORDER BY ts ASC LIMIT 500)"
@@ -589,23 +790,46 @@ class MeshStore:
                 )
                 n = int(cur.rowcount or 0)
             if n == 0:
+                # Nothing left to delete; reclaim once more then stop.
+                self._reclaim_space(conn)
+                if self._db_size_bytes(conn) > limit:
+                    logger.warning(
+                        "System: mesh_store over maxMb=%s but no rows left "
+                        "(size_mb=%.2f) — stopping trim",
+                        self.cfg.max_mb,
+                        self._db_size_bytes(conn) / (1024 * 1024),
+                    )
                 break
             trimmed += n
             conn.commit()
-            try:
-                conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-            except sqlite3.Error:
-                pass
+            self._reclaim_space(conn)
+            size_after = self._db_size_bytes(conn)
+            if size_after >= size_before:
+                stagnant_rounds += 1
+                if stagnant_rounds >= 2:
+                    logger.warning(
+                        "System: mesh_store trim deleted rows but file size did not "
+                        "shrink (size_mb=%.2f) — stopping to avoid wiping data",
+                        size_after / (1024 * 1024),
+                    )
+                    break
+            else:
+                stagnant_rounds = 0
         return trimmed
 
 
 # Optional process-wide store (PR-2+ may wire start from mesh_bot).
+# First config wins until reset_default_store_for_tests() (tests) or process restart.
 _default_store: Optional[MeshStore] = None
 _default_lock = threading.Lock()
 
 
 def get_or_create_store(cfg: MeshStoreConfig) -> MeshStore:
-    """Return a started singleton when enabled; always returns a MeshStore instance."""
+    """Return a started singleton when enabled; always returns a MeshStore instance.
+
+    The first successful construction wins; later configs are ignored until
+    ``reset_default_store_for_tests`` (or process restart).
+    """
     global _default_store
     with _default_lock:
         if _default_store is None:
