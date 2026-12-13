@@ -132,24 +132,33 @@ def traceroute_should_display(
 ) -> bool:
     """Whether a stored traceroute belongs on the Lagebild.
 
+    - TX request / empty route+back: **no line** (avoids Bot→Ziel chord before reply).
+    - Exception: completed 0-hop reply (from=dest, to=bot) with RF SNR sample(s).
     - Reply that arrived at the bot via MQTT last-hop transport: hide.
     - No RF SNR evidence anywhere (all aligned samples 0 / unknown): hide.
-    - Empty route/back kept (0-hop / in-flight TX); hop-rich replies win via merge.
     First bot-edge SNR=0 alone does *not* hide a mixed path (0 dB ambiguous).
-    ``bot_ids`` reserved for callers / future bot-edge checks.
     """
-    _ = bot_ids
+    bots = bot_ids or set()
     route_l = list(route or [])
     back_l = list(route_back or [])
-    if int(last_hop_mqtt or 0):
-        return False
-    # Empty route/back: keep (0-hop / in-flight TX). Chord-vs-hops is handled by
-    # merge_traceroute_rows preferring hop-rich replies; MQTT checkbox no longer
-    # drops those replies via sticky via_mqtt.
-    if not route_l and not back_l:
-        return True
     snr_t = list(snr_towards or [])
     snr_b = list(snr_back or [])
+    if int(last_hop_mqtt or 0):
+        return False
+    if not route_l and not back_l:
+        # In-flight Bot TX or unanswered request → no chord. Only a dest→bot
+        # 0-hop reply with RF SNR counts as completed hop data.
+        fid = _as_int(from_id)
+        tid = _as_int(to_id)
+        if fid is None or tid is None:
+            return False
+        # Must be dest→bot reply, not bot→dest TX.
+        if fid in bots or tid not in bots:
+            return False
+        if not snr_t and not snr_b:
+            return False
+        samples0 = list(snr_t) + list(snr_b)
+        return any(classify_snr_raw(s) == "rf" for s in samples0)
     samples = []
     if snr_aligned_for_route(route_l, snr_t):
         samples.extend(snr_t)

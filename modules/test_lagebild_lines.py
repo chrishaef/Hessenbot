@@ -260,13 +260,26 @@ class LagebildLinesTests(unittest.TestCase):
                 last_hop_mqtt=0,
             )
         )
-        self.assertTrue(
+        self.assertFalse(
             traceroute_should_display(
                 from_id=bot,
                 to_id=vm,
                 route=[],
                 route_back=[],
                 snr_towards=[],
+                snr_back=[],
+                bot_ids={bot},
+                last_hop_mqtt=0,
+            )
+        )
+        # Completed 0-hop reply (dest→bot) with RF SNR.
+        self.assertTrue(
+            traceroute_should_display(
+                from_id=vm,
+                to_id=bot,
+                route=[],
+                route_back=[],
+                snr_towards=[40],
                 snr_back=[],
                 bot_ids={bot},
                 last_hop_mqtt=0,
