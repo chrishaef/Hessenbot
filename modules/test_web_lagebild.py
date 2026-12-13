@@ -18,6 +18,7 @@ from modules.mesh_store import (
     ObservationRecord,
     TracerouteRecord,
 )
+from modules.lagebild_lines import extra_return_edges, undirected_hop_edges
 from modules.mesh_store import ingest as ms_ingest
 from modules import web_lagebild as lb
 
@@ -1055,6 +1056,174 @@ class LagebildDualPathDisplayTests(unittest.TestCase):
         hop = next(h for h in tr["route"] if h["id"] == 8)
         self.assertEqual(hop["lat"], round(raw_lat, 5))
         self.assertEqual(hop["lon"], round(raw_lon, 5))
+
+    def _chris_trace_ids(self) -> tuple[int, int, int, int]:
+        return 0x066DB290, 0xA02A8BFB, 0x958DD8A6, 0x4E76D5EB
+
+    def _seed_chris_nodes(self, now: float, extra: tuple[int, float, float] | None = None) -> None:
+        _bot, bs1, mhr7, rhp4 = self._chris_trace_ids()
+        for nid, lat, lon, name in (
+            (bs1, 50.1163, 8.6800, "BS1"),
+            (mhr7, 50.2000, 8.8000, "MHR7"),
+            (rhp4, 50.2500, 8.9000, "RhP4"),
+        ):
+            self.store.enqueue_upsert_node(
+                NodeRecord(
+                    node_id=nid,
+                    short_name=name,
+                    lat=lat,
+                    lon=lon,
+                    via_mqtt=0,
+                    last_heard=now,
+                    role=0,
+                )
+            )
+        if extra:
+            self.store.enqueue_upsert_node(
+                NodeRecord(
+                    node_id=extra[0],
+                    short_name="ALT",
+                    lat=extra[1],
+                    lon=extra[2],
+                    via_mqtt=0,
+                    last_heard=now,
+                    role=0,
+                )
+            )
+
+    def _payload_at_bot(self, bot: int, **kwargs: object) -> dict:
+        defaults = dict(window_s=120, radius_km=30, include_mqtt=False, detail=80)
+        defaults.update(kwargs)
+        with mock.patch.object(
+            lb,
+            "resolve_bot_center",
+            return_value={"lat": 50.11, "lon": 8.68, "node_id": bot},
+        ), mock.patch.object(lb, "_active_mesh_store", return_value=self.store), mock.patch(
+            "modules.mesh_store.ingest.local_bot_node_ids", return_value={bot}
+        ):
+            return lb.collect_lagebild_payload(**defaults)
+
+    def test_chris_reply_payload_exact_three_chain_edges(self) -> None:
+        """Request+Antwort wie Meshtastic: eine Kette Bot–BS1–MHR7–RhP4, keine Sternlinien."""
+        now = time.time()
+        bot, bs1, mhr7, rhp4 = self._chris_trace_ids()
+        expected = {
+            tuple(sorted((bot, bs1))),
+            tuple(sorted((bs1, mhr7))),
+            tuple(sorted((mhr7, rhp4))),
+        }
+        self._seed_chris_nodes(now)
+        self.store.enqueue_observation(
+            ObservationRecord(ts=now - 1, from_id=bot, to_id=rhp4, port="TRACEROUTE", via_mqtt=0)
+        )
+        self.store.enqueue_traceroute(
+            TracerouteRecord(
+                ts=now - 1,
+                from_id=bot,
+                to_id=rhp4,
+                route_json=f"[{bs1},{mhr7}]",
+                route_back_json="[]",
+            )
+        )
+        self.store.enqueue_observation(
+            ObservationRecord(ts=now, from_id=rhp4, to_id=bot, port="TRACEROUTE", via_mqtt=0)
+        )
+        self.store.enqueue_traceroute(
+            TracerouteRecord(
+                ts=now,
+                from_id=rhp4,
+                to_id=bot,
+                route_json=f"[{bs1},{mhr7}]",
+                route_back_json=f"[{mhr7},{bs1}]",
+            )
+        )
+        self.store.enqueue_observation(
+            ObservationRecord(
+                ts=now,
+                from_id=bot,
+                to_id=rhp4,
+                port="TEXT_MESSAGE",
+                via_mqtt=0,
+                from_lat=50.11,
+                from_lon=8.68,
+                to_lat=50.25,
+                to_lon=8.90,
+                directed=1,
+            )
+        )
+        time.sleep(0.2)
+        payload = self._payload_at_bot(bot)
+        tr = [e for e in payload["events"] if e["port"] == "TRACEROUTE"]
+        self.assertEqual(len(tr), 1)
+        hop_ids = [h["id"] for h in tr[0]["route"]]
+        self.assertEqual(hop_ids, [bot, bs1, mhr7, rhp4])
+        self.assertEqual(tr[0].get("route_back") or [], [])
+        self.assertEqual(set(undirected_hop_edges(hop_ids)), expected)
+        self.assertEqual(len(undirected_hop_edges(hop_ids)), 3)
+        self.assertNotIn(tuple(sorted((bot, mhr7))), set(undirected_hop_edges(hop_ids)))
+        self.assertNotIn(tuple(sorted((bot, rhp4))), set(undirected_hop_edges(hop_ids)))
+        self.assertNotIn(tuple(sorted((bs1, rhp4))), set(undirected_hop_edges(hop_ids)))
+        directed_tr = [
+            e
+            for e in payload["events"]
+            if e["port"] == "TRACEROUTE" and e.get("line_class") == "directed"
+        ]
+        self.assertFalse(directed_tr)
+        dm = [
+            e
+            for e in payload["events"]
+            if e["port"] == "TEXT_MESSAGE" and e.get("line_class") == "directed"
+        ]
+        self.assertTrue(dm)
+
+    def test_payload_identical_return_no_duplicate_edges(self) -> None:
+        now = time.time()
+        bot, bs1, mhr7, rhp4 = self._chris_trace_ids()
+        self._seed_chris_nodes(now)
+        self.store.enqueue_traceroute(
+            TracerouteRecord(
+                ts=now,
+                from_id=rhp4,
+                to_id=bot,
+                route_json=f"[{bs1},{mhr7}]",
+                route_back_json=f"[{mhr7},{bs1}]",
+            )
+        )
+        time.sleep(0.2)
+        payload = self._payload_at_bot(bot)
+        tr = [e for e in payload["events"] if e["port"] == "TRACEROUTE"]
+        self.assertEqual(len(tr), 1)
+        self.assertEqual(len(undirected_hop_edges([h["id"] for h in tr[0]["route"]])), 3)
+        self.assertEqual(tr[0].get("route_back") or [], [])
+
+    def test_payload_divergent_return_only_extra_edges(self) -> None:
+        now = time.time()
+        bot, bs1, mhr7, rhp4 = self._chris_trace_ids()
+        alt = 0x11111111
+        self._seed_chris_nodes(now, extra=(alt, 50.18, 8.72))
+        self.store.enqueue_traceroute(
+            TracerouteRecord(
+                ts=now,
+                from_id=rhp4,
+                to_id=bot,
+                route_json=f"[{bs1},{mhr7}]",
+                route_back_json=f"[{alt}]",
+            )
+        )
+        time.sleep(0.2)
+        payload = self._payload_at_bot(bot)
+        tr = [e for e in payload["events"] if e["port"] == "TRACEROUTE"]
+        self.assertEqual(len(tr), 1)
+        fwd_ids = [h["id"] for h in tr[0]["route"]]
+        back_ids = [h["id"] for h in tr[0]["route_back"]]
+        self.assertEqual(fwd_ids, [bot, bs1, mhr7, rhp4])
+        self.assertEqual(back_ids, [rhp4, alt, bot])
+        extra = extra_return_edges(fwd_ids, back_ids)
+        self.assertEqual(
+            set(extra),
+            {tuple(sorted((rhp4, alt))), tuple(sorted((alt, bot)))},
+        )
+        self.assertEqual(len(undirected_hop_edges(fwd_ids)), 3)
 
 
 class LagebildCenterTests(unittest.TestCase):

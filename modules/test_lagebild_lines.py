@@ -6,7 +6,16 @@ from __future__ import annotations
 
 import unittest
 
-from modules.lagebild_lines import hop_vertices, line_class, parse_id_list, tr_scope
+from modules.lagebild_lines import (
+    extra_return_edges,
+    hop_vertices,
+    line_class,
+    merge_traceroute_rows,
+    parse_id_list,
+    traceroute_hop_ids,
+    undirected_hop_edges,
+    tr_scope,
+)
 
 
 class LagebildLinesTests(unittest.TestCase):
@@ -73,6 +82,104 @@ class LagebildLinesTests(unittest.TestCase):
         self.assertEqual(parse_id_list("[1,2]"), [1, 2])
         self.assertEqual(parse_id_list([3, 4]), [3, 4])
         self.assertEqual(parse_id_list(None), [])
+
+    def test_chris_trace_reply_edges_not_star_from_bot(self) -> None:
+        """Meshtastic reply: from=RhP4, to=Bot, route=[BS1, MHR7] (towards dest).
+
+        Naive from→route→to yields RhP4–BS1–MHR7–Bot (missing MHR7–RhP4, extra Bot–MHR7).
+        DM text Hin is Bot→BS1→MHR7→RhP4 — three chain edges, Hin/Zurück same path.
+        """
+        bot = 0x066DB290
+        bs1 = 0xA02A8BFB
+        mhr7 = 0x958DD8A6
+        rhp4 = 0x4E76D5EB
+        bots = {bot}
+        expected = {
+            tuple(sorted((bot, bs1))),
+            tuple(sorted((bs1, mhr7))),
+            tuple(sorted((mhr7, rhp4))),
+        }
+        naive = undirected_hop_edges([rhp4, bs1, mhr7, bot])
+        self.assertNotEqual(set(naive), expected)
+        self.assertIn(tuple(sorted((bot, mhr7))), set(naive))
+        self.assertIn(tuple(sorted((bs1, rhp4))), set(naive))
+        self.assertNotIn(tuple(sorted((mhr7, rhp4))), set(naive))
+
+        req_fwd, req_back = traceroute_hop_ids(
+            from_id=bot,
+            to_id=rhp4,
+            route=[bs1, mhr7],
+            route_back=[],
+            bot_ids=bots,
+        )
+        reply_fwd, reply_back = traceroute_hop_ids(
+            from_id=rhp4,
+            to_id=bot,
+            route=[bs1, mhr7],
+            route_back=[mhr7, bs1],
+            bot_ids=bots,
+        )
+        self.assertEqual(req_fwd, [bot, bs1, mhr7, rhp4])
+        self.assertEqual(reply_fwd, [bot, bs1, mhr7, rhp4])
+        self.assertEqual(req_back, [])
+        self.assertEqual(reply_back, [])
+        self.assertEqual(set(undirected_hop_edges(reply_fwd)), expected)
+        self.assertEqual(len(undirected_hop_edges(reply_fwd)), 3)
+
+        merged = merge_traceroute_rows(
+            [
+                {
+                    "from_id": bot,
+                    "to_id": rhp4,
+                    "route_json": "[]",
+                    "route_back_json": "[]",
+                },
+                {
+                    "from_id": rhp4,
+                    "to_id": bot,
+                    "route_json": f"[{bs1},{mhr7}]",
+                    "route_back_json": f"[{mhr7},{bs1}]",
+                },
+            ],
+            bot_ids=bots,
+        )
+        self.assertEqual(len(merged), 1)
+        self.assertEqual(int(merged[0]["from_id"]), rhp4)
+
+    def test_identical_hin_rueck_is_three_edges(self) -> None:
+        bot, bs1, mhr7, rhp4 = 0x066DB290, 0xA02A8BFB, 0x958DD8A6, 0x4E76D5EB
+        fwd, back = traceroute_hop_ids(
+            from_id=rhp4,
+            to_id=bot,
+            route=[bs1, mhr7],
+            route_back=[mhr7, bs1],
+            bot_ids={bot},
+        )
+        self.assertEqual(fwd, [bot, bs1, mhr7, rhp4])
+        self.assertEqual(back, [])
+        edges = undirected_hop_edges(fwd)
+        self.assertEqual(len(edges), 3)
+        self.assertEqual(extra_return_edges(fwd, [rhp4, mhr7, bs1, bot]), [])
+
+    def test_divergent_return_adds_only_new_edges(self) -> None:
+        bot, bs1, mhr7, rhp4, alt = 0x066DB290, 0xA02A8BFB, 0x958DD8A6, 0x4E76D5EB, 0x11111111
+        fwd, back = traceroute_hop_ids(
+            from_id=rhp4,
+            to_id=bot,
+            route=[bs1, mhr7],
+            route_back=[alt],
+            bot_ids={bot},
+        )
+        self.assertEqual(fwd, [bot, bs1, mhr7, rhp4])
+        self.assertEqual(back, [rhp4, alt, bot])
+        primary = undirected_hop_edges(fwd)
+        extra = extra_return_edges(fwd, back)
+        self.assertEqual(len(primary), 3)
+        self.assertEqual(
+            set(extra),
+            {tuple(sorted((rhp4, alt))), tuple(sorted((alt, bot)))},
+        )
+        self.assertEqual(len(primary) + len(extra), 5)
 
 
 if __name__ == "__main__":

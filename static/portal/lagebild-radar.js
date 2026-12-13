@@ -498,12 +498,27 @@
         var overheard = ev.tr_scope === "overheard";
         var fwd = polylinePts(ev.route, center, radiusKm, cx, cy, r);
         var back = polylinePts(ev.route_back, center, radiusKm, cx, cy, r);
+        var edgeKey = function (pts) {
+          var keys = [];
+          var i;
+          for (i = 1; i < pts.length; i++) {
+            var a = pts[i - 1].id;
+            var b = pts[i].id;
+            if (a == null || b == null || a === b) continue;
+            keys.push(a < b ? a + "-" + b : b + "-" + a);
+          }
+          keys.sort();
+          return keys.join("|");
+        };
         var pk =
           "tr:" +
           (overheard ? "oh:" : "bot:") +
-          fwd.map(function (p) {
-            return p.id;
-          }).join(">");
+          (edgeKey(fwd) ||
+            fwd
+              .map(function (p) {
+                return p.id;
+              })
+              .join(">"));
         if (trMax[pk] != null && trMax[pk] >= vis.alpha) return;
         trMax[pk] = vis.alpha;
         ctx.globalAlpha = vis.alpha * (overheard ? 0.55 : 1);
@@ -512,25 +527,55 @@
         ctx.lineWidth = overheard ? 0.9 : 1.8;
         ctx.shadowBlur = 0;
         strokePolyline(ctx, fwd);
-        if (fwd.length >= 2) {
-          var last = fwd[fwd.length - 1];
-          var prev = fwd[fwd.length - 2];
-          ctx.setLineDash([]);
-          drawArrow(ctx, prev.x, prev.y, last.x, last.y, overheard ? 5 : 7);
-          ctx.setLineDash([6, 4]);
+        var si;
+        ctx.setLineDash([]);
+        for (si = 1; si < fwd.length; si++) {
+          drawArrow(ctx, fwd[si - 1].x, fwd[si - 1].y, fwd[si].x, fwd[si].y, overheard ? 5 : 7);
         }
-        if (back.length >= 2) {
-          ctx.setLineDash([3, 5]);
-          strokePolyline(ctx, back);
-          ctx.setLineDash([]);
-          drawArrow(
-            ctx,
-            back[back.length - 2].x,
-            back[back.length - 2].y,
-            back[back.length - 1].x,
-            back[back.length - 1].y,
-            overheard ? 5 : 7
-          );
+        var hi;
+        for (hi = 0; hi < fwd.length; hi++) {
+          if (payload.center && fwd[hi].id === payload.center.node_id) continue;
+          ctx.beginPath();
+          ctx.arc(fwd[hi].x, fwd[hi].y, overheard ? 2.2 : 3.2, 0, Math.PI * 2);
+          ctx.fillStyle = color;
+          ctx.globalAlpha = vis.alpha * (overheard ? 0.55 : 1);
+          ctx.fill();
+        }
+        var fwdPairs = {};
+        for (si = 1; si < fwd.length; si++) {
+          var fa = fwd[si - 1].id;
+          var fb = fwd[si].id;
+          if (fa == null || fb == null || fa === fb) continue;
+          fwdPairs[fa < fb ? fa + "-" + fb : fb + "-" + fa] = 1;
+        }
+        var extraSegs = [];
+        for (si = 1; si < back.length; si++) {
+          var ba = back[si - 1].id;
+          var bb = back[si].id;
+          if (ba == null || bb == null || ba === bb) continue;
+          var bk = ba < bb ? ba + "-" + bb : bb + "-" + ba;
+          if (!fwdPairs[bk]) extraSegs.push([back[si - 1], back[si]]);
+        }
+        if (extraSegs.length) {
+          ctx.globalAlpha = vis.alpha * (overheard ? 0.55 : 1);
+          extraSegs.forEach(function (seg) {
+            var dx = seg[1].x - seg[0].x;
+            var dy = seg[1].y - seg[0].y;
+            var len = Math.hypot(dx, dy) || 1;
+            var ox = (-dy / len) * 5;
+            var oy = (dx / len) * 5;
+            var x1 = seg[0].x + ox;
+            var y1 = seg[0].y + oy;
+            var x2 = seg[1].x + ox;
+            var y2 = seg[1].y + oy;
+            ctx.setLineDash([3, 5]);
+            ctx.beginPath();
+            ctx.moveTo(x1, y1);
+            ctx.lineTo(x2, y2);
+            ctx.stroke();
+            ctx.setLineDash([]);
+            drawArrow(ctx, x1, y1, x2, y2, overheard ? 5 : 7);
+          });
         }
         ctx.setLineDash([]);
         ctx.globalAlpha = 1;
