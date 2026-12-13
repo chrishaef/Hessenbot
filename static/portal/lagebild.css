@@ -113,6 +113,15 @@
   height: 100%;
 }
 
+.lagebild-basemap--tiles .leaflet-pane,
+.lagebild-basemap--tiles .leaflet-map-pane,
+.lagebild-basemap--tiles .leaflet-tile-pane,
+.lagebild-basemap--tiles .leaflet-overlay-pane {
+  /* Fill the circular clip; no letterboxed tile plate. */
+  width: 100%;
+  height: 100%;
+}
+
 .lagebild-basemap .leaflet-control-container {
   display: none;
 }
@@ -120,6 +129,12 @@
 .lagebild-basemap .leaflet-tile-pane {
   /* Dimmed further by element opacity from Karte-% slider. */
   filter: saturate(0.55) brightness(0.75);
+}
+
+.lagebild-basemap--tiles .leaflet-tile {
+  /* Avoid empty gutters between fractional-zoom tiles. */
+  max-width: none !important;
+  max-height: none !important;
 }
 
 #lagebild-canvas {

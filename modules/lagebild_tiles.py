@@ -200,6 +200,41 @@ def cache_file_path(
     return candidate
 
 
+# Web-Mercator meters/pixel at zoom 0 (256px tiles), equator.
+_MERCATOR_MPP_Z0 = 156543.03392
+# Reference canvas radius (px) when the API suggests an integer zoom hint.
+_REF_RADIUS_PX = 350.0
+
+
+def mercator_meters_per_pixel(lat: float, zoom: float) -> float:
+    """Horizontal meters per pixel at ``lat`` for Web-Mercator zoom level."""
+    cos_lat = max(0.2, abs(math.cos(math.radians(float(lat)))))
+    return _MERCATOR_MPP_Z0 * cos_lat / (2.0 ** float(zoom))
+
+
+def zoom_for_radar_scale(radius_km: float, lat: float, radius_px: float) -> float:
+    """Continuous Mercator zoom so ``radius_km`` spans ``radius_px`` at ``lat``.
+
+    Matches the radar canvas convention (circle edge = selected radius).
+    """
+    r_px = max(1.0, float(radius_px))
+    r_km = max(1.0, float(radius_km))
+    desired_mpp = (r_km * 1000.0) / r_px
+    cos_lat = max(0.2, abs(math.cos(math.radians(float(lat)))))
+    return math.log2((_MERCATOR_MPP_Z0 * cos_lat) / desired_mpp)
+
+
+def region_pad_km(radius_km: float, zoom: Optional[int] = None) -> float:
+    """Pad beyond the radar circle so edge/corner tiles are not clipped by the proxy."""
+    r = max(30.0, float(radius_km))
+    # Half-diagonal of one tile at zoom (fallback z=ZOOM_MIN) in km, plus 15%.
+    z = int(zoom) if zoom is not None else ZOOM_MIN
+    z = max(ZOOM_MIN, min(ZOOM_MAX, z))
+    # Equator tile width scaled by cos≈1 upper bound; use mid-latitude ~0.7.
+    tile_km = (40075.016686 * 0.75) / float(1 << z)
+    return r * 1.15 + tile_km * 0.75 + 5.0
+
+
 def tile_in_bot_region(
     z: int,
     x: int,
@@ -210,7 +245,7 @@ def tile_in_bot_region(
     radius_km: float,
 ) -> bool:
     """True if tile intersects bot circle + pad (reject open-proxy abuse)."""
-    pad_km = max(float(radius_km) * 1.25, 40.0)
+    pad_km = region_pad_km(radius_km, z)
     # Tile NW / SE corners in lat/lon (Web Mercator).
     n = float(1 << z)
     lon_w = x / n * 360.0 - 180.0
@@ -237,15 +272,13 @@ def tile_in_bot_region(
     return True
 
 
-def zoom_for_radius_km(radius_km: float, lat: float = 50.0) -> int:
-    """Pick a fixed zoom so ~2.2×radius fits the viewport width."""
-    target = max(30.0, float(radius_km) * 2.2)
-    cos_lat = max(0.2, abs(math.cos(math.radians(lat))))
-    for z in range(ZOOM_MAX, ZOOM_MIN - 1, -1):
-        width_km = 40075.016686 * cos_lat / float(1 << z)
-        if width_km >= target:
-            return z
-    return ZOOM_MIN
+def zoom_for_radius_km(radius_km: float, lat: float = 50.0, radius_px: float = _REF_RADIUS_PX) -> int:
+    """Integer zoom hint for API payloads (client applies continuous radar zoom)."""
+    z = zoom_for_radar_scale(radius_km, lat, radius_px)
+    # Prefer covering the circle: round down so tiles are slightly zoomed-out, then
+    # the client overscales. Clamp to native tile range.
+    zi = int(math.floor(z))
+    return max(ZOOM_MIN, min(ZOOM_MAX, zi))
 
 
 def detail_max_zoom(detail: int) -> int:
@@ -676,9 +709,10 @@ def map_payload_fields(
     enabled = bool(getattr(settings, "lagebild_enabled", True))
     lat = float(center.get("lat") or 50.0)
     lon = float(center.get("lon") or 9.0)
+    # Integer hint only — client sets continuous zoom from canvas px × radius.
     z = zoom_for_radius_km(radius_km, lat)
-    z = min(z, detail_max_zoom(detail))
     z = max(ZOOM_MIN, min(ZOOM_MAX, z))
+    native_max = min(ZOOM_MAX, detail_max_zoom(detail))
     light_ok = bool(enabled) and tiles_configured(settings, STYLE_LIGHT)
     dark_ok = bool(enabled) and tiles_configured(settings, STYLE_DARK)
     ready = light_ok or dark_ok
@@ -693,7 +727,9 @@ def map_payload_fields(
         "attribution": map_attribution(settings) if ready else "",
         "zoom": z,
         "zoom_min": ZOOM_MIN,
-        "zoom_max": min(ZOOM_MAX, detail_max_zoom(detail)),
+        # Native tile ceiling; client may overscale above this to match radar km/px.
+        "zoom_max": native_max,
+        "zoom_max_native": native_max,
         "center_lat": lat,
         "center_lon": lon,
         "radius_km": int(radius_km),

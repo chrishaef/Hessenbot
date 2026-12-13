@@ -6,6 +6,7 @@ Notable changes for Hessenbot (Meshhessen). Format inspired by [Keep a Changelog
 
 ### Fixed
 
+- **Lagebild Kartenmaßstab**: Leaflet-Zoom folgt dem Radar (km/Pixel = Ringradius); Region-Pad deckt Kreisrand-Kacheln; Radius/Resize skaliert die Karte mit; Fractional Zoom + Overscale über native 8–11
 - **Lagebild Tile-Proxy**: gedrosseltes Warning-Log bei Upstream-Fehlern (HTTP-Status, ohne UA/URL/Host/Secrets)
 
 ### Added

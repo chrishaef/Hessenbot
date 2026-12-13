@@ -118,7 +118,69 @@ class TileValidationTests(unittest.TestCase):
         z100 = tiles.zoom_for_radius_km(100, 50.0)
         self.assertGreaterEqual(z30, tiles.ZOOM_MIN)
         self.assertLessEqual(z30, tiles.ZOOM_MAX)
-        self.assertLessEqual(z100, z30)
+        # Smaller radius → higher zoom (more detail / less geographic span).
+        self.assertGreaterEqual(z30, z100)
+
+    def test_radar_scale_zoom_matches_km_per_pixel(self) -> None:
+        """Circle edge at radius_px must represent radius_km at lat (Web Mercator)."""
+        lat = 50.1
+        radius_km = 30.0
+        radius_px = 350.0
+        z = tiles.zoom_for_radar_scale(radius_km, lat, radius_px)
+        mpp = tiles.mercator_meters_per_pixel(lat, z)
+        geo_radius_km = (mpp * radius_px) / 1000.0
+        self.assertAlmostEqual(geo_radius_km, radius_km, places=2)
+
+    def test_kassel_outside_30km_radar_scale(self) -> None:
+        """Wetterau bot + 30 km: Kassel (~100 km) must lie outside the circle."""
+        import math
+
+        bot_lat, bot_lon = 50.35, 8.75
+        kassel_lat, kassel_lon = 51.31, 9.49
+
+        def hav(a_lat: float, a_lon: float, b_lat: float, b_lon: float) -> float:
+            r = 6371.0
+            p1, p2 = math.radians(a_lat), math.radians(b_lat)
+            dphi = math.radians(b_lat - a_lat)
+            dl = math.radians(b_lon - a_lon)
+            h = (
+                math.sin(dphi / 2) ** 2
+                + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+            )
+            return 2 * r * math.asin(math.sqrt(h))
+
+        dist = hav(bot_lat, bot_lon, kassel_lat, kassel_lon)
+        self.assertGreater(dist, 80.0)
+        radius_km = 30.0
+        radius_px = 350.0
+        # Equirectangular radar project (same as lagebild-radar.js).
+        d_lat = math.radians(kassel_lat - bot_lat)
+        d_lon = math.radians(kassel_lon - bot_lon)
+        cos = math.cos(math.radians(bot_lat))
+        north = d_lat * 6371.0
+        east = d_lon * cos * 6371.0
+        scale = radius_px / radius_km
+        px = math.hypot(east * scale, north * scale)
+        self.assertGreater(px, radius_px)
+        z = tiles.zoom_for_radar_scale(radius_km, bot_lat, radius_px)
+        geo_r = tiles.mercator_meters_per_pixel(bot_lat, z) * radius_px / 1000.0
+        self.assertAlmostEqual(geo_r, radius_km, places=2)
+        self.assertGreater(dist, geo_r)
+
+    def test_region_pad_covers_circle_edge_tiles(self) -> None:
+        pad30 = tiles.region_pad_km(30, zoom=10)
+        pad100 = tiles.region_pad_km(100, zoom=8)
+        self.assertGreater(pad30, 30.0)
+        self.assertGreater(pad100, 100.0)
+        self.assertGreater(pad30, 35.0)
+
+    def test_frankfurt_erfurt_span_needs_wide_pad_at_wrong_old_zoom(self) -> None:
+        """Regression: pad must exceed radius so circle-edge tiles are served."""
+        # At radius 30 the old pad floor of 40 km was OK only when scale matched;
+        # ensure pad always exceeds the radar radius itself.
+        for z in (8, 9, 10, 11):
+            self.assertGreater(tiles.region_pad_km(30, zoom=z), 30.0)
+            self.assertGreater(tiles.region_pad_km(100, zoom=z), 100.0)
 
 
 class TileCacheTests(unittest.TestCase):

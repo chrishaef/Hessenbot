@@ -413,6 +413,43 @@
     return url || "";
   }
 
+  // Web-Mercator meters/pixel at zoom 0 (256px tiles), equator — matches lagebild_tiles.py.
+  var MERCATOR_MPP_Z0 = 156543.03392;
+  var VIEW_ZOOM_MAX = 14; // allow overscaling past native 8–11 for small radii
+
+  function radarRadiusPx() {
+    var el = basemap || (canvas && canvas.parentElement);
+    if (!el) return 350;
+    var box = el.getBoundingClientRect();
+    return Math.max(1, Math.min(box.width, box.height) / 2);
+  }
+
+  function zoomForRadarScale(lat, radiusKm, radiusPx) {
+    var cos = Math.max(0.2, Math.abs(Math.cos((Number(lat) * Math.PI) / 180)));
+    var desiredMpp = (Math.max(1, Number(radiusKm)) * 1000) / Math.max(1, Number(radiusPx));
+    return Math.log(MERCATOR_MPP_Z0 * cos / desiredMpp) / Math.LN2;
+  }
+
+  function clampViewZoom(z, zmin, zmaxView) {
+    if (!isFinite(z)) return zmin;
+    return Math.max(zmin, Math.min(zmaxView, z));
+  }
+
+  function makeTileLayer(tileTpl, zmin, zNativeMax, zmaxView) {
+    return L.tileLayer(tileTpl, {
+      minZoom: zmin,
+      maxZoom: zmaxView,
+      minNativeZoom: zmin,
+      maxNativeZoom: zNativeMax,
+      opacity: 1,
+      keepBuffer: 2,
+      updateWhenIdle: false,
+      updateWhenZooming: false,
+      errorTileUrl:
+        "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7",
+    });
+  }
+
   function syncBasemap(data) {
     if (!basemap || typeof L === "undefined") return;
     var mapInfo = (data && data.map) || {};
@@ -447,19 +484,40 @@
       lon = data.center && data.center.lon;
     }
     if (!isFinite(lat) || !isFinite(lon)) return;
-    var zoom = Number(mapInfo.zoom);
-    if (!isFinite(zoom)) zoom = 9;
     var zmin = Number(mapInfo.zoom_min);
-    var zmax = Number(mapInfo.zoom_max);
+    var zNativeMax = Number(
+      mapInfo.zoom_max_native != null ? mapInfo.zoom_max_native : mapInfo.zoom_max
+    );
     if (!isFinite(zmin)) zmin = 8;
-    if (!isFinite(zmax)) zmax = 11;
-    var radiusKm = Number(mapInfo.radius_km) || Number(radiusEl && radiusEl.value) || 75;
+    if (!isFinite(zNativeMax)) zNativeMax = 11;
+    zNativeMax = Math.max(zmin, Math.min(11, zNativeMax));
+    var radiusKm =
+      Number(radiusEl && radiusEl.value) ||
+      Number(mapInfo.radius_km) ||
+      75;
+    var radiusPx = radarRadiusPx();
+    // Continuous zoom: circle edge = radiusKm (same km/px as radar rings).
+    var zoom = clampViewZoom(
+      zoomForRadarScale(lat, radiusKm, radiusPx),
+      zmin,
+      VIEW_ZOOM_MAX
+    );
     var tileTpl =
       baseTile +
       (baseTile.indexOf("?") >= 0 ? "&" : "?") +
       "radius_km=" +
       encodeURIComponent(String(radiusKm));
-    var key = [portalTheme(), lat, lon, zoom, zmin, zmax, tileTpl].join("|");
+    var key = [
+      portalTheme(),
+      lat.toFixed(5),
+      lon.toFixed(5),
+      zoom.toFixed(3),
+      radiusPx.toFixed(1),
+      radiusKm,
+      zmin,
+      zNativeMax,
+      tileTpl,
+    ].join("|");
     basemap.classList.add("lagebild-basemap--tiles");
     if (!state.map) {
       state.map = L.map(basemap, {
@@ -472,19 +530,18 @@
         keyboard: false,
         tap: false,
         touchZoom: false,
+        zoomSnap: 0,
+        zoomDelta: 0.25,
       });
-      state.tileLayer = L.tileLayer(tileTpl, {
-        minZoom: zmin,
-        maxZoom: zmax,
-        opacity: 1,
-        errorTileUrl:
-          "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7",
-      });
+      state.tileLayer = makeTileLayer(tileTpl, zmin, zNativeMax, VIEW_ZOOM_MAX);
       state.tileLayer.addTo(state.map);
       state.map.setView([lat, lon], zoom, { animate: false });
       state.mapKey = key;
+      // Redraw after layout / async tile decode so the circle fills.
       setTimeout(function () {
-        if (state.map) state.map.invalidateSize({ animate: false });
+        if (!state.map) return;
+        state.map.invalidateSize({ animate: false });
+        state.map.setView([lat, lon], zoom, { animate: false });
       }, 50);
       return;
     }
@@ -492,20 +549,16 @@
       if (state.tileLayer) {
         state.map.removeLayer(state.tileLayer);
       }
-      state.tileLayer = L.tileLayer(tileTpl, {
-        minZoom: zmin,
-        maxZoom: zmax,
-        opacity: 1,
-        errorTileUrl:
-          "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7",
-      });
+      state.tileLayer = makeTileLayer(tileTpl, zmin, zNativeMax, VIEW_ZOOM_MAX);
       state.tileLayer.addTo(state.map);
       state.map.setMinZoom(zmin);
-      state.map.setMaxZoom(zmax);
+      state.map.setMaxZoom(VIEW_ZOOM_MAX);
       state.map.setView([lat, lon], zoom, { animate: false });
       state.mapKey = key;
     }
     state.map.invalidateSize({ animate: false });
+    // Keep scale matched after resize/radius without waiting for a new poll body.
+    state.map.setView([lat, lon], zoom, { animate: false });
   }
 
   function poll() {
@@ -530,7 +583,9 @@
     var size = Math.max(280, Math.floor(Math.min(box.width, box.height)));
     canvas.width = size;
     canvas.height = size;
-    if (state.map) {
+    // Recalculate radar-matched Mercator zoom for the new pixel radius.
+    if (state.payload) syncBasemap(state.payload);
+    else if (state.map) {
       try {
         state.map.invalidateSize({ animate: false });
       } catch (e) {
@@ -582,6 +637,10 @@
           state.blips = {};
         }
         if (el === modeEl) syncWindowRange();
+        // Radius/detail: resync basemap scale immediately (same km/px as rings).
+        if ((el === radiusEl || el === detailEl || el === mapEl) && state.payload) {
+          syncBasemap(state.payload);
+        }
         schedulePoll();
       });
     });
@@ -616,6 +675,8 @@
     queryUrl: queryUrl,
     syncWindowRange: syncWindowRange,
     sweepCrossed: sweepCrossed,
+    zoomForRadarScale: zoomForRadarScale,
+    radarRadiusPx: radarRadiusPx,
     getState: function () {
       return state;
     },
