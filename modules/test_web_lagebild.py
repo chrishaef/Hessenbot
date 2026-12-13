@@ -251,11 +251,31 @@ class LagebildApiFilterTests(unittest.TestCase):
         ids2 = {n["id"] for n in with_mqtt["nodes"]}
         self.assertIn(3, ids2)
 
-    def test_window_clamp(self) -> None:
-        self.assertEqual(lb._clamp_window_s(10, live=True), 30)
-        self.assertEqual(lb._clamp_window_s(999, live=True), 300)
-        self.assertEqual(lb._clamp_window_s(100, live=False), 3600)
-        self.assertEqual(lb._clamp_window_s(99999, live=False), 86400)
+    def test_window_clamp_minutes(self) -> None:
+        from modules.lagebild_radar_geo import parse_window_seconds
+
+        self.assertEqual(lb._parse_window_seconds(window_min=0), 60)
+        self.assertEqual(lb._parse_window_seconds(window_min=60), 3600)
+        self.assertEqual(lb._parse_window_seconds(window_min=120), 5400)
+        self.assertEqual(parse_window_seconds(window_min=90), 90 * 60)
+        self.assertEqual(lb._parse_window_seconds(window_s=120), 120)
+        self.assertEqual(lb._parse_window_seconds(window_s=86400), 5400)
+
+    def test_payload_includes_window_min(self) -> None:
+        with mock.patch.object(
+            lb,
+            "resolve_bot_center",
+            return_value={"lat": 50.11, "lon": 8.68, "node_id": 99},
+        ), mock.patch.object(lb, "_active_mesh_store", return_value=self.store):
+            payload = lb.collect_lagebild_payload(
+                window_min=45,
+                radius_km=30,
+                include_mqtt=False,
+                detail=50,
+            )
+        self.assertTrue(payload["live"])
+        self.assertEqual(payload["window_s"], 45 * 60)
+        self.assertEqual(payload["window_min"], 45)
 
     def test_obs_id_linked_on_production_ingest_order(self) -> None:
         """Production path is observation→traceroute; must not link a prior unrelated obs."""

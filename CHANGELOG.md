@@ -4,6 +4,10 @@ Notable changes for Hessenbot (Meshhessen). Format inspired by [Keep a Changelog
 
 ## [Unreleased]
 
+### Changed
+
+- **Lagebild Steuerung**: Historie/Live-Modus entfernt; Anzeigezeit per Regler 1–90 min (Radar-Sweep + Verblassen); Detail regelt sichtbare Kachel-Schärfe (Stufen z9–11) und Kontrast ohne Maßstabsänderung
+
 ### Fixed
 
 - **Lagebild Seitenhintergrund**: Partikel-Hintergrund wie Statistik/Befehle (`particles=True` / `bg-canvas`)

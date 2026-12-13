@@ -137,14 +137,10 @@ def _clamp_radius_km(raw: Any, default: int = 75) -> int:
     return max(30, min(100, val))
 
 
-def _clamp_window_s(raw: Any, *, live: bool) -> int:
-    try:
-        val = int(float(raw))
-    except (TypeError, ValueError):
-        val = 60 if live else 3600
-    if live:
-        return max(30, min(300, val))
-    return max(3600, min(86400, val))
+def _parse_window_seconds(*, window_min: Any = None, window_s: Any = None) -> int:
+    from modules.lagebild_radar_geo import parse_window_seconds
+
+    return parse_window_seconds(window_min=window_min, window_s=window_s)
 
 
 def _active_mesh_store():
@@ -171,16 +167,20 @@ def _active_mesh_store():
 
 def collect_lagebild_payload(
     *,
-    window_s: int = 60,
+    window_s: int = 3600,
+    window_min: Optional[int] = None,
     radius_km: int = 75,
     include_mqtt: bool = False,
-    live: bool = True,
     detail: int = 50,
+    live: bool = True,  # ignored; kept for call-site compatibility
 ) -> Dict[str, Any]:
     import modules.settings as st
 
-    live = bool(live)
-    window_s = _clamp_window_s(window_s, live=live)
+    _ = live
+    window_s = _parse_window_seconds(
+        window_min=window_min,
+        window_s=window_s if window_min is None else None,
+    )
     radius_km = _clamp_radius_km(radius_km, int(getattr(st, "lagebild_radius_km", 75) or 75))
     detail = max(0, min(100, int(detail)))
     include_mqtt = bool(include_mqtt)
@@ -206,8 +206,9 @@ def collect_lagebild_payload(
     )
     empty = {
         "ts": now,
-        "live": live,
+        "live": True,
         "window_s": window_s,
+        "window_min": int(round(window_s / 60)),
         "radius_km": radius_km,
         "include_mqtt": include_mqtt,
         "detail": detail,
@@ -411,8 +412,9 @@ def collect_lagebild_payload(
 
         return {
             "ts": now,
-            "live": live,
+            "live": True,
             "window_s": window_s,
+            "window_min": int(round(window_s / 60)),
             "radius_km": radius_km,
             "include_mqtt": include_mqtt,
             "detail": detail,
@@ -446,22 +448,15 @@ def render_lagebild_page(*, settings: Any = None) -> str:
     opacity = max(0, min(100, int(getattr(settings, "lagebild_map_opacity_default", 45) or 45)))
     return f"""
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css" crossorigin="">
-<link rel="stylesheet" href="/static/portal/lagebild.css?v=7">
+<link rel="stylesheet" href="/static/portal/lagebild.css?v=8">
 <div class="lagebild" id="lagebild-root"
      data-api="/api/public/lagebild"
      data-radius="{radius}"
      data-opacity="{opacity}">
   <div class="lagebild-controls" role="toolbar" aria-label="Lagebild Steuerung">
-    <div class="lagebild-ctrl">
-      <label for="lagebild-mode">Modus</label>
-      <select id="lagebild-mode" class="form-select form-select-sm">
-        <option value="live" selected>Live</option>
-        <option value="history">Historie</option>
-      </select>
-    </div>
     <div class="lagebild-ctrl lagebild-ctrl--grow">
-      <label for="lagebild-window" id="lagebild-window-label">Anzeige 60 s</label>
-      <input type="range" id="lagebild-window" min="30" max="300" step="30" value="60">
+      <label for="lagebild-window" id="lagebild-window-label">Anzeige 60 min</label>
+      <input type="range" id="lagebild-window" min="1" max="90" step="1" value="60">
     </div>
     <div class="lagebild-ctrl lagebild-ctrl--grow">
       <label for="lagebild-map-opacity" id="lagebild-map-label">Karte {opacity} %</label>
@@ -501,6 +496,6 @@ def render_lagebild_page(*, settings: Any = None) -> str:
   <p class="lagebild-attribution" id="lagebild-attribution" hidden></p>
 </div>
 <script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
-<script src="/static/portal/lagebild-geo.js?v=7"></script>
-<script src="/static/portal/lagebild-radar.js?v=7"></script>
+<script src="/static/portal/lagebild-geo.js?v=8"></script>
+<script src="/static/portal/lagebild-radar.js?v=8"></script>
 """

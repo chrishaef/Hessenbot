@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+from typing import Any
 
 MERCATOR_MPP_Z0 = 156543.03392
 RADAR_RADIUS_FRAC = 0.46
@@ -9,6 +10,9 @@ VIEW_ZOOM_MIN = 7.0
 VIEW_ZOOM_MAX = 14.0
 NATIVE_ZOOM_MIN = 8
 NATIVE_ZOOM_MAX = 11
+WINDOW_MIN_MIN = 1
+WINDOW_MIN_MAX = 90
+WINDOW_MIN_DEFAULT = 60
 
 
 def radar_radius_px(canvas_w: float, canvas_h: float | None = None) -> float:
@@ -39,6 +43,49 @@ def geo_radius_km_at_view(lat: float, view_zoom: float, radius_px: float) -> flo
     """Geographic span (km) represented by ``radius_px`` at ``view_zoom``."""
     mpp = mercator_meters_per_pixel(lat, view_zoom)
     return (mpp * float(radius_px)) / 1000.0
+
+
+def clamp_window_minutes(raw: Any) -> int:
+    try:
+        val = int(float(raw))
+    except (TypeError, ValueError):
+        val = WINDOW_MIN_DEFAULT
+    return max(WINDOW_MIN_MIN, min(WINDOW_MIN_MAX, val))
+
+
+def parse_window_seconds(*, window_min: Any = None, window_s: Any = None) -> int:
+    """API window: prefer ``window_min`` (1–90); legacy ``window_s`` (seconds) capped to 90 min."""
+    if window_min is not None and str(window_min).strip() != "":
+        return clamp_window_minutes(window_min) * 60
+    try:
+        sec = int(float(window_s))
+    except (TypeError, ValueError):
+        sec = WINDOW_MIN_DEFAULT * 60
+    if sec > WINDOW_MIN_MAX * 60:
+        return WINDOW_MIN_MAX * 60
+    if sec < 60:
+        return 60
+    return min(WINDOW_MIN_MAX * 60, sec)
+
+
+def detail_native_zoom_tier(detail: int) -> int:
+    """Discrete native tile ceiling for Detail-% (matches lagebild_tiles.detail_max_zoom bands)."""
+    d = max(0, min(100, int(detail)))
+    if d < 35:
+        return 9
+    if d < 70:
+        return 10
+    return 11
+
+
+def detail_visual_tier(detail: int) -> int:
+    """0=coarse … 2=sharp — CSS class suffix on basemap."""
+    d = max(0, min(100, int(detail)))
+    if d < 35:
+        return 0
+    if d < 70:
+        return 1
+    return 2
 
 
 def project_equirect_km(
