@@ -1739,12 +1739,13 @@ def onReceive(packet, interface):
                     )
 
             # Mesh-store: TEXT after hop enrichment (message body not stored).
-            try:
-                from modules.mesh_store.ingest import try_ingest_after_dedup
+            if my_settings.mesh_store_enabled:
+                try:
+                    from modules.mesh_store.ingest import try_ingest_after_dedup
 
-                try_ingest_after_dedup(packet, hop_count=hop_count)
-            except Exception as e:
-                logger.debug(f"System: mesh_store text ingest failed: {e}")
+                    try_ingest_after_dedup(packet, hop_count=hop_count)
+                except Exception as e:
+                    logger.debug(f"System: mesh_store text ingest failed: {e}")
 
             if (
                 hop_start == hop_limit
@@ -2025,12 +2026,13 @@ def onReceive(packet, interface):
             # Mesh-store after dedup (NODEINFO/POSITION/TELEMETRY/TRACEROUTE).
             # MQTT rate counting stays before dedup (record_rx); observations are
             # logical packets and must not double-insert MQTT+UDP copies.
-            try:
-                from modules.mesh_store.ingest import try_ingest_after_dedup
+            if my_settings.mesh_store_enabled:
+                try:
+                    from modules.mesh_store.ingest import try_ingest_after_dedup
 
-                try_ingest_after_dedup(packet)
-            except Exception as e:
-                logger.debug(f"System: mesh_store metadata ingest failed: {e}")
+                    try_ingest_after_dedup(packet)
+                except Exception as e:
+                    logger.debug(f"System: mesh_store metadata ingest failed: {e}")
             # Evaluate non TEXT_MESSAGE_APP packets
             consumeMetadata(packet, rxNode, channel_number)
     except Exception as e:

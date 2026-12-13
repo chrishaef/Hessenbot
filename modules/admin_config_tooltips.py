@@ -278,7 +278,7 @@ BEHAVIOR: Dict[TooltipKey, str] = {
     ("meshStore", "packetRetainDays"): "Wie viele Tage Paket-Beobachtungen und Traceroutes behalten werden (1–3650).",
     ("meshStore", "telemetryRetainDays"): "Wie viele Tage Telemetrie-Samples behalten werden (1–3650).",
     ("meshStore", "telemetryRawRetainHours"): "Roh-Fenster in Stunden für spätere Verdichtung (aktuell nur Config-Reserve).",
-    ("meshStore", "retentionIntervalSeconds"): "Sekunden zwischen Retention/Trim-Läufen (60–604800). Läuft mit dem Persistence-Pfad.",
+    ("meshStore", "retentionIntervalSeconds"): "Sekunden zwischen Retention/Trim-Läufen (60–604800). Eigener Loop wenn Mesh-Store an; zusätzlich optionaler Tick in der Persistence-Schleife.",
     # ── webAdmin ──
     ("webAdmin", "enabled"): "True: Web-UI unter /admin (Login); / zeigt öffentliche Statistik.",
     ("webAdmin", "host"): "IP, an die der Webserver bindet (0.0.0.0 = von überall erreichbar).",

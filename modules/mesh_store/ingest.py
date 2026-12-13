@@ -53,13 +53,47 @@ _ENV_METRICS = (
     ("iaq", "iaq", None),
 )
 
+# Config.DeviceConfig.Role names from MessageToDict (see admin_web_ops._NODE_ROLE_LABELS).
+_ROLE_NAME_TO_INT: dict[str, int] = {
+    "CLIENT": 0,
+    "CLIENT_MUTE": 1,
+    "ROUTER": 2,
+    "ROUTER_CLIENT": 3,
+    "REPEATER": 4,
+    "TRACKER": 5,
+    "SENSOR": 6,
+    "TAK": 7,
+    "CLIENT_HIDDEN": 8,
+    "LOST_AND_FOUND": 9,
+    "TAK_TRACKER": 10,
+    "ROUTER_LATE": 11,
+    "CLIENT_BASE": 12,
+}
+
+# Common HardwareModel names when meshtastic is unavailable in tests.
+_HW_MODEL_FALLBACK: dict[str, int] = {
+    "UNSET": 0,
+    "TBEAM": 4,
+    "TBEAM_V0P7": 11,
+    "T_DECK": 40,
+    "HELTEC_V2_0": 5,
+    "HELTEC_V2_1": 6,
+    "HELTEC_V3": 43,
+    "RAK4631": 13,
+    "RAK11200": 15,
+    "NANO_G1": 18,
+    "STATION_G1": 25,
+    "LORA_PICO": 59,
+}
+
 
 def reset_ingest_state_for_tests() -> None:
     """Clear process-local ingest caches and store singleton (unit tests)."""
     global _store_holder, _last_retention_monotonic
     with _local_pos_lock:
         _local_positions.clear()
-    _last_retention_monotonic = 0.0
+    # K2: do not treat 0.0 as "due immediately" on the next tick.
+    _last_retention_monotonic = time.monotonic()
     _store_holder = None
     reset_default_store_for_tests()
 
@@ -79,6 +113,7 @@ def _active_store() -> Optional[MeshStore]:
 
 def start_from_settings(settings: Any) -> Optional[MeshStore]:
     """Start the singleton writer when ``mesh_store_enabled``; bind for ingest."""
+    global _last_retention_monotonic
     from modules.mesh_store.store import config_from_module_settings
 
     cfg = config_from_module_settings(settings)
@@ -87,7 +122,19 @@ def start_from_settings(settings: Any) -> Optional[MeshStore]:
         return None
     store = get_or_create_store(cfg)
     bind_store(store if store.is_started else None)
+    _last_retention_monotonic = time.monotonic()
     return store
+
+
+def stop_bound_store(timeout: float = 10.0) -> None:
+    """Flush and stop the bound writer (bot shutdown / exit_handler)."""
+    store = _store_holder
+    if store is None:
+        return
+    try:
+        store.stop(timeout=timeout)
+    except Exception:
+        logger.debug("System: mesh_store stop on shutdown failed", exc_info=True)
 
 
 def remember_local_position(node_id: int, lat: float, lon: float, ts: Optional[float] = None) -> None:
@@ -140,10 +187,64 @@ def _port_label(portnum: Any) -> str:
 def _as_int(value: Any) -> Optional[int]:
     if value is None:
         return None
+    if isinstance(value, bool):
+        return int(value)
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return int(value)
+    if isinstance(value, str):
+        s = value.strip()
+        if not s:
+            return None
+        try:
+            return int(s, 10)
+        except ValueError:
+            return None
     try:
         return int(value)
     except (TypeError, ValueError):
         return None
+
+
+def _normalize_enum_name(value: str) -> str:
+    name = value.strip().upper().replace("-", "_").replace(" ", "_")
+    # Drop parenthetical suffixes from human labels ("ROUTER_CLIENT (veraltet)").
+    if "(" in name:
+        name = name.split("(", 1)[0].rstrip("_")
+    return name
+
+
+def parse_node_role(value: Any) -> Optional[int]:
+    """Accept role int or MessageToDict enum name (e.g. ``ROUTER`` → 2)."""
+    as_int = _as_int(value)
+    if as_int is not None:
+        return as_int
+    if not isinstance(value, str):
+        return None
+    return _ROLE_NAME_TO_INT.get(_normalize_enum_name(value))
+
+
+def parse_hw_model(value: Any) -> Optional[int]:
+    """Accept hwModel int or HardwareModel enum name (e.g. ``TBEAM``)."""
+    as_int = _as_int(value)
+    if as_int is not None:
+        return as_int
+    if not isinstance(value, str):
+        return None
+    name = _normalize_enum_name(value)
+    try:
+        from meshtastic import mesh_pb2
+
+        enum_cls = mesh_pb2.HardwareModel
+        try:
+            return int(enum_cls.Value(name))
+        except ValueError:
+            if hasattr(enum_cls, name):
+                return int(getattr(enum_cls, name))
+    except Exception:
+        pass
+    return _HW_MODEL_FALLBACK.get(name)
 
 
 def _as_float(value: Any) -> Optional[float]:
@@ -254,10 +355,8 @@ def ingest_nodeinfo(packet: dict) -> bool:
     from_id = _as_int(packet.get("from"))
     if from_id is None:
         return False
-    role = user.get("role")
-    role_i = _as_int(role)
-    hw = user.get("hwModel", user.get("hw_model"))
-    hw_i = _as_int(hw)
+    role_i = parse_node_role(user.get("role"))
+    hw_i = parse_hw_model(user.get("hwModel", user.get("hw_model")))
     ts = _packet_ts(packet)
     via = _via_mqtt_int(packet)
     hops = _hops_from_packet(packet)

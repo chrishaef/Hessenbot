@@ -10,7 +10,7 @@ import time
 import unittest
 from types import SimpleNamespace
 
-from modules.mesh_store import MeshStore, MeshStoreConfig
+from modules.mesh_store import MeshStore, MeshStoreConfig, ObservationRecord
 from modules.mesh_store import ingest as ms_ingest
 
 
@@ -203,6 +203,40 @@ class MeshStoreIngestTests(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_nodeinfo_role_hw_enum_names(self) -> None:
+        """Live Meshtastic MessageToDict uses enum names, not ints (review W1)."""
+        self.assertEqual(ms_ingest.parse_node_role("ROUTER"), 2)
+        self.assertEqual(ms_ingest.parse_node_role("CLIENT_MUTE"), 1)
+        self.assertEqual(ms_ingest.parse_hw_model("TBEAM"), 4)
+        pkt = {
+            "from": 0x55,
+            "to": 0xFFFFFFFF,
+            "id": 70,
+            "decoded": {
+                "portnum": "NODEINFO_APP",
+                "user": {
+                    "shortName": "RTR",
+                    "longName": "Router Node",
+                    "role": "ROUTER",
+                    "hwModel": "TBEAM",
+                },
+            },
+        }
+        self.assertTrue(ms_ingest.try_ingest_after_dedup(pkt))
+        self.assertGreaterEqual(
+            _wait_rows(self.store, "SELECT COUNT(*) FROM nodes WHERE node_id=85"),
+            1,
+        )
+        conn = self.store.connect_readonly()
+        try:
+            row = conn.execute(
+                "SELECT role, hw_model FROM nodes WHERE node_id=85"
+            ).fetchone()
+            self.assertEqual(int(row["role"]), 2)
+            self.assertEqual(int(row["hw_model"]), 4)
+        finally:
+            conn.close()
+
     def test_traceroute_paths(self) -> None:
         pkt = {
             "from": 0xABCDEF01,
@@ -311,6 +345,74 @@ class MeshStoreIngestTests(unittest.TestCase):
         # Too soon → no second enqueue
         self.assertFalse(ms_ingest.retention_tick(settings, force=False, now=1050.0))
         self.assertTrue(ms_ingest.retention_tick(settings, force=False, now=1110.0))
+
+    def test_retention_not_starved_when_queue_full(self) -> None:
+        """Retention uses a pending flag, not the RX queue (review W3)."""
+        self.store.stop(timeout=5)
+        ms_ingest.reset_ingest_state_for_tests()
+        tight = MeshStore(
+            MeshStoreConfig(
+                enabled=True,
+                db_path=os.path.join(self._td.name, "ret_pending.db"),
+                queue_maxsize=3,
+                flush_interval_s=0.05,
+                batch_size=50,
+                packet_retain_days=1,
+            )
+        )
+        self.assertTrue(tight.start())
+        ms_ingest.bind_store(tight)
+        # Seed an old row so retention has work after the flood.
+        old = time.time() - (3 * 86400)
+        tight.enqueue_observation(
+            ObservationRecord(ts=old, from_id=1, port="TEXT_MESSAGE")
+        )
+        time.sleep(0.2)
+        # Fill queue; retention arms via pending flag (not competing for queue slots).
+        for i in range(20):
+            tight.enqueue_observation(
+                ObservationRecord(ts=time.time(), from_id=100 + i, port="TEXT_MESSAGE")
+            )
+        self.assertTrue(tight.enqueue_retention())
+        deadline = time.time() + 4.0
+        while time.time() < deadline:
+            if not tight._retention_pending.is_set():
+                break
+            time.sleep(0.05)
+        self.assertFalse(
+            tight._retention_pending.is_set(),
+            "retention pending should clear after writer runs it",
+        )
+        conn = tight.connect_readonly()
+        try:
+            old_left = conn.execute(
+                "SELECT COUNT(*) AS c FROM packet_observations WHERE ts < ?",
+                (time.time() - 86400,),
+            ).fetchone()["c"]
+        finally:
+            conn.close()
+        self.assertEqual(int(old_left), 0)
+        tight.stop(timeout=5)
+        ms_ingest.bind_store(self.store)
+        self.store = tight
+
+    def test_stop_bound_store_flushes(self) -> None:
+        ms_ingest.try_ingest_after_dedup(
+            {
+                "from": 0x77,
+                "id": 99,
+                "decoded": {"portnum": "TEXT_MESSAGE_APP", "payload": b"bye"},
+            },
+            hop_count=0,
+        )
+        ms_ingest.stop_bound_store(timeout=5)
+        self.assertFalse(self.store.is_started)
+        conn = __import__("sqlite3").connect(self.path)
+        try:
+            count = conn.execute("SELECT COUNT(*) FROM packet_observations").fetchone()[0]
+        finally:
+            conn.close()
+        self.assertGreaterEqual(int(count), 1)
 
     def test_start_from_settings_disabled(self) -> None:
         ms_ingest.reset_ingest_state_for_tests()
