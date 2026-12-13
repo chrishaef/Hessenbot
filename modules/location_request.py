@@ -140,7 +140,7 @@ def _fire_position_request(device_id: int, node_id: int, channel: int) -> None:
                 logger.debug(f"LocationRequest: onResponse complete failed: {e}")
 
         pos = mesh_pb2.Position()
-        iface.sendData(
+        sent = iface.sendData(
             pos,
             destinationId=int(node_id),
             portNum=portnums_pb2.PortNum.POSITION_APP,
@@ -153,6 +153,24 @@ def _fire_position_request(device_id: int, node_id: int, channel: int) -> None:
             from modules.link_status import record_outbound
 
             record_outbound(device_id)
+        except Exception:
+            pass
+        try:
+            import modules.system as sysmod
+
+            from_id = getattr(sysmod, f"myNodeNum{device_id}", None)
+            if from_id:
+                from modules.mesh_store.ingest import ingest_own_tx
+                from modules.system import _extract_mesh_packet_id
+
+                ingest_own_tx(
+                    from_id=int(from_id),
+                    to_id=int(node_id),
+                    port="POSITION",
+                    packet_id=_extract_mesh_packet_id(sent),
+                    node_int=device_id,
+                    want_response=1,
+                )
         except Exception:
             pass
         logger.info(

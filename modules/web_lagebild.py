@@ -255,10 +255,33 @@ def collect_lagebild_payload(
         clat, clon = float(center["lat"]), float(center["lon"])
         lat_min, lat_max, lon_min, lon_max = _bbox_around(clat, clon, radius_km)
 
-        event_limit = 80 + int(detail) * 4  # 80–480
+        from modules.lagebild_lines import (
+            OVERHEARD_DETAIL_MIN,
+            TR_LIMIT_BOT,
+            TR_LIMIT_OVERHEARD,
+            event_station_ids,
+            hop_vertices,
+            line_class,
+            parse_id_list,
+            tr_scope,
+        )
+        from modules.mesh_store.ingest import local_bot_node_ids
+
+        bot_ids = local_bot_node_ids()
+        try:
+            cid = int(center.get("node_id") or 0)
+        except (TypeError, ValueError):
+            cid = 0
+        if cid:
+            bot_ids.add(cid)
+        bot_center = {"lat": clat, "lon": clon}
+
+        event_limit = 80 + int(detail) * 4  # 80–480 non-TR
         # Pos + BBox in SQL so LIMIT applies after discarding null/far rows (W2).
+        # Traceroutes come from traceroute_paths (no from_lat drop).
         obs_rows = conn.execute(
             "SELECT o.id, o.ts, o.from_id, o.to_id, o.port, o.hops, o.via_mqtt, "
+            "o.direct_rf, o.directed, "
             "o.from_lat, o.from_lon, o.to_lat, o.to_lon, "
             "COALESCE(o.from_lat, fn.lat) AS eff_from_lat, "
             "COALESCE(o.from_lon, fn.lon) AS eff_from_lon, "
@@ -268,6 +291,7 @@ def collect_lagebild_payload(
             "LEFT JOIN nodes fn ON fn.node_id = o.from_id "
             "LEFT JOIN nodes tn ON tn.node_id = o.to_id "
             f"WHERE o.ts >= ?{mqtt_clause} "
+            "AND o.port != 'TRACEROUTE' "
             "AND COALESCE(o.from_lat, fn.lat) IS NOT NULL "
             "AND COALESCE(o.from_lon, fn.lon) IS NOT NULL "
             "AND COALESCE(o.from_lat, fn.lat) BETWEEN ? AND ? "
@@ -276,29 +300,23 @@ def collect_lagebild_payload(
             (cut, lat_min, lat_max, lon_min, lon_max, event_limit),
         ).fetchall()
 
-        tr_by_obs: Dict[int, Any] = {}
-        tr_limit = max(50, event_limit // 4)
-        if include_mqtt:
-            tr_rows = conn.execute(
-                "SELECT obs_id, ts, from_id, to_id, route_json, route_back_json, positions_json "
-                "FROM traceroute_paths WHERE ts >= ? ORDER BY ts DESC LIMIT ?",
-                (cut, tr_limit),
-            ).fetchall()
-        else:
-            # Strict MQTT-off: only traceroutes linked to a non-MQTT observation (K2/W3).
-            tr_rows = conn.execute(
-                "SELECT t.obs_id, t.ts, t.from_id, t.to_id, t.route_json, t.route_back_json, "
-                "t.positions_json FROM traceroute_paths t "
-                "INNER JOIN packet_observations o ON o.id = t.obs_id "
-                "WHERE t.ts >= ? AND o.via_mqtt = 0 "
-                "ORDER BY t.ts DESC LIMIT ?",
-                (cut, tr_limit),
-            ).fetchall()
-
-        for tr in tr_rows:
-            oid = tr["obs_id"]
-            if oid is not None:
-                tr_by_obs[int(oid)] = tr
+        tr_fetch = TR_LIMIT_BOT + TR_LIMIT_OVERHEARD
+        tr_sql_mqtt = "" if include_mqtt else " AND (o.via_mqtt = 0 OR o.via_mqtt IS NULL) "
+        tr_rows = conn.execute(
+            "SELECT t.obs_id, t.ts, t.from_id, t.to_id, t.route_json, t.route_back_json, "
+            "t.positions_json, o.via_mqtt, o.hops, o.direct_rf, o.packet_id, "
+            "COALESCE(o.from_lat, fn.lat) AS eff_from_lat, "
+            "COALESCE(o.from_lon, fn.lon) AS eff_from_lon, "
+            "COALESCE(o.to_lat, tn.lat) AS eff_to_lat, "
+            "COALESCE(o.to_lon, tn.lon) AS eff_to_lon "
+            "FROM traceroute_paths t "
+            "LEFT JOIN packet_observations o ON o.id = t.obs_id "
+            "LEFT JOIN nodes fn ON fn.node_id = t.from_id "
+            "LEFT JOIN nodes tn ON tn.node_id = t.to_id "
+            f"WHERE t.ts >= ?{tr_sql_mqtt} "
+            "ORDER BY t.ts DESC LIMIT ?",
+            (cut, tr_fetch * 2),
+        ).fetchall()
 
         # Dual-path: RF in window → green; else MQTT in window → purple.
         # MQTT-off still shows Dual-Nodes that were heard on Funk in the window.
@@ -380,10 +398,26 @@ def collect_lagebild_payload(
             to_lon = (
                 float(row["eff_to_lon"]) if row["eff_to_lon"] is not None else None
             )
+            from_id = int(row["from_id"])
+            to_id = int(row["to_id"]) if row["to_id"] is not None else None
+            directed_flag = int(row["directed"] or 0)
+            lclass = line_class(
+                port=port,
+                from_id=from_id,
+                to_id=to_id,
+                directed=directed_flag,
+                bot_ids=bot_ids,
+            )
+            direction = None
+            if lclass == "directed":
+                if from_id in bot_ids:
+                    direction = "out"
+                else:
+                    direction = "in"
             ev: Dict[str, Any] = {
                 "ts": float(row["ts"]),
-                "from_id": int(row["from_id"]),
-                "to_id": int(row["to_id"]) if row["to_id"] is not None else None,
+                "from_id": from_id,
+                "to_id": to_id,
                 "port": port,
                 "via_mqtt": via,
                 "from_lat": _round_coord(flat_f),
@@ -391,24 +425,151 @@ def collect_lagebild_payload(
                 "to_lat": _round_coord(to_lat),
                 "to_lon": _round_coord(to_lon),
                 "hops": int(row["hops"]) if row["hops"] is not None else None,
+                "direct_rf": bool(int(row["direct_rf"] or 0)),
+                "directed": lclass == "directed",
+                "dir": direction,
+                "line_class": lclass,
             }
-            tr = tr_by_obs.get(int(row["id"]))
-            if tr is not None and port == "TRACEROUTE":
-                try:
-                    ev["route"] = json.loads(tr["route_json"] or "[]")
-                except (TypeError, ValueError, json.JSONDecodeError):
-                    ev["route"] = []
-                try:
-                    ev["route_back"] = json.loads(tr["route_back_json"] or "[]")
-                except (TypeError, ValueError, json.JSONDecodeError):
-                    ev["route_back"] = []
-            # Detail filter: drop fine Nodeinfo lines when detail low.
-            if detail < 25 and port == "NODEINFO":
-                continue
             if detail < 40 and port == "TEXT_MESSAGE" and via == 1 and include_mqtt:
-                # Prefer HF text at low detail.
-                continue
+                if lclass != "directed":
+                    continue
             events_out.append(ev)
+
+        pos_by_id: Dict[int, tuple] = {}
+        hop_ids: set[int] = set()
+        for tr in tr_rows:
+            hop_ids.add(int(tr["from_id"]))
+            hop_ids.add(int(tr["to_id"]))
+            hop_ids.update(parse_id_list(tr["route_json"]))
+            hop_ids.update(parse_id_list(tr["route_back_json"]))
+        if hop_ids:
+            placeholders = ",".join("?" * len(hop_ids))
+            for nr in conn.execute(
+                f"SELECT node_id, lat, lon FROM nodes WHERE node_id IN ({placeholders})",
+                tuple(hop_ids),
+            ).fetchall():
+                pos_by_id[int(nr["node_id"])] = (nr["lat"], nr["lon"])
+
+        tr_events: List[Dict[str, Any]] = []
+        for tr in tr_rows:
+            fid = int(tr["from_id"])
+            tid = int(tr["to_id"]) if tr["to_id"] is not None else 0
+            route_ids = parse_id_list(tr["route_json"])
+            back_ids = parse_id_list(tr["route_back_json"])
+            scope = tr_scope(
+                from_id=fid,
+                to_id=tid,
+                route=route_ids,
+                route_back=back_ids,
+                bot_ids=bot_ids,
+            )
+            hops_fwd = hop_vertices(
+                from_id=fid,
+                to_id=tid,
+                route=route_ids,
+                pos_by_id=pos_by_id,
+                bot_ids=bot_ids,
+                bot_center=bot_center,
+            )
+            hops_back = hop_vertices(
+                from_id=tid,
+                to_id=fid,
+                route=back_ids,
+                pos_by_id=pos_by_id,
+                bot_ids=bot_ids,
+                bot_center=bot_center,
+            )
+            if len(hops_fwd) < 2 and len(hops_back) < 2:
+                continue
+            via = int(tr["via_mqtt"] or 0) if tr["via_mqtt"] is not None else 0
+            a0 = hops_fwd[0] if hops_fwd else hops_back[0]
+            b0 = hops_fwd[-1] if hops_fwd else hops_back[-1]
+            tr_events.append(
+                {
+                    "ts": float(tr["ts"]),
+                    "from_id": fid,
+                    "to_id": tid,
+                    "port": "TRACEROUTE",
+                    "via_mqtt": via,
+                    "from_lat": _round_coord(float(a0["lat"])),
+                    "from_lon": _round_coord(float(a0["lon"])),
+                    "to_lat": _round_coord(float(b0["lat"])),
+                    "to_lon": _round_coord(float(b0["lon"])),
+                    "hops": int(tr["hops"]) if tr["hops"] is not None else None,
+                    "direct_rf": bool(int(tr["direct_rf"] or 0)) if tr["direct_rf"] is not None else False,
+                    "directed": False,
+                    "dir": None,
+                    "line_class": "tr",
+                    "tr_scope": scope,
+                    "route": hops_fwd,
+                    "route_back": hops_back if back_ids else [],
+                }
+            )
+        bot_tr = [e for e in tr_events if e.get("tr_scope") == "bot"][:TR_LIMIT_BOT]
+        oh_tr = [e for e in tr_events if e.get("tr_scope") != "bot"]
+        if detail < OVERHEARD_DETAIL_MIN:
+            oh_tr = []
+        else:
+            oh_tr = oh_tr[:TR_LIMIT_OVERHEARD]
+        events_out.extend(bot_tr)
+        events_out.extend(oh_tr)
+
+        by_id: Dict[int, Dict[str, Any]] = {int(n["id"]): n for n in nodes_out}
+        needed: set[int] = set()
+        for ev in events_out:
+            for nid in event_station_ids(ev, bot_ids):
+                if nid not in by_id:
+                    needed.add(nid)
+        if needed:
+            placeholders = ",".join("?" * len(needed))
+            extra = conn.execute(
+                "SELECT node_id, short_name, role, lat, lon, via_mqtt, last_heard, "
+                "last_heard_rf, last_heard_mqtt "
+                f"FROM nodes WHERE node_id IN ({placeholders}) "
+                "AND lat IS NOT NULL AND lon IS NOT NULL",
+                tuple(needed),
+            ).fetchall()
+            extra_map = {int(n["node_id"]): n for n in extra}
+            for ev in events_out:
+                for nid in event_station_ids(ev, bot_ids):
+                    if nid in by_id:
+                        continue
+                    n = extra_map.get(nid)
+                    lat_v = lon_v = None
+                    short = ""
+                    role = None
+                    via = int(ev.get("via_mqtt") or 0)
+                    if n is not None:
+                        lat_v, lon_v = float(n["lat"]), float(n["lon"])
+                        short = n["short_name"] or ""
+                        role = int(n["role"]) if n["role"] is not None else None
+                    elif ev.get("from_id") == nid:
+                        lat_v, lon_v = ev.get("from_lat"), ev.get("from_lon")
+                    elif ev.get("to_id") == nid:
+                        lat_v, lon_v = ev.get("to_lat"), ev.get("to_lon")
+                    else:
+                        for hop in list(ev.get("route") or []) + list(ev.get("route_back") or []):
+                            if isinstance(hop, dict) and hop.get("id") == nid:
+                                lat_v, lon_v = hop.get("lat"), hop.get("lon")
+                                break
+                    if lat_v is None or lon_v is None:
+                        continue
+                    dist = _haversine_km(clat, clon, float(lat_v), float(lon_v))
+                    if dist > radius_km + 0.05:
+                        continue
+                    is_router = role in _ROUTER_ROLES if role is not None else False
+                    by_id[nid] = {
+                        "id": nid,
+                        "lat": _round_coord(float(lat_v)),
+                        "lon": _round_coord(float(lon_v)),
+                        "role": role,
+                        "short_name": short,
+                        "via_mqtt": via,
+                        "last_heard": float(ev.get("ts") or now),
+                        "is_router": is_router,
+                        "dist_km": round(dist, 2),
+                    }
+            nodes_out = list(by_id.values())
 
         return {
             "ts": now,
@@ -448,7 +609,7 @@ def render_lagebild_page(*, settings: Any = None) -> str:
     opacity = max(0, min(100, int(getattr(settings, "lagebild_map_opacity_default", 45) or 45)))
     return f"""
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css" crossorigin="">
-<link rel="stylesheet" href="/static/portal/lagebild.css?v=8">
+<link rel="stylesheet" href="/static/portal/lagebild.css?v=9">
 <div class="lagebild" id="lagebild-root"
      data-api="/api/public/lagebild"
      data-radius="{radius}"
@@ -486,9 +647,11 @@ def render_lagebild_page(*, settings: Any = None) -> str:
     <li><span class="lagebild-leg-node" aria-hidden="true"></span> Node (HF)</li>
     <li><span class="lagebild-leg-router" aria-hidden="true"></span> Router</li>
     <li><span class="lagebild-leg-mqtt" aria-hidden="true"></span> MQTT</li>
-    <li><span class="lagebild-leg-line lagebild-leg-line--msg" aria-hidden="true"></span> Nachricht</li>
-    <li><span class="lagebild-leg-line lagebild-leg-line--tr" aria-hidden="true"></span> Traceroute</li>
-    <li><span class="lagebild-leg-line lagebild-leg-line--ni" aria-hidden="true"></span> Nodeinfo</li>
+    <li><span class="lagebild-leg-line lagebild-leg-line--msg" aria-hidden="true"></span> Verkehr mit dem Bot</li>
+    <li><span class="lagebild-leg-line lagebild-leg-line--tr" aria-hidden="true"></span> Traceroute mit dem Bot</li>
+    <li><span class="lagebild-leg-line lagebild-leg-line--tr-oh" aria-hidden="true"></span> Mitgehörte Traceroute</li>
+    <li><span class="lagebild-leg-line lagebild-leg-line--direct" aria-hidden="true"></span> Direktverbindung Funk</li>
+    <li><span class="lagebild-leg-pulse" aria-hidden="true"></span> Gehört</li>
   </ul>
   <p class="lagebild-status" id="lagebild-status" role="status">
     0 Nodes auf dem Lagebild · Letztes Paket — · 0 Pakete ohne Standort
@@ -496,6 +659,6 @@ def render_lagebild_page(*, settings: Any = None) -> str:
   <p class="lagebild-attribution" id="lagebild-attribution" hidden></p>
 </div>
 <script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
-<script src="/static/portal/lagebild-geo.js?v=8"></script>
-<script src="/static/portal/lagebild-radar.js?v=8"></script>
+<script src="/static/portal/lagebild-geo.js?v=9"></script>
+<script src="/static/portal/lagebild-radar.js?v=9"></script>
 """

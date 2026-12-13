@@ -68,7 +68,7 @@
   }
 
   /** Erst sichtbar nach Sweep-Überfahrt; Alpha fällt bis Fensterende auf 0. */
-  function visibilityFor(kind, id, heard, angle, age, windowS) {
+  function visibilityFor(kind, id, heard, angle, age, windowS, opts) {
     var key = blipKey(kind, id, heard);
     var blip = state.blips[key];
     if (!blip) {
@@ -80,11 +80,13 @@
     }
     if (!blip.revealed) return { show: false, alpha: 0 };
     var span = Math.max(60, windowS);
+    if (opts && opts.spanMul) span *= opts.spanMul;
     var alpha = 1 - age / span;
     if (alpha < 0) alpha = 0;
     if (alpha > 1) alpha = 1;
-    // leicht langsamer Start, stärker gegen Ende
-    alpha = Math.pow(alpha, 0.85);
+    var pow = opts && opts.steep ? 1.45 : 0.85;
+    alpha = Math.pow(alpha, pow);
+    if (opts && opts.floor && alpha > 0) alpha = Math.max(opts.floor, alpha);
     return { show: alpha > 0.02, alpha: alpha };
   }
 
@@ -252,19 +254,50 @@
     return [25, 75, radiusKm];
   }
 
-  function lineStyle(port, viaMqtt, ctx) {
-    var color = viaMqtt ? mqttColor() : hfColor();
-    ctx.strokeStyle = color;
-    if (port === "TRACEROUTE") {
-      ctx.lineWidth = 2.2;
-      ctx.setLineDash([]);
-    } else if (port === "NODEINFO") {
-      ctx.lineWidth = 1;
-      ctx.setLineDash([2, 4]);
-    } else {
-      ctx.lineWidth = 1.4;
-      ctx.setLineDash([]);
+  function strokeColor(viaMqtt) {
+    return viaMqtt ? mqttColor() : hfColor();
+  }
+
+  function drawArrow(ctx, x1, y1, x2, y2, size) {
+    var ang = Math.atan2(y2 - y1, x2 - x1);
+    var s = size || 7;
+    ctx.beginPath();
+    ctx.moveTo(x2, y2);
+    ctx.lineTo(x2 - s * Math.cos(ang - 0.45), y2 - s * Math.sin(ang - 0.45));
+    ctx.moveTo(x2, y2);
+    ctx.lineTo(x2 - s * Math.cos(ang + 0.45), y2 - s * Math.sin(ang + 0.45));
+    ctx.stroke();
+  }
+
+  function polylinePts(list, center, radiusKm, cx, cy, r) {
+    if (!list || !list.length) return [];
+    var pts = [];
+    for (var i = 0; i < list.length; i++) {
+      var h = list[i];
+      if (!h || h.lat == null || h.lon == null) continue;
+      var p = project(h.lat, h.lon, center, radiusKm, cx, cy, r);
+      p.id = h.id;
+      pts.push(p);
     }
+    return pts;
+  }
+
+  function strokePolyline(ctx, pts) {
+    if (pts.length < 2) return;
+    ctx.beginPath();
+    ctx.moveTo(pts[0].x, pts[0].y);
+    for (var i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
+    ctx.stroke();
+  }
+
+  function drawPulse(ctx, x, y, alpha, color) {
+    ctx.beginPath();
+    ctx.arc(x, y, 6, 0, Math.PI * 2);
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.2;
+    ctx.globalAlpha = Math.min(1, alpha * 0.85);
+    ctx.setLineDash([]);
+    ctx.stroke();
   }
 
   function drawDiamond(ctx, x, y, size, color) {
@@ -361,49 +394,140 @@
     var activeKeys = {};
 
     var events = payload.events || [];
+    var nodes = payload.nodes || [];
+    var nodeById = {};
+    nodes.forEach(function (n) {
+      if (n && n.id != null) nodeById[n.id] = n;
+    });
+    function addStation(id, lat, lon, viaMqtt, heard, shortName) {
+      if (id == null || lat == null || lon == null) return;
+      if (payload.center && id === payload.center.node_id) return;
+      if (!nodeById[id]) {
+        nodeById[id] = {
+          id: id,
+          lat: lat,
+          lon: lon,
+          via_mqtt: viaMqtt || 0,
+          last_heard: heard,
+          short_name: shortName || "",
+          is_router: false,
+        };
+        nodes.push(nodeById[id]);
+      }
+    }
     events.forEach(function (ev) {
-      if (ev.from_lat == null || ev.from_lon == null) return;
-      var a = project(ev.from_lat, ev.from_lon, center, radiusKm, cx, cy, r);
-      var b = null;
-      if (ev.to_lat != null && ev.to_lon != null) {
-        b = project(ev.to_lat, ev.to_lon, center, radiusKm, cx, cy, r);
-      } else {
-        b = { x: cx, y: cy };
-      }
-      var ang = screenAngle(a.x, a.y, cx, cy);
-      var heard = ev.ts || 0;
-      var age = Math.max(0, now - heard);
-      var key = blipKey("ev", (ev.from_id || 0) + "-" + heard + "-" + (ev.port || ""), heard);
-      activeKeys[key] = true;
-      // visibilityFor nutzt denselben Key-Aufbau — hier manuell via Kind/Id
-      var vis = visibilityFor(
-        "ev",
-        (ev.from_id || 0) + "-" + heard + "-" + (ev.port || ""),
-        heard,
-        ang,
-        age,
-        windowS
-      );
-      if (!vis.show) return;
-      ctx.globalAlpha = vis.alpha;
-      lineStyle(ev.port, ev.via_mqtt, ctx);
-      ctx.beginPath();
-      ctx.moveTo(a.x, a.y);
-      ctx.lineTo(b.x, b.y);
-      ctx.stroke();
-      ctx.setLineDash([]);
-      if (ev.port === "TRACEROUTE" && Array.isArray(ev.route_back) && ev.route_back.length) {
-        ctx.setLineDash([6, 4]);
-        ctx.beginPath();
-        ctx.moveTo(b.x, b.y);
-        ctx.lineTo(a.x, a.y);
-        ctx.stroke();
-        ctx.setLineDash([]);
-      }
-      ctx.globalAlpha = 1;
+      addStation(ev.from_id, ev.from_lat, ev.from_lon, ev.via_mqtt, ev.ts);
+      addStation(ev.to_id, ev.to_lat, ev.to_lon, ev.via_mqtt, ev.ts);
+      (ev.route || []).concat(ev.route_back || []).forEach(function (h) {
+        if (h && h.id != null) addStation(h.id, h.lat, h.lon, ev.via_mqtt, ev.ts);
+      });
     });
 
-    var nodes = payload.nodes || [];
+    var chordMax = {};
+    var trMax = {};
+    events.forEach(function (ev) {
+      var lclass = ev.line_class || (ev.port === "TRACEROUTE" ? "tr" : "heard");
+      var heard = ev.ts || 0;
+      var age = Math.max(0, now - heard);
+      var visOpts = {};
+      if (lclass === "tr" && ev.tr_scope === "overheard") visOpts = { spanMul: 0.45, steep: true };
+      else if (ev.direct_rf && !ev.via_mqtt) visOpts = { floor: 0.15 };
+      var ax = ev.from_lat != null ? project(ev.from_lat, ev.from_lon, center, radiusKm, cx, cy, r) : { x: cx, y: cy };
+      var ang = screenAngle(ax.x, ax.y, cx, cy);
+      var visId = (ev.from_id || 0) + "-" + heard + "-" + (ev.port || "") + "-" + lclass;
+      activeKeys[blipKey("ev", visId, heard)] = true;
+      var vis = visibilityFor("ev", visId, heard, ang, age, windowS, visOpts);
+      if (!vis.show) return;
+      var color = strokeColor(ev.via_mqtt);
+      ctx.lineJoin = "round";
+      ctx.lineCap = "round";
+
+      if (lclass === "heard") {
+        drawPulse(ctx, ax.x, ax.y, vis.alpha, color);
+        ctx.globalAlpha = 1;
+        return;
+      }
+
+      if (lclass === "directed") {
+        var peerLat = ev.dir === "out" ? ev.to_lat : ev.from_lat;
+        var peerLon = ev.dir === "out" ? ev.to_lon : ev.from_lon;
+        if (peerLat == null || peerLon == null) {
+          if (ev.from_id && payload.center && ev.from_id === payload.center.node_id) {
+            peerLat = ev.to_lat;
+            peerLon = ev.to_lon;
+          } else {
+            peerLat = ev.from_lat;
+            peerLon = ev.from_lon;
+          }
+        }
+        if (peerLat == null || peerLon == null) return;
+        var pPeer = project(peerLat, peerLon, center, radiusKm, cx, cy, r);
+        var aBot = { x: cx, y: cy };
+        var fromPt = ev.dir === "out" ? aBot : pPeer;
+        var toPt = ev.dir === "out" ? pPeer : aBot;
+        var ck = "d:" + Math.min(ev.from_id || 0, ev.to_id || 0) + "-" + Math.max(ev.from_id || 0, ev.to_id || 0);
+        if (chordMax[ck] != null && chordMax[ck] >= vis.alpha) return;
+        chordMax[ck] = vis.alpha;
+        ctx.globalAlpha = vis.alpha;
+        ctx.strokeStyle = color;
+        ctx.setLineDash([]);
+        var glow = ev.direct_rf && !ev.via_mqtt;
+        ctx.lineWidth = glow ? 2.4 : 1.4;
+        ctx.shadowBlur = glow ? 6 : 0;
+        ctx.shadowColor = glow ? hfColor() : "transparent";
+        ctx.beginPath();
+        ctx.moveTo(fromPt.x, fromPt.y);
+        ctx.lineTo(toPt.x, toPt.y);
+        ctx.stroke();
+        ctx.shadowBlur = 0;
+        drawArrow(ctx, fromPt.x, fromPt.y, toPt.x, toPt.y, glow ? 9 : 7);
+        ctx.globalAlpha = 1;
+        return;
+      }
+
+      if (lclass === "tr") {
+        var overheard = ev.tr_scope === "overheard";
+        var fwd = polylinePts(ev.route, center, radiusKm, cx, cy, r);
+        var back = polylinePts(ev.route_back, center, radiusKm, cx, cy, r);
+        var pk =
+          "tr:" +
+          (overheard ? "oh:" : "bot:") +
+          fwd.map(function (p) {
+            return p.id;
+          }).join(">");
+        if (trMax[pk] != null && trMax[pk] >= vis.alpha) return;
+        trMax[pk] = vis.alpha;
+        ctx.globalAlpha = vis.alpha * (overheard ? 0.55 : 1);
+        ctx.strokeStyle = color;
+        ctx.setLineDash([6, 4]);
+        ctx.lineWidth = overheard ? 0.9 : 1.8;
+        ctx.shadowBlur = 0;
+        strokePolyline(ctx, fwd);
+        if (fwd.length >= 2) {
+          var last = fwd[fwd.length - 1];
+          var prev = fwd[fwd.length - 2];
+          ctx.setLineDash([]);
+          drawArrow(ctx, prev.x, prev.y, last.x, last.y, overheard ? 5 : 7);
+          ctx.setLineDash([6, 4]);
+        }
+        if (back.length >= 2) {
+          ctx.setLineDash([3, 5]);
+          strokePolyline(ctx, back);
+          ctx.setLineDash([]);
+          drawArrow(
+            ctx,
+            back[back.length - 2].x,
+            back[back.length - 2].y,
+            back[back.length - 1].x,
+            back[back.length - 1].y,
+            overheard ? 5 : 7
+          );
+        }
+        ctx.setLineDash([]);
+        ctx.globalAlpha = 1;
+      }
+    });
+
     nodes.forEach(function (n) {
       var p = project(n.lat, n.lon, center, radiusKm, cx, cy, r);
       var heard = n.last_heard || now;

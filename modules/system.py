@@ -1870,13 +1870,16 @@ def _request_nodeinfo_exchange(dest_node: int, device_id: int) -> None:
         interface = globals().get(f'interface{device_id}')
         if interface is None:
             return
-        # portNum 67 = NODEINFO_APP; wantResponse=True tells the target to reply with its NodeInfo
-        interface.sendData(
+        # portNum 4 = NODEINFO_APP; wantResponse=True tells the target to reply with its NodeInfo
+        sent = interface.sendData(
             b'',
             destinationId=dest_node,
-            portNum=67,
+            portNum=4,
             wantAck=False,
             wantResponse=True,
+        )
+        _ingest_own_tx_after_send(
+            sent, nodeInt=device_id, nodeid=dest_node, port="NODEINFO", want_response=1
         )
         logger.info(
             f"System: NodeInfo exchange triggered for Node:{dest_node} via Device:{device_id} "
@@ -1953,6 +1956,36 @@ def _dm_delivery_ack_callback(dest_node, device_id):
     def _on_dm_routing_response(packet):
         _log_dm_delivery_result(packet, dest_node, device_id)
     return _on_dm_routing_response
+
+
+def _ingest_own_tx_after_send(
+    sent,
+    *,
+    nodeInt,
+    nodeid=0,
+    port="TEXT_MESSAGE",
+    traceroute=None,
+    want_response=None,
+):
+    """Fail-soft TX observation after radio accepted the packet (send* return)."""
+    try:
+        from modules.mesh_store.ingest import ingest_own_tx
+
+        from_id = globals().get(f"myNodeNum{nodeInt}")
+        if not from_id:
+            return
+        to_id = nodeid if nodeid else 0xFFFFFFFF
+        ingest_own_tx(
+            from_id=int(from_id),
+            to_id=int(to_id),
+            port=port,
+            packet_id=_extract_mesh_packet_id(sent),
+            node_int=int(nodeInt),
+            traceroute=traceroute,
+            want_response=want_response,
+        )
+    except Exception as e:
+        logger.debug(f"System: mesh_store TX ingest skipped: {e}")
 
 
 def _extract_mesh_packet_id(packet):
@@ -2050,6 +2083,7 @@ def send_message(message, ch, nodeid=0, nodeInt=1, bypassChuncking=False, reply_
                     record_outbound(nodeInt)
                 except Exception:
                     pass
+                _ingest_own_tx_after_send(sent, nodeInt=nodeInt, nodeid=nodeid)
                 if packet_ids_out is not None:
                     pid = _extract_mesh_packet_id(sent)
                     if pid is not None:
@@ -2087,6 +2121,7 @@ def send_message(message, ch, nodeid=0, nodeInt=1, bypassChuncking=False, reply_
                 record_outbound(nodeInt)
             except Exception:
                 pass
+            _ingest_own_tx_after_send(sent, nodeInt=nodeInt, nodeid=nodeid)
             if packet_ids_out is not None:
                 pid = _extract_mesh_packet_id(sent)
                 if pid is not None:
@@ -2181,20 +2216,29 @@ def send_raw_bytes(nodeid, raw_bytes, nodeInt=1, channel=0, portnum=256, want_ac
             'channelIndex': channel,
             'wantAck': want_ack,
         }
+        sent = None
         if reply_id is not None:
             try:
-                interface.sendData(raw_bytes, replyId=reply_id, **send_kwargs)
+                sent = interface.sendData(raw_bytes, replyId=reply_id, **send_kwargs)
             except TypeError:
                 logger.debug("System: replyId/replyID unsupported for sendData; sending without threaded reply")
-                interface.sendData(raw_bytes, **send_kwargs)
+                sent = interface.sendData(raw_bytes, **send_kwargs)
         else:
-            interface.sendData(raw_bytes, **send_kwargs)
+            sent = interface.sendData(raw_bytes, **send_kwargs)
         try:
             from modules.link_status import record_outbound
 
             record_outbound(nodeInt)
         except Exception:
             pass
+        _raw_port = {
+            1: "TEXT_MESSAGE",
+            3: "POSITION",
+            4: "NODEINFO",
+            7: "TRACEROUTE",
+        }.get(int(portnum) if portnum is not None else -1)
+        if _raw_port:
+            _ingest_own_tx_after_send(sent, nodeInt=nodeInt, nodeid=nodeid, port=_raw_port)
         # Throttle the message sending to prevent spamming the device
         logger.debug(f"System: Sent raw bytes to {nodeid} on portnum {portnum} via Device{nodeInt}")
         time.sleep(responseDelay)

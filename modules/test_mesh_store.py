@@ -90,11 +90,18 @@ class MeshStoreSchemaTests(unittest.TestCase):
                 self.assertIn("idx_po_via_mqtt_ts", indexes)
                 self.assertIn("idx_nodes_last_heard_rf", indexes)
                 self.assertIn("idx_nodes_last_heard_mqtt", indexes)
+                self.assertIn("idx_po_packet_id", indexes)
                 cols = {
                     str(r[1]) for r in conn.execute("PRAGMA table_info(nodes)").fetchall()
                 }
                 self.assertIn("last_heard_rf", cols)
                 self.assertIn("last_heard_mqtt", cols)
+                obs_cols = {
+                    str(r[1])
+                    for r in conn.execute("PRAGMA table_info(packet_observations)").fetchall()
+                }
+                self.assertIn("direct_rf", obs_cols)
+                self.assertIn("directed", obs_cols)
                 jm = conn.execute("PRAGMA journal_mode").fetchone()[0]
                 self.assertEqual(str(jm).lower(), "wal")
                 av = int(conn.execute("PRAGMA auto_vacuum").fetchone()[0])
@@ -332,6 +339,44 @@ class MeshStoreSchemaTests(unittest.TestCase):
                 conn.commit()
                 with self.assertRaises(SchemaTooNewError):
                     migrate(conn)
+            finally:
+                conn.close()
+
+    def test_migrate_v3_filled_db_to_v4(self) -> None:
+        """v4 ALTER on a populated v3 file; resume-safe; rows survive."""
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "mesh_store.db")
+            conn = connect_db(path)
+            try:
+                migrate(conn)
+                now = time.time()
+                conn.execute(
+                    "INSERT INTO packet_observations(ts, from_id, port, via_mqtt, packet_id) "
+                    "VALUES (?,?,?,0,?)",
+                    (now, 7, "TEXT_MESSAGE", 4242),
+                )
+                conn.execute(
+                    "UPDATE schema_meta SET value='3' WHERE key='schema_version'"
+                )
+                conn.commit()
+                self.assertEqual(read_schema_version(conn), 3)
+                migrate(conn)
+                migrate(conn)
+                self.assertEqual(read_schema_version(conn), SCHEMA_VERSION)
+                row = conn.execute(
+                    "SELECT from_id, packet_id, direct_rf, directed "
+                    "FROM packet_observations WHERE from_id=7"
+                ).fetchone()
+                self.assertEqual(int(row["from_id"]), 7)
+                self.assertEqual(int(row["packet_id"]), 4242)
+                self.assertEqual(int(row["direct_rf"]), 0)
+                indexes = {
+                    r[0]
+                    for r in conn.execute(
+                        "SELECT name FROM sqlite_master WHERE type='index'"
+                    ).fetchall()
+                }
+                self.assertIn("idx_po_packet_id", indexes)
             finally:
                 conn.close()
 

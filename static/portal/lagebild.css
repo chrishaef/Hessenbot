@@ -244,12 +244,29 @@
 }
 
 .lagebild-leg-line--tr {
-  border-top-width: 3px;
+  border-top-width: 2px;
+  border-top-style: dashed;
 }
 
-.lagebild-leg-line--ni {
+.lagebild-leg-line--tr-oh {
+  border-top-width: 1px;
   border-top-style: dashed;
-  border-top-width: 1.5px;
+  opacity: 0.55;
+}
+
+.lagebild-leg-line--direct {
+  border-top-width: 3px;
+  filter: drop-shadow(0 0 3px var(--lb-hf));
+}
+
+.lagebild-leg-pulse {
+  display: inline-block;
+  width: 0.55rem;
+  height: 0.55rem;
+  border-radius: 50%;
+  border: 1.5px solid var(--lb-hf);
+  flex: 0 0 auto;
+  box-sizing: border-box;
 }
 
 .lagebild-status {
