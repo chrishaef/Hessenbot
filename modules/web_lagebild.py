@@ -309,6 +309,7 @@ def collect_lagebild_payload(
 
         # Do not filter TR by sticky obs.via_mqtt — that dropped hop-rich replies and
         # left empty TX requests as Bot–Ziel chords when "MQTT einbeziehen" was off.
+        # MQTT-arrival / bot-edge mqtt hide runs in traceroute_should_display(include_mqtt=…).
         tr_select = (
             "SELECT t.obs_id, t.ts, t.from_id, t.to_id, t.route_json, t.route_back_json, "
             "t.snr_towards_json, t.snr_back_json, t.positions_json, "
@@ -515,6 +516,7 @@ def collect_lagebild_payload(
                 snr_back=snr_b,
                 bot_ids=bot_ids,
                 last_hop_mqtt=last_hop,
+                include_mqtt=include_mqtt,
             ):
                 continue
             scope = tr_scope(

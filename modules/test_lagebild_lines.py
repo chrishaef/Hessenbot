@@ -224,6 +224,7 @@ class LagebildLinesTests(unittest.TestCase):
             edge_transports_for_path(back_ids, route_ids=back, snr_raw=snr_b),
             ["rf", "rf", "rf", "mqtt"],
         )
+        # Checkbox an: Chris-Beispiel trotz MQTT-Rändern und last_hop_mqtt sichtbar.
         self.assertTrue(
             traceroute_should_display(
                 from_id=vm,
@@ -233,7 +234,22 @@ class LagebildLinesTests(unittest.TestCase):
                 snr_towards=snr_t,
                 snr_back=snr_b,
                 bot_ids={bot},
+                last_hop_mqtt=1,
+                include_mqtt=True,
+            )
+        )
+        # Checkbox aus: MQTT-Bot-Ränder → Hide.
+        self.assertFalse(
+            traceroute_should_display(
+                from_id=vm,
+                to_id=bot,
+                route=route,
+                route_back=back,
+                snr_towards=snr_t,
+                snr_back=snr_b,
+                bot_ids={bot},
                 last_hop_mqtt=0,
+                include_mqtt=False,
             )
         )
         self.assertFalse(
@@ -246,6 +262,23 @@ class LagebildLinesTests(unittest.TestCase):
                 snr_back=snr_b,
                 bot_ids={bot},
                 last_hop_mqtt=1,
+                include_mqtt=False,
+            )
+        )
+        # RF Bot-Ränder, Checkbox aus → sichtbar.
+        snr_t_rf = [40, -32, 8, 40]
+        snr_b_rf = [48, -48, 32, 12]
+        self.assertTrue(
+            traceroute_should_display(
+                from_id=vm,
+                to_id=bot,
+                route=route,
+                route_back=back,
+                snr_towards=snr_t_rf,
+                snr_back=snr_b_rf,
+                bot_ids={bot},
+                last_hop_mqtt=0,
+                include_mqtt=False,
             )
         )
         self.assertFalse(
@@ -258,6 +291,21 @@ class LagebildLinesTests(unittest.TestCase):
                 snr_back=[0, 0, 0, 0],
                 bot_ids={bot},
                 last_hop_mqtt=0,
+                include_mqtt=False,
+            )
+        )
+        # Bot-TX (auch mit gefüllter route) nie zeichnen.
+        self.assertFalse(
+            traceroute_should_display(
+                from_id=bot,
+                to_id=vm,
+                route=route,
+                route_back=[],
+                snr_towards=snr_t_rf,
+                snr_back=[],
+                bot_ids={bot},
+                last_hop_mqtt=0,
+                include_mqtt=True,
             )
         )
         self.assertFalse(
@@ -283,6 +331,7 @@ class LagebildLinesTests(unittest.TestCase):
                 snr_back=[],
                 bot_ids={bot},
                 last_hop_mqtt=0,
+                include_mqtt=False,
             )
         )
         self.assertEqual(

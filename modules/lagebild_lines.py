@@ -119,6 +119,23 @@ def edge_transports_for_path(
     return ["unknown"] * n_edges
 
 
+def _bot_edge_is_mqtt(
+    hop_ids: Sequence[int],
+    transports: Sequence[str],
+    bots: Set[int],
+) -> bool:
+    """True if the first hop leaving a bot or the last hop arriving at a bot is mqtt."""
+    ids = _dedupe_hop_ids(hop_ids)
+    if len(ids) < 2 or not transports:
+        return False
+    if ids[0] in bots and transports[0] == "mqtt":
+        return True
+    last_i = len(ids) - 2
+    if ids[-1] in bots and last_i < len(transports) and transports[last_i] == "mqtt":
+        return True
+    return False
+
+
 def traceroute_should_display(
     *,
     from_id: Optional[int],
@@ -129,43 +146,61 @@ def traceroute_should_display(
     snr_back: Sequence[int],
     bot_ids: Optional[Set[int]] = None,
     last_hop_mqtt: int = 0,
+    include_mqtt: bool = False,
 ) -> bool:
     """Whether a stored traceroute belongs on the Lagebild.
 
-    - TX request / empty route+back: **no line** (avoids Bot→Ziel chord before reply).
-    - Exception: completed 0-hop reply (from=dest, to=bot) with RF SNR sample(s).
-    - Reply that arrived at the bot via MQTT last-hop transport: hide.
-    - No RF SNR evidence anywhere (all aligned samples 0 / unknown): hide.
-    First bot-edge SNR=0 alone does *not* hide a mixed path (0 dB ambiguous).
+    - Bot-originated request (from in bot_ids): **no line** until a reply is stored
+      (even if the TX row already carries a filled ``route``).
+    - Empty route+back: only a dest→bot 0-hop reply with RF SNR draws a line.
+    - ``include_mqtt=True`` (Checkbox an): show answered traces including MQTT
+      first/last bot edges and ``last_hop_mqtt`` arrivals (segment colours still apply).
+    - ``include_mqtt=False`` (Checkbox aus): hide MQTT last-hop arrivals, hide when
+      the first hop away from the bot or the last hop into the bot is mqtt-heuristic,
+      and hide traces with only mqtt/unknown SNR samples (no RF evidence).
     """
     bots = bot_ids or set()
     route_l = list(route or [])
     back_l = list(route_back or [])
     snr_t = list(snr_towards or [])
     snr_b = list(snr_back or [])
-    if int(last_hop_mqtt or 0):
+    fid = _as_int(from_id)
+    tid = _as_int(to_id)
+    # W2: unanswered Bot TX / request — never draw, even with a filled route.
+    if fid is not None and fid in bots:
         return False
     if not route_l and not back_l:
-        # In-flight Bot TX or unanswered request → no chord. Only a dest→bot
-        # 0-hop reply with RF SNR counts as completed hop data.
-        fid = _as_int(from_id)
-        tid = _as_int(to_id)
+        # Only a dest→bot 0-hop reply with RF SNR counts as completed hop data.
         if fid is None or tid is None:
             return False
-        # Must be dest→bot reply, not bot→dest TX.
-        if fid in bots or tid not in bots:
+        if tid not in bots:
             return False
         if not snr_t and not snr_b:
             return False
         samples0 = list(snr_t) + list(snr_b)
-        return any(classify_snr_raw(s) == "rf" for s in samples0)
+        has_rf = any(classify_snr_raw(s) == "rf" for s in samples0)
+        if include_mqtt:
+            return True
+        return has_rf
+    if include_mqtt:
+        return True
+    if int(last_hop_mqtt or 0):
+        return False
     samples = []
     if snr_aligned_for_route(route_l, snr_t):
         samples.extend(snr_t)
     if snr_aligned_for_route(back_l, snr_b):
         samples.extend(snr_b)
     if samples and not any(classify_snr_raw(s) == "rf" for s in samples):
-        # All MQTT-heuristic / unknown — no Funk evidence.
+        return False
+    fwd_ids, back_ids = traceroute_hop_ids(
+        from_id=fid, to_id=tid, route=route_l, route_back=back_l, bot_ids=bots
+    )
+    fwd_tr = edge_transports_for_path(fwd_ids, route_ids=route_l, snr_raw=snr_t)
+    back_tr = edge_transports_for_path(back_ids, route_ids=back_l, snr_raw=snr_b)
+    if _bot_edge_is_mqtt(fwd_ids, fwd_tr, bots) or _bot_edge_is_mqtt(
+        back_ids, back_tr, bots
+    ):
         return False
     return True
 
