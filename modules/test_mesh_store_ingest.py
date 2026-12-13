@@ -882,9 +882,14 @@ class MeshStoreIngestTests(unittest.TestCase):
             "from": 99,
             "to": 5,
             "id": 777001,
+            "hopStart": 3,
+            "hopLimit": 3,
+            "hopsAway": 0,
+            "viaMqtt": False,
+            "transport_mechanism": "TRANSPORT_LORA",
             "decoded": {"portnum": "TEXT_MESSAGE_APP", "payload": b"echo"},
         }
-        ms_ingest.try_ingest_after_dedup(echo)
+        ms_ingest.try_ingest_after_dedup(echo, hop_count=0)
         time.sleep(0.25)
         conn = self.store.connect_readonly()
         try:
@@ -893,12 +898,34 @@ class MeshStoreIngestTests(unittest.TestCase):
             ).fetchone()["c"]
             self.assertEqual(int(n), 1)
             row = conn.execute(
-                "SELECT from_id, directed FROM packet_observations WHERE packet_id=777001"
+                "SELECT from_id, directed, hops, direct_rf, via_mqtt "
+                "FROM packet_observations WHERE packet_id=777001"
             ).fetchone()
             self.assertEqual(int(row["from_id"]), 99)
             self.assertEqual(int(row["directed"]), 1)
+            self.assertEqual(int(row["hops"]), 0)
+            self.assertEqual(int(row["direct_rf"]), 1)
+            self.assertEqual(int(row["via_mqtt"]), 0)
         finally:
             conn.close()
+
+    def test_channel_reply_tx_directed_to_requester(self) -> None:
+        self.assertTrue(
+            ms_ingest.ingest_own_tx(
+                from_id=99,
+                to_id=44,
+                port="TEXT_MESSAGE",
+                packet_id=888001,
+                directed=1,
+            )
+        )
+        self.assertGreaterEqual(
+            _wait_rows(
+                self.store,
+                "SELECT COUNT(*) FROM packet_observations WHERE packet_id=888001 AND directed=1 AND to_id=44",
+            ),
+            1,
+        )
 
     def test_traceroute_message_to_dict_camel_case(self) -> None:
         pkt = {
@@ -920,6 +947,15 @@ class MeshStoreIngestTests(unittest.TestCase):
             _wait_rows(self.store, "SELECT COUNT(*) FROM traceroute_paths WHERE from_id=2748"),
             1,
         )
+        conn = self.store.connect_readonly()
+        try:
+            row = conn.execute(
+                "SELECT route_json, route_back_json FROM traceroute_paths WHERE from_id=2748"
+            ).fetchone()
+            self.assertIn(str(0x1), row["route_json"])
+            self.assertIn(str(0x2), row["route_back_json"])
+        finally:
+            conn.close()
 
 
 if __name__ == "__main__":

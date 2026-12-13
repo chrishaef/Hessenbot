@@ -467,17 +467,11 @@ def _bot_center_latlon() -> tuple[Optional[float], Optional[float]]:
 
 
 def upsert_bot_node(store: MeshStore, node_id: int) -> None:
-    """Keep the bot as a nodes row at config center (Lagebild origin)."""
-    lat, lon = _bot_center_latlon()
+    """Touch bot last_heard; keep radio names/GPS via COALESCE (no BOT overwrite)."""
     ts = time.time()
     store.enqueue_upsert_node(
         NodeRecord(
             node_id=int(node_id),
-            short_name="BOT",
-            lat=lat,
-            lon=lon,
-            position_src="config",
-            position_ts=ts if lat is not None and lon is not None else None,
             via_mqtt=0,
             last_heard=ts,
         )
@@ -494,6 +488,7 @@ def ingest_own_tx(
     traceroute: Optional[dict] = None,
     want_response: Optional[int] = None,
     ts: Optional[float] = None,
+    directed: Optional[int] = None,
 ) -> bool:
     """Record a successful radio send (sendData/sendText return). ACK is not required.
 
@@ -513,9 +508,15 @@ def ingest_own_tx(
         to_lat = to_lon = None
         dest = _as_int(to_id)
         if dest is not None and not _broadcast_to(dest):
-            to_lat, to_lon = _observation_geo(dest)
+            hit_to = lookup_local_position(dest)
+            if hit_to:
+                to_lat, to_lon = hit_to[0], hit_to[1]
         directed = compute_directed(
-            port=port, from_id=int(from_id), to_id=dest, bot_ids={int(from_id)} | local_bot_node_ids()
+            port=port,
+            from_id=int(from_id),
+            to_id=dest,
+            override=directed,
+            bot_ids={int(from_id)} | local_bot_node_ids(),
         )
         ok = store.enqueue_observation(
             ObservationRecord(
@@ -1004,7 +1005,7 @@ def try_ingest_after_dedup(
                 1: "TEXT_MESSAGE_APP",
                 3: "POSITION_APP",
                 4: "NODEINFO_APP",
-                7: "TRACEROUTE_APP",
+                70: "TRACEROUTE_APP",
                 67: "TELEMETRY_APP",
             }
             portnum = _PORT_INT.get(portnum, str(portnum))

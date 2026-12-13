@@ -52,7 +52,7 @@ class LagebildLinesTests(unittest.TestCase):
         verts = hop_vertices(
             from_id=99,
             to_id=8,
-            route=[0, 5],
+            route=[777, 5],
             pos_by_id=pos,
             bot_ids={99},
             bot_center=bot,

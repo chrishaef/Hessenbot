@@ -901,7 +901,26 @@ class MeshStore:
                 (int(r.packet_id),),
             ).fetchone()
             if existing is not None:
-                return int(existing["id"])
+                oid = int(existing["id"])
+                prev = conn.execute(
+                    "SELECT hops, via_mqtt, direct_rf FROM packet_observations WHERE id=?",
+                    (oid,),
+                ).fetchone()
+                old_hops = prev["hops"] if prev else None
+                old_via = int(prev["via_mqtt"] or 0) if prev else 0
+                old_direct = int(prev["direct_rf"] or 0) if prev else 0
+                new_hops = r.hops
+                new_via = 1 if r.via_mqtt else 0
+                new_direct = 1 if r.direct_rf else 0
+                hops = old_hops if old_hops is not None else new_hops
+                # RF (0) wins; never rewrite a Funk row to MQTT.
+                via = 0 if old_via == 0 or new_via == 0 else 1
+                direct = 1 if (old_direct or new_direct) and via == 0 else 0
+                conn.execute(
+                    "UPDATE packet_observations SET hops=?, via_mqtt=?, direct_rf=? WHERE id=?",
+                    (hops, via, direct, oid),
+                )
+                return oid
         conn.execute(
             """
             INSERT INTO packet_observations(
@@ -935,6 +954,13 @@ class MeshStore:
             return None
 
     def _write_traceroute(self, conn: sqlite3.Connection, r: TracerouteRecord) -> None:
+        if r.obs_id is not None:
+            dup = conn.execute(
+                "SELECT id FROM traceroute_paths WHERE obs_id=? LIMIT 1",
+                (int(r.obs_id),),
+            ).fetchone()
+            if dup is not None:
+                return
         conn.execute(
             """
             INSERT INTO traceroute_paths(

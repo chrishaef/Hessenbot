@@ -1611,8 +1611,29 @@ def onReceive(packet, interface):
         if my_settings.mesh_store_enabled:
             try:
                 from modules.mesh_store.ingest import try_ingest_after_dedup
+                from modules.system import messageTrap
 
-                try_ingest_after_dedup(packet)
+                _directed = None
+                _dec = packet.get("decoded") if isinstance(packet.get("decoded"), dict) else {}
+                if str(_dec.get("portnum") or "") == "TEXT_MESSAGE_APP":
+                    _raw = _dec.get("payload", b"")
+                    if isinstance(_raw, bytes):
+                        _txt = _raw.decode("utf-8", errors="replace")
+                    else:
+                        _txt = str(_raw or "")
+                    _bots = [
+                        n
+                        for n in (
+                            myNodeNum1, myNodeNum2, myNodeNum3, myNodeNum4,
+                            myNodeNum5, myNodeNum6, myNodeNum7, myNodeNum8, myNodeNum9,
+                        )
+                        if n
+                    ]
+                    _to = packet.get("to")
+                    _dm = _to in _bots
+                    if messageTrap(_txt, require_bang=not _dm) or _dm:
+                        _directed = 1
+                try_ingest_after_dedup(packet, directed=_directed)
             except Exception as e:
                 logger.debug(f"System: mesh_store ingest for banned node failed: {e}")
         logger.warning(f"System: Banned Node {message_from_id} tried to send a message. Ignored. Try adding to node firmware-blocklist")
@@ -1928,7 +1949,12 @@ def onReceive(packet, interface):
                                 message_from_id, rxNode, "test", hop, snr, rssi, False, channel_number
                             )
                             send_message(
-                                _test_resp, channel_number, 0, rxNode, reply_id=packet_id
+                                _test_resp,
+                                channel_number,
+                                0,
+                                rxNode,
+                                reply_id=packet_id,
+                                directed_to=message_from_id,
                             )
                 elif messageTrap(message_string, require_bang=True):
                     # message is for us to respond to, or is it...
@@ -1971,7 +1997,25 @@ def onReceive(packet, interface):
                                 send_message(auto_response(message_string, snr, rssi, hop, pkiStatus, message_from_id, channel_number, rxNode, isDM, reply_id=packet_id), channel_number, message_from_id, rxNode, reply_id=packet_id)
                             else:
                                 # respond to channel message on the channel itself
-                                send_message(auto_response(message_string, snr, rssi, hop, pkiStatus, message_from_id, channel_number, rxNode, isDM, reply_id=packet_id), channel_number, 0, rxNode, reply_id=packet_id)
+                                send_message(
+                                    auto_response(
+                                        message_string,
+                                        snr,
+                                        rssi,
+                                        hop,
+                                        pkiStatus,
+                                        message_from_id,
+                                        channel_number,
+                                        rxNode,
+                                        isDM,
+                                        reply_id=packet_id,
+                                    ),
+                                    channel_number,
+                                    0,
+                                    rxNode,
+                                    reply_id=packet_id,
+                                    directed_to=message_from_id,
+                                )
 
                 else:
                     # message is not for us to respond to

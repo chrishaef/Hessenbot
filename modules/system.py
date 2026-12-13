@@ -1966,6 +1966,7 @@ def _ingest_own_tx_after_send(
     port="TEXT_MESSAGE",
     traceroute=None,
     want_response=None,
+    directed_to=None,
 ):
     """Fail-soft TX observation after radio accepted the packet (send* return)."""
     try:
@@ -1974,7 +1975,9 @@ def _ingest_own_tx_after_send(
         from_id = globals().get(f"myNodeNum{nodeInt}")
         if not from_id:
             return
-        to_id = nodeid if nodeid else 0xFFFFFFFF
+        peer = directed_to if directed_to else nodeid
+        to_id = peer if peer else 0xFFFFFFFF
+        directed = 1 if directed_to else None
         ingest_own_tx(
             from_id=int(from_id),
             to_id=int(to_id),
@@ -1983,6 +1986,7 @@ def _ingest_own_tx_after_send(
             node_int=int(nodeInt),
             traceroute=traceroute,
             want_response=want_response,
+            directed=directed,
         )
     except Exception as e:
         logger.debug(f"System: mesh_store TX ingest skipped: {e}")
@@ -2004,7 +2008,16 @@ def _extract_mesh_packet_id(packet):
         return None
 
 
-def send_message(message, ch, nodeid=0, nodeInt=1, bypassChuncking=False, reply_id=None, packet_ids_out=None):
+def send_message(
+    message,
+    ch,
+    nodeid=0,
+    nodeInt=1,
+    bypassChuncking=False,
+    reply_id=None,
+    packet_ids_out=None,
+    directed_to=None,
+):
     # Send a message to a channel or DM
     interface = globals()[f'interface{nodeInt}']
     # Check if the message is empty
@@ -2083,7 +2096,9 @@ def send_message(message, ch, nodeid=0, nodeInt=1, bypassChuncking=False, reply_
                     record_outbound(nodeInt)
                 except Exception:
                     pass
-                _ingest_own_tx_after_send(sent, nodeInt=nodeInt, nodeid=nodeid)
+                _ingest_own_tx_after_send(
+                    sent, nodeInt=nodeInt, nodeid=nodeid, directed_to=directed_to
+                )
                 if packet_ids_out is not None:
                     pid = _extract_mesh_packet_id(sent)
                     if pid is not None:
@@ -2121,7 +2136,9 @@ def send_message(message, ch, nodeid=0, nodeInt=1, bypassChuncking=False, reply_
                 record_outbound(nodeInt)
             except Exception:
                 pass
-            _ingest_own_tx_after_send(sent, nodeInt=nodeInt, nodeid=nodeid)
+            _ingest_own_tx_after_send(
+                sent, nodeInt=nodeInt, nodeid=nodeid, directed_to=directed_to
+            )
             if packet_ids_out is not None:
                 pid = _extract_mesh_packet_id(sent)
                 if pid is not None:
@@ -2235,7 +2252,7 @@ def send_raw_bytes(nodeid, raw_bytes, nodeInt=1, channel=0, portnum=256, want_ac
             1: "TEXT_MESSAGE",
             3: "POSITION",
             4: "NODEINFO",
-            7: "TRACEROUTE",
+            70: "TRACEROUTE",
         }.get(int(portnum) if portnum is not None else -1)
         if _raw_port:
             _ingest_own_tx_after_send(sent, nodeInt=nodeInt, nodeid=nodeid, port=_raw_port)

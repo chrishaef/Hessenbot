@@ -300,9 +300,8 @@ def collect_lagebild_payload(
             (cut, lat_min, lat_max, lon_min, lon_max, event_limit),
         ).fetchall()
 
-        tr_fetch = TR_LIMIT_BOT + TR_LIMIT_OVERHEARD
         tr_sql_mqtt = "" if include_mqtt else " AND (o.via_mqtt = 0 OR o.via_mqtt IS NULL) "
-        tr_rows = conn.execute(
+        tr_select = (
             "SELECT t.obs_id, t.ts, t.from_id, t.to_id, t.route_json, t.route_back_json, "
             "t.positions_json, o.via_mqtt, o.hops, o.direct_rf, o.packet_id, "
             "COALESCE(o.from_lat, fn.lat) AS eff_from_lat, "
@@ -313,10 +312,32 @@ def collect_lagebild_payload(
             "LEFT JOIN packet_observations o ON o.id = t.obs_id "
             "LEFT JOIN nodes fn ON fn.node_id = t.from_id "
             "LEFT JOIN nodes tn ON tn.node_id = t.to_id "
-            f"WHERE t.ts >= ?{tr_sql_mqtt} "
+        )
+        bot_list = [int(x) for x in bot_ids if x]
+        if bot_list:
+            ph = ",".join("?" * len(bot_list))
+            bot_pred = f"(t.from_id IN ({ph}) OR t.to_id IN ({ph}))"
+            oh_pred = f"(t.from_id NOT IN ({ph}) AND t.to_id NOT IN ({ph}))"
+            id_twice = tuple(bot_list + bot_list)
+        else:
+            bot_pred = "0"
+            oh_pred = "1"
+            id_twice = ()
+        bot_tr_rows = conn.execute(
+            f"{tr_select} WHERE t.ts >= ?{tr_sql_mqtt} AND {bot_pred} "
             "ORDER BY t.ts DESC LIMIT ?",
-            (cut, tr_fetch * 2),
+            (cut, *id_twice, TR_LIMIT_BOT),
         ).fetchall()
+        oh_limit = 0 if detail < OVERHEARD_DETAIL_MIN else TR_LIMIT_OVERHEARD
+        if oh_limit:
+            oh_tr_rows = conn.execute(
+                f"{tr_select} WHERE t.ts >= ?{tr_sql_mqtt} AND {oh_pred} "
+                "ORDER BY t.ts DESC LIMIT ?",
+                (cut, *id_twice, oh_limit),
+            ).fetchall()
+        else:
+            oh_tr_rows = []
+        tr_rows = list(bot_tr_rows) + list(oh_tr_rows)
 
         # Dual-path: RF in window → green; else MQTT in window → purple.
         # MQTT-off still shows Dual-Nodes that were heard on Funk in the window.
@@ -449,6 +470,16 @@ def collect_lagebild_payload(
                 tuple(hop_ids),
             ).fetchall():
                 pos_by_id[int(nr["node_id"])] = (nr["lat"], nr["lon"])
+            from modules.mesh_store.ingest import lookup_radio_nodedb
+
+            for nid in hop_ids:
+                pos = pos_by_id.get(nid)
+                if pos and pos[0] is not None and pos[1] is not None:
+                    continue
+                ndb = lookup_radio_nodedb(nid)
+                nlat, nlon = ndb.get("lat"), ndb.get("lon")
+                if nlat is not None and nlon is not None:
+                    pos_by_id[nid] = (float(nlat), float(nlon))
 
         tr_events: List[Dict[str, Any]] = []
         for tr in tr_rows:
@@ -501,18 +532,31 @@ def collect_lagebild_payload(
                     "dir": None,
                     "line_class": "tr",
                     "tr_scope": scope,
-                    "route": hops_fwd,
-                    "route_back": hops_back if back_ids else [],
+                    "route": [
+                        {
+                            "id": h["id"],
+                            "lat": _round_coord(h["lat"]),
+                            "lon": _round_coord(h["lon"]),
+                        }
+                        for h in hops_fwd
+                    ],
+                    "route_back": [
+                        {
+                            "id": h["id"],
+                            "lat": _round_coord(h["lat"]),
+                            "lon": _round_coord(h["lon"]),
+                        }
+                        for h in hops_back
+                    ]
+                    if back_ids
+                    else [],
                 }
             )
-        bot_tr = [e for e in tr_events if e.get("tr_scope") == "bot"][:TR_LIMIT_BOT]
+        bot_tr = [e for e in tr_events if e.get("tr_scope") == "bot"]
         oh_tr = [e for e in tr_events if e.get("tr_scope") != "bot"]
-        if detail < OVERHEARD_DETAIL_MIN:
-            oh_tr = []
-        else:
-            oh_tr = oh_tr[:TR_LIMIT_OVERHEARD]
-        events_out.extend(bot_tr)
+        # Overheard first (under), Bot last (on top) — plan Z-order.
         events_out.extend(oh_tr)
+        events_out.extend(bot_tr)
 
         by_id: Dict[int, Dict[str, Any]] = {int(n["id"]): n for n in nodes_out}
         needed: set[int] = set()
