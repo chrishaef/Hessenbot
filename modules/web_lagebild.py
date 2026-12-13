@@ -704,7 +704,7 @@ def render_lagebild_page(*, settings: Any = None) -> str:
     <li><span class="lagebild-leg-router" aria-hidden="true"></span> Router</li>
     <li><span class="lagebild-leg-mqtt" aria-hidden="true"></span> MQTT</li>
     <li><span class="lagebild-leg-line lagebild-leg-line--msg" aria-hidden="true"></span> Verkehr mit dem Bot</li>
-    <li><span class="lagebild-leg-line lagebild-leg-line--tr" aria-hidden="true"></span> Traceroute mit dem Bot</li>
+    <li><span class="lagebild-leg-line lagebild-leg-line--tr" aria-hidden="true"></span> Traceroute mit dem Bot (abweichender Rückweg versetzt)</li>
     <li><span class="lagebild-leg-line lagebild-leg-line--tr-oh" aria-hidden="true"></span> Mitgehörte Traceroute</li>
     <li><span class="lagebild-leg-line lagebild-leg-line--direct" aria-hidden="true"></span> Direktverbindung Funk</li>
     <li><span class="lagebild-leg-pulse" aria-hidden="true"></span> Gehört</li>
@@ -719,5 +719,5 @@ def render_lagebild_page(*, settings: Any = None) -> str:
 <script src="/static/portal/lagebild-geo.js?v=11"></script>
 <script src="/static/portal/lagebild-map-life.js?v=11"></script>
 <script src="/static/portal/lagebild-vector-layers.js?v=11"></script>
-<script src="/static/portal/lagebild-radar.js?v=12"></script>
+<script src="/static/portal/lagebild-radar.js?v=13"></script>
 """

@@ -4,12 +4,18 @@
 
 from __future__ import annotations
 
+import gzip
+import io
 import json
 import os
 import shutil
 import subprocess
+import tempfile
+import time
 import unittest
 from types import SimpleNamespace
+from unittest import mock
+
 from modules import lagebild_vector as vec
 
 
@@ -83,6 +89,7 @@ class VectorRewriteTests(unittest.TestCase):
         self.assertIn("/api/public/lagebild/vector/tiles/{z}/{x}/{y}", blob)
         self.assertIn("/api/public/lagebild/vector/glyphs/{fontstack}/{range}.pbf", blob)
         self.assertEqual(list(out["sources"].keys()), ["basemap"])
+        self.assertEqual(out["sources"]["basemap"].get("maxzoom"), vec.VECTOR_ZOOM_MAX)
         ids = [ly["id"] for ly in out["layers"]]
         self.assertIn("bg", ids)
         self.assertIn("water", ids)
@@ -94,8 +101,10 @@ class VectorRewriteTests(unittest.TestCase):
     def test_zoom_clamp(self) -> None:
         self.assertIsNone(vec.validate_vector_xyz(6, 0, 0))
         self.assertIsNone(vec.validate_vector_xyz(15, 0, 0))
+        self.assertIsNone(vec.validate_vector_xyz(12, 0, 0))
+        self.assertIsNone(vec.validate_vector_xyz(14, 1, 1))
         self.assertEqual(vec.validate_vector_xyz(7, 0, 0), (7, 0, 0))
-        self.assertEqual(vec.validate_vector_xyz(14, 1, 1), (14, 1, 1))
+        self.assertEqual(vec.validate_vector_xyz(11, 1, 1), (11, 1, 1))
 
     def test_fontstack_rejects_traversal(self) -> None:
         self.assertIsNone(vec.get_vector_glyphs("../etc/passwd", "0-255", settings=_settings()))
@@ -139,6 +148,172 @@ console.log(JSON.stringify({{
         self.assertEqual(row["highB"], "visible")
         self.assertEqual(row["lowM"], "visible")
         self.assertEqual(row["grpB"], "building")
+
+
+class _Resp:
+    def __init__(self, status: int = 200, body: bytes = b"{}", headers: dict | None = None) -> None:
+        self.status_code = status
+        self.headers = headers or {}
+        self._body = body
+
+    def iter_content(self, chunk_size: int = 16384):
+        yield self._body
+
+    def close(self) -> None:
+        pass
+
+
+class VectorProxyFetchTests(unittest.TestCase):
+    def setUp(self) -> None:
+        vec.reset_vector_state_for_tests()
+        self._td = tempfile.TemporaryDirectory()
+        self.st = _settings(
+            lagebild_vector_style_osm="https://tiles.example.invalid/styles/osm.json",
+            lagebild_tile_cache_dir=self._td.name,
+            lagebild_tile_cache_mb=8,
+        )
+
+    def tearDown(self) -> None:
+        vec.reset_vector_state_for_tests()
+        self._td.cleanup()
+
+    def test_host_allowlist_ignores_style_extra_hosts(self) -> None:
+        with vec._meta_lock:
+            vec._style_meta["osm"] = {"hosts": ("evil.example",)}
+        self.assertFalse(vec._host_allowed("https://evil.example/data/1", self.st))
+        self.assertTrue(
+            vec._host_allowed("https://tiles.example.invalid/data/1", self.st)
+        )
+
+    def test_basemap_template_not_emergency(self) -> None:
+        meta = vec._extract_hosts_and_templates(
+            _FIXTURE,
+            "https://tiles.example.invalid/styles/osm.json",
+            settings=self.st,
+        )
+        self.assertTrue(meta["tile_templates"])
+        self.assertIn("/data/{z}/{x}/{y}", meta["tile_templates"][0])
+        self.assertNotIn("emergency", meta["tile_templates"][0])
+        self.assertNotIn("hill", meta["tile_templates"][0])
+
+    def test_tilejson_resolved_on_allowlisted_host(self) -> None:
+        style = {
+            "version": 8,
+            "sources": {
+                "basemap": {
+                    "type": "vector",
+                    "url": "https://tiles.example.invalid/data/v3.json",
+                }
+            },
+            "layers": [],
+        }
+        tilejson = json.dumps(
+            {"tiles": ["https://tiles.example.invalid/data/{z}/{x}/{y}.pbf"]}
+        ).encode()
+
+        def _get(url, **kwargs):
+            if url.endswith("v3.json"):
+                return _Resp(200, tilejson)
+            return _Resp(404, b"")
+
+        with mock.patch("requests.get", side_effect=_get):
+            meta = vec._extract_hosts_and_templates(
+                style,
+                "https://tiles.example.invalid/styles/osm.json",
+                settings=self.st,
+            )
+        self.assertEqual(
+            meta["tile_templates"][0],
+            "https://tiles.example.invalid/data/{z}/{x}/{y}.pbf",
+        )
+
+    def test_tilejson_foreign_host_rejected(self) -> None:
+        style = {
+            "version": 8,
+            "sources": {
+                "basemap": {
+                    "type": "vector",
+                    "url": "https://evil.example/data/v3.json",
+                }
+            },
+            "layers": [],
+        }
+        with mock.patch("requests.get") as get:
+            meta = vec._extract_hosts_and_templates(
+                style,
+                "https://tiles.example.invalid/styles/osm.json",
+                settings=self.st,
+            )
+        get.assert_not_called()
+        self.assertEqual(meta["tile_templates"], [])
+
+    def test_401_style_returns_none(self) -> None:
+        with mock.patch("requests.get", return_value=_Resp(401, b"")):
+            self.assertIsNone(vec.get_rewritten_style("phosphor-light", settings=self.st))
+
+    def test_429_sets_backoff_and_skips_next_fetch(self) -> None:
+        with mock.patch("requests.get", return_value=_Resp(429, b"", {"Retry-After": "60"})) as get:
+            self.assertIsNone(
+                vec._fetch_url(
+                    "https://tiles.example.invalid/styles/osm.json",
+                    settings=self.st,
+                    cap=vec.MAX_JSON_BYTES,
+                    accept="*/*",
+                )
+            )
+            self.assertIsNone(
+                vec._fetch_url(
+                    "https://tiles.example.invalid/styles/osm.json",
+                    settings=self.st,
+                    cap=vec.MAX_JSON_BYTES,
+                    accept="*/*",
+                )
+            )
+        self.assertEqual(get.call_count, 1)
+        self.assertGreater(vec._backoff_until, time.time())
+
+    def test_gzip_inflate_cap(self) -> None:
+        raw = b"\x00" * (vec.MAX_VECTOR_BYTES + 80000)
+        buf = io.BytesIO()
+        with gzip.GzipFile(fileobj=buf, mode="wb") as gz:
+            gz.write(raw)
+        compressed = buf.getvalue()
+        self.assertLess(len(compressed), vec.MAX_VECTOR_BYTES)
+        self.assertIsNone(vec._inflate_gzip_capped(compressed, vec.MAX_VECTOR_BYTES))
+        small = gzip.compress(b"ok-vector")
+        self.assertEqual(vec._inflate_gzip_capped(small, vec.MAX_VECTOR_BYTES), b"ok-vector")
+
+    def test_region_and_zoom_reject_fetch(self) -> None:
+        with vec._meta_lock:
+            vec._style_meta["osm"] = {
+                "tile_templates": ["https://tiles.example.invalid/data/{z}/{x}/{y}"]
+            }
+        with mock.patch("requests.get") as get:
+            self.assertIsNone(
+                vec.get_vector_tile_bytes(
+                    14, 1, 1, lat=50.35, lon=8.75, radius_km=75, settings=self.st
+                )
+            )
+            self.assertIsNone(
+                vec.get_vector_tile_bytes(
+                    11, 0, 0, lat=50.35, lon=8.75, radius_km=30, settings=self.st
+                )
+            )
+        get.assert_not_called()
+
+    def test_redirect_ignored(self) -> None:
+        with mock.patch("requests.get", return_value=_Resp(302, b"", {"Location": "https://evil.example/x"})):
+            self.assertIsNone(
+                vec._fetch_url(
+                    "https://tiles.example.invalid/styles/osm.json",
+                    settings=self.st,
+                    cap=vec.MAX_JSON_BYTES,
+                    accept="*/*",
+                )
+            )
+
+    def test_sprite_unknown_variant_rejected(self) -> None:
+        self.assertIsNone(vec.get_vector_sprite("emergency", ".png", settings=self.st))
 
 
 if __name__ == "__main__":

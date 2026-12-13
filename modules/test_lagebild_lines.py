@@ -181,6 +181,18 @@ class LagebildLinesTests(unittest.TestCase):
         )
         self.assertEqual(len(primary) + len(extra), 5)
 
+    def test_incoming_request_to_bot_is_not_treated_as_reply(self) -> None:
+        bot, origin, hop = 0x066DB290, 0x4E76D5EB, 0xA02A8BFB
+        fwd, back = traceroute_hop_ids(
+            from_id=origin,
+            to_id=bot,
+            route=[hop],
+            route_back=[],
+            bot_ids={bot},
+        )
+        self.assertEqual(fwd, [origin, hop, bot])
+        self.assertEqual(back, [])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -277,7 +277,16 @@ function boot() {
           stats.glRemoves += 1;
           this.removed = true;
         };
-        this.on = function () {};
+        this._handlers = {};
+        this.on = function (ev, fn) {
+          (this._handlers[ev] || (this._handlers[ev] = [])).push(fn);
+        };
+        this.fire = function (ev) {
+          (this._handlers[ev] || []).slice().forEach(function (fn) {
+            fn({ type: ev });
+          });
+        };
+        this.resize = function () {};
         this.getStyle = function () {
           return this._style;
         };
@@ -464,6 +473,34 @@ function run() {
         styleHasRadius: /radius_km=/.test(String(gl && gl.styleUrl)),
         engine: lb.getState().engine,
         styleUrl: gl && gl.styleUrl,
+      })
+    );
+    return;
+  }
+
+  if (scenario === "vector-style-error") {
+    const p = h.payload({
+      map: {
+        vector_ready: true,
+        vector_style_light: "/api/public/lagebild/vector/style/phosphor-light",
+        vector_style_dark: "/api/public/lagebild/vector/style/phosphor-dark",
+        tile_ready: true,
+        tile_url_light: "/api/public/lagebild/tiles/{z}/{x}/{y}.png?style=light",
+        tile_url_dark: "/api/public/lagebild/tiles/{z}/{x}/{y}.png?style=dark",
+      },
+    });
+    lb.syncBasemap(p);
+    const gl = lb.getState().glMap;
+    if (gl && typeof gl.fire === "function") gl.fire("error");
+    const st = lb.getState();
+    console.log(
+      JSON.stringify({
+        glCreates: h.stats.glCreates,
+        glRemoves: h.stats.glRemoves,
+        leafletCreates: h.stats.mapCreates,
+        glGone: !st.glMap,
+        hasLeaflet: !!st.map,
+        engine: st.engine,
       })
     );
     return;

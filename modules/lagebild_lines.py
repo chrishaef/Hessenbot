@@ -98,12 +98,9 @@ def tr_is_reply(
     route_back: Sequence[int] = (),
     bot_ids: Optional[Set[int]] = None,
 ) -> bool:
-    """Completed RouteDiscovery: from=dest, to=requester (trace.py DM formatter)."""
+    """Completed RouteDiscovery: dest answered with routeBack (not a request *to* the bot)."""
     bots = bot_ids or set()
     fid = _as_int(from_id)
-    tid = _as_int(to_id)
-    if fid is not None and fid not in bots and tid in bots:
-        return True
     if route_back and fid is not None and fid not in bots:
         return True
     return False

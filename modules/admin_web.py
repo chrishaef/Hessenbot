@@ -634,13 +634,20 @@ def create_app(
         if not lagebild_access_allowed(current_user=current_user):
             return ("Forbidden", 403)
         center = resolve_bot_center()
+        try:
+            import modules.settings as st
+
+            radius_km = int(getattr(st, "lagebild_radius_km", 75) or 75)
+        except (TypeError, ValueError):
+            radius_km = 75
+        radius_km = max(30, min(100, radius_km))
         data = get_vector_tile_bytes(
             z,
             x,
             y,
             lat=float(center.get("lat") or 50.0),
             lon=float(center.get("lon") or 9.0),
-            radius_km=100,
+            radius_km=radius_km,
         )
         if not data:
             return ("", 404)

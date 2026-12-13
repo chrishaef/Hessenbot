@@ -77,6 +77,14 @@ class LagebildRadarLifecycleTests(unittest.TestCase):
         self.assertEqual(row["engine"], "maplibre")
         self.assertNotIn("radius_km", row["styleUrl"] or "")
 
+    def test_vector_style_error_falls_back_to_raster(self) -> None:
+        row = _harness("vector-style-error")
+        self.assertEqual(row["glCreates"], 1)
+        self.assertEqual(row["glRemoves"], 1)
+        self.assertTrue(row["glGone"])
+        self.assertGreaterEqual(row["leafletCreates"], 1)
+        self.assertTrue(row["hasLeaflet"])
+
 
 if __name__ == "__main__":
     unittest.main()

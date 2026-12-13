@@ -1193,7 +1193,9 @@ class LagebildDualPathDisplayTests(unittest.TestCase):
         payload = self._payload_at_bot(bot)
         tr = [e for e in payload["events"] if e["port"] == "TRACEROUTE"]
         self.assertEqual(len(tr), 1)
-        self.assertEqual(len(undirected_hop_edges([h["id"] for h in tr[0]["route"]])), 3)
+        hop_ids = [h["id"] for h in tr[0]["route"]]
+        self.assertEqual(hop_ids, [bot, bs1, mhr7, rhp4])
+        self.assertEqual(len(undirected_hop_edges(hop_ids)), 3)
         self.assertEqual(tr[0].get("route_back") or [], [])
 
     def test_payload_divergent_return_only_extra_edges(self) -> None:

@@ -1,19 +1,22 @@
 # Lagebild MapLibre vector proxy — styles/glyphs/sprites/MVT, same-origin rewrite.
 from __future__ import annotations
 
-import gzip
 import json
 import os
 import re
 import threading
 import time
+import zlib
 from typing import Any, Dict, Optional, Tuple
 from urllib.parse import quote, unquote, urlparse
 
 from modules.lagebild_tiles import (
+    BACKOFF_429_S,
+    BACKOFF_5XX_S,
     DEFAULT_CACHE_MB,
     FETCH_TIMEOUT_S,
     UPSTREAM_FAIL_LOG_INTERVAL_S,
+    ZOOM_MAX,
     _executor,
     cache_root,
     clamp_cache_mb,
@@ -28,7 +31,8 @@ from modules.log import logger
 from modules.paths import ensure_parent_dir
 
 VECTOR_ZOOM_MIN = 7
-VECTOR_ZOOM_MAX = 14
+# Native MVT ceiling matches raster (z8–11). View zoom may overscale in MapLibre.
+VECTOR_ZOOM_MAX = ZOOM_MAX
 MAX_VECTOR_BYTES = 2 * 1024 * 1024
 MAX_JSON_BYTES = 2 * 1024 * 1024
 ATTRIBUTION_VECTOR = "© OpenMapTiles © OpenStreetMap contributors"
@@ -132,10 +136,6 @@ def _configured_hosts(settings: Any) -> set[str]:
         if not _http_url(raw):
             continue
         hosts.add(urlparse(raw).netloc.lower())
-    with _meta_lock:
-        for meta in _style_meta.values():
-            for h in meta.get("hosts") or ():
-                hosts.add(str(h).lower())
     return hosts
 
 
@@ -167,6 +167,35 @@ def _request_headers(settings: Any, accept: str) -> Dict[str, str]:
     }
 
 
+def _apply_backoff(seconds: float) -> None:
+    global _backoff_until
+    until = time.time() + max(0.0, float(seconds))
+    if until > _backoff_until:
+        _backoff_until = until
+
+
+def _inflate_gzip_capped(data: bytes, cap: int) -> Optional[bytes]:
+    """Streaming inflate so a tiny gzip cannot expand past ``cap`` in RAM."""
+    if len(data) < 2 or data[0] != 0x1F or data[1] != 0x8B:
+        if len(data) > cap:
+            return None
+        return data
+    dobj = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    out = bytearray()
+    step = 16384
+    try:
+        for i in range(0, len(data), step):
+            out.extend(dobj.decompress(data[i : i + step]))
+            if len(out) > cap:
+                return None
+        out.extend(dobj.flush())
+    except Exception:
+        return None
+    if len(out) > cap:
+        return None
+    return bytes(out)
+
+
 def _read_capped(resp: Any, cap: int) -> Optional[bytes]:
     cl = resp.headers.get("Content-Length")
     if cl is not None:
@@ -187,15 +216,7 @@ def _read_capped(resp: Any, cap: int) -> Optional[bytes]:
         return None
     if not buf:
         return None
-    data = bytes(buf)
-    if len(data) >= 2 and data[0] == 0x1F and data[1] == 0x8B:
-        try:
-            data = gzip.decompress(data)
-        except Exception:
-            return None
-        if len(data) > cap:
-            return None
-    return data
+    return _inflate_gzip_capped(bytes(buf), cap)
 
 
 def _fetch_url(url: str, *, settings: Any, cap: int, accept: str) -> Optional[bytes]:
@@ -231,6 +252,18 @@ def _fetch_url(url: str, *, settings: Any, cap: int, accept: str) -> Optional[by
                 _log_fail(status, reason="redirect-ignored")
                 return None
             if status == 429:
+                retry_after = resp.headers.get("Retry-After")
+                backoff = BACKOFF_429_S
+                if retry_after:
+                    try:
+                        backoff = max(backoff, float(retry_after))
+                    except (TypeError, ValueError):
+                        pass
+                _apply_backoff(backoff)
+                _log_fail(status, reason="backoff")
+                return None
+            if status >= 500:
+                _apply_backoff(BACKOFF_5XX_S)
                 _log_fail(status)
                 return None
             if status != 200:
@@ -307,30 +340,78 @@ def _write_cache(rel: str, data: bytes, *, root: str, max_mb: int) -> None:
     _maybe_trim_after_write(root, len(data), max_mb)
 
 
-def _extract_hosts_and_templates(style: dict, style_url: str) -> Dict[str, Any]:
-    hosts = {urlparse(style_url).netloc.lower()} if _http_url(style_url) else set()
+def _valid_xyz_template(url: str, settings: Any) -> bool:
+    if not isinstance(url, str) or not _http_url(url):
+        return False
+    if "{z}" not in url or "{x}" not in url or "{y}" not in url:
+        return False
+    return _host_allowed(url, settings)
+
+
+def _pick_basemap_source(style: dict) -> Optional[dict]:
+    sources = style.get("sources")
+    if not isinstance(sources, dict):
+        return None
+    for name in ("basemap", "openmaptiles"):
+        src = sources.get(name)
+        if isinstance(src, dict) and src.get("type") == "vector":
+            return src
+    return None
+
+
+def _templates_from_source(src: dict, *, settings: Any) -> list[str]:
     tiles: list[str] = []
+    for t in src.get("tiles") or []:
+        if _valid_xyz_template(t, settings):
+            tiles.append(t)
+    if tiles:
+        return tiles[:4]
+    url = src.get("url")
+    if not isinstance(url, str) or not _host_allowed(url, settings):
+        return []
+    body = _fetch_url(
+        url,
+        settings=settings,
+        cap=MAX_JSON_BYTES,
+        accept="application/json,application/vnd.mapbox.tile+json,*/*;q=0.5",
+    )
+    if not body:
+        return []
+    try:
+        tilejson = json.loads(body.decode("utf-8"))
+    except Exception:
+        return []
+    if not isinstance(tilejson, dict):
+        return []
+    for t in tilejson.get("tiles") or []:
+        if _valid_xyz_template(t, settings):
+            tiles.append(t)
+    return tiles[:4]
+
+
+def _extract_hosts_and_templates(
+    style: dict, style_url: str, *, settings: Any
+) -> Dict[str, Any]:
+    """Only basemap/openmaptiles templates on configured style hosts (no extra sources)."""
+    tiles: list[str] = []
+    src = _pick_basemap_source(style)
+    if src is not None:
+        tiles = _templates_from_source(src, settings=settings)
     glyphs = str(style.get("glyphs") or "")
     sprite = str(style.get("sprite") or "")
-    for src in (style.get("sources") or {}).values():
-        if not isinstance(src, dict):
-            continue
-        for t in src.get("tiles") or []:
-            if isinstance(t, str) and _http_url(t):
-                tiles.append(t)
-                hosts.add(urlparse(t).netloc.lower())
-        url = src.get("url")
-        if isinstance(url, str) and _http_url(url):
-            hosts.add(urlparse(url).netloc.lower())
-    if _http_url(glyphs):
-        hosts.add(urlparse(glyphs.replace("{fontstack}", "x").replace("{range}", "0-0")).netloc.lower())
-    if sprite and _http_url(sprite):
-        hosts.add(urlparse(sprite).netloc.lower())
+    if glyphs and ("{fontstack}" not in glyphs or "{range}" not in glyphs):
+        glyphs = ""
+    if glyphs:
+        probe = glyphs.replace("{fontstack}", "x").replace("{range}", "0-0")
+        if not _host_allowed(probe, settings):
+            glyphs = ""
+    if sprite and (not sprite.startswith("http") or not _host_allowed(sprite, settings)):
+        sprite = ""
     return {
-        "hosts": tuple(sorted(h for h in hosts if h)),
-        "tile_templates": tiles[:4],
-        "glyphs": glyphs if "{fontstack}" in glyphs and "{range}" in glyphs else "",
-        "sprite": sprite if sprite.startswith("http") else "",
+        "tile_templates": tiles,
+        "glyphs": glyphs,
+        "sprite": sprite,
+        "style_url": style_url,
     }
 
 
@@ -339,18 +420,11 @@ def _keep_basemap_sources(style: dict) -> dict:
     if not isinstance(sources, dict):
         return style
     keep: Dict[str, Any] = {}
-    for name, src in sources.items():
-        if not isinstance(src, dict):
-            continue
-        if src.get("type") != "vector":
-            continue
-        keep[name] = src
-        if name in ("basemap", "openmaptiles"):
+    for name in ("basemap", "openmaptiles"):
+        src = sources.get(name)
+        if isinstance(src, dict) and src.get("type") == "vector":
             keep = {name: src}
             break
-    if len(keep) > 1:
-        first = next(iter(keep))
-        keep = {first: keep[first]}
     style["sources"] = keep
     keep_names = set(keep)
     layers = style.get("layers")
@@ -379,6 +453,8 @@ def _rewrite_to_proxy(style: dict, *, variant: str) -> dict:
             src.pop("url", None)
             src["tiles"] = [PROXY_TILES]
             src["type"] = "vector"
+            src["minzoom"] = VECTOR_ZOOM_MIN
+            src["maxzoom"] = VECTOR_ZOOM_MAX
     style["glyphs"] = PROXY_GLYPHS
     style["sprite"] = PROXY_SPRITE.format(variant=variant)
     return style
@@ -515,12 +591,56 @@ def _load_upstream_style(settings: Any, kind: str) -> Optional[dict]:
             return None
         if not isinstance(data, dict):
             return None
-        meta = _extract_hosts_and_templates(data, url)
+        meta = _extract_hosts_and_templates(data, url, settings=settings)
         with _meta_lock:
             _style_meta[kind] = meta
+        _write_cached_style_json(kind, data, settings=settings)
         return data
 
-    return _singleflight(f"style:{kind}", _do)
+    data = _singleflight(f"style:{kind}", _do)
+    if data is not None:
+        return data
+    cached = _read_cached_style_json(kind, settings=settings)
+    if cached is None:
+        return None
+    meta = _extract_hosts_and_templates(
+        cached, vector_style_upstream(settings, kind), settings=settings
+    )
+    with _meta_lock:
+        if kind not in _style_meta:
+            _style_meta[kind] = meta
+    return cached
+
+
+def _read_cached_style_json(kind: str, *, settings: Any) -> Optional[dict]:
+    root = cache_root(settings)
+    if not root:
+        return None
+    try:
+        ensure_cache_dir(root)
+    except OSError:
+        return None
+    raw = _read_cache(f"style/upstream-{kind}.json", root=root)
+    if not raw:
+        return None
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except Exception:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _write_cached_style_json(kind: str, data: dict, *, settings: Any) -> None:
+    root = cache_root(settings)
+    if not root:
+        return
+    try:
+        ensure_cache_dir(root)
+        max_mb = clamp_cache_mb(getattr(settings, "lagebild_tile_cache_mb", DEFAULT_CACHE_MB))
+        blob = json.dumps(data, separators=(",", ":")).encode("utf-8")
+        _write_cache(f"style/upstream-{kind}.json", blob, root=root, max_mb=max_mb)
+    except Exception:
+        logger.debug("System: lagebild vector style cache write failed", exc_info=True)
 
 
 def get_rewritten_style(name: str, *, settings: Any = None) -> Optional[bytes]:
@@ -532,13 +652,21 @@ def get_rewritten_style(name: str, *, settings: Any = None) -> Optional[bytes]:
         settings = st
     if not vector_configured(settings):
         return None
-    kind = _resolve_upstream_kind(settings, _base_kind_for(name))
-    raw = _load_upstream_style(settings, kind)
-    if not raw:
+
+    def _do() -> Optional[bytes]:
+        kind = _resolve_upstream_kind(settings, _base_kind_for(name))
+        raw = _load_upstream_style(settings, kind)
+        if not raw:
+            return None
+        url = vector_style_upstream(settings, kind)
+        out = rewrite_style_document(raw, name=name, style_url=url)
+        return json.dumps(out, separators=(",", ":")).encode("utf-8")
+
+    fut = _executor.submit(_singleflight, f"style-doc:{name}", _do)
+    try:
+        return fut.result(timeout=FETCH_TIMEOUT_S + 8.0)
+    except Exception:
         return None
-    url = vector_style_upstream(settings, kind)
-    out = rewrite_style_document(raw, name=name, style_url=url)
-    return json.dumps(out, separators=(",", ":")).encode("utf-8")
 
 
 def _tile_template(settings: Any) -> str:
@@ -675,6 +803,8 @@ def get_vector_glyphs(fontstack: str, range_id: str, *, settings: Any = None) ->
 
 
 def get_vector_sprite(variant: str, suffix: str, *, settings: Any = None) -> Optional[bytes]:
+    if variant not in ("osm", "dark"):
+        return None
     if not _VARIANT_RE.match(variant or "") or suffix not in (".png", ".json", "@2x.png", "@2x.json"):
         return None
     if settings is None:
