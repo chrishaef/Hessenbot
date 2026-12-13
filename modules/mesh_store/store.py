@@ -12,7 +12,7 @@ from typing import Any, Optional
 from modules.log import logger
 from modules.paths import ensure_parent_dir, path_in_repo
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 _REQUIRED_V1_TABLES = (
     "schema_meta",
     "nodes",
@@ -153,6 +153,7 @@ class ObservationRecord:
     to_id: Optional[int] = None
     hops: Optional[int] = None
     via_mqtt: int = 0
+    last_hop_mqtt: int = 0
     packet_id: Optional[int] = None
     want_response: Optional[int] = None
     is_reply: Optional[int] = None
@@ -311,6 +312,11 @@ def migrate(conn: sqlite3.Connection) -> int:
         _set_schema_version(conn, 4)
         version = 4
         logger.info("System: mesh_store migrated to schema_version=%s", version)
+    if version < 5:
+        _migrate_to_v5(conn)
+        _set_schema_version(conn, 5)
+        version = 5
+        logger.info("System: mesh_store migrated to schema_version=%s", version)
     return version
 
 
@@ -357,6 +363,16 @@ def _migrate_to_v4(conn: sqlite3.Connection) -> None:
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_po_packet_id "
         "ON packet_observations(packet_id) WHERE packet_id IS NOT NULL"
     )
+    conn.commit()
+
+
+def _migrate_to_v5(conn: sqlite3.Connection) -> None:
+    """last_hop_mqtt: MQTT/UDP last hop into this node (≠ sticky via_mqtt path bit)."""
+    if not _obs_has_column(conn, "last_hop_mqtt"):
+        conn.execute(
+            "ALTER TABLE packet_observations ADD COLUMN last_hop_mqtt "
+            "INTEGER NOT NULL DEFAULT 0"
+        )
     conn.commit()
 
 
@@ -903,31 +919,36 @@ class MeshStore:
             if existing is not None:
                 oid = int(existing["id"])
                 prev = conn.execute(
-                    "SELECT hops, via_mqtt, direct_rf FROM packet_observations WHERE id=?",
+                    "SELECT hops, via_mqtt, direct_rf, last_hop_mqtt "
+                    "FROM packet_observations WHERE id=?",
                     (oid,),
                 ).fetchone()
                 old_hops = prev["hops"] if prev else None
                 old_via = int(prev["via_mqtt"] or 0) if prev else 0
                 old_direct = int(prev["direct_rf"] or 0) if prev else 0
+                old_last = int(prev["last_hop_mqtt"] or 0) if prev else 0
                 new_hops = r.hops
                 new_via = 1 if r.via_mqtt else 0
                 new_direct = 1 if r.direct_rf else 0
+                new_last = 1 if r.last_hop_mqtt else 0
                 hops = old_hops if old_hops is not None else new_hops
                 # RF (0) wins; never rewrite a Funk row to MQTT.
                 via = 0 if old_via == 0 or new_via == 0 else 1
+                last_hop = 0 if old_last == 0 or new_last == 0 else 1
                 direct = 1 if (old_direct or new_direct) and via == 0 else 0
                 conn.execute(
-                    "UPDATE packet_observations SET hops=?, via_mqtt=?, direct_rf=? WHERE id=?",
-                    (hops, via, direct, oid),
+                    "UPDATE packet_observations SET hops=?, via_mqtt=?, direct_rf=?, "
+                    "last_hop_mqtt=? WHERE id=?",
+                    (hops, via, direct, last_hop, oid),
                 )
                 return oid
         conn.execute(
             """
             INSERT INTO packet_observations(
-              ts, from_id, to_id, port, hops, via_mqtt, packet_id,
+              ts, from_id, to_id, port, hops, via_mqtt, last_hop_mqtt, packet_id,
               want_response, is_reply, from_lat, from_lon, to_lat, to_lon,
               direct_rf, directed
-            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             """,
             (
                 float(r.ts),
@@ -936,6 +957,7 @@ class MeshStore:
                 str(r.port),
                 r.hops,
                 1 if r.via_mqtt else 0,
+                1 if r.last_hop_mqtt else 0,
                 r.packet_id,
                 r.want_response,
                 r.is_reply,

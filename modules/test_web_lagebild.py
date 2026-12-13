@@ -545,6 +545,22 @@ class LagebildDualPathDisplayTests(unittest.TestCase):
             time.sleep(0.05)
         self.fail(f"node {node_id} not flushed")
 
+    def _wait_rows(self, sql: str, min_count: int = 1, timeout: float = 3.0) -> int:
+        """Deterministic writer flush — avoid sleep races under CI load (B1)."""
+        deadline = time.time() + timeout
+        last = 0
+        while time.time() < deadline:
+            conn = self.store.connect_readonly()
+            try:
+                last = int(conn.execute(sql).fetchone()[0])
+            finally:
+                conn.close()
+            if last >= min_count:
+                return last
+            time.sleep(0.05)
+        self.fail(f"writer flush timeout sql={sql!r} last={last} want>={min_count}")
+        return last
+
     def test_rf_then_mqtt_green_and_visible_mqtt_off(self) -> None:
         t_rf = self.now - 20
         t_mqtt = self.now - 5
@@ -820,11 +836,12 @@ class LagebildDualPathDisplayTests(unittest.TestCase):
                     role=0,
                 )
             )
+        # Reply dest→bot (not Bot-TX): unknown hop 999001 skipped; path via node positions.
         self.store.enqueue_observation(
             ObservationRecord(
                 ts=now,
-                from_id=99,
-                to_id=8,
+                from_id=8,
+                to_id=99,
                 port="TRACEROUTE",
                 via_mqtt=0,
             )
@@ -832,13 +849,17 @@ class LagebildDualPathDisplayTests(unittest.TestCase):
         self.store.enqueue_traceroute(
             TracerouteRecord(
                 ts=now,
-                from_id=99,
-                to_id=8,
+                from_id=8,
+                to_id=99,
                 route_json="[999001,5]",
-                route_back_json="[]",
+                route_back_json="[5]",
+                snr_towards_json="[12,8,16]",
+                snr_back_json="[16,12]",
             )
         )
-        time.sleep(0.2)
+        for nid in (5, 8):
+            self._wait_node(nid)
+        self._wait_rows("SELECT COUNT(*) FROM traceroute_paths", min_count=1)
         with mock.patch.object(
             lb,
             "resolve_bot_center",
@@ -875,6 +896,11 @@ class LagebildDualPathDisplayTests(unittest.TestCase):
                     role=0,
                 )
             )
+        self.store.enqueue_upsert_node(
+            NodeRecord(
+                node_id=23, short_name="H23", lat=50.125, lon=8.685, via_mqtt=0, last_heard=now, role=0
+            )
+        )
         self.store.enqueue_observation(
             ObservationRecord(
                 ts=now,
@@ -891,8 +917,9 @@ class LagebildDualPathDisplayTests(unittest.TestCase):
                 ts=now,
                 from_id=21,
                 to_id=22,
-                route_json="[]",
+                route_json="[23]",
                 route_back_json="[]",
+                snr_towards_json="[8,12]",
             )
         )
         time.sleep(0.2)
@@ -955,11 +982,23 @@ class LagebildDualPathDisplayTests(unittest.TestCase):
                 node_id=8, short_name="DST", lat=50.14, lon=8.70, via_mqtt=0, last_heard=now, role=0
             )
         )
+        self.store.enqueue_upsert_node(
+            NodeRecord(
+                node_id=5, short_name="HOP", lat=50.13, lon=8.69, via_mqtt=0, last_heard=now, role=0
+            )
+        )
         self.store.enqueue_observation(
-            ObservationRecord(ts=now - 200, from_id=99, to_id=8, port="TRACEROUTE", via_mqtt=0)
+            ObservationRecord(ts=now - 200, from_id=8, to_id=99, port="TRACEROUTE", via_mqtt=0)
         )
         self.store.enqueue_traceroute(
-            TracerouteRecord(ts=now - 200, from_id=99, to_id=8, route_json="[]", route_back_json="[]")
+            TracerouteRecord(
+                ts=now - 200,
+                from_id=8,
+                to_id=99,
+                route_json="[5]",
+                route_back_json="[]",
+                snr_towards_json="[8,12]",
+            )
         )
         for i in range(200):
             fid = 3000 + i
@@ -1006,8 +1045,12 @@ class LagebildDualPathDisplayTests(unittest.TestCase):
             payload = lb.collect_lagebild_payload(
                 window_s=3600, radius_km=30, include_mqtt=True, detail=80
             )
-        bot = [e for e in payload["events"] if e.get("tr_scope") == "bot" and e["from_id"] == 99]
+        bot = [e for e in payload["events"] if e.get("tr_scope") == "bot"]
         self.assertTrue(bot, "Bot !trace must not be displaced by newer overheard TR")
+        self.assertTrue(
+            any(8 in [h["id"] for h in (e.get("route") or [])] for e in bot)
+            or any(e.get("from_id") == 8 for e in bot)
+        )
         tr_idx = [i for i, e in enumerate(payload["events"]) if e["port"] == "TRACEROUTE"]
         oh_idx = [
             i
@@ -1035,11 +1078,23 @@ class LagebildDualPathDisplayTests(unittest.TestCase):
                 role=0,
             )
         )
+        self.store.enqueue_upsert_node(
+            NodeRecord(
+                node_id=5, short_name="HOP", lat=50.13, lon=8.69, via_mqtt=0, last_heard=now, role=0
+            )
+        )
         self.store.enqueue_observation(
-            ObservationRecord(ts=now, from_id=99, to_id=8, port="TRACEROUTE", via_mqtt=0)
+            ObservationRecord(ts=now, from_id=8, to_id=99, port="TRACEROUTE", via_mqtt=0)
         )
         self.store.enqueue_traceroute(
-            TracerouteRecord(ts=now, from_id=99, to_id=8, route_json="[]", route_back_json="[]")
+            TracerouteRecord(
+                ts=now,
+                from_id=8,
+                to_id=99,
+                route_json="[5]",
+                route_back_json="[]",
+                snr_towards_json="[8,12]",
+            )
         )
         time.sleep(0.15)
         with mock.patch.object(
@@ -1135,6 +1190,8 @@ class LagebildDualPathDisplayTests(unittest.TestCase):
                 to_id=bot,
                 route_json=f"[{bs1},{mhr7}]",
                 route_back_json=f"[{mhr7},{bs1}]",
+                snr_towards_json="[12,8,16]",
+                snr_back_json="[16,8,12]",
             )
         )
         self.store.enqueue_observation(
@@ -1151,7 +1208,15 @@ class LagebildDualPathDisplayTests(unittest.TestCase):
                 directed=1,
             )
         )
-        time.sleep(0.2)
+        # B1: wait for hop nodes + both TR rows (TX+reply), not sleep — CI race was
+        # hop_vertices <2 when nodes/TR not flushed yet → len(tr)==0.
+        for nid in (bs1, mhr7, rhp4):
+            self._wait_node(nid)
+        self._wait_rows("SELECT COUNT(*) FROM traceroute_paths", min_count=2)
+        self._wait_rows(
+            f"SELECT COUNT(*) FROM traceroute_paths WHERE from_id={int(rhp4)}",
+            min_count=1,
+        )
         payload = self._payload_at_bot(bot)
         tr = [e for e in payload["events"] if e["port"] == "TRACEROUTE"]
         self.assertEqual(len(tr), 1)
@@ -1187,9 +1252,13 @@ class LagebildDualPathDisplayTests(unittest.TestCase):
                 to_id=bot,
                 route_json=f"[{bs1},{mhr7}]",
                 route_back_json=f"[{mhr7},{bs1}]",
+                snr_towards_json="[12,8,16]",
+                snr_back_json="[16,8,12]",
             )
         )
-        time.sleep(0.2)
+        for nid in (bs1, mhr7, rhp4):
+            self._wait_node(nid)
+        self._wait_rows("SELECT COUNT(*) FROM traceroute_paths", min_count=1)
         payload = self._payload_at_bot(bot)
         tr = [e for e in payload["events"] if e["port"] == "TRACEROUTE"]
         self.assertEqual(len(tr), 1)
@@ -1210,9 +1279,13 @@ class LagebildDualPathDisplayTests(unittest.TestCase):
                 to_id=bot,
                 route_json=f"[{bs1},{mhr7}]",
                 route_back_json=f"[{alt}]",
+                snr_towards_json="[12,8,16]",
+                snr_back_json="[16,12]",
             )
         )
-        time.sleep(0.2)
+        for nid in (bs1, mhr7, rhp4, alt):
+            self._wait_node(nid)
+        self._wait_rows("SELECT COUNT(*) FROM traceroute_paths", min_count=1)
         payload = self._payload_at_bot(bot)
         tr = [e for e in payload["events"] if e["port"] == "TRACEROUTE"]
         self.assertEqual(len(tr), 1)
@@ -1226,6 +1299,441 @@ class LagebildDualPathDisplayTests(unittest.TestCase):
             {tuple(sorted((rhp4, alt))), tuple(sorted((alt, bot)))},
         )
         self.assertEqual(len(undirected_hop_edges(fwd_ids)), 3)
+
+    def _seed_vm01_chris_trace(
+        self, *, last_hop_mqtt: int = 0, snr_t: str, snr_b: str
+    ) -> tuple[int, int, int, int, int, int, int, int]:
+        now = time.time()
+        bot = 0x066DB290
+        vm = 0xC24C2BA4
+        fsh1 = int("e1dc4ec9", 16)
+        ot06 = int("a24adbbe", 16)
+        mn01 = int("ede55588", 16)
+        vm02 = int("33c55370", 16)
+        mhr7 = int("958dd8a6", 16)
+        n3060 = int("6c696c79", 16)
+        nodes = (
+            (bot, 50.11, 8.68, "MHB"),
+            (fsh1, 50.20, 8.70, "fsh1"),
+            (ot06, 50.35, 8.72, "Ot06"),
+            (mn01, 50.55, 8.75, "MN01"),
+            (vm, 50.70, 8.78, "VM01"),
+            (vm02, 50.60, 8.90, "VM02"),
+            (mhr7, 50.25, 8.95, "MHR7"),
+            (n3060, 50.18, 8.80, "3060"),
+        )
+        for nid, lat, lon, name in nodes:
+            self.store.enqueue_upsert_node(
+                NodeRecord(
+                    node_id=nid,
+                    short_name=name,
+                    lat=lat,
+                    lon=lon,
+                    via_mqtt=0,
+                    last_heard=now,
+                    role=0,
+                )
+            )
+        self.store.enqueue_observation(
+            ObservationRecord(
+                ts=now - 1,
+                from_id=bot,
+                to_id=vm,
+                port="TRACEROUTE",
+                via_mqtt=0,
+                last_hop_mqtt=0,
+                packet_id=9001,
+            )
+        )
+        self.store.enqueue_traceroute(
+            TracerouteRecord(
+                ts=now - 1,
+                from_id=bot,
+                to_id=vm,
+                route_json="[]",
+                route_back_json="[]",
+            )
+        )
+        self.store.enqueue_observation(
+            ObservationRecord(
+                ts=now,
+                from_id=vm,
+                to_id=bot,
+                port="TRACEROUTE",
+                via_mqtt=1,
+                last_hop_mqtt=last_hop_mqtt,
+                packet_id=9002,
+            )
+        )
+        self.store.enqueue_traceroute(
+            TracerouteRecord(
+                ts=now,
+                from_id=vm,
+                to_id=bot,
+                route_json=f"[{fsh1},{ot06},{mn01}]",
+                route_back_json=f"[{vm02},{mhr7},{n3060}]",
+                snr_towards_json=snr_t,
+                snr_back_json=snr_b,
+            )
+        )
+        for nid, *_rest in nodes:
+            self._wait_node(nid)
+        self._wait_rows("SELECT COUNT(*) FROM traceroute_paths", min_count=2)
+        self._wait_rows(
+            f"SELECT COUNT(*) FROM traceroute_paths WHERE from_id={int(vm)}",
+            min_count=1,
+        )
+        return bot, vm, fsh1, ot06, mn01, vm02, mhr7, n3060
+
+    def test_vm01_mixed_snr_checkbox_on_shows_chain(self) -> None:
+        """Chris VM01 + Checkbox an: Kette mit magenta/grün trotz MQTT-Bot-Rändern."""
+        bot, vm, fsh1, ot06, mn01, vm02, mhr7, n3060 = self._seed_vm01_chris_trace(
+            last_hop_mqtt=1,
+            snr_t="[0,-32,0,40]",
+            snr_b="[48,-48,32,0]",
+        )
+        payload = self._payload_at_bot(bot, include_mqtt=True, radius_km=100)
+        tr = [e for e in payload["events"] if e["port"] == "TRACEROUTE"]
+        self.assertEqual(len(tr), 1)
+        self.assertEqual(
+            [h["id"] for h in tr[0]["route"]], [bot, fsh1, ot06, mn01, vm]
+        )
+        self.assertEqual(
+            [h["id"] for h in tr[0]["route_back"]], [vm, vm02, mhr7, n3060, bot]
+        )
+        vias = [h.get("edge_via") for h in tr[0]["route"][1:]]
+        self.assertEqual(vias, ["mqtt", "rf", "mqtt", "rf"])
+        back_vias = [h.get("edge_via") for h in tr[0]["route_back"][1:]]
+        self.assertEqual(back_vias, ["rf", "rf", "rf", "mqtt"])
+
+    def test_vm01_mixed_snr_checkbox_off_hides_mqtt_bot_edges(self) -> None:
+        """Checkbox aus: Chris-Beispiel mit MQTT-Bot-Rändern nicht darstellen."""
+        bot, *_rest = self._seed_vm01_chris_trace(
+            last_hop_mqtt=0,
+            snr_t="[0,-32,0,40]",
+            snr_b="[48,-48,32,0]",
+        )
+        payload = self._payload_at_bot(bot, include_mqtt=False, radius_km=100)
+        tr = [e for e in payload["events"] if e["port"] == "TRACEROUTE"]
+        self.assertEqual(tr, [])
+
+    def test_vm01_rf_bot_edges_visible_mqtt_checkbox_off(self) -> None:
+        """Checkbox aus + RF Bot-Ränder: volle Kette (kein Sticky-via Collapse)."""
+        bot, vm, fsh1, ot06, mn01, vm02, mhr7, n3060 = self._seed_vm01_chris_trace(
+            last_hop_mqtt=0,
+            snr_t="[40,-32,0,40]",
+            snr_b="[48,-48,32,12]",
+        )
+        payload = self._payload_at_bot(bot, include_mqtt=False, radius_km=100)
+        tr = [e for e in payload["events"] if e["port"] == "TRACEROUTE"]
+        self.assertEqual(len(tr), 1)
+        self.assertEqual(
+            [h["id"] for h in tr[0]["route"]], [bot, fsh1, ot06, mn01, vm]
+        )
+        self.assertEqual(
+            [h["id"] for h in tr[0]["route_back"]], [vm, vm02, mhr7, n3060, bot]
+        )
+        vias = [h.get("edge_via") for h in tr[0]["route"][1:]]
+        self.assertEqual(vias, ["rf", "rf", "mqtt", "rf"])
+
+    def test_bot_tx_request_alone_draws_no_line_or_dest_marker(self) -> None:
+        """Unanswered !trace TX must not paint Bot→Ziel chord or invent dest marker."""
+        now = time.time()
+        bot, dest = 99, 8
+        self.store.enqueue_upsert_node(
+            NodeRecord(
+                node_id=dest,
+                short_name="DST",
+                lat=50.14,
+                lon=8.70,
+                via_mqtt=0,
+                last_heard=now - 3600,
+                role=0,
+            )
+        )
+        self.store.enqueue_observation(
+            ObservationRecord(
+                ts=now,
+                from_id=bot,
+                to_id=dest,
+                port="TRACEROUTE",
+                via_mqtt=0,
+                last_hop_mqtt=0,
+                packet_id=9201,
+            )
+        )
+        self.store.enqueue_traceroute(
+            TracerouteRecord(
+                ts=now,
+                from_id=bot,
+                to_id=dest,
+                route_json="[]",
+                route_back_json="[]",
+            )
+        )
+        self._wait_rows("SELECT COUNT(*) FROM traceroute_paths", min_count=1)
+        payload = self._payload_at_bot(bot)
+        tr = [e for e in payload["events"] if e["port"] == "TRACEROUTE"]
+        self.assertEqual(tr, [])
+        # Dest must not appear solely because of TX request (no RF in window).
+        self.assertNotIn(dest, {n["id"] for n in payload["nodes"]})
+
+    def test_bot_tx_with_filled_route_no_reply_draws_no_line(self) -> None:
+        """W2: Bot-Request mit gefüllter route ohne Antwort → keine Linie."""
+        now = time.time()
+        bot, hop, dest = 99, 5, 8
+        for nid, lat, lon in ((hop, 50.13, 8.69), (dest, 50.14, 8.70)):
+            self.store.enqueue_upsert_node(
+                NodeRecord(
+                    node_id=nid,
+                    short_name=f"N{nid}",
+                    lat=lat,
+                    lon=lon,
+                    via_mqtt=0,
+                    last_heard=now,
+                    role=0,
+                )
+            )
+        self.store.enqueue_observation(
+            ObservationRecord(
+                ts=now, from_id=bot, to_id=dest, port="TRACEROUTE", via_mqtt=0, packet_id=9230
+            )
+        )
+        self.store.enqueue_traceroute(
+            TracerouteRecord(
+                ts=now,
+                from_id=bot,
+                to_id=dest,
+                route_json=f"[{hop}]",
+                route_back_json="[]",
+                snr_towards_json="[12,8]",
+            )
+        )
+        for nid in (hop, dest):
+            self._wait_node(nid)
+        self._wait_rows("SELECT COUNT(*) FROM traceroute_paths", min_count=1)
+        for include in (False, True):
+            payload = self._payload_at_bot(bot, include_mqtt=include)
+            self.assertEqual(
+                [e for e in payload["events"] if e["port"] == "TRACEROUTE"],
+                [],
+                f"include_mqtt={include}",
+            )
+
+    def test_bot_request_then_reply_shows_hop_chain(self) -> None:
+        now = time.time()
+        bot, hop, dest = 99, 5, 8
+        for nid, lat, lon, name in (
+            (hop, 50.13, 8.69, "HOP"),
+            (dest, 50.14, 8.70, "DST"),
+        ):
+            self.store.enqueue_upsert_node(
+                NodeRecord(
+                    node_id=nid,
+                    short_name=name,
+                    lat=lat,
+                    lon=lon,
+                    via_mqtt=0,
+                    last_heard=now,
+                    role=0,
+                )
+            )
+        self.store.enqueue_observation(
+            ObservationRecord(
+                ts=now - 2,
+                from_id=bot,
+                to_id=dest,
+                port="TRACEROUTE",
+                via_mqtt=0,
+                packet_id=9210,
+            )
+        )
+        self.store.enqueue_traceroute(
+            TracerouteRecord(
+                ts=now - 2, from_id=bot, to_id=dest, route_json="[]", route_back_json="[]"
+            )
+        )
+        self._wait_rows("SELECT COUNT(*) FROM traceroute_paths", min_count=1)
+        mid = self._payload_at_bot(bot)
+        self.assertEqual([e for e in mid["events"] if e["port"] == "TRACEROUTE"], [])
+        self.store.enqueue_observation(
+            ObservationRecord(
+                ts=now,
+                from_id=dest,
+                to_id=bot,
+                port="TRACEROUTE",
+                via_mqtt=0,
+                last_hop_mqtt=0,
+                packet_id=9211,
+            )
+        )
+        self.store.enqueue_traceroute(
+            TracerouteRecord(
+                ts=now,
+                from_id=dest,
+                to_id=bot,
+                route_json=f"[{hop}]",
+                route_back_json=f"[{hop}]",
+                snr_towards_json="[8,12]",
+                snr_back_json="[12,8]",
+            )
+        )
+        for nid in (hop, dest):
+            self._wait_node(nid)
+        self._wait_rows(
+            f"SELECT COUNT(*) FROM traceroute_paths WHERE from_id={int(dest)}",
+            min_count=1,
+        )
+        payload = self._payload_at_bot(bot)
+        tr = [e for e in payload["events"] if e["port"] == "TRACEROUTE"]
+        self.assertEqual(len(tr), 1)
+        ids = [h["id"] for h in tr[0]["route"]]
+        self.assertEqual(ids, [bot, hop, dest])
+        self.assertEqual(tr[0].get("route_back") or [], [])
+        self.assertIn(dest, {n["id"] for n in payload["nodes"]})
+        self.assertIn(hop, {n["id"] for n in payload["nodes"]})
+
+    def test_bot_tx_timeout_still_no_line(self) -> None:
+        """Unanswered TX still in the Lagebild window must never become a chord."""
+        now = time.time()
+        bot, dest = 99, 8
+        # Dest known historically, but not heard in the Lagebild window.
+        self.store.enqueue_upsert_node(
+            NodeRecord(
+                node_id=dest,
+                short_name="DST",
+                lat=50.14,
+                lon=8.70,
+                via_mqtt=0,
+                last_heard=now - 3600,
+                role=0,
+            )
+        )
+        # Fresh TX observation (in window) without hop payload — "timeout" = no reply yet.
+        self.store.enqueue_observation(
+            ObservationRecord(
+                ts=now - 30,
+                from_id=bot,
+                to_id=dest,
+                port="TRACEROUTE",
+                via_mqtt=0,
+                packet_id=9220,
+            )
+        )
+        self.store.enqueue_traceroute(
+            TracerouteRecord(
+                ts=now - 30,
+                from_id=bot,
+                to_id=dest,
+                route_json="[]",
+                route_back_json="[]",
+            )
+        )
+        self._wait_rows("SELECT COUNT(*) FROM traceroute_paths", min_count=1)
+        payload = self._payload_at_bot(bot, window_s=600)
+        self.assertEqual([e for e in payload["events"] if e["port"] == "TRACEROUTE"], [])
+        # TX alone must not invent a gehört-marker for the destination.
+        self.assertNotIn(dest, {n["id"] for n in payload["nodes"]})
+
+    def test_bot_request_reply_dedup_one_event(self) -> None:
+        now = time.time()
+        bot, hop, dest = 99, 5, 8
+        for nid, lat, lon in ((hop, 50.13, 8.69), (dest, 50.14, 8.70)):
+            self.store.enqueue_upsert_node(
+                NodeRecord(
+                    node_id=nid,
+                    short_name=f"N{nid}",
+                    lat=lat,
+                    lon=lon,
+                    via_mqtt=0,
+                    last_heard=now,
+                    role=0,
+                )
+            )
+        self.store.enqueue_observation(
+            ObservationRecord(ts=now - 1, from_id=bot, to_id=dest, port="TRACEROUTE", via_mqtt=0)
+        )
+        self.store.enqueue_traceroute(
+            TracerouteRecord(ts=now - 1, from_id=bot, to_id=dest, route_json="[]", route_back_json="[]")
+        )
+        self.store.enqueue_observation(
+            ObservationRecord(ts=now, from_id=dest, to_id=bot, port="TRACEROUTE", via_mqtt=0)
+        )
+        self.store.enqueue_traceroute(
+            TracerouteRecord(
+                ts=now,
+                from_id=dest,
+                to_id=bot,
+                route_json=f"[{hop}]",
+                route_back_json=f"[{hop}]",
+                snr_towards_json="[8,12]",
+                snr_back_json="[12,8]",
+            )
+        )
+        for nid in (hop, dest):
+            self._wait_node(nid)
+        self._wait_rows("SELECT COUNT(*) FROM traceroute_paths", min_count=2)
+        self._wait_rows(
+            f"SELECT COUNT(*) FROM traceroute_paths WHERE from_id={int(dest)}",
+            min_count=1,
+        )
+        payload = self._payload_at_bot(bot)
+        tr = [e for e in payload["events"] if e["port"] == "TRACEROUTE"]
+        self.assertEqual(len(tr), 1)
+        # Identical Hin/Zurück → one polyline, empty route_back.
+        self.assertEqual([h["id"] for h in tr[0]["route"]], [bot, hop, dest])
+        self.assertEqual(tr[0].get("route_back") or [], [])
+
+    def test_traceroute_hidden_when_last_hop_mqtt(self) -> None:
+        now = time.time()
+        bot, peer, hop = 99, 8, 5
+        for nid, lat, lon in ((peer, 50.14, 8.70), (hop, 50.13, 8.69)):
+            self.store.enqueue_upsert_node(
+                NodeRecord(
+                    node_id=nid,
+                    short_name=f"N{nid}",
+                    lat=lat,
+                    lon=lon,
+                    via_mqtt=0,
+                    last_heard=now,
+                    role=0,
+                )
+            )
+        self.store.enqueue_observation(
+            ObservationRecord(
+                ts=now,
+                from_id=peer,
+                to_id=bot,
+                port="TRACEROUTE",
+                via_mqtt=1,
+                last_hop_mqtt=1,
+                packet_id=9100,
+            )
+        )
+        self.store.enqueue_traceroute(
+            TracerouteRecord(
+                ts=now,
+                from_id=peer,
+                to_id=bot,
+                route_json=f"[{hop}]",
+                route_back_json=f"[{hop}]",
+                snr_towards_json="[8,12]",
+                snr_back_json="[12,8]",
+            )
+        )
+        for nid in (peer, hop):
+            self._wait_node(nid)
+        self._wait_rows("SELECT COUNT(*) FROM traceroute_paths", min_count=1)
+        # Checkbox aus: MQTT-Last-Hop hide.
+        payload_off = self._payload_at_bot(bot, include_mqtt=False)
+        self.assertEqual(
+            [e for e in payload_off["events"] if e["port"] == "TRACEROUTE"], []
+        )
+        # Checkbox an: trotzdem sichtbar (W1).
+        payload_on = self._payload_at_bot(bot, include_mqtt=True)
+        tr_on = [e for e in payload_on["events"] if e["port"] == "TRACEROUTE"]
+        self.assertEqual(len(tr_on), 1)
+        self.assertEqual([h["id"] for h in tr_on[0]["route"]], [bot, hop, peer])
 
 
 class LagebildCenterTests(unittest.TestCase):
