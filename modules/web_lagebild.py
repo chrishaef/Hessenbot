@@ -12,7 +12,14 @@ PORTAL_AREA_LAGEBILD = "lagebild"
 _ROUTER_ROLES = frozenset({2, 3, 4, 11})  # ROUTER, ROUTER_CLIENT, REPEATER, ROUTER_LATE
 _CENTER_TTL_S = 45.0
 _NODES_ROW_CAP = 500
+_COORD_DECIMALS = 5  # public Lagebild JSON only (NodeDB JSON unchanged)
 _center_cache: Dict[str, Any] = {"ts": 0.0, "value": None}
+
+
+def _round_coord(value: Optional[float]) -> Optional[float]:
+    if value is None:
+        return None
+    return round(float(value), _COORD_DECIMALS)
 
 
 def reset_bot_center_cache_for_tests() -> None:
@@ -184,6 +191,11 @@ def collect_lagebild_payload(
     now = time.time()
     cut = now - float(window_s)
 
+    center_public = {
+        "lat": _round_coord(float(center["lat"])),
+        "lon": _round_coord(float(center["lon"])),
+        "node_id": center.get("node_id", 0),
+    }
     empty = {
         "ts": now,
         "live": live,
@@ -191,7 +203,7 @@ def collect_lagebild_payload(
         "radius_km": radius_km,
         "include_mqtt": include_mqtt,
         "detail": detail,
-        "center": center,
+        "center": center_public,
         "nodes": [],
         "events": [],
         "stats": {
@@ -296,8 +308,8 @@ def collect_lagebild_payload(
             nodes_out.append(
                 {
                     "id": int(n["node_id"]),
-                    "lat": nlat,
-                    "lon": nlon,
+                    "lat": _round_coord(nlat),
+                    "lon": _round_coord(nlon),
                     "role": role,
                     "short_name": n["short_name"] or "",
                     "via_mqtt": via,
@@ -317,16 +329,18 @@ def collect_lagebild_payload(
                 continue
             via = int(row["via_mqtt"] or 0)
             port = str(row["port"] or "")
+            to_lat = float(row["to_lat"]) if row["to_lat"] is not None else None
+            to_lon = float(row["to_lon"]) if row["to_lon"] is not None else None
             ev: Dict[str, Any] = {
                 "ts": float(row["ts"]),
                 "from_id": int(row["from_id"]),
                 "to_id": int(row["to_id"]) if row["to_id"] is not None else None,
                 "port": port,
                 "via_mqtt": via,
-                "from_lat": flat_f,
-                "from_lon": flon_f,
-                "to_lat": float(row["to_lat"]) if row["to_lat"] is not None else None,
-                "to_lon": float(row["to_lon"]) if row["to_lon"] is not None else None,
+                "from_lat": _round_coord(flat_f),
+                "from_lon": _round_coord(flon_f),
+                "to_lat": _round_coord(to_lat),
+                "to_lon": _round_coord(to_lon),
                 "hops": int(row["hops"]) if row["hops"] is not None else None,
             }
             tr = tr_by_obs.get(int(row["id"]))
@@ -354,7 +368,11 @@ def collect_lagebild_payload(
             "radius_km": radius_km,
             "include_mqtt": include_mqtt,
             "detail": detail,
-            "center": center,
+            "center": {
+                "lat": _round_coord(clat),
+                "lon": _round_coord(clon),
+                "node_id": center.get("node_id", 0),
+            },
             "nodes": nodes_out,
             "events": events_out,
             "stats": {

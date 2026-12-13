@@ -310,6 +310,81 @@ class LagebildApiFilterTests(unittest.TestCase):
         self.assertTrue(any(e["from_id"] == 1 for e in payload["events"]))
         self.assertFalse(any(abs(e["from_lat"] - 52.5) < 0.2 for e in payload["events"]))
 
+    def test_public_coords_rounded_to_5_decimals(self) -> None:
+        """API output rounds coords; BBox/Haversine still use full precision."""
+        now = time.time()
+        # Slightly beyond 5-decimal display but clearly inside 30 km of center.
+        precise_lat = 50.120001234
+        precise_lon = 8.680009876
+        self.store.enqueue_upsert_node(
+            NodeRecord(
+                node_id=55,
+                short_name="RND",
+                lat=precise_lat,
+                lon=precise_lon,
+                via_mqtt=0,
+                last_heard=now,
+                role=0,
+                position_src="position_app",
+                position_ts=now,
+            )
+        )
+        self.store.enqueue_observation(
+            ObservationRecord(
+                ts=now,
+                from_id=55,
+                port="TEXT_MESSAGE",
+                via_mqtt=0,
+                from_lat=precise_lat,
+                from_lon=precise_lon,
+                to_lat=50.11000999,
+                to_lon=8.68000111,
+            )
+        )
+        deadline = time.time() + 3.0
+        while time.time() < deadline:
+            conn = self.store.connect_readonly()
+            try:
+                node_row = conn.execute(
+                    "SELECT lat FROM nodes WHERE node_id=55"
+                ).fetchone()
+                obs_row = conn.execute(
+                    "SELECT from_lat FROM packet_observations "
+                    "WHERE from_id=55 AND port='TEXT_MESSAGE' "
+                    "ORDER BY id DESC LIMIT 1"
+                ).fetchone()
+            finally:
+                conn.close()
+            if node_row is not None and obs_row is not None:
+                break
+            time.sleep(0.05)
+        else:
+            self.fail("expected node 55 and observation to flush")
+        with mock.patch.object(
+            lb,
+            "resolve_bot_center",
+            return_value={"lat": 50.110001234, "lon": 8.680009876, "node_id": 99},
+        ), mock.patch.object(lb, "_active_mesh_store", return_value=self.store):
+            payload = lb.collect_lagebild_payload(
+                window_s=120,
+                radius_km=30,
+                include_mqtt=False,
+                live=True,
+                detail=50,
+            )
+        self.assertEqual(payload["center"]["lat"], round(50.110001234, 5))
+        self.assertEqual(payload["center"]["lon"], round(8.680009876, 5))
+        node = next(n for n in payload["nodes"] if n["id"] == 55)
+        self.assertEqual(node["lat"], round(precise_lat, 5))
+        self.assertEqual(node["lon"], round(precise_lon, 5))
+        ev = next(e for e in payload["events"] if e["from_id"] == 55)
+        self.assertEqual(ev["from_lat"], round(precise_lat, 5))
+        self.assertEqual(ev["from_lon"], round(precise_lon, 5))
+        self.assertEqual(ev["to_lat"], round(50.11000999, 5))
+        self.assertEqual(ev["to_lon"], round(8.68000111, 5))
+        # String form has at most 5 decimals (no long tails).
+        self.assertLessEqual(len(f"{node['lat']:.10f}".rstrip("0").split(".")[-1]), 5)
+
 
 class LagebildCenterTests(unittest.TestCase):
     def setUp(self) -> None:
