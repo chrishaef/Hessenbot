@@ -12,7 +12,7 @@ from typing import Any, Optional
 from modules.log import logger
 from modules.paths import ensure_parent_dir, path_in_repo
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 _REQUIRED_V1_TABLES = (
     "schema_meta",
     "nodes",
@@ -20,6 +20,11 @@ _REQUIRED_V1_TABLES = (
     "traceroute_paths",
     "telemetry_samples",
 )
+
+_SCHEMA_V2_SQL = """
+CREATE INDEX IF NOT EXISTS idx_po_via_mqtt_ts ON packet_observations(via_mqtt, ts);
+CREATE INDEX IF NOT EXISTS idx_nodes_last_heard ON nodes(last_heard);
+"""
 _WRITER_ERROR_BACKOFF_S = 0.5
 _WRITER_RECONNECT_AFTER = 3
 
@@ -113,6 +118,7 @@ class MeshStoreConfig:
     packet_retain_days: int = 30
     telemetry_retain_days: int = 90
     telemetry_raw_retain_hours: int = 72
+    node_retain_days: int = 30
     retention_interval_seconds: int = 3600
     queue_maxsize: int = 10_000
     batch_size: int = 100
@@ -188,6 +194,9 @@ def config_from_module_settings(settings: Any) -> MeshStoreConfig:
         telemetry_raw_retain_hours=max(
             1, int(getattr(settings, "mesh_store_telemetry_raw_retain_hours", 72) or 72)
         ),
+        node_retain_days=max(
+            1, int(getattr(settings, "mesh_store_node_retain_days", 30) or 30)
+        ),
         retention_interval_seconds=max(
             60,
             min(
@@ -257,6 +266,15 @@ def _required_tables_present(conn: sqlite3.Connection) -> bool:
     return all(t in names for t in _REQUIRED_V1_TABLES)
 
 
+def _set_schema_version(conn: sqlite3.Connection, version: int) -> None:
+    conn.execute(
+        "INSERT INTO schema_meta(key, value) VALUES('schema_version', ?) "
+        "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        (str(int(version)),),
+    )
+    conn.commit()
+
+
 def migrate(conn: sqlite3.Connection) -> int:
     """Apply schema migrations up to SCHEMA_VERSION. Returns resulting version.
 
@@ -264,22 +282,22 @@ def migrate(conn: sqlite3.Connection) -> int:
     """
     conn.execute("PRAGMA foreign_keys=ON")
     version = read_schema_version(conn)
+    if version > SCHEMA_VERSION:
+        raise SchemaTooNewError(
+            f"mesh_store schema_version={version} newer than code ({SCHEMA_VERSION})"
+        )
     if version < 1:
         conn.executescript(_SCHEMA_V1_SQL)
         if not _required_tables_present(conn):
             raise MeshStoreError("mesh_store migration v1 incomplete (tables missing)")
-        conn.execute(
-            "INSERT INTO schema_meta(key, value) VALUES('schema_version', ?) "
-            "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-            (str(SCHEMA_VERSION),),
-        )
-        conn.commit()
-        version = SCHEMA_VERSION
+        _set_schema_version(conn, 1)
+        version = 1
         logger.info("System: mesh_store migrated to schema_version=%s", version)
-    elif version > SCHEMA_VERSION:
-        raise SchemaTooNewError(
-            f"mesh_store schema_version={version} newer than code ({SCHEMA_VERSION})"
-        )
+    if version < 2:
+        conn.executescript(_SCHEMA_V2_SQL)
+        _set_schema_version(conn, 2)
+        version = 2
+        logger.info("System: mesh_store migrated to schema_version=%s", version)
     return version
 
 
@@ -579,14 +597,48 @@ class MeshStore:
             _chmod_store_files(self.db_path)
 
     def _flush_batch(self, conn: sqlite3.Connection, batch: list[tuple[str, Any]]) -> None:
+        from dataclasses import replace
+
         try:
+            last_obs_id: Optional[int] = None
+            last_obs_port: Optional[str] = None
+            last_obs_from: Optional[int] = None
+            last_obs_to: Optional[int] = None
             for kind, payload in batch:
                 if kind == "upsert_node":
                     self._write_node(conn, payload)
                 elif kind == "observation":
                     self._write_observation(conn, payload)
+                    try:
+                        last_obs_id = int(conn.execute("SELECT last_insert_rowid()").fetchone()[0])
+                    except (TypeError, ValueError, IndexError):
+                        last_obs_id = None
+                    last_obs_port = str(getattr(payload, "port", "") or "")
+                    try:
+                        last_obs_from = int(payload.from_id) if payload.from_id is not None else None
+                    except (TypeError, ValueError):
+                        last_obs_from = None
+                    try:
+                        last_obs_to = int(payload.to_id) if payload.to_id is not None else None
+                    except (TypeError, ValueError):
+                        last_obs_to = None
                 elif kind == "traceroute":
-                    self._write_traceroute(conn, payload)
+                    tr = payload
+                    if (
+                        isinstance(tr, TracerouteRecord)
+                        and tr.obs_id is None
+                        and last_obs_id is not None
+                        and last_obs_port == "TRACEROUTE"
+                        and last_obs_from is not None
+                        and int(tr.from_id) == last_obs_from
+                        and (
+                            last_obs_to is None
+                            or tr.to_id is None
+                            or int(tr.to_id) == last_obs_to
+                        )
+                    ):
+                        tr = replace(tr, obs_id=last_obs_id)
+                    self._write_traceroute(conn, tr)
                 elif kind == "telemetry":
                     self._write_telemetry(conn, payload)
             conn.commit()
@@ -715,6 +767,9 @@ class MeshStore:
         deleted_tr = int(cur.rowcount or 0)
         cur = conn.execute("DELETE FROM telemetry_samples WHERE ts < ?", (tel_cut,))
         deleted_tel = int(cur.rowcount or 0)
+        node_cut = now - (self.cfg.node_retain_days * 86400.0)
+        cur = conn.execute("DELETE FROM nodes WHERE last_heard < ?", (node_cut,))
+        deleted_nodes = int(cur.rowcount or 0)
         conn.commit()
 
         trimmed = self._trim_to_max_mb(conn)
@@ -723,14 +778,16 @@ class MeshStore:
             "deleted_observations": deleted_obs,
             "deleted_traceroutes": deleted_tr,
             "deleted_telemetry": deleted_tel,
+            "deleted_nodes": deleted_nodes,
             "trimmed_rows": trimmed,
         }
         if any(stats[k] for k in stats):
             logger.info(
-                "System: mesh_store retention obs=%s tr=%s tel=%s trimmed=%s size_mb=%.2f",
+                "System: mesh_store retention obs=%s tr=%s tel=%s nodes=%s trimmed=%s size_mb=%.2f",
                 deleted_obs,
                 deleted_tr,
                 deleted_tel,
+                deleted_nodes,
                 trimmed,
                 self._db_size_bytes(conn) / (1024 * 1024),
             )

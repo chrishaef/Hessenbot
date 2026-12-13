@@ -68,6 +68,12 @@ TAB_ACCESS: Dict[str, Dict[str, Optional[str]]] = {
         ROLE_MANAGER: None,
         ROLE_USER: None,
     },
+    # Portal Lagebild (only enforced when [lagebild] access=users).
+    "lagebild": {
+        ROLE_ADMINISTRATOR: ACCESS_RW,
+        ROLE_MANAGER: ACCESS_RW,
+        ROLE_USER: None,
+    },
     "dm": {
         ROLE_ADMINISTRATOR: ACCESS_RW,
         ROLE_MANAGER: ACCESS_RW,
@@ -170,6 +176,7 @@ DELEGABLE_TABS: Tuple[str, ...] = tuple(t for t in TAB_ACCESS if t != "users")
 
 TAB_LABELS_DE: Dict[str, str] = {
     "home": "Übersicht",
+    "lagebild": "Lagebild (Portal)",
     "host_update": "Software Update",
     "host_reboot": "Neustarten",
     "host_poweroff": "Herunterfahren",

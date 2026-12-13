@@ -545,6 +545,9 @@ def ingest_traceroute(packet: dict) -> bool:
         )
         snr_b_json = _json_list(as_dict.get("snrBack") or as_dict.get("snr_back"))
     ts = _packet_ts(packet)
+    # Observation first so the writer can link traceroute.obs_id → lastrowid
+    # (production order; enqueueing traceroute before observation left obs_id NULL).
+    ok = _enqueue_observation(store, packet, port="TRACEROUTE")
     store.enqueue_traceroute(
         TracerouteRecord(
             ts=ts,
@@ -556,7 +559,7 @@ def ingest_traceroute(packet: dict) -> bool:
             snr_back_json=snr_b_json,
         )
     )
-    return _enqueue_observation(store, packet, port="TRACEROUTE")
+    return ok
 
 
 def try_ingest_after_dedup(packet: dict, *, hop_count: Optional[int] = None) -> bool:

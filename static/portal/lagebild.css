@@ -1,0 +1,229 @@
+/* Lagebild radar — Meshhessen portal look (scope + controls). */
+
+.lagebild {
+  --lb-hf: var(--green, #20c997);
+  --lb-mqtt: rgb(var(--via-logo-glow, 160, 60, 170));
+  --lb-scope-bg: #0a0f0c;
+  --lb-ring: rgba(32, 201, 151, 0.28);
+  --lb-glow: rgba(32, 201, 151, 0.55);
+  max-width: 960px;
+  margin: 0 auto;
+}
+
+[data-bs-theme="dark"] .lagebild {
+  --lb-hf: var(--green, #10b981);
+  --lb-mqtt: rgb(var(--via-logo-glow, 200, 120, 214));
+  --lb-scope-bg: #050807;
+  --lb-ring: rgba(16, 185, 129, 0.3);
+  --lb-glow: rgba(16, 185, 129, 0.5);
+}
+
+.lagebild-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem 1rem;
+  align-items: flex-end;
+  margin-bottom: 0.75rem;
+  padding: 0.65rem 0.85rem;
+  background: rgba(22, 27, 34, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: 0.5rem;
+  color: #e6edf3;
+}
+
+.lagebild-ctrl {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  min-width: 7rem;
+}
+
+.lagebild-ctrl--grow {
+  flex: 1 1 10rem;
+  min-width: 9rem;
+}
+
+.lagebild-ctrl label,
+.lagebild-ctrl .form-check-label {
+  font-size: 0.78rem;
+  color: #adb5bd;
+  margin: 0;
+}
+
+.lagebild-ctrl.form-check {
+  flex-direction: row;
+  align-items: center;
+  gap: 0.4rem;
+  padding-bottom: 0.15rem;
+  min-width: auto;
+}
+
+.lagebild-ctrl input[type="range"] {
+  width: 100%;
+  accent-color: var(--lb-hf);
+}
+
+.lagebild-ctrl .form-select {
+  background: #0d1117;
+  color: #e6edf3;
+  border-color: rgba(255, 255, 255, 0.12);
+  max-width: 8rem;
+}
+
+.lagebild-scope-wrap {
+  position: relative;
+  width: min(100%, min(820px, 72vh));
+  margin: 0 auto;
+  aspect-ratio: 1 / 1;
+  border-radius: 50%;
+  overflow: hidden;
+  background: var(--lb-scope-bg);
+  box-shadow:
+    0 0 0 2px var(--lb-glow),
+    0 0 28px rgba(16, 185, 129, 0.25),
+    inset 0 0 60px rgba(0, 0, 0, 0.65);
+}
+
+.lagebild-basemap {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  pointer-events: none;
+  background:
+    radial-gradient(circle at 50% 50%, transparent 0 48%, rgba(0, 0, 0, 0.55) 72%),
+    repeating-linear-gradient(
+      0deg,
+      transparent,
+      transparent 27px,
+      rgba(32, 201, 151, 0.04) 28px
+    ),
+    repeating-linear-gradient(
+      90deg,
+      transparent,
+      transparent 27px,
+      rgba(32, 201, 151, 0.04) 28px
+    );
+  /* PR-4: real Leaflet/tile layer mounts here when tile_ready. */
+  z-index: 1;
+}
+
+#lagebild-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 2;
+  display: block;
+}
+
+.lagebild-n {
+  position: absolute;
+  top: 0.35rem;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 3;
+  font-weight: 700;
+  font-size: 0.8rem;
+  line-height: 1;
+  color: var(--lb-hf);
+  text-shadow: 0 0 8px var(--lb-glow);
+  pointer-events: none;
+}
+
+@media (max-width: 480px) {
+  .lagebild-n {
+    top: 0.2rem;
+    font-size: 0.7rem;
+  }
+}
+
+.lagebild-legend {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.45rem 1rem;
+  list-style: none;
+  margin: 0.7rem 0 0;
+  padding: 0.35rem 0.5rem;
+  font-size: 0.72rem;
+  color: #9aa4af;
+}
+
+.lagebild-legend li {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  white-space: nowrap;
+}
+
+.lagebild-leg-bot,
+.lagebild-leg-node,
+.lagebild-leg-router,
+.lagebild-leg-mqtt {
+  display: inline-block;
+  width: 0.7rem;
+  height: 0.7rem;
+  flex: 0 0 auto;
+}
+
+.lagebild-leg-bot {
+  width: 0;
+  height: 0;
+  border-left: 0.35rem solid transparent;
+  border-right: 0.35rem solid transparent;
+  border-bottom: 0.6rem solid var(--lb-hf);
+}
+
+.lagebild-leg-node {
+  border-radius: 50%;
+  background: var(--lb-hf);
+}
+
+.lagebild-leg-router {
+  background: var(--lb-hf);
+  transform: rotate(45deg);
+  border-radius: 0.1rem;
+}
+
+.lagebild-leg-mqtt {
+  border-radius: 50%;
+  background: var(--lb-mqtt);
+}
+
+.lagebild-leg-line {
+  display: inline-block;
+  width: 1.1rem;
+  height: 0;
+  border-top: 2px solid var(--lb-hf);
+  flex: 0 0 auto;
+}
+
+.lagebild-leg-line--tr {
+  border-top-width: 3px;
+}
+
+.lagebild-leg-line--ni {
+  border-top-style: dashed;
+  border-top-width: 1.5px;
+}
+
+.lagebild-status {
+  margin: 0.45rem 0 0;
+  text-align: center;
+  font-size: 0.82rem;
+  color: #9aa4af;
+  letter-spacing: 0.01em;
+}
+
+@media (max-width: 640px) {
+  .lagebild-controls {
+    gap: 0.55rem;
+  }
+  .lagebild-ctrl--grow {
+    flex-basis: 100%;
+  }
+  .lagebild-legend {
+    gap: 0.35rem 0.75rem;
+    font-size: 0.68rem;
+  }
+}

@@ -753,6 +753,39 @@ try:
         mesh_store_retention_interval_seconds = 60
     if mesh_store_retention_interval_seconds > 604800:
         mesh_store_retention_interval_seconds = 604800
+    mesh_store_node_retain_days = config.getint('meshStore', 'nodeRetainDays', fallback=30)
+    if mesh_store_node_retain_days < 1:
+        mesh_store_node_retain_days = 1
+    if mesh_store_node_retain_days > 3650:
+        mesh_store_node_retain_days = 3650
+
+    # Public Lagebild radar (UI). Default access=public — no silent lock-down.
+    lagebild_enabled = config.getboolean('lagebild', 'enabled', fallback=True)
+    lagebild_access = (
+        config.get('lagebild', 'access', fallback='public') or 'public'
+    ).strip().lower()
+    if lagebild_access not in ('public', 'users'):
+        lagebild_access = 'public'
+    lagebild_radius_km = config.getint('lagebild', 'radiusKm', fallback=75)
+    if lagebild_radius_km < 30:
+        lagebild_radius_km = 30
+    if lagebild_radius_km > 100:
+        lagebild_radius_km = 100
+    lagebild_tile_url = (
+        config.get('lagebild', 'tileUrl', fallback='') or ''
+    ).strip()
+    lagebild_tile_cache_mb = config.getint('lagebild', 'tileCacheMb', fallback=100)
+    if lagebild_tile_cache_mb < 16:
+        lagebild_tile_cache_mb = 16
+    if lagebild_tile_cache_mb > 512:
+        lagebild_tile_cache_mb = 512
+    lagebild_map_opacity_default = config.getint(
+        'lagebild', 'mapOpacityDefault', fallback=45
+    )
+    if lagebild_map_opacity_default < 0:
+        lagebild_map_opacity_default = 0
+    if lagebild_map_opacity_default > 100:
+        lagebild_map_opacity_default = 100
 except Exception as e:
     print(f"System: Error reading config file: {e}")
     print("System: Check the config.ini against config.template file for missing sections or values.")
