@@ -124,6 +124,20 @@ class LagebildApiFilterTests(unittest.TestCase):
                 position_ts=now,
             )
         )
+        # Known position in nodes only — observation rows may lack from_lat at ingest time.
+        self.store.enqueue_upsert_node(
+            NodeRecord(
+                node_id=9,
+                short_name="DBXY",
+                lat=50.115,
+                lon=8.685,
+                via_mqtt=0,
+                last_heard=now,
+                role=0,
+                position_src="nodedb",
+                position_ts=now,
+            )
+        )
         self.store.enqueue_observation(
             ObservationRecord(
                 ts=now,
@@ -290,6 +304,90 @@ class LagebildApiFilterTests(unittest.TestCase):
         self.assertEqual(row["port"], "TRACEROUTE")
         self.assertEqual(int(row["from_id"]), 11)
         self.assertEqual(int(row["to_id"]), 22)
+
+    def test_observation_without_coords_uses_nodes_position(self) -> None:
+        """Query-time JOIN: packet without coords, sender position known in mesh_store.nodes."""
+        with mock.patch.object(
+            lb,
+            "resolve_bot_center",
+            return_value={"lat": 50.11, "lon": 8.68, "node_id": 99},
+        ), mock.patch.object(lb, "_active_mesh_store", return_value=self.store):
+            payload = lb.collect_lagebild_payload(
+                window_s=120,
+                radius_km=30,
+                include_mqtt=False,
+                live=True,
+                detail=80,
+            )
+        node9_events = [e for e in payload["events"] if e["from_id"] == 9]
+        self.assertTrue(node9_events, "NODEINFO from id=9 should appear via nodes.lat/lon")
+        ev = node9_events[0]
+        self.assertAlmostEqual(ev["from_lat"], 50.115, places=4)
+        self.assertAlmostEqual(ev["from_lon"], 8.685, places=4)
+
+        conn = self.store.connect_readonly()
+        try:
+            row = conn.execute(
+                "SELECT o.id FROM packet_observations o "
+                "LEFT JOIN nodes n ON n.node_id = o.from_id "
+                "WHERE o.from_id=9 AND o.ts >= ? "
+                "AND o.from_lat IS NULL AND n.lat IS NOT NULL",
+                (time.time() - 120,),
+            ).fetchone()
+        finally:
+            conn.close()
+        self.assertIsNotNone(row)
+
+    def test_packets_without_position_only_unknown_senders(self) -> None:
+        now = time.time()
+        self.store.enqueue_observation(
+            ObservationRecord(
+                ts=now,
+                from_id=424242,
+                port="TEXT_MESSAGE",
+                via_mqtt=0,
+            )
+        )
+        time.sleep(0.15)
+        with mock.patch.object(
+            lb,
+            "resolve_bot_center",
+            return_value={"lat": 50.11, "lon": 8.68, "node_id": 99},
+        ), mock.patch.object(lb, "_active_mesh_store", return_value=self.store):
+            before = lb.collect_lagebild_payload(
+                window_s=120,
+                radius_km=30,
+                include_mqtt=False,
+                live=True,
+            )["stats"]["packets_without_position"]
+        self.assertGreaterEqual(before, 1)
+        self.store.enqueue_upsert_node(
+            NodeRecord(
+                node_id=424242,
+                short_name="LATE",
+                lat=50.12,
+                lon=8.68,
+                via_mqtt=0,
+                last_heard=now,
+                role=0,
+                position_src="nodedb",
+                position_ts=now,
+            )
+        )
+        time.sleep(0.15)
+        with mock.patch.object(
+            lb,
+            "resolve_bot_center",
+            return_value={"lat": 50.11, "lon": 8.68, "node_id": 99},
+        ), mock.patch.object(lb, "_active_mesh_store", return_value=self.store):
+            after = lb.collect_lagebild_payload(
+                window_s=120,
+                radius_km=30,
+                include_mqtt=False,
+                live=True,
+            )
+        self.assertEqual(after["stats"]["packets_without_position"], before - 1)
+        self.assertTrue(any(e["from_id"] == 424242 for e in after["events"]))
 
     def test_event_limit_keeps_in_radius_despite_far_flood(self) -> None:
         with mock.patch.object(

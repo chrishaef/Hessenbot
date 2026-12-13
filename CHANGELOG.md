@@ -7,7 +7,8 @@ Notable changes for Hessenbot (Meshhessen). Format inspired by [Keep a Changelog
 ### Fixed
 
 - **Lagebild Seitenhintergrund**: Partikel-Hintergrund wie Statistik/Befehle (`particles=True` / `bg-canvas`)
-- **Lagebild Kartenmaßstab**: Leaflet-Zoom folgt dem Radar (km/Pixel = Ringradius); Region-Pad deckt Kreisrand-Kacheln; Radius/Resize skaliert die Karte mit; Fractional Zoom + Overscale über native 8–11
+- **Lagebild Kartenmaßstab**: Leaflet-Zoom = Radar km/px am Ring (0,46·Canvas); View-Zoom 7–14 mit Unter-Skalierung nativer Kacheln 8–11; Region-Pad; `lagebild-geo.js` + Geometrie-Tests
+- **Lagebild ohne Paket-Koordinaten**: Beobachtungen nutzen bei der Abfrage die letzte bekannte Node-Position aus `mesh_store.nodes`; „ohne Standort“ nur wenn auch dort unbekannt
 - **Lagebild Tile-Proxy**: gedrosseltes Warning-Log bei Upstream-Fehlern (HTTP-Status, ohne UA/URL/Host/Secrets)
 
 ### Added

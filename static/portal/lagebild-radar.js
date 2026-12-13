@@ -35,8 +35,10 @@
     mapKey: "",
   };
 
+  var geo = typeof LagebildGeo !== "undefined" ? LagebildGeo : null;
   var TWO_PI = Math.PI * 2;
   var SWEEP_STEP = 0.012;
+  var RADAR_RADIUS_FRAC = geo ? geo.RADAR_RADIUS_FRAC : 0.46;
 
   function normAngle(a) {
     a = a % TWO_PI;
@@ -227,7 +229,7 @@
     var h = canvas.height;
     var cx = w / 2;
     var cy = h / 2;
-    var r = Math.min(w, h) * 0.46;
+    var r = Math.min(w, h) * RADAR_RADIUS_FRAC;
     ctx.clearRect(0, 0, w, h);
 
     var radiusKm = Number(radiusEl && radiusEl.value) || 75;
@@ -413,33 +415,43 @@
     return url || "";
   }
 
-  // Web-Mercator meters/pixel at zoom 0 (256px tiles), equator — matches lagebild_tiles.py.
-  var MERCATOR_MPP_Z0 = 156543.03392;
-  var VIEW_ZOOM_MAX = 14; // allow overscaling past native 8–11 for small radii
+  var VIEW_ZOOM_MIN = geo ? geo.VIEW_ZOOM_MIN : 7;
+  var VIEW_ZOOM_MAX = geo ? geo.VIEW_ZOOM_MAX : 14;
 
   function radarRadiusPx() {
+    if (canvas && canvas.width > 0) {
+      return geo
+        ? geo.radarRadiusPx(canvas.width, canvas.height)
+        : Math.max(1, Math.min(canvas.width, canvas.height) * RADAR_RADIUS_FRAC);
+    }
     var el = basemap || (canvas && canvas.parentElement);
-    if (!el) return 350;
+    if (!el) return geo ? geo.radarRadiusPx(350, 350) : 161;
     var box = el.getBoundingClientRect();
-    return Math.max(1, Math.min(box.width, box.height) / 2);
+    var side = Math.min(box.width, box.height);
+    return geo
+      ? geo.radarRadiusPx(side, side)
+      : Math.max(1, side * RADAR_RADIUS_FRAC);
   }
 
   function zoomForRadarScale(lat, radiusKm, radiusPx) {
+    if (geo) return geo.zoomForRadarScale(lat, radiusKm, radiusPx);
     var cos = Math.max(0.2, Math.abs(Math.cos((Number(lat) * Math.PI) / 180)));
-    var desiredMpp = (Math.max(1, Number(radiusKm)) * 1000) / Math.max(1, Number(radiusPx));
-    return Math.log(MERCATOR_MPP_Z0 * cos / desiredMpp) / Math.LN2;
+    var desiredMpp =
+      (Math.max(1, Number(radiusKm)) * 1000) / Math.max(1, Number(radiusPx));
+    return Math.log(156543.03392 * cos / desiredMpp) / Math.LN2;
   }
 
-  function clampViewZoom(z, zmin, zmaxView) {
-    if (!isFinite(z)) return zmin;
-    return Math.max(zmin, Math.min(zmaxView, z));
+  function clampViewZoom(z, zminView, zmaxView) {
+    if (geo) return geo.clampViewZoom(z, zminView, zmaxView);
+    if (!isFinite(z)) return zminView;
+    return Math.max(zminView, Math.min(zmaxView, z));
   }
 
-  function makeTileLayer(tileTpl, zmin, zNativeMax, zmaxView) {
+  function makeTileLayer(tileTpl, zminView, zNativeMin, zNativeMax, zmaxView) {
     return L.tileLayer(tileTpl, {
-      minZoom: zmin,
+      minZoom: zminView,
       maxZoom: zmaxView,
-      minNativeZoom: zmin,
+      minNativeZoom: zNativeMin,
       maxNativeZoom: zNativeMax,
       opacity: 1,
       keepBuffer: 2,
@@ -484,13 +496,14 @@
       lon = data.center && data.center.lon;
     }
     if (!isFinite(lat) || !isFinite(lon)) return;
-    var zmin = Number(mapInfo.zoom_min);
+    var zNativeMin = Number(mapInfo.zoom_min);
     var zNativeMax = Number(
       mapInfo.zoom_max_native != null ? mapInfo.zoom_max_native : mapInfo.zoom_max
     );
-    if (!isFinite(zmin)) zmin = 8;
+    if (!isFinite(zNativeMin)) zNativeMin = 8;
     if (!isFinite(zNativeMax)) zNativeMax = 11;
-    zNativeMax = Math.max(zmin, Math.min(11, zNativeMax));
+    zNativeMin = Math.max(8, Math.min(11, zNativeMin));
+    zNativeMax = Math.max(zNativeMin, Math.min(11, zNativeMax));
     var radiusKm =
       Number(radiusEl && radiusEl.value) ||
       Number(mapInfo.radius_km) ||
@@ -499,7 +512,7 @@
     // Continuous zoom: circle edge = radiusKm (same km/px as radar rings).
     var zoom = clampViewZoom(
       zoomForRadarScale(lat, radiusKm, radiusPx),
-      zmin,
+      VIEW_ZOOM_MIN,
       VIEW_ZOOM_MAX
     );
     var tileTpl =
@@ -514,7 +527,8 @@
       zoom.toFixed(3),
       radiusPx.toFixed(1),
       radiusKm,
-      zmin,
+      VIEW_ZOOM_MIN,
+      zNativeMin,
       zNativeMax,
       tileTpl,
     ].join("|");
@@ -533,7 +547,13 @@
         zoomSnap: 0,
         zoomDelta: 0.25,
       });
-      state.tileLayer = makeTileLayer(tileTpl, zmin, zNativeMax, VIEW_ZOOM_MAX);
+      state.tileLayer = makeTileLayer(
+        tileTpl,
+        VIEW_ZOOM_MIN,
+        zNativeMin,
+        zNativeMax,
+        VIEW_ZOOM_MAX
+      );
       state.tileLayer.addTo(state.map);
       state.map.setView([lat, lon], zoom, { animate: false });
       state.mapKey = key;
@@ -549,9 +569,15 @@
       if (state.tileLayer) {
         state.map.removeLayer(state.tileLayer);
       }
-      state.tileLayer = makeTileLayer(tileTpl, zmin, zNativeMax, VIEW_ZOOM_MAX);
+      state.tileLayer = makeTileLayer(
+        tileTpl,
+        VIEW_ZOOM_MIN,
+        zNativeMin,
+        zNativeMax,
+        VIEW_ZOOM_MAX
+      );
       state.tileLayer.addTo(state.map);
-      state.map.setMinZoom(zmin);
+      state.map.setMinZoom(VIEW_ZOOM_MIN);
       state.map.setMaxZoom(VIEW_ZOOM_MAX);
       state.map.setView([lat, lon], zoom, { animate: false });
       state.mapKey = key;

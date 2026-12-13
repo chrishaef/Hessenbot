@@ -114,18 +114,26 @@ class TileValidationTests(unittest.TestCase):
         self.assertFalse(info["tile_ready"])
 
     def test_zoom_for_radius(self) -> None:
+        from modules.lagebild_radar_geo import radar_radius_px
+
         z30 = tiles.zoom_for_radius_km(30, 50.0)
         z100 = tiles.zoom_for_radius_km(100, 50.0)
         self.assertGreaterEqual(z30, tiles.ZOOM_MIN)
         self.assertLessEqual(z30, tiles.ZOOM_MAX)
         # Smaller radius → higher zoom (more detail / less geographic span).
         self.assertGreaterEqual(z30, z100)
+        # Regression: fixed radar ring (0.46·canvas) at R=30 must exceed zoom 8.
+        r_ring = radar_radius_px(350.0, 350.0)
+        z_cont = tiles.zoom_for_radar_scale(30.0, 50.35, r_ring)
+        self.assertGreaterEqual(z_cont, 9.0)
 
     def test_radar_scale_zoom_matches_km_per_pixel(self) -> None:
         """Circle edge at radius_px must represent radius_km at lat (Web Mercator)."""
+        from modules.lagebild_radar_geo import radar_radius_px
+
         lat = 50.1
         radius_km = 30.0
-        radius_px = 350.0
+        radius_px = radar_radius_px(350.0, 350.0)
         z = tiles.zoom_for_radar_scale(radius_km, lat, radius_px)
         mpp = tiles.mercator_meters_per_pixel(lat, z)
         geo_radius_km = (mpp * radius_px) / 1000.0
@@ -151,8 +159,10 @@ class TileValidationTests(unittest.TestCase):
 
         dist = hav(bot_lat, bot_lon, kassel_lat, kassel_lon)
         self.assertGreater(dist, 80.0)
+        from modules.lagebild_radar_geo import radar_radius_px
+
         radius_km = 30.0
-        radius_px = 350.0
+        radius_px = radar_radius_px(350.0, 350.0)
         # Equirectangular radar project (same as lagebild-radar.js).
         d_lat = math.radians(kassel_lat - bot_lat)
         d_lon = math.radians(kassel_lon - bot_lon)
@@ -578,6 +588,7 @@ class TileRouteTests(unittest.TestCase):
         self.assertIn("/static/portal/particles.js", html)
         self.assertIn("particles-page", html)
         self.assertIn('id="lagebild-root"', html)
+        self.assertIn("/static/portal/lagebild-geo.js", html)
 
 
 class AcpConfigFieldTests(unittest.TestCase):
