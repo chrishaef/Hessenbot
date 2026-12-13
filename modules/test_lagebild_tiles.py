@@ -567,6 +567,18 @@ class TileRouteTests(unittest.TestCase):
             resp = self.client.get("/api/public/lagebild/tiles/8/1/1.png")
         self.assertEqual(resp.status_code, 403)
 
+    def test_lagebild_page_includes_portal_particle_background(self) -> None:
+        """Same particle shell as Statistik/Befehle (bg-canvas + particles.js)."""
+        with mock.patch("modules.web_lagebild.lagebild_access_allowed", return_value=True):
+            resp = self.client.get("/lagebild")
+        self.assertEqual(resp.status_code, 200)
+        html = resp.get_data(as_text=True)
+        self.assertIn('class="bg-canvas"', html)
+        self.assertIn('id="particles"', html)
+        self.assertIn("/static/portal/particles.js", html)
+        self.assertIn("particles-page", html)
+        self.assertIn('id="lagebild-root"', html)
+
 
 class AcpConfigFieldTests(unittest.TestCase):
     def test_template_and_form_expose_tile_keys(self) -> None:
