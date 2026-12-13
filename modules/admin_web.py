@@ -481,7 +481,7 @@ def create_app(
             portal_shell_start(
                 title="Lagebild – Hessenbot",
                 active_nav="lagebild",
-                particles=False,
+                particles=True,
                 admin_href=url_for(
                     "choose" if current_user.is_authenticated else "admin_login"
                 ),

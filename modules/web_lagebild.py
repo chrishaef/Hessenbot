@@ -234,11 +234,15 @@ def collect_lagebild_payload(
         return empty
 
     try:
-        mqtt_clause = "" if include_mqtt else " AND via_mqtt = 0"
+        mqtt_clause = "" if include_mqtt else " AND o.via_mqtt = 0"
         # Packets without position: always total in window (plan recommendation).
         without_pos = conn.execute(
-            "SELECT COUNT(*) AS c FROM packet_observations "
-            "WHERE ts >= ? AND (from_lat IS NULL OR from_lon IS NULL)",
+            "SELECT COUNT(*) AS c FROM packet_observations o "
+            "LEFT JOIN nodes n ON n.node_id = o.from_id "
+            "WHERE o.ts >= ? AND NOT ("
+            "  (o.from_lat IS NOT NULL AND o.from_lon IS NOT NULL) "
+            "  OR (n.lat IS NOT NULL AND n.lon IS NOT NULL)"
+            ")",
             (cut,),
         ).fetchone()["c"]
         last_row = conn.execute(
@@ -253,12 +257,21 @@ def collect_lagebild_payload(
         event_limit = 80 + int(detail) * 4  # 80–480
         # Pos + BBox in SQL so LIMIT applies after discarding null/far rows (W2).
         obs_rows = conn.execute(
-            "SELECT id, ts, from_id, to_id, port, hops, via_mqtt, "
-            "from_lat, from_lon, to_lat, to_lon "
-            f"FROM packet_observations WHERE ts >= ?{mqtt_clause} "
-            "AND from_lat IS NOT NULL AND from_lon IS NOT NULL "
-            "AND from_lat BETWEEN ? AND ? AND from_lon BETWEEN ? AND ? "
-            "ORDER BY ts DESC LIMIT ?",
+            "SELECT o.id, o.ts, o.from_id, o.to_id, o.port, o.hops, o.via_mqtt, "
+            "o.from_lat, o.from_lon, o.to_lat, o.to_lon, "
+            "COALESCE(o.from_lat, fn.lat) AS eff_from_lat, "
+            "COALESCE(o.from_lon, fn.lon) AS eff_from_lon, "
+            "COALESCE(o.to_lat, tn.lat) AS eff_to_lat, "
+            "COALESCE(o.to_lon, tn.lon) AS eff_to_lon "
+            f"FROM packet_observations o "
+            "LEFT JOIN nodes fn ON fn.node_id = o.from_id "
+            "LEFT JOIN nodes tn ON tn.node_id = o.to_id "
+            f"WHERE o.ts >= ?{mqtt_clause} "
+            "AND COALESCE(o.from_lat, fn.lat) IS NOT NULL "
+            "AND COALESCE(o.from_lon, fn.lon) IS NOT NULL "
+            "AND COALESCE(o.from_lat, fn.lat) BETWEEN ? AND ? "
+            "AND COALESCE(o.from_lon, fn.lon) BETWEEN ? AND ? "
+            "ORDER BY o.ts DESC LIMIT ?",
             (cut, lat_min, lat_max, lon_min, lon_max, event_limit),
         ).fetchall()
 
@@ -352,7 +365,7 @@ def collect_lagebild_payload(
 
         events_out: List[Dict[str, Any]] = []
         for row in obs_rows:
-            flat, flon = row["from_lat"], row["from_lon"]
+            flat, flon = row["eff_from_lat"], row["eff_from_lon"]
             if flat is None or flon is None:
                 continue
             flat_f, flon_f = float(flat), float(flon)
@@ -360,8 +373,12 @@ def collect_lagebild_payload(
                 continue
             via = int(row["via_mqtt"] or 0)
             port = str(row["port"] or "")
-            to_lat = float(row["to_lat"]) if row["to_lat"] is not None else None
-            to_lon = float(row["to_lon"]) if row["to_lon"] is not None else None
+            to_lat = (
+                float(row["eff_to_lat"]) if row["eff_to_lat"] is not None else None
+            )
+            to_lon = (
+                float(row["eff_to_lon"]) if row["eff_to_lon"] is not None else None
+            )
             ev: Dict[str, Any] = {
                 "ts": float(row["ts"]),
                 "from_id": int(row["from_id"]),
@@ -429,7 +446,7 @@ def render_lagebild_page(*, settings: Any = None) -> str:
     opacity = max(0, min(100, int(getattr(settings, "lagebild_map_opacity_default", 45) or 45)))
     return f"""
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css" crossorigin="">
-<link rel="stylesheet" href="/static/portal/lagebild.css?v=6">
+<link rel="stylesheet" href="/static/portal/lagebild.css?v=7">
 <div class="lagebild" id="lagebild-root"
      data-api="/api/public/lagebild"
      data-radius="{radius}"
@@ -484,5 +501,6 @@ def render_lagebild_page(*, settings: Any = None) -> str:
   <p class="lagebild-attribution" id="lagebild-attribution" hidden></p>
 </div>
 <script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
-<script src="/static/portal/lagebild-radar.js?v=6"></script>
+<script src="/static/portal/lagebild-geo.js?v=7"></script>
+<script src="/static/portal/lagebild-radar.js?v=7"></script>
 """

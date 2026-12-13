@@ -581,7 +581,8 @@ radiusKm = 75
 # Env: HESSENBOT_TILE_URL_LIGHT / HESSENBOT_TILE_URL_DARK
 tileUrlLight =
 tileUrlDark =
-# User-Agent for upstream fetches. Empty → "hessenbot". Env: HESSENBOT_TILE_USER_AGENT
+# User-Agent for upstream fetches. Empty → "hessenbot". Set the real UA only in config.ini/ACP.
+# Env: HESSENBOT_TILE_USER_AGENT
 tileUserAgent =
 # Optional attribution override (default © OpenStreetMap contributors when tiles enabled).
 tileAttribution =

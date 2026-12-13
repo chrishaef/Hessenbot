@@ -114,11 +114,83 @@ class TileValidationTests(unittest.TestCase):
         self.assertFalse(info["tile_ready"])
 
     def test_zoom_for_radius(self) -> None:
+        from modules.lagebild_radar_geo import radar_radius_px
+
         z30 = tiles.zoom_for_radius_km(30, 50.0)
         z100 = tiles.zoom_for_radius_km(100, 50.0)
         self.assertGreaterEqual(z30, tiles.ZOOM_MIN)
         self.assertLessEqual(z30, tiles.ZOOM_MAX)
-        self.assertLessEqual(z100, z30)
+        # Smaller radius → higher zoom (more detail / less geographic span).
+        self.assertGreaterEqual(z30, z100)
+        # Regression: fixed radar ring (0.46·canvas) at R=30 must exceed zoom 8.
+        r_ring = radar_radius_px(350.0, 350.0)
+        z_cont = tiles.zoom_for_radar_scale(30.0, 50.35, r_ring)
+        self.assertGreaterEqual(z_cont, 9.0)
+
+    def test_radar_scale_zoom_matches_km_per_pixel(self) -> None:
+        """Circle edge at radius_px must represent radius_km at lat (Web Mercator)."""
+        from modules.lagebild_radar_geo import radar_radius_px
+
+        lat = 50.1
+        radius_km = 30.0
+        radius_px = radar_radius_px(350.0, 350.0)
+        z = tiles.zoom_for_radar_scale(radius_km, lat, radius_px)
+        mpp = tiles.mercator_meters_per_pixel(lat, z)
+        geo_radius_km = (mpp * radius_px) / 1000.0
+        self.assertAlmostEqual(geo_radius_km, radius_km, places=2)
+
+    def test_kassel_outside_30km_radar_scale(self) -> None:
+        """Wetterau bot + 30 km: Kassel (~100 km) must lie outside the circle."""
+        import math
+
+        bot_lat, bot_lon = 50.35, 8.75
+        kassel_lat, kassel_lon = 51.31, 9.49
+
+        def hav(a_lat: float, a_lon: float, b_lat: float, b_lon: float) -> float:
+            r = 6371.0
+            p1, p2 = math.radians(a_lat), math.radians(b_lat)
+            dphi = math.radians(b_lat - a_lat)
+            dl = math.radians(b_lon - a_lon)
+            h = (
+                math.sin(dphi / 2) ** 2
+                + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+            )
+            return 2 * r * math.asin(math.sqrt(h))
+
+        dist = hav(bot_lat, bot_lon, kassel_lat, kassel_lon)
+        self.assertGreater(dist, 80.0)
+        from modules.lagebild_radar_geo import radar_radius_px
+
+        radius_km = 30.0
+        radius_px = radar_radius_px(350.0, 350.0)
+        # Equirectangular radar project (same as lagebild-radar.js).
+        d_lat = math.radians(kassel_lat - bot_lat)
+        d_lon = math.radians(kassel_lon - bot_lon)
+        cos = math.cos(math.radians(bot_lat))
+        north = d_lat * 6371.0
+        east = d_lon * cos * 6371.0
+        scale = radius_px / radius_km
+        px = math.hypot(east * scale, north * scale)
+        self.assertGreater(px, radius_px)
+        z = tiles.zoom_for_radar_scale(radius_km, bot_lat, radius_px)
+        geo_r = tiles.mercator_meters_per_pixel(bot_lat, z) * radius_px / 1000.0
+        self.assertAlmostEqual(geo_r, radius_km, places=2)
+        self.assertGreater(dist, geo_r)
+
+    def test_region_pad_covers_circle_edge_tiles(self) -> None:
+        pad30 = tiles.region_pad_km(30, zoom=10)
+        pad100 = tiles.region_pad_km(100, zoom=8)
+        self.assertGreater(pad30, 30.0)
+        self.assertGreater(pad100, 100.0)
+        self.assertGreater(pad30, 35.0)
+
+    def test_frankfurt_erfurt_span_needs_wide_pad_at_wrong_old_zoom(self) -> None:
+        """Regression: pad must exceed radius so circle-edge tiles are served."""
+        # At radius 30 the old pad floor of 40 km was OK only when scale matched;
+        # ensure pad always exceeds the radar radius itself.
+        for z in (8, 9, 10, 11):
+            self.assertGreater(tiles.region_pad_km(30, zoom=z), 30.0)
+            self.assertGreater(tiles.region_pad_km(100, zoom=z), 100.0)
 
 
 class TileCacheTests(unittest.TestCase):
@@ -244,10 +316,10 @@ class TileCacheTests(unittest.TestCase):
                 1,
                 1,
                 template=PLACEHOLDER_LIGHT,
-                settings=_settings(self.root, lagebild_tile_user_agent="hessenbot"),
+                settings=_settings(self.root, lagebild_tile_user_agent="TestTileUA/1.0"),
             )
         self.assertIsNotNone(data)
-        self.assertEqual(captured["headers"].get("User-Agent"), "hessenbot")
+        self.assertEqual(captured["headers"].get("User-Agent"), "TestTileUA/1.0")
         self.assertEqual(captured["url"], "https://tiles.example.invalid/light/9/1/1.png")
         self.assertTrue(captured["stream"])
         self.assertIs(captured["allow_redirects"], False)
@@ -270,6 +342,35 @@ class TileCacheTests(unittest.TestCase):
         with mock.patch("requests.get", return_value=_Resp()):
             data = tiles.fetch_upstream_tile(9, 1, 1, template=PLACEHOLDER_LIGHT)
         self.assertIsNone(data)
+
+    def test_upstream_401_logs_throttled_warning(self) -> None:
+        tiles.reset_rate_limit_for_tests()
+
+        class _Resp:
+            status_code = 401
+            headers = {"Content-Type": "text/html"}
+
+            def iter_content(self, chunk_size=8192):
+                yield b"<html>401</html>"
+
+            def close(self):
+                pass
+
+        with mock.patch("requests.get", return_value=_Resp()), mock.patch.object(
+            tiles.logger, "warning"
+        ) as warn:
+            self.assertIsNone(
+                tiles.fetch_upstream_tile(9, 1, 1, template=PLACEHOLDER_LIGHT)
+            )
+            self.assertIsNone(
+                tiles.fetch_upstream_tile(9, 1, 2, template=PLACEHOLDER_LIGHT)
+            )
+        self.assertEqual(warn.call_count, 1)
+        msg = warn.call_args[0][0] % warn.call_args[0][1:]
+        self.assertIn("401", msg)
+        self.assertNotIn("tiles.example.invalid", msg)
+        self.assertNotIn("User-Agent", msg)
+        self.assertNotIn("host=", msg)
 
     def test_oversized_body_rejected(self) -> None:
         tiles.reset_rate_limit_for_tests()
@@ -475,6 +576,19 @@ class TileRouteTests(unittest.TestCase):
         with mock.patch("modules.web_lagebild.lagebild_access_allowed", return_value=False):
             resp = self.client.get("/api/public/lagebild/tiles/8/1/1.png")
         self.assertEqual(resp.status_code, 403)
+
+    def test_lagebild_page_includes_portal_particle_background(self) -> None:
+        """Same particle shell as Statistik/Befehle (bg-canvas + particles.js)."""
+        with mock.patch("modules.web_lagebild.lagebild_access_allowed", return_value=True):
+            resp = self.client.get("/lagebild")
+        self.assertEqual(resp.status_code, 200)
+        html = resp.get_data(as_text=True)
+        self.assertIn('class="bg-canvas"', html)
+        self.assertIn('id="particles"', html)
+        self.assertIn("/static/portal/particles.js", html)
+        self.assertIn("particles-page", html)
+        self.assertIn('id="lagebild-root"', html)
+        self.assertIn("/static/portal/lagebild-geo.js", html)
 
 
 class AcpConfigFieldTests(unittest.TestCase):
