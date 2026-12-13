@@ -199,6 +199,16 @@ fi
 
 echo
 echo "----------------------------------------------"
+echo "System package: sqlite3 CLI"
+echo "----------------------------------------------"
+# Mesh-Store backups / diagnostics need the sqlite3 binary (apt: sqlite3).
+# Idempotent; never prompts (sudo -n); bounded lock/net timeouts; failures non-fatal.
+# shellcheck source=script/ensure_sqlite3_cli.sh
+source "$REPO_ROOT/script/ensure_sqlite3_cli.sh"
+ensure_sqlite3_cli
+
+echo
+echo "----------------------------------------------"
 echo "Python dependencies (venv)"
 echo "----------------------------------------------"
 if [[ -f "$REPO_ROOT/venv/bin/pip" ]]; then

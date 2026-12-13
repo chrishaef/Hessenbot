@@ -36,6 +36,7 @@ Hardware-Grafiken: [`images/hardware-pi-rak-overview.png`](images/hardware-pi-ra
 
 - **Linux** (empfohlen); Python **3.8+** mit venv  
 - Pakete aus [`requirements.txt`](../requirements.txt)  
+- CLI **`sqlite3`** (apt-Paket `sqlite3`; Installer/`update.sh`) für Mesh-Store-Backups/Diagnose  
 - Für Funkbetrieb: **meshtasticd** (oder Serial/TCP zu einem Mesh-Gerät)  
 - Optional: systemd (Installer), Docker/Compose, Reverse-Proxy + TLS fürs Portal  
 - `config.ini` muss **UTF-8** sein  

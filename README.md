@@ -122,6 +122,7 @@ Andere Interfaces (USB-LoRa, TCP zu remote `meshtasticd`) sind über `[interface
 ### Software-Voraussetzungen
 
 - Python 3.8+ (Installer: venv mit 3.13), Pakete aus [`requirements.txt`](requirements.txt)
+- CLI `sqlite3` (apt-Paket `sqlite3`; Installer/`update.sh` stellen es bereit) — Mesh-Store-Backups/Diagnose
 - Für Funk: `meshtasticd` (oder angebundenes Mesh-Gerät)
 - Optional: systemd, Docker, Reverse-Proxy mit TLS
 

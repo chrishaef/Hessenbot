@@ -241,6 +241,7 @@ chmod +x update.sh
 - Stops running Mesh Bot services to prevent conflicts during update.
 - Fetches and pulls the latest changes from the GitHub repository (`git pull --ff-only`, with merge fallback).
 - Refreshes root helpers used by the Admin CP (fullpower, host poweroff/reboot, **host update**).
+- Ensures the `sqlite3` CLI apt package is installed (idempotent; `sudo -n` / noninteractive apt with lock timeouts; failure is non-fatal).
 - Updates Python deps in `./venv` when present.
 - Copies a custom scheduler template if not already present.
 - **Config merge** via `script/configMerge.py`: additively inserts missing keys/sections from `config.template` into `config.ini` (keeps all existing values/comments/custom keys; backup `config.ini.bak` / timestamped at mode 600; atomic write; on error leaves `config.ini` untouched). Also writes `config_new.ini` as a reference. `update.sh` keeps the last two backups per kind (`modules/config_backup_prune.py`). Skip with `./update.sh --no-merge`.
