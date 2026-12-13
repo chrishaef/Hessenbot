@@ -118,34 +118,92 @@ class VectorRewriteTests(unittest.TestCase):
 
     def test_phosphor_shifts_blue_toward_green(self) -> None:
         c = vec.phosphor_css_color("#0000ff", dark=True)
-        self.assertTrue(c.startswith("#"))
-        g = int(c[3:5], 16)
-        b = int(c[5:7], 16)
+        self.assertTrue(c.startswith("#") or c.startswith("rgba("))
+        if c.startswith("#"):
+            g = int(c[3:5], 16)
+            b = int(c[5:7], 16)
+        else:
+            inner = c[c.find("(") + 1 : c.rfind(")")]
+            parts = [p.strip() for p in inner.split(",")]
+            g, b = int(float(parts[1])), int(float(parts[2]))
         self.assertGreater(g, b)
 
-    def test_phosphor_keeps_lightness_contrast(self) -> None:
-        dark_road = vec.phosphor_css_color("#111111", dark=True)
-        light_land = vec.phosphor_css_color("#eeeeee", dark=True)
-        bg = vec.phosphor_css_color("#1a1a2e", dark=True)
-        hsl_boundary = vec.phosphor_css_color("hsl(0, 0%, 60%)", dark=True)
-        hsla_road = vec.phosphor_css_color("hsla(0, 0%, 85%, 0.53)", dark=True)
+    def test_phosphor_crt_inverts_land_vs_road(self) -> None:
+        """Client MapToPhosphor: light land → dark, dark strokes → bright."""
 
         def lum(hex_color: str) -> float:
-            h = hex_color.lstrip("#")
             if hex_color.startswith("rgba"):
                 inner = hex_color[hex_color.find("(") + 1 : hex_color.rfind(")")]
                 parts = [p.strip() for p in inner.split(",")]
                 r, g, b = float(parts[0]), float(parts[1]), float(parts[2])
                 return 0.299 * r + 0.587 * g + 0.114 * b
+            h = hex_color.lstrip("#")
             r, g, b = int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
             return 0.299 * r + 0.587 * g + 0.114 * b
 
-        self.assertLess(lum(dark_road), lum(light_land))
-        self.assertGreater(abs(lum(dark_road) - lum(bg)), 8)
-        self.assertGreater(abs(lum(light_land) - lum(bg)), 20)
+        land = vec.phosphor_css_color("#eeeeee", dark=True, role="land")
+        road = vec.phosphor_css_color("#111111", dark=True, role="road")
+        major = vec.phosphor_css_color("#e892a2", dark=True, role="road_major")
+        label = vec.phosphor_css_color("#333333", dark=True, role="label")
+        bg = vec.phosphor_css_color("#f2efe9", dark=True, role="land")
+        self.assertLess(lum(land), lum(road))
+        self.assertLess(lum(bg), lum(major))
+        self.assertGreater(lum(label), lum(land))
+        self.assertGreater(lum(road) - lum(land), 20)
+        hsl_boundary = vec.phosphor_css_color("hsl(0, 0%, 60%)", dark=True)
         self.assertNotEqual(hsl_boundary, "hsl(0, 0%, 60%)")
-        self.assertTrue(hsla_road.startswith("rgba(") or hsla_road.startswith("#"))
-        self.assertGreater(lum(hsla_road), lum(dark_road))
+
+    def test_phosphorize_style_hides_buildings_and_sets_crt_bg(self) -> None:
+        style = {
+            "layers": [
+                {"id": "bg", "type": "background", "paint": {"background-color": "#ffffff"}},
+                {
+                    "id": "building",
+                    "type": "fill",
+                    "source": "basemap",
+                    "source-layer": "building",
+                    "paint": {"fill-color": "#d9d0c9"},
+                },
+                {
+                    "id": "highway-motorway",
+                    "type": "line",
+                    "source": "basemap",
+                    "source-layer": "transportation",
+                    "paint": {"line-color": "#e892a2", "line-width": 1.0},
+                },
+                {
+                    "id": "place-city",
+                    "type": "symbol",
+                    "source": "basemap",
+                    "source-layer": "place",
+                    "paint": {"text-color": "#333", "text-halo-color": "#fff"},
+                },
+            ]
+        }
+        out = vec.phosphorize_style(style, dark=True)
+        bg = next(ly for ly in out["layers"] if ly["id"] == "bg")
+        building = next(ly for ly in out["layers"] if ly["id"] == "building")
+        road = next(ly for ly in out["layers"] if ly["id"] == "highway-motorway")
+        place = next(ly for ly in out["layers"] if ly["id"] == "place-city")
+        self.assertEqual(bg["paint"]["background-color"], "#010503")
+        self.assertEqual(building["layout"]["visibility"], "none")
+        self.assertGreater(float(road["paint"]["line-width"]), 1.0)
+        self.assertNotEqual(place["paint"]["text-color"].lower(), "#333")
+        self.assertIn("text-halo-color", place["paint"])
+        park = {
+            "id": "landcover-grass-park",
+            "type": "fill",
+            "source-layer": "park",
+            "paint": {"fill-color": "#c8facc", "fill-opacity": 0.9},
+        }
+        self.assertEqual(vec._layer_phosphor_role(park), "land")
+        park_style = vec.phosphorize_style({"layers": [park]}, dark=True)
+        park_fill = park_style["layers"][0]["paint"]["fill-color"]
+        self.assertTrue(park_fill.startswith("rgba(") or park_fill.startswith("#"))
+        # Must stay dark (not label-bright).
+        if park_fill.startswith("#"):
+            g = int(park_fill[3:5], 16)
+            self.assertLess(g, 80)
 
 
 # Anonymized Meshhessen vector style shape (paths only; host is example.invalid).

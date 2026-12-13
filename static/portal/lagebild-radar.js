@@ -13,8 +13,8 @@
   var windowLabel = document.getElementById("lagebild-window-label");
   var mapEl = document.getElementById("lagebild-map-opacity");
   var mapLabel = document.getElementById("lagebild-map-label");
-  var detailEl = document.getElementById("lagebild-detail");
-  var detailLabel = document.getElementById("lagebild-detail-label");
+  // Detail slider removed: CRT phosphor style is fixed; API still gets detail=100.
+  var DETAIL_FIXED = 100;
   var radiusEl = document.getElementById("lagebild-radius");
   var radiusLabel = document.getElementById("lagebild-radius-label");
   var mqttEl = document.getElementById("lagebild-mqtt");
@@ -130,17 +130,18 @@
     return windowMinutes() * 60;
   }
 
+  function detailFixed() {
+    return DETAIL_FIXED;
+  }
+
   function detailNativeZoom() {
-    if (geo) return geo.detailNativeZoomTier(detailEl && detailEl.value);
-    var d = Number(detailEl && detailEl.value) || 50;
-    if (d < 35) return 9;
-    if (d < 70) return 10;
+    if (geo) return geo.detailNativeZoomTier(DETAIL_FIXED);
     return 11;
   }
 
   function applyDetailVisuals() {
     if (!basemap) return;
-    var tier = geo ? geo.detailVisualTier(detailEl && detailEl.value) : 1;
+    var tier = geo ? geo.detailVisualTier(DETAIL_FIXED) : 2;
     basemap.classList.remove(
       "lagebild-basemap--detail-0",
       "lagebild-basemap--detail-1",
@@ -163,14 +164,6 @@
     state.tileLayer.redraw();
   }
 
-  function scheduleDetailNativeZoom() {
-    if (state.detailApplyTimer) clearTimeout(state.detailApplyTimer);
-    state.detailApplyTimer = setTimeout(function () {
-      state.detailApplyTimer = null;
-      applyDetailNativeZoom();
-    }, 400);
-  }
-
   function schedulePollDebounced() {
     if (state.pollDebounceTimer) clearTimeout(state.pollDebounceTimer);
     state.pollDebounceTimer = setTimeout(function () {
@@ -190,7 +183,7 @@
       var q = new URLSearchParams(window.location.search);
       if (q.has("window_min")) prefs.window_min = q.get("window_min");
       if (q.has("radius_km")) prefs.radius_km = q.get("radius_km");
-      if (q.has("detail")) prefs.detail = q.get("detail");
+      /* detail slider removed — ignore legacy ?detail= */
       if (q.has("map_opacity")) prefs.map_opacity = q.get("map_opacity");
       if (q.has("mqtt")) prefs.mqtt = q.get("mqtt");
     } catch (e2) {
@@ -203,7 +196,7 @@
     if (!prefs) return;
     if (windowEl && prefs.window_min != null) windowEl.value = String(prefs.window_min);
     if (radiusEl && prefs.radius_km != null) radiusEl.value = String(prefs.radius_km);
-    if (detailEl && prefs.detail != null) detailEl.value = String(prefs.detail);
+    /* detail fixed */
     if (mapEl && prefs.map_opacity != null) mapEl.value = String(prefs.map_opacity);
     if (mqttEl && prefs.mqtt != null) mqttEl.checked = prefs.mqtt === "1" || prefs.mqtt === true;
   }
@@ -215,7 +208,7 @@
         JSON.stringify({
           window_min: windowMinutes(),
           radius_km: Number(radiusEl && radiusEl.value) || 75,
-          detail: Number(detailEl && detailEl.value) || 50,
+          detail: DETAIL_FIXED,
           map_opacity: Number(mapEl && mapEl.value) || 45,
           mqtt: mqttEl && mqttEl.checked ? "1" : "0",
         })
@@ -230,7 +223,7 @@
       windowLabel.textContent = "Anzeige " + windowMinutes() + " min";
     }
     if (mapLabel && mapEl) mapLabel.textContent = "Karte " + mapEl.value + " %";
-    if (detailLabel && detailEl) detailLabel.textContent = "Detail " + detailEl.value + " %";
+    /* no detail label */
     if (radiusLabel && radiusEl) radiusLabel.textContent = "Radius " + radiusEl.value + " km";
     if (basemap && mapEl) {
       var op = String(Number(mapEl.value) / 100);
@@ -402,7 +395,7 @@
 
     var now = Date.now() / 1000;
     var windowS = windowSeconds();
-    var detailPct = Number(detailEl && detailEl.value) || 50;
+    var detailPct = DETAIL_FIXED;
     var showLabels = detailPct >= 35;
     var activeKeys = {};
 
@@ -668,7 +661,7 @@
     q.set("window_min", String(windowMinutes()));
     q.set("radius_km", String(radiusEl.value || 75));
     q.set("include_mqtt", mqttEl && mqttEl.checked ? "1" : "0");
-    q.set("detail", String(detailEl.value || 50));
+    q.set("detail", String(DETAIL_FIXED));
     return api + "?" + q.toString();
   }
 
@@ -780,7 +773,7 @@
       return;
     }
     var t = tier;
-    if (t == null) t = geo ? geo.detailVisualTier(detailEl && detailEl.value) : 1;
+    if (t == null) t = geo ? geo.detailVisualTier(DETAIL_FIXED) : 2;
     var style = state.glMap.getStyle();
     var layers = (style && style.layers) || [];
     var i;
@@ -1200,7 +1193,7 @@
   }
 
   ["input", "change"].forEach(function (ev) {
-    [windowEl, mapEl, detailEl, radiusEl, mqttEl].forEach(function (el) {
+    [windowEl, mapEl, radiusEl, mqttEl].forEach(function (el) {
       if (!el) return;
       el.addEventListener(ev, function () {
         updateLabels();
@@ -1211,12 +1204,6 @@
           return;
         }
         if (el === mapEl) {
-          return;
-        }
-        if (el === detailEl) {
-          applyDetailVisuals();
-          scheduleDetailNativeZoom();
-          schedulePollDebounced();
           return;
         }
         if (el === radiusEl && state.payload) {
