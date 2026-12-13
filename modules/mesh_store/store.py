@@ -674,7 +674,7 @@ class MeshStore:
               position_src=COALESCE(excluded.position_src, nodes.position_src),
               position_ts=COALESCE(excluded.position_ts, nodes.position_ts),
               hops_away=COALESCE(excluded.hops_away, nodes.hops_away),
-              via_mqtt=excluded.via_mqtt,
+              via_mqtt=CASE WHEN excluded.via_mqtt=0 THEN 0 ELSE nodes.via_mqtt END,
               last_heard=MAX(nodes.last_heard, excluded.last_heard),
               public_key=COALESCE(excluded.public_key, nodes.public_key),
               updated_at=excluded.updated_at

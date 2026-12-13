@@ -72,6 +72,47 @@ class TileValidationTests(unittest.TestCase):
             "hessenbot",
         )
 
+    def test_user_agent_strips_crlf_and_caps_length(self) -> None:
+        evil = "evil\r\nX-Injected: 1"
+        self.assertEqual(tiles.sanitize_user_agent(evil), "evilX-Injected: 1")
+        self.assertNotIn("\r", tiles.sanitize_user_agent(evil))
+        self.assertNotIn("\n", tiles.sanitize_user_agent(evil))
+        long_ua = "A" * 500
+        self.assertEqual(len(tiles.sanitize_user_agent(long_ua)), 200)
+        self.assertEqual(tiles.sanitize_user_agent("   "), "hessenbot")
+
+    def test_tiles_configured_requires_http_scheme(self) -> None:
+        root = "/tmp"
+        self.assertFalse(
+            tiles.tiles_configured(
+                _settings(root, lagebild_tile_url_light="file:///tmp/{z}/{x}/{y}.png", lagebild_tile_url_dark="")
+            )
+        )
+        self.assertFalse(
+            tiles.tiles_configured(
+                _settings(root, lagebild_tile_url_light="ftp://x/{z}/{x}/{y}.png", lagebild_tile_url_dark="")
+            )
+        )
+        self.assertTrue(
+            tiles.tiles_configured(
+                _settings(
+                    root,
+                    lagebild_tile_url_light="https://tiles.example.invalid/{z}/{x}/{y}.png",
+                    lagebild_tile_url_dark="",
+                )
+            )
+        )
+        info = tiles.map_payload_fields(
+            center={"lat": 50.1, "lon": 8.7},
+            radius_km=75,
+            settings=_settings(
+                root,
+                lagebild_tile_url_light="not-a-url/{z}/{x}/{y}.png",
+                lagebild_tile_url_dark="",
+            ),
+        )
+        self.assertFalse(info["tile_ready"])
+
     def test_zoom_for_radius(self) -> None:
         z30 = tiles.zoom_for_radius_km(30, 50.0)
         z100 = tiles.zoom_for_radius_km(100, 50.0)

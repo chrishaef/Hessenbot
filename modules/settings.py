@@ -772,9 +772,12 @@ try:
     if lagebild_radius_km > 100:
         lagebild_radius_km = 100
     # Empty light/dark URLs = radar only (no silent default upstream). Env overrides.
+    # Legacy tileUrl (pre light/dark split) feeds light only when tileUrlLight is empty.
+    _legacy_tile_url = (config.get('lagebild', 'tileUrl', fallback='') or '').strip()
     lagebild_tile_url_light = (
         os.environ.get('HESSENBOT_TILE_URL_LIGHT', '').strip()
         or (config.get('lagebild', 'tileUrlLight', fallback='') or '').strip()
+        or _legacy_tile_url
     )
     lagebild_tile_url_dark = (
         os.environ.get('HESSENBOT_TILE_URL_DARK', '').strip()

@@ -89,18 +89,41 @@ def upstream_template(settings: Any = None, style: Any = STYLE_LIGHT) -> str:
     return str(getattr(settings, "lagebild_tile_url_light", "") or "").strip()
 
 
+def _template_is_http(tmpl: str) -> bool:
+    """True when template is http(s) with a host and {z}/{x}/{y} (W4)."""
+    if not tmpl or "{z}" not in tmpl or "{x}" not in tmpl or "{y}" not in tmpl:
+        return False
+    try:
+        parsed = urlparse(tmpl.replace("{z}", "0").replace("{x}", "0").replace("{y}", "0").replace("{s}", "a"))
+    except Exception:
+        return False
+    return parsed.scheme in ("https", "http") and bool(parsed.netloc)
+
+
 def tiles_configured(settings: Any = None, style: Any = None) -> bool:
-    """True if the given style (or any style when style is None) has a valid template."""
+    """True if the given style (or any style when style is None) has a valid http(s) template."""
     if style is None:
         return tiles_configured(settings, STYLE_LIGHT) or tiles_configured(settings, STYLE_DARK)
-    tmpl = upstream_template(settings, style)
-    return bool(tmpl) and "{z}" in tmpl and "{x}" in tmpl and "{y}" in tmpl
+    return _template_is_http(upstream_template(settings, style))
+
+
+def sanitize_user_agent(raw: Any, *, max_len: int = 200) -> str:
+    """Strip CR/LF/controls and cap length; empty → default (W3)."""
+    text = str(raw or "")
+    # Ban header injection and other controls.
+    cleaned = "".join(ch for ch in text if ch >= " " and ch != "\x7f")
+    cleaned = cleaned.strip()
+    if not cleaned:
+        return DEFAULT_USER_AGENT
+    if len(cleaned) > max_len:
+        cleaned = cleaned[:max_len].rstrip()
+    return cleaned or DEFAULT_USER_AGENT
 
 
 def tile_user_agent(settings: Any = None) -> str:
     env = (os.environ.get("HESSENBOT_TILE_USER_AGENT") or "").strip()
     if env:
-        return env
+        return sanitize_user_agent(env)
     if settings is None:
         try:
             import modules.settings as st
@@ -111,7 +134,7 @@ def tile_user_agent(settings: Any = None) -> str:
     if settings is not None:
         raw = str(getattr(settings, "lagebild_tile_user_agent", "") or "").strip()
         if raw:
-            return raw
+            return sanitize_user_agent(raw)
     return DEFAULT_USER_AGENT
 
 
