@@ -103,8 +103,23 @@
       transparent 27px,
       rgba(32, 201, 151, 0.04) 28px
     );
-  /* PR-4: real Leaflet/tile layer mounts here when tile_ready. */
   z-index: 1;
+  overflow: hidden;
+}
+
+.lagebild-basemap--tiles .leaflet-container {
+  background: transparent;
+  width: 100%;
+  height: 100%;
+}
+
+.lagebild-basemap .leaflet-control-container {
+  display: none;
+}
+
+.lagebild-basemap .leaflet-tile-pane {
+  /* Dimmed further by element opacity from Karte-% slider. */
+  filter: saturate(0.55) brightness(0.75);
 }
 
 #lagebild-canvas {
@@ -213,6 +228,13 @@
   font-size: 0.82rem;
   color: #9aa4af;
   letter-spacing: 0.01em;
+}
+
+.lagebild-attribution {
+  margin: 0.25rem 0 0;
+  text-align: center;
+  font-size: 0.68rem;
+  color: #6e7681;
 }
 
 @media (max-width: 640px) {

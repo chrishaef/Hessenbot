@@ -771,14 +771,34 @@ try:
         lagebild_radius_km = 30
     if lagebild_radius_km > 100:
         lagebild_radius_km = 100
-    lagebild_tile_url = (
-        config.get('lagebild', 'tileUrl', fallback='') or ''
+    # Empty light/dark URLs = radar only (no silent default upstream). Env overrides.
+    # Legacy tileUrl (pre light/dark split) feeds light only when tileUrlLight is empty.
+    _legacy_tile_url = (config.get('lagebild', 'tileUrl', fallback='') or '').strip()
+    lagebild_tile_url_light = (
+        os.environ.get('HESSENBOT_TILE_URL_LIGHT', '').strip()
+        or (config.get('lagebild', 'tileUrlLight', fallback='') or '').strip()
+        or _legacy_tile_url
+    )
+    lagebild_tile_url_dark = (
+        os.environ.get('HESSENBOT_TILE_URL_DARK', '').strip()
+        or (config.get('lagebild', 'tileUrlDark', fallback='') or '').strip()
+    )
+    # Empty → runtime default "hessenbot". Env HESSENBOT_TILE_USER_AGENT overrides.
+    lagebild_tile_user_agent = (
+        os.environ.get('HESSENBOT_TILE_USER_AGENT', '').strip()
+        or (config.get('lagebild', 'tileUserAgent', fallback='') or '').strip()
+    )
+    lagebild_tile_attribution = (
+        config.get('lagebild', 'tileAttribution', fallback='') or ''
     ).strip()
     lagebild_tile_cache_mb = config.getint('lagebild', 'tileCacheMb', fallback=100)
     if lagebild_tile_cache_mb < 16:
         lagebild_tile_cache_mb = 16
     if lagebild_tile_cache_mb > 512:
         lagebild_tile_cache_mb = 512
+    lagebild_tile_cache_dir = (
+        config.get('lagebild', 'tileCacheDir', fallback='data/maptiles') or 'data/maptiles'
+    ).strip() or 'data/maptiles'
     lagebild_map_opacity_default = config.getint(
         'lagebild', 'mapOpacityDefault', fallback=45
     )

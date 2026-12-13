@@ -17,9 +17,11 @@ THEME_TOGGLE_SCRIPT = """
   function applyTheme() {
     var stored = getStored();
     var dark = stored === 'dark' || (stored !== 'light' && window.matchMedia('(prefers-color-scheme: dark)').matches);
-    document.documentElement.setAttribute('data-bs-theme', dark ? 'dark' : 'light');
+    var next = dark ? 'dark' : 'light';
+    document.documentElement.setAttribute('data-bs-theme', next);
     var btn = document.getElementById('theme-toggle');
     if (btn) { var icon = btn.querySelector('i'); if (icon) icon.className = 'bi ' + ICONS[stored || 'auto']; btn.title = TITLES[stored || 'auto']; }
+    try { document.dispatchEvent(new CustomEvent('hb-themechange', { detail: { theme: next } })); } catch (e) {}
   }
   window.__themeToggle = function () {
     var cur = getStored();

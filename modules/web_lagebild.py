@@ -187,7 +187,6 @@ def collect_lagebild_payload(
     center = resolve_bot_center()
     opacity = int(getattr(st, "lagebild_map_opacity_default", 45) or 45)
     opacity = max(0, min(100, opacity))
-    tile_url = str(getattr(st, "lagebild_tile_url", "") or "").strip()
     now = time.time()
     cut = now - float(window_s)
 
@@ -196,6 +195,15 @@ def collect_lagebild_payload(
         "lon": _round_coord(float(center["lon"])),
         "node_id": center.get("node_id", 0),
     }
+    from modules.lagebild_tiles import map_payload_fields
+
+    map_info = map_payload_fields(
+        center=center,
+        radius_km=radius_km,
+        detail=detail,
+        opacity=opacity,
+        settings=st,
+    )
     empty = {
         "ts": now,
         "live": live,
@@ -212,12 +220,7 @@ def collect_lagebild_payload(
             "packets_without_position": 0,
             "store_enabled": bool(getattr(st, "mesh_store_enabled", False)),
         },
-        "map": {
-            "opacity_default": opacity,
-            "tile_url": tile_url,
-            "tile_ready": False,  # PR-4 cache hook
-            "attribution": "© OpenStreetMap contributors",
-        },
+        "map": map_info,
     }
 
     store = _active_mesh_store()
@@ -283,14 +286,31 @@ def collect_lagebild_payload(
             if oid is not None:
                 tr_by_obs[int(oid)] = tr
 
+        # Dual-path: RF in window → green; else MQTT in window → purple.
+        # MQTT-off still shows Dual-Nodes that were heard on Funk in the window.
+        # Prefer bare `>= ?` (NULL fails the compare) so indexes stay usable (K1).
+        if include_mqtt:
+            node_window_sql = (
+                "AND (last_heard_rf >= ? OR last_heard_mqtt >= ? "
+                "OR (role IN (2, 3, 4, 11) AND last_heard >= ?))"
+            )
+            node_params: tuple = (cut, cut, cut, lat_min, lat_max, lon_min, lon_max, _NODES_ROW_CAP)
+        else:
+            node_window_sql = (
+                "AND (last_heard_rf >= ? "
+                "OR (role IN (2, 3, 4, 11) AND last_heard >= ?))"
+            )
+            node_params = (cut, cut, lat_min, lat_max, lon_min, lon_max, _NODES_ROW_CAP)
         node_rows = conn.execute(
-            "SELECT node_id, short_name, role, lat, lon, via_mqtt, last_heard "
+            "SELECT node_id, short_name, role, lat, lon, via_mqtt, last_heard, "
+            "last_heard_rf, last_heard_mqtt "
             "FROM nodes "
-            "WHERE lat IS NOT NULL AND lon IS NOT NULL AND last_heard >= ? "
+            "WHERE lat IS NOT NULL AND lon IS NOT NULL "
+            f"{node_window_sql} "
             "AND lat BETWEEN ? AND ? AND lon BETWEEN ? AND ? "
             "ORDER BY CASE WHEN role IN (2, 3, 4, 11) THEN 0 ELSE 1 END, "
             "last_heard DESC LIMIT ?",
-            (cut, lat_min, lat_max, lon_min, lon_max, _NODES_ROW_CAP),
+            node_params,
         ).fetchall()
 
         nodes_out: List[Dict[str, Any]] = []
@@ -301,10 +321,21 @@ def collect_lagebild_payload(
                 continue
             role = int(n["role"]) if n["role"] is not None else None
             is_router = role in _ROUTER_ROLES
-            via = int(n["via_mqtt"] or 0)
-            # Router immer anzeigen, wenn im Zeitfenster gehört (auch via MQTT).
-            if not include_mqtt and via == 1 and not is_router:
+            heard_rf = float(n["last_heard_rf"]) if n["last_heard_rf"] is not None else 0.0
+            heard_mqtt = (
+                float(n["last_heard_mqtt"]) if n["last_heard_mqtt"] is not None else 0.0
+            )
+            rf_in_window = heard_rf >= cut
+            mqtt_in_window = heard_mqtt >= cut
+            if not include_mqtt and not rf_in_window and not is_router:
                 continue
+            if include_mqtt and not rf_in_window and not mqtt_in_window and not is_router:
+                continue
+            # Green when Funk in window; purple only when MQTT-only in window.
+            via = 0 if rf_in_window else 1
+            display_heard = heard_rf if rf_in_window else (
+                heard_mqtt if mqtt_in_window else float(n["last_heard"] or 0)
+            )
             nodes_out.append(
                 {
                     "id": int(n["node_id"]),
@@ -313,7 +344,7 @@ def collect_lagebild_payload(
                     "role": role,
                     "short_name": n["short_name"] or "",
                     "via_mqtt": via,
-                    "last_heard": float(n["last_heard"] or 0),
+                    "last_heard": display_heard,
                     "is_router": is_router,
                     "dist_km": round(dist, 2),
                 }
@@ -381,12 +412,7 @@ def collect_lagebild_payload(
                 "packets_without_position": int(without_pos),
                 "store_enabled": True,
             },
-            "map": {
-                "opacity_default": opacity,
-                "tile_url": tile_url,
-                "tile_ready": False,
-                "attribution": "© OpenStreetMap contributors",
-            },
+            "map": map_info,
         }
     finally:
         try:
@@ -402,7 +428,8 @@ def render_lagebild_page(*, settings: Any = None) -> str:
     radius = _clamp_radius_km(getattr(settings, "lagebild_radius_km", 75))
     opacity = max(0, min(100, int(getattr(settings, "lagebild_map_opacity_default", 45) or 45)))
     return f"""
-<link rel="stylesheet" href="/static/portal/lagebild.css?v=5">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css" crossorigin="">
+<link rel="stylesheet" href="/static/portal/lagebild.css?v=6">
 <div class="lagebild" id="lagebild-root"
      data-api="/api/public/lagebild"
      data-radius="{radius}"
@@ -438,7 +465,7 @@ def render_lagebild_page(*, settings: Any = None) -> str:
   </div>
   <div class="lagebild-scope-wrap">
     <div class="lagebild-basemap" id="lagebild-basemap" aria-hidden="true"
-         data-tile-hook="pr4" data-opacity="{opacity / 100:.2f}"></div>
+         data-opacity="{opacity / 100:.2f}"></div>
     <canvas id="lagebild-canvas" width="900" height="900" aria-label="Lagebild Radar"></canvas>
     <div class="lagebild-n" aria-hidden="true">N</div>
   </div>
@@ -454,6 +481,8 @@ def render_lagebild_page(*, settings: Any = None) -> str:
   <p class="lagebild-status" id="lagebild-status" role="status">
     0 Nodes auf dem Lagebild · Letztes Paket — · 0 Pakete ohne Standort
   </p>
+  <p class="lagebild-attribution" id="lagebild-attribution" hidden></p>
 </div>
-<script src="/static/portal/lagebild-radar.js?v=5"></script>
+<script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+<script src="/static/portal/lagebild-radar.js?v=6"></script>
 """

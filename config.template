@@ -575,10 +575,20 @@ enabled = True
 access = public
 # Default radar radius in km (clamped 30–100).
 radiusKm = 75
-# Tile URL for PR-4 basemap (empty = grid only until tile cache).
-tileUrl =
-# Soft tile-cache budget in MiB for PR-4 (clamped 16–512).
+# Upstream tile templates with {z}/{x}/{y}. Empty = radar only for that portal theme.
+# Set separately for light and dark basemap (portal theme switches the layer at runtime).
+# Leave empty in the repo; put real URLs only in local config.ini / ACP (never commit them).
+# Env: HESSENBOT_TILE_URL_LIGHT / HESSENBOT_TILE_URL_DARK
+tileUrlLight =
+tileUrlDark =
+# User-Agent for upstream fetches. Empty → "hessenbot". Env: HESSENBOT_TILE_USER_AGENT
+tileUserAgent =
+# Optional attribution override (default © OpenStreetMap contributors when tiles enabled).
+tileAttribution =
+# Soft tile-cache budget in MiB under tileCacheDir (clamped 16–512); LRU trim when exceeded.
 tileCacheMb = 100
+# Local tile cache directory (relative to repo or absolute). Not committed; chmod via set-permissions.
+tileCacheDir = data/maptiles
 # Default basemap opacity percent (0–100).
 mapOpacityDefault = 45
 

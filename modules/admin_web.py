@@ -524,9 +524,11 @@ def create_app(
             )
         except Exception:
             from modules.log import logger
+            from modules.lagebild_tiles import map_payload_fields
             from modules.web_lagebild import resolve_bot_center
 
             logger.exception("System: lagebild API failed")
+            center = resolve_bot_center()
             payload = {
                 "error": "lagebild_unavailable",
                 "ts": __import__("time").time(),
@@ -535,7 +537,7 @@ def create_app(
                 "radius_km": radius_km,
                 "include_mqtt": include_mqtt,
                 "detail": detail,
-                "center": resolve_bot_center(),
+                "center": center,
                 "nodes": [],
                 "events": [],
                 "stats": {
@@ -544,15 +546,51 @@ def create_app(
                     "packets_without_position": 0,
                     "store_enabled": False,
                 },
-                "map": {
-                    "opacity_default": 45,
-                    "tile_url": "",
-                    "tile_ready": False,
-                    "attribution": "© OpenStreetMap contributors",
-                },
+                "map": map_payload_fields(
+                    center=center,
+                    radius_km=radius_km,
+                    detail=detail,
+                    opacity=45,
+                ),
             }
         resp = jsonify(payload)
         resp.headers["Cache-Control"] = "no-store"
+        return resp
+
+    @app.route("/api/public/lagebild/tiles/<int:z>/<int:x>/<int:y>.png")
+    @limiter.limit("120 per minute")
+    def api_public_lagebild_tile(z: int, x: int, y: int):
+        """Same-origin tile proxy/cache. Fail-soft 404 → radar grid only."""
+        from flask import Response
+
+        from modules.lagebild_tiles import get_tile_bytes
+        from modules.web_lagebild import lagebild_access_allowed, resolve_bot_center
+
+        if not lagebild_access_allowed(current_user=current_user):
+            return ("Forbidden", 403)
+        try:
+            radius_km = int(request.args.get("radius_km", "75"))
+        except (TypeError, ValueError):
+            radius_km = 75
+        radius_km = max(30, min(100, radius_km))
+        style = (request.args.get("style") or "light").strip().lower()
+        if style != "dark":
+            style = "light"
+        center = resolve_bot_center()
+        data = get_tile_bytes(
+            z,
+            x,
+            y,
+            lat=float(center.get("lat") or 50.0),
+            lon=float(center.get("lon") or 9.0),
+            radius_km=radius_km,
+            allow_upstream=True,
+            style=style,
+        )
+        if not data:
+            return ("", 404)
+        resp = Response(data, mimetype="image/png")
+        resp.headers["Cache-Control"] = "public, max-age=86400"
         return resp
 
     @app.route("/api/public/dashboard-live")

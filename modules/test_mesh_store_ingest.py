@@ -9,6 +9,7 @@ import tempfile
 import time
 import unittest
 from types import SimpleNamespace
+from unittest import mock
 
 from modules.mesh_store import MeshStore, MeshStoreConfig, ObservationRecord
 from modules.mesh_store import ingest as ms_ingest
@@ -203,6 +204,342 @@ class MeshStoreIngestTests(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_position_message_to_dict_latitude_i(self) -> None:
+        """Production MessageToDict uses latitudeI/longitudeI (not float latitude)."""
+        pkt = {
+            "from": 0xABC0,
+            "to": 0xFFFFFFFF,
+            "id": 401,
+            "decoded": {
+                "portnum": "POSITION_APP",
+                "position": {
+                    "latitudeI": 501000000,
+                    "longitudeI": 87000000,
+                    "altitude": 110,
+                },
+            },
+        }
+        self.assertTrue(ms_ingest.try_ingest_after_dedup(pkt))
+        self.assertGreaterEqual(
+            _wait_rows(self.store, "SELECT COUNT(*) FROM nodes WHERE node_id=43968 AND lat IS NOT NULL"),
+            1,
+        )
+        conn = self.store.connect_readonly()
+        try:
+            row = conn.execute(
+                "SELECT from_lat, from_lon FROM packet_observations WHERE packet_id=401"
+            ).fetchone()
+            self.assertAlmostEqual(float(row["from_lat"]), 50.1, places=4)
+            self.assertAlmostEqual(float(row["from_lon"]), 8.7, places=4)
+        finally:
+            conn.close()
+
+    def test_rf_text_flips_node_via_mqtt_after_mqtt_position(self) -> None:
+        """MQTT POSITION paints purple; later RF TEXT must mark node HF (via_mqtt=0)."""
+        mqtt_pos = {
+            "from": 0xBEEF,
+            "to": 0xFFFFFFFF,
+            "id": 501,
+            "via_mqtt": True,
+            "transport_mechanism": "TRANSPORT_MQTT",
+            "decoded": {
+                "portnum": "POSITION_APP",
+                "position": {"latitude": 50.05, "longitude": 8.65},
+                "viaMqtt": True,
+            },
+        }
+        self.assertTrue(ms_ingest.try_ingest_after_dedup(mqtt_pos))
+        _wait_rows(self.store, "SELECT COUNT(*) FROM nodes WHERE node_id=48879 AND via_mqtt=1")
+        rf_text = {
+            "from": 0xBEEF,
+            "to": 0xFFFFFFFF,
+            "id": 502,
+            "transport_mechanism": "TRANSPORT_LORA",
+            "decoded": {"portnum": "TEXT_MESSAGE_APP", "payload": b"hi"},
+        }
+        self.assertTrue(ms_ingest.try_ingest_after_dedup(rf_text, hop_count=0))
+        deadline = time.time() + 3.0
+        via = None
+        while time.time() < deadline:
+            conn = self.store.connect_readonly()
+            try:
+                row = conn.execute(
+                    "SELECT via_mqtt, short_name, lat FROM nodes WHERE node_id=48879"
+                ).fetchone()
+            finally:
+                conn.close()
+            if row and int(row["via_mqtt"]) == 0 and row["lat"] is not None:
+                via = 0
+                break
+            time.sleep(0.05)
+        self.assertEqual(via, 0)
+
+    def test_lora_with_via_mqtt_bit_node_stays_hf_sticky(self) -> None:
+        """W2: LoRa last-hop + ViaMQTT path bit → node HF; later MQTT does not flip purple."""
+        node_id = 0xD00D
+        lora_bridged = {
+            "from": node_id,
+            "to": 0xFFFFFFFF,
+            "id": 701,
+            "via_mqtt": True,
+            "transport_mechanism": "TRANSPORT_LORA",
+            "decoded": {
+                "portnum": "POSITION_APP",
+                "position": {"latitude": 50.2, "longitude": 8.8},
+                "viaMqtt": True,
+            },
+        }
+        self.assertTrue(ms_ingest.try_ingest_after_dedup(lora_bridged))
+        _wait_rows(
+            self.store,
+            f"SELECT COUNT(*) FROM nodes WHERE node_id={node_id} AND via_mqtt=0 AND lat IS NOT NULL",
+        )
+        # Observation still records path bit.
+        conn = self.store.connect_readonly()
+        try:
+            obs = conn.execute(
+                "SELECT via_mqtt FROM packet_observations WHERE packet_id=701"
+            ).fetchone()
+            self.assertEqual(int(obs["via_mqtt"]), 1)
+        finally:
+            conn.close()
+        mqtt_later = {
+            "from": node_id,
+            "to": 0xFFFFFFFF,
+            "id": 702,
+            "via_mqtt": True,
+            "transport_mechanism": "TRANSPORT_MQTT",
+            "decoded": {"portnum": "TEXT_MESSAGE_APP", "payload": b"m", "viaMqtt": True},
+        }
+        self.assertTrue(ms_ingest.try_ingest_after_dedup(mqtt_later, hop_count=1))
+        deadline = time.time() + 3.0
+        while time.time() < deadline:
+            conn = self.store.connect_readonly()
+            try:
+                row = conn.execute(
+                    f"SELECT via_mqtt, last_heard_rf, last_heard_mqtt "
+                    f"FROM nodes WHERE node_id={node_id}"
+                ).fetchone()
+            finally:
+                conn.close()
+            if (
+                row is not None
+                and int(row["via_mqtt"]) == 0
+                and row["last_heard_rf"] is not None
+                and row["last_heard_mqtt"] is not None
+            ):
+                return
+            time.sleep(0.05)
+        self.fail("expected sticky HF + both last_heard_rf/mqtt after MQTT follow-up")
+
+    def test_dual_path_rf_then_mqtt_keeps_both_timestamps(self) -> None:
+        """Production order RF→MQTT: sticky via=0, both path timestamps set."""
+        node_id = 0xA11
+        t0 = time.time()
+        rf = {
+            "from": node_id,
+            "to": 0xFFFFFFFF,
+            "id": 801,
+            "rxTime": t0 - 5,
+            "transport_mechanism": "TRANSPORT_LORA",
+            "decoded": {
+                "portnum": "POSITION_APP",
+                "position": {"latitude": 50.15, "longitude": 8.70},
+            },
+        }
+        self.assertTrue(ms_ingest.try_ingest_after_dedup(rf))
+        _wait_rows(
+            self.store,
+            f"SELECT COUNT(*) FROM nodes WHERE node_id={node_id} AND last_heard_rf IS NOT NULL",
+        )
+        mqtt = {
+            "from": node_id,
+            "to": 0xFFFFFFFF,
+            "id": 802,
+            "rxTime": t0,
+            "via_mqtt": True,
+            "transport_mechanism": "TRANSPORT_MQTT",
+            "decoded": {
+                "portnum": "TEXT_MESSAGE_APP",
+                "payload": b"x",
+                "viaMqtt": True,
+            },
+        }
+        self.assertTrue(ms_ingest.try_ingest_after_dedup(mqtt, hop_count=1))
+        deadline = time.time() + 3.0
+        row = None
+        while time.time() < deadline:
+            conn = self.store.connect_readonly()
+            try:
+                row = conn.execute(
+                    "SELECT via_mqtt, last_heard_rf, last_heard_mqtt, last_heard "
+                    f"FROM nodes WHERE node_id={node_id}"
+                ).fetchone()
+            finally:
+                conn.close()
+            if row and row["last_heard_mqtt"] is not None and int(row["via_mqtt"]) == 0:
+                break
+            time.sleep(0.05)
+        self.assertIsNotNone(row)
+        self.assertEqual(int(row["via_mqtt"]), 0)
+        self.assertAlmostEqual(float(row["last_heard_rf"]), t0 - 5, places=1)
+        self.assertAlmostEqual(float(row["last_heard_mqtt"]), t0, places=1)
+        self.assertGreaterEqual(float(row["last_heard"]), float(row["last_heard_mqtt"]))
+
+    def test_dual_path_mqtt_then_rf_keeps_both_timestamps(self) -> None:
+        """Production order MQTT→RF: via flips to 0, both path timestamps set."""
+        node_id = 0xA22
+        t0 = time.time()
+        mqtt = {
+            "from": node_id,
+            "to": 0xFFFFFFFF,
+            "id": 811,
+            "rxTime": t0 - 8,
+            "via_mqtt": True,
+            "transport_mechanism": "TRANSPORT_MQTT",
+            "decoded": {
+                "portnum": "POSITION_APP",
+                "position": {"latitude": 50.16, "longitude": 8.71},
+                "viaMqtt": True,
+            },
+        }
+        self.assertTrue(ms_ingest.try_ingest_after_dedup(mqtt))
+        _wait_rows(
+            self.store,
+            f"SELECT COUNT(*) FROM nodes WHERE node_id={node_id} AND via_mqtt=1 "
+            "AND last_heard_mqtt IS NOT NULL",
+        )
+        rf = {
+            "from": node_id,
+            "to": 0xFFFFFFFF,
+            "id": 812,
+            "rxTime": t0,
+            "transport_mechanism": "TRANSPORT_LORA",
+            "decoded": {"portnum": "TEXT_MESSAGE_APP", "payload": b"y"},
+        }
+        self.assertTrue(ms_ingest.try_ingest_after_dedup(rf, hop_count=0))
+        deadline = time.time() + 3.0
+        row = None
+        while time.time() < deadline:
+            conn = self.store.connect_readonly()
+            try:
+                row = conn.execute(
+                    "SELECT via_mqtt, last_heard_rf, last_heard_mqtt "
+                    f"FROM nodes WHERE node_id={node_id}"
+                ).fetchone()
+            finally:
+                conn.close()
+            if row and int(row["via_mqtt"]) == 0 and row["last_heard_rf"] is not None:
+                break
+            time.sleep(0.05)
+        self.assertIsNotNone(row)
+        self.assertEqual(int(row["via_mqtt"]), 0)
+        self.assertAlmostEqual(float(row["last_heard_mqtt"]), t0 - 8, places=1)
+        self.assertAlmostEqual(float(row["last_heard_rf"]), t0, places=1)
+
+    def test_nodedb_uncached_call_count_below_packet_count(self) -> None:
+        """W1: many TEXTs for one node → uncached NodeDB scan ≪ packet count."""
+        calls = {"n": 0}
+
+        def _uncached(_nid: int):
+            calls["n"] += 1
+            return {"lat": 50.01, "lon": 8.01, "short_name": "TTL"}
+
+        with mock.patch.object(
+            ms_ingest, "_lookup_radio_nodedb_uncached", side_effect=_uncached
+        ):
+            for i in range(12):
+                self.assertTrue(
+                    ms_ingest.try_ingest_after_dedup(
+                        {
+                            "from": 0xABC1,
+                            "to": 0xFFFFFFFF,
+                            "id": 800 + i,
+                            "transport_mechanism": "TRANSPORT_LORA",
+                            "decoded": {"portnum": "TEXT_MESSAGE_APP", "payload": b"x"},
+                        },
+                        hop_count=0,
+                    )
+                )
+        self.assertEqual(calls["n"], 1)
+        _wait_rows(
+            self.store,
+            "SELECT COUNT(*) FROM packet_observations WHERE from_id=43969",
+            min_count=12,
+        )
+
+    def test_unicast_sets_to_lat_lon(self) -> None:
+        """K1: unicast destination with known coords gets to_lat/to_lon."""
+        ms_ingest.remember_local_position(0x1110, 50.10, 8.60)
+        ms_ingest.remember_local_position(0x2220, 50.20, 8.70)
+        pkt = {
+            "from": 0x1110,
+            "to": 0x2220,
+            "id": 901,
+            "transport_mechanism": "TRANSPORT_LORA",
+            "decoded": {"portnum": "TEXT_MESSAGE_APP", "payload": b"dm"},
+        }
+        with mock.patch.object(ms_ingest, "lookup_radio_nodedb", return_value={}):
+            self.assertTrue(ms_ingest.try_ingest_after_dedup(pkt, hop_count=0))
+        deadline = time.time() + 3.0
+        while time.time() < deadline:
+            conn = self.store.connect_readonly()
+            try:
+                row = conn.execute(
+                    "SELECT from_lat, to_lat, to_lon FROM packet_observations "
+                    "WHERE packet_id=901"
+                ).fetchone()
+            finally:
+                conn.close()
+            if row and row["to_lat"] is not None:
+                self.assertAlmostEqual(float(row["from_lat"]), 50.10, places=4)
+                self.assertAlmostEqual(float(row["to_lat"]), 50.20, places=4)
+                self.assertAlmostEqual(float(row["to_lon"]), 8.70, places=4)
+                return
+            time.sleep(0.05)
+        self.fail("expected to_lat/to_lon on unicast observation")
+
+    def test_rf_text_uses_nodedb_position_without_position_app(self) -> None:
+        """Funk without POSITION_APP still gets coords from live radio NodeDB."""
+        with mock.patch.object(
+            ms_ingest,
+            "lookup_radio_nodedb",
+            return_value={
+                "lat": 50.11,
+                "lon": 8.71,
+                "short_name": "HF1",
+                "role": 0,
+            },
+        ):
+            pkt = {
+                "from": 0xCAFE,
+                "to": 0xFFFFFFFF,
+                "id": 601,
+                "transport_mechanism": "TRANSPORT_LORA",
+                "decoded": {"portnum": "TEXT_MESSAGE_APP", "payload": b"ping"},
+            }
+            self.assertTrue(ms_ingest.try_ingest_after_dedup(pkt, hop_count=1))
+            deadline = time.time() + 3.0
+            while time.time() < deadline:
+                conn = self.store.connect_readonly()
+                try:
+                    obs = conn.execute(
+                        "SELECT from_lat, from_lon, via_mqtt FROM packet_observations "
+                        "WHERE packet_id=601"
+                    ).fetchone()
+                    node = conn.execute(
+                        "SELECT short_name, via_mqtt, lat FROM nodes WHERE node_id=51966"
+                    ).fetchone()
+                finally:
+                    conn.close()
+                if obs and obs["from_lat"] is not None and node and node["short_name"] == "HF1":
+                    self.assertAlmostEqual(float(obs["from_lat"]), 50.11, places=4)
+                    self.assertEqual(int(obs["via_mqtt"]), 0)
+                    self.assertEqual(int(node["via_mqtt"]), 0)
+                    return
+                time.sleep(0.05)
+            self.fail("expected NodeDB geo + shortName on RF text observation")
+
     def test_nodeinfo_role_hw_enum_names(self) -> None:
         """Live Meshtastic MessageToDict uses enum names, not ints (review W1)."""
         self.assertEqual(ms_ingest.parse_node_role("ROUTER"), 2)
@@ -346,7 +683,10 @@ class MeshStoreIngestTests(unittest.TestCase):
             conn.close()
 
     def test_queue_overflow_drops(self) -> None:
-        # Tiny queue; flood without waiting for flush.
+        # Writer drains into an in-memory batch immediately; pin a full queue so
+        # put_nowait raises Full (production backpressure path).
+        import queue as queue_mod
+
         self.store.stop(timeout=5)
         ms_ingest.reset_ingest_state_for_tests()
         small = MeshStore(
@@ -354,30 +694,42 @@ class MeshStoreIngestTests(unittest.TestCase):
                 enabled=True,
                 db_path=os.path.join(self._td.name, "overflow.db"),
                 queue_maxsize=5,
-                flush_interval_s=60.0,  # do not drain during flood
+                flush_interval_s=60.0,
                 batch_size=1000,
             )
         )
         self.assertTrue(small.start())
         ms_ingest.bind_store(small)
-        # Pause writer by filling queue faster than flush (flush_interval high).
-        ok = 0
-        for i in range(40):
-            if ms_ingest.try_ingest_after_dedup(
+        # Stop writer so it cannot race the stub queue.
+        small._stop.set()
+        if small._thread is not None:
+            small._thread.join(timeout=2.0)
+
+        class _AlwaysFull:
+            def put_nowait(self, _item):
+                raise queue_mod.Full
+
+            def get(self, timeout=None):
+                raise queue_mod.Empty
+
+            def get_nowait(self):
+                raise queue_mod.Empty
+
+        small._q = _AlwaysFull()  # type: ignore[assignment]
+        with mock.patch.object(ms_ingest, "lookup_radio_nodedb", return_value={}):
+            ok = ms_ingest.try_ingest_after_dedup(
                 {
-                    "from": 1000 + i,
-                    "id": 1000 + i,
+                    "from": 1000,
+                    "id": 1000,
                     "decoded": {"portnum": "TEXT_MESSAGE_APP", "payload": b"z"},
                 },
                 hop_count=0,
-            ):
-                ok += 1
+            )
         self.assertGreater(small.dropped_count, 0)
-        self.assertLess(ok, 40)
+        self.assertFalse(ok)
         small.stop(timeout=5)
-        # Restore primary store binding for tearDown.
         ms_ingest.bind_store(self.store)
-        self.store = small  # tearDown stops this
+        self.store = small
 
     def test_retention_tick_interval(self) -> None:
         settings = SimpleNamespace(
