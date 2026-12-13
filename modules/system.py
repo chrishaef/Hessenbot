@@ -4575,6 +4575,15 @@ async def dataPersistenceLoop():
     while True:
         await asyncio.sleep(dataPersistence_interval)
         saveAllData()
+        # Mesh-store retention (N4): same loop; interval gated inside retention_tick.
+        try:
+            from modules import settings as _settings
+            from modules.mesh_store.ingest import retention_tick
+
+            if getattr(_settings, "mesh_store_enabled", False):
+                retention_tick(_settings)
+        except Exception as e:
+            logger.debug(f"Persistence: mesh_store retention tick failed: {e}")
 
 def exit_handler() -> None:
     """Orderly shutdown: close interfaces, persist data, stop the event loop.

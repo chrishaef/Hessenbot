@@ -272,12 +272,13 @@ BEHAVIOR: Dict[TooltipKey, str] = {
     ("dataPersistence", "enabled"): "True: BBS/Umfragen/Leaderboard werden periodisch auf Disk gesichert.",
     ("dataPersistence", "interval"): "Sekunden zwischen automatischen Speicher-Läufen.",
     # ── meshStore ──
-    ("meshStore", "enabled"): "True: Mesh-Store-DB bereitstellen (Schema/Writer). Nutzung zum Speichern von Beobachtungen folgt mit dem Ingest; Default False ändert nichts.",
+    ("meshStore", "enabled"): "True: Mesh-Store-DB und RX-Ingest (Beobachtungen/Nodes/Traceroute/Telemetrie) aktiv. Default False ändert nichts.",
     ("meshStore", "db"): "Pfad zur Mesh-Store-Datei (relativ zum Repo oder absolut). Nicht committen.",
     ("meshStore", "maxMb"): "Obergrenze der DB-Größe in MiB (16–32768); bei Überschreitung älteste Zeilen löschen und Speicher freigeben.",
     ("meshStore", "packetRetainDays"): "Wie viele Tage Paket-Beobachtungen und Traceroutes behalten werden (1–3650).",
     ("meshStore", "telemetryRetainDays"): "Wie viele Tage Telemetrie-Samples behalten werden (1–3650).",
     ("meshStore", "telemetryRawRetainHours"): "Roh-Fenster in Stunden für spätere Verdichtung (aktuell nur Config-Reserve).",
+    ("meshStore", "retentionIntervalSeconds"): "Sekunden zwischen Retention/Trim-Läufen (60–604800). Läuft mit dem Persistence-Pfad.",
     # ── webAdmin ──
     ("webAdmin", "enabled"): "True: Web-UI unter /admin (Login); / zeigt öffentliche Statistik.",
     ("webAdmin", "host"): "IP, an die der Webserver bindet (0.0.0.0 = von überall erreichbar).",

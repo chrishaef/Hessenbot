@@ -113,6 +113,7 @@ class MeshStoreConfig:
     packet_retain_days: int = 30
     telemetry_retain_days: int = 90
     telemetry_raw_retain_hours: int = 72
+    retention_interval_seconds: int = 3600
     queue_maxsize: int = 10_000
     batch_size: int = 100
     flush_interval_s: float = 0.5
@@ -186,6 +187,13 @@ def config_from_module_settings(settings: Any) -> MeshStoreConfig:
         telemetry_retain_days=max(1, int(getattr(settings, "mesh_store_telemetry_retain_days", 90) or 90)),
         telemetry_raw_retain_hours=max(
             1, int(getattr(settings, "mesh_store_telemetry_raw_retain_hours", 72) or 72)
+        ),
+        retention_interval_seconds=max(
+            60,
+            min(
+                86400 * 7,
+                int(getattr(settings, "mesh_store_retention_interval_seconds", 3600) or 3600),
+            ),
         ),
     )
 
