@@ -7,7 +7,7 @@ flash NodeDB (meshtasticd / interface.nodes), which is size-limited and can
 evict nodes — this file is the long-term backup for names and keys.
 
 Cleanup policy: only drop entries older than NODE_DB_MAX_AGE_DAYS when the
-total number of entries exceeds NODE_DB_MIN_SIZE (1000).
+total number of entries exceeds NODE_DB_MIN_SIZE (2000).
 """
 
 from typing import Optional
@@ -22,7 +22,7 @@ from modules.log import logger
 from modules.paths import ensure_parent_dir, path_in_repo
 
 NODE_DB_PATH = "data/nodedb.json"
-NODE_DB_MIN_SIZE = 1000
+NODE_DB_MIN_SIZE = 2000
 NODE_DB_MAX_AGE_DAYS = 60
 
 _nodedb: dict = {}      # str(node_id_int) -> entry dict

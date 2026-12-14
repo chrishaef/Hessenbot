@@ -9,6 +9,7 @@ from typing import Any, Optional
 
 from modules.log import logger
 from modules.mesh_store.store import (
+    AckRecord,
     MeshStore,
     NodeRecord,
     ObservationRecord,
@@ -18,7 +19,9 @@ from modules.mesh_store.store import (
     reset_default_store_for_tests,
 )
 
-# Locally heard positions only (POSITION_APP). Never filled from mesh map / nodes.json.
+# Locally heard positions only (POSITION_APP). Never filled from nodes.json dumps;
+# MAP_REPORT_APP packets the bot itself receives (usually via MQTT) go to the
+# nodes table as position_src='map_report' but not into this live cache.
 _local_positions: dict[int, tuple[float, float, float]] = {}
 _local_pos_lock = threading.Lock()
 # Short-TTL caches so RX ingest does not scan NodeDB / open SQLite every packet (W1).
@@ -37,6 +40,7 @@ _PORT_LABELS = {
     "POSITION_APP": "POSITION",
     "TELEMETRY_APP": "TELEMETRY",
     "TRACEROUTE_APP": "TRACEROUTE",
+    "MAP_REPORT_APP": "MAP_REPORT",
 }
 
 _DEVICE_METRICS = (
@@ -560,6 +564,27 @@ def ingest_own_tx(
         return False
 
 
+def record_ack_outcome(
+    packet_id: Any, *, ok: bool, pki: bool = False, ts: Optional[float] = None
+) -> bool:
+    """Mesh-ACK/NAK for an own send → ack_state on the TX observation.
+
+    Never raises (called from the onResponse callback path).
+    """
+    try:
+        store = _active_store()
+        pid = _as_int(packet_id)
+        if store is None or pid is None:
+            return False
+        state = "delivered" if ok else ("pki" if pki else "failed")
+        return store.enqueue_ack(
+            AckRecord(packet_id=pid, state=state, ts=float(ts) if ts else time.time())
+        )
+    except Exception:
+        logger.debug("System: mesh_store ack ingest failed", exc_info=True)
+        return False
+
+
 def _hops_from_packet(packet: dict, hop_count: Optional[int] = None) -> Optional[int]:
     if hop_count is not None:
         try:
@@ -787,6 +812,58 @@ def ingest_nodeinfo(packet: dict) -> bool:
     )
 
 
+def _map_report_dict(packet: dict) -> dict:
+    decoded = packet.get("decoded") if isinstance(packet.get("decoded"), dict) else {}
+    for key in ("mapreport", "mapReport", "map_report"):
+        mr = decoded.get(key)
+        if isinstance(mr, dict):
+            return mr
+    return {}
+
+
+def ingest_map_report(packet: dict) -> bool:
+    """MAP_REPORT_APP (meist via MQTT): Name/Rolle/Position als Kartenquelle.
+
+    Coarse position (positionPrecision), stored with position_src='map_report'.
+    A locally heard POSITION_APP fix later overwrites it (same upsert path).
+    """
+    store = _active_store()
+    if store is None:
+        return False
+    from_id = _as_int(packet.get("from"))
+    if from_id is None:
+        return False
+    mr = _map_report_dict(packet)
+    lat, lon, alt = _coords_from_position_dict(mr)
+    ts = _packet_ts(packet)
+    via_node = _node_via_mqtt_int(packet)
+    role_i = parse_node_role(mr.get("role"))
+    hw_i = parse_hw_model(mr.get("hwModel", mr.get("hw_model")))
+    short = mr.get("shortName") or mr.get("short_name")
+    long_n = mr.get("longName") or mr.get("long_name")
+    store.enqueue_upsert_node(
+        NodeRecord(
+            node_id=from_id,
+            short_name=short,
+            long_name=long_n,
+            role=role_i,
+            hw_model=hw_i,
+            lat=lat,
+            lon=lon,
+            alt=alt,
+            position_src="map_report" if lat is not None and lon is not None else None,
+            position_ts=ts if lat is not None and lon is not None else None,
+            via_mqtt=via_node,
+            last_heard=ts,
+        )
+    )
+    if lat is None or lon is None:
+        lat, lon = _observation_geo(from_id)
+    return _enqueue_observation(
+        store, packet, port="MAP_REPORT", from_lat=lat, from_lon=lon
+    )
+
+
 def ingest_position(packet: dict) -> bool:
     store = _active_store()
     if store is None:
@@ -1008,6 +1085,7 @@ def try_ingest_after_dedup(
                 4: "NODEINFO_APP",
                 70: "TRACEROUTE_APP",
                 67: "TELEMETRY_APP",
+                73: "MAP_REPORT_APP",
             }
             portnum = _PORT_INT.get(portnum, str(portnum))
         else:
@@ -1022,6 +1100,8 @@ def try_ingest_after_dedup(
             return ingest_telemetry(packet)
         if portnum == "TRACEROUTE_APP":
             return ingest_traceroute(packet)
+        if portnum == "MAP_REPORT_APP":
+            return ingest_map_report(packet)
         return False
     except Exception:
         logger.debug("System: mesh_store ingest failed", exc_info=True)

@@ -958,5 +958,152 @@ class MeshStoreIngestTests(unittest.TestCase):
             conn.close()
 
 
+class _IngestHarness(unittest.TestCase):
+    """Own store per test, without inheriting MeshStoreIngestTests' test methods."""
+
+    def setUp(self) -> None:
+        ms_ingest.reset_ingest_state_for_tests()
+        self._td = tempfile.TemporaryDirectory()
+        self.path = os.path.join(self._td.name, "mesh_store.db")
+        self.store = MeshStore(
+            MeshStoreConfig(
+                enabled=True,
+                db_path=self.path,
+                flush_interval_s=0.05,
+                batch_size=20,
+                queue_maxsize=50,
+                retention_interval_seconds=60,
+            )
+        )
+        self.assertTrue(self.store.start())
+        ms_ingest.bind_store(self.store)
+
+    def tearDown(self) -> None:
+        self.store.stop(timeout=5)
+        ms_ingest.reset_ingest_state_for_tests()
+        self._td.cleanup()
+
+
+class MapReportIngestTests(_IngestHarness):
+    def test_map_report_position_and_identity(self) -> None:
+        pkt = {
+            "from": 0xA1,
+            "to": 0xFFFFFFFF,
+            "id": 77,
+            "via_mqtt": True,
+            "transport_mechanism": "TRANSPORT_MQTT",
+            "decoded": {
+                "portnum": "MAP_REPORT_APP",
+                "mapreport": {
+                    "longName": "Mapper Eins",
+                    "shortName": "MP1",
+                    "role": "ROUTER",
+                    "latitudeI": 501100000,
+                    "longitudeI": 87000000,
+                },
+            },
+        }
+        self.assertTrue(ms_ingest.try_ingest_after_dedup(pkt))
+        self.assertGreaterEqual(
+            _wait_rows(
+                self.store,
+                "SELECT COUNT(*) FROM packet_observations WHERE port='MAP_REPORT' AND from_id=161",
+            ),
+            1,
+        )
+        conn = self.store.connect_readonly()
+        try:
+            row = conn.execute(
+                "SELECT short_name, role, lat, lon, position_src, via_mqtt "
+                "FROM nodes WHERE node_id=161"
+            ).fetchone()
+            self.assertEqual(row["short_name"], "MP1")
+            self.assertEqual(int(row["role"]), 2)
+            self.assertAlmostEqual(float(row["lat"]), 50.11, places=3)
+            self.assertAlmostEqual(float(row["lon"]), 8.70, places=3)
+            self.assertEqual(row["position_src"], "map_report")
+            self.assertEqual(int(row["via_mqtt"]), 1)
+        finally:
+            conn.close()
+
+    def test_map_report_without_coords_still_observed(self) -> None:
+        pkt = {
+            "from": 0xA2,
+            "to": 0xFFFFFFFF,
+            "id": 78,
+            "via_mqtt": True,
+            "decoded": {
+                "portnum": "MAP_REPORT_APP",
+                "mapReport": {"shortName": "MP2"},
+            },
+        }
+        self.assertTrue(ms_ingest.try_ingest_after_dedup(pkt))
+        self.assertGreaterEqual(
+            _wait_rows(
+                self.store,
+                "SELECT COUNT(*) FROM packet_observations WHERE port='MAP_REPORT' AND from_id=162",
+            ),
+            1,
+        )
+        conn = self.store.connect_readonly()
+        try:
+            row = conn.execute(
+                "SELECT lat, position_src FROM nodes WHERE node_id=162"
+            ).fetchone()
+            self.assertIsNone(row["lat"])
+            self.assertIsNone(row["position_src"])
+        finally:
+            conn.close()
+
+
+class AckOutcomeTests(_IngestHarness):
+    def _send_own_tx(self, packet_id: int) -> None:
+        self.assertTrue(
+            ms_ingest.ingest_own_tx(
+                from_id=0xB07,
+                to_id=0xA1,
+                port="TEXT_MESSAGE",
+                packet_id=packet_id,
+            )
+        )
+        self.assertGreaterEqual(
+            _wait_rows(
+                self.store,
+                f"SELECT COUNT(*) FROM packet_observations WHERE packet_id={packet_id}",
+            ),
+            1,
+        )
+
+    def test_ack_delivered_updates_observation(self) -> None:
+        self._send_own_tx(9001)
+        self.assertTrue(ms_ingest.record_ack_outcome(9001, ok=True))
+        self.assertGreaterEqual(
+            _wait_rows(
+                self.store,
+                "SELECT COUNT(*) FROM packet_observations "
+                "WHERE packet_id=9001 AND ack_state='delivered' AND ack_ts IS NOT NULL",
+            ),
+            1,
+        )
+
+    def test_ack_pki_failure_state(self) -> None:
+        self._send_own_tx(9002)
+        self.assertTrue(ms_ingest.record_ack_outcome(9002, ok=False, pki=True))
+        self.assertGreaterEqual(
+            _wait_rows(
+                self.store,
+                "SELECT COUNT(*) FROM packet_observations "
+                "WHERE packet_id=9002 AND ack_state='pki'",
+            ),
+            1,
+        )
+
+    def test_ack_without_store_or_id_is_noop(self) -> None:
+        self.assertFalse(ms_ingest.record_ack_outcome(None, ok=True))
+        ms_ingest.bind_store(None)
+        self.assertFalse(ms_ingest.record_ack_outcome(9003, ok=True))
+        ms_ingest.bind_store(self.store)
+
+
 if __name__ == "__main__":
     unittest.main()
