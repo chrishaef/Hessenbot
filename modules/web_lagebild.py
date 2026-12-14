@@ -813,6 +813,10 @@ def render_lagebild_page(*, settings: Any = None) -> str:
       <input type="range" id="lagebild-map-opacity" min="0" max="100" step="5" value="{opacity}">
     </div>
     <div class="lagebild-ctrl lagebild-ctrl--grow">
+      <label for="lagebild-detail" id="lagebild-detail-label">Detail 100 %</label>
+      <input type="range" id="lagebild-detail" min="0" max="100" step="5" value="100">
+    </div>
+    <div class="lagebild-ctrl lagebild-ctrl--grow">
       <label for="lagebild-radius" id="lagebild-radius-label">Radius {radius} km</label>
       <input type="range" id="lagebild-radius" min="30" max="180" step="5" value="{radius}">
     </div>
@@ -859,5 +863,5 @@ def render_lagebild_page(*, settings: Any = None) -> str:
 <script src="/static/portal/lagebild-geo.js?v=14"></script>
 <script src="/static/portal/lagebild-map-life.js?v=14"></script>
 <script src="/static/portal/lagebild-vector-layers.js?v=14"></script>
-<script src="/static/portal/lagebild-radar.js?v=20"></script>
+<script src="/static/portal/lagebild-radar.js?v=21"></script>
 """

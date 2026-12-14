@@ -13,8 +13,15 @@
   var windowLabel = document.getElementById("lagebild-window-label");
   var mapEl = document.getElementById("lagebild-map-opacity");
   var mapLabel = document.getElementById("lagebild-map-label");
-  // Detail slider removed: CRT phosphor style is fixed; API still gets detail=100.
-  var DETAIL_FIXED = 100;
+  var detailEl = document.getElementById("lagebild-detail");
+  var detailLabel = document.getElementById("lagebild-detail-label");
+  // 0 ist ein gültiger Wert — nie `Number(x) || default` (0 wäre falsy → Default).
+  function detailValue() {
+    if (!detailEl) return 100;
+    var d = Number(detailEl.value);
+    if (!isFinite(d)) return 100;
+    return Math.max(0, Math.min(100, d));
+  }
   var radiusEl = document.getElementById("lagebild-radius");
   var radiusLabel = document.getElementById("lagebild-radius-label");
   var mqttEl = document.getElementById("lagebild-mqtt");
@@ -144,56 +151,104 @@
     return Math.sqrt(dx * dx + dy * dy);
   }
 
-  // Ortsnamen für Cluster-Beschriftung (Hessen + nahes Umland).
-  var PLACES = [
-    ["Rhein-Main", 50.08, 8.7],
-    ["Wiesbaden", 50.08, 8.24],
-    ["Mainz", 50.0, 8.27],
-    ["Darmstadt", 49.87, 8.65],
-    ["Bergstraße", 49.64, 8.64],
-    ["Odenwald", 49.68, 9.0],
-    ["Aschaffenburg", 49.98, 9.15],
-    ["Hanau", 50.13, 8.92],
-    ["Main-Kinzig", 50.2, 9.19],
-    ["Wetterau", 50.34, 8.75],
-    ["Hochtaunus", 50.28, 8.57],
-    ["Limburg", 50.39, 8.06],
-    ["Rheingau", 49.98, 7.93],
-    ["Gießen", 50.58, 8.68],
-    ["Wetzlar", 50.55, 8.5],
-    ["Lahn-Dill", 50.74, 8.29],
-    ["Marburg", 50.81, 8.77],
-    ["Vogelsberg", 50.64, 9.39],
-    ["Fulda", 50.55, 9.68],
-    ["Bad Hersfeld", 50.87, 9.71],
-    ["Schwalm-Eder", 50.93, 9.21],
-    ["Kassel", 51.32, 9.49],
-    ["Waldeck", 51.27, 8.87],
-    ["Werra-Meißner", 51.19, 10.05],
+  // Cluster-Beschriftung: Landschaften / Regionen / Kreisnamen — bewusst KEINE Städte.
+  var REGIONS = [
+    ["Rhein-Main", 50.1, 8.68],
+    ["Main-Taunus", 50.09, 8.45],
+    ["Rheingau", 50.02, 8.02],
+    ["Untertaunus", 50.19, 8.15],
+    ["Hochtaunus", 50.24, 8.52],
+    ["Usinger Land", 50.35, 8.5],
+    ["Goldener Grund", 50.33, 8.22],
+    ["Lahntal", 50.47, 8.25],
+    ["Westerwald", 50.62, 8.12],
+    ["Lahn-Dill", 50.62, 8.38],
+    ["Hinterland", 50.85, 8.5],
+    ["Mittelhessen", 50.58, 8.68],
+    ["Lahnberge", 50.8, 8.82],
+    ["Burgwald", 50.97, 8.8],
+    ["Wetterau", 50.36, 8.82],
+    ["Vogelsberg", 50.52, 9.23],
+    ["Kinzigtal", 50.27, 9.35],
+    ["Spessart", 50.08, 9.38],
+    ["Untermain", 50.06, 8.98],
+    ["Ried", 49.83, 8.45],
+    ["Bergstraße", 49.68, 8.63],
+    ["Vorderer Odenwald", 49.8, 8.82],
+    ["Odenwald", 49.62, 8.98],
+    ["Osthessen", 50.58, 9.68],
+    ["Rhön", 50.5, 9.93],
+    ["Knüll", 50.92, 9.43],
+    ["Schwalm", 50.9, 9.2],
+    ["Schwalm-Eder", 51.07, 9.35],
+    ["Waldhessen", 50.88, 9.72],
+    ["Seulingswald", 50.9, 9.9],
+    ["Kellerwald", 51.07, 9.03],
+    ["Waldecker Land", 51.28, 8.92],
+    ["Upland", 51.3, 8.63],
+    ["Habichtswald", 51.32, 9.37],
+    ["Nordhessen", 51.31, 9.5],
+    ["Reinhardswald", 51.52, 9.5],
+    ["Kaufunger Wald", 51.3, 9.75],
+    ["Meißner", 51.22, 9.86],
+    ["Werratal", 51.19, 10.06],
+    ["Ringgau", 51.07, 10.07],
+    // Nachbarregionen (grenznah)
+    ["Rheinhessen", 49.88, 8.15],
+    ["Kurpfalz", 49.45, 8.55],
+    ["Mittelrhein", 50.2, 7.65],
+    ["Siegerland", 50.87, 8.02],
+    ["Wittgenstein", 51.05, 8.4],
+    ["Sauerland", 51.2, 8.4],
+    ["Eichsfeld", 51.38, 10.17],
+    ["Südniedersachsen", 51.53, 9.93],
   ];
+  var REGION_MAX_KM = 45;
+  var CLUSTER_MIN_SIZE = 3;
+  var COMPASS = ["N", "NO", "O", "SO", "S", "SW", "W", "NW"];
 
-  function placeNameFor(lat, lon) {
-    var best = null;
-    var bestKm = 1e9;
-    for (var i = 0; i < PLACES.length; i++) {
-      var d = kmDist(lat, lon, PLACES[i][1], PLACES[i][2]);
-      if (d < bestKm) {
-        bestKm = d;
-        best = PLACES[i][0];
-      }
-    }
-    return bestKm <= 35 ? best : null;
+  // Himmelsrichtung von A nach B (8 Sektoren, deutsch abgekürzt).
+  function compassDir(aLat, aLon, bLat, bLon) {
+    var kx = Math.cos((((aLat + bLat) / 2) * Math.PI) / 180);
+    var ang = (Math.atan2((bLon - aLon) * kx, bLat - aLat) * 180) / Math.PI;
+    return COMPASS[Math.round(((ang + 360) % 360) / 45) % 8];
   }
 
-  var CLUSTER_MIN_WINDOW_MIN = 30; // langer Decay → clustern
-  var CLUSTER_MIN_SIZE = 4;
+  function regionFor(lat, lon) {
+    var best = null;
+    var bestKm = 1e9;
+    for (var i = 0; i < REGIONS.length; i++) {
+      var d = kmDist(lat, lon, REGIONS[i][1], REGIONS[i][2]);
+      if (d < bestKm) {
+        bestKm = d;
+        best = REGIONS[i];
+      }
+    }
+    return bestKm <= REGION_MAX_KM ? best : null;
+  }
 
-  // Greedy-Distanz-Clustering; Cache pro Payload/Radius/Fenster.
-  function computeClusters(payload, radiusKm) {
-    var key = String(payload.ts || 0) + "|" + radiusKm + "|" + windowMinutes();
-    if (state.clusterCache.key === key) return state.clusterCache;
+  // Zielzahl sichtbarer Einzel-Blips: mehr Detail → mehr Einzelnodes (20…80).
+  function clusterBudget() {
+    return Math.round(20 + detailValue() * 0.6);
+  }
+
+  // Dynamisches Clustering nach Node-Anzahl:
+  //  - unter dem Budget: keine Cluster, jede Node einzeln
+  //  - darüber: Distanz-Cluster, deren Zellgröße mit der Überlast wächst;
+  //    eingeklappt wird ab einer Mindestgröße, die mit der Überlast sinkt.
+  // Weniger Nodes (kürzeres Fenster, kleinerer Radius) → Cluster lösen sich auf.
+  function computeClusters(payload, radiusKm, center) {
     var nodes = payload.nodes || [];
-    var clusterKm = Math.max(8, radiusKm / 9);
+    var budget = clusterBudget();
+    var key = String(payload.ts || 0) + "|" + radiusKm + "|" + budget;
+    if (state.clusterCache.key === key) return state.clusterCache;
+    var empty = { key: key, collapsed: [], skip: {} };
+    if (nodes.length <= budget) {
+      state.clusterCache = empty;
+      return empty;
+    }
+    var overload = nodes.length / Math.max(1, budget);
+    var cellKm = (radiusKm / 10) * Math.max(1, Math.min(3, Math.sqrt(overload)));
     var clusters = [];
     var i, j;
     for (i = 0; i < nodes.length; i++) {
@@ -201,41 +256,58 @@
       if (n.lat == null || n.lon == null) continue;
       var hit = null;
       for (j = 0; j < clusters.length; j++) {
-        if (kmDist(n.lat, n.lon, clusters[j].lat, clusters[j].lon) <= clusterKm) {
+        if (kmDist(n.lat, n.lon, clusters[j].lat, clusters[j].lon) <= cellKm) {
           hit = clusters[j];
           break;
         }
       }
       if (!hit) {
-        hit = { lat: n.lat, lon: n.lon, members: [], latest: null };
+        hit = { lat: n.lat, lon: n.lon, sumLat: 0, sumLon: 0, members: [], latest: null };
         clusters.push(hit);
       }
       hit.members.push(n);
-      // Zentroid nachführen
-      var cLat = 0;
-      var cLon = 0;
-      for (j = 0; j < hit.members.length; j++) {
-        cLat += hit.members[j].lat;
-        cLon += hit.members[j].lon;
-      }
-      hit.lat = cLat / hit.members.length;
-      hit.lon = cLon / hit.members.length;
+      hit.sumLat += n.lat;
+      hit.sumLon += n.lon;
+      hit.lat = hit.sumLat / hit.members.length;
+      hit.lon = hit.sumLon / hit.members.length;
       if (!hit.latest || (n.last_heard || 0) > (hit.latest.last_heard || 0)) {
         hit.latest = n;
       }
     }
+    // Mindestgröße sinkt mit der Überlast: knapp über Budget klappen nur
+    // große Ballungen ein (≥12), bei starker Überlast schon Dreiergruppen.
+    var minSize = Math.max(
+      CLUSTER_MIN_SIZE,
+      Math.min(12, Math.round(12 / overload))
+    );
+    clusters.sort(function (a, b) {
+      return b.members.length - a.members.length;
+    });
     var collapsed = [];
     var skip = {};
+    var usedNames = {};
     for (i = 0; i < clusters.length; i++) {
       var c = clusters[i];
-      if (c.members.length < CLUSTER_MIN_SIZE) continue;
-      var name = placeNameFor(c.lat, c.lon);
-      if (!name && c.latest) name = c.latest.short_name || "Cluster";
+      if (c.members.length < minSize) break;
+      var region = regionFor(c.lat, c.lon);
+      var name;
+      if (region) {
+        name = region[0];
+        if (usedNames[name]) {
+          // Gleiche Region mehrfach → Himmelsrichtung relativ zum Regionskern
+          name = region[0] + " " + compassDir(region[1], region[2], c.lat, c.lon);
+        }
+      } else if (center) {
+        name = "Sektor " + compassDir(center.lat, center.lon, c.lat, c.lon);
+      } else {
+        name = "Cluster";
+      }
+      usedNames[name] = 1;
       collapsed.push({
         lat: c.lat,
         lon: c.lon,
         count: c.members.length,
-        name: name || "Cluster",
+        name: name,
         latest: c.latest,
       });
       for (j = 0; j < c.members.length; j++) {
@@ -263,19 +335,22 @@
   }
 
   function detailNativeZoom() {
-    if (geo) return geo.detailNativeZoomTier(DETAIL_FIXED);
-    return 11;
+    if (geo) return geo.detailNativeZoomTier(detailValue());
+    var d = detailValue();
+    return d < 35 ? 9 : d < 70 ? 10 : 11;
   }
 
   function applyDetailVisuals() {
     if (!basemap) return;
-    // Raster sharpness class only (fixed max detail); vector visibility = CRT groups.
+    // Raster sharpness class follows the detail slider; vector visibility = CRT groups.
     basemap.classList.remove(
       "lagebild-basemap--detail-0",
       "lagebild-basemap--detail-1",
       "lagebild-basemap--detail-2"
     );
-    basemap.classList.add("lagebild-basemap--detail-2");
+    var d = detailValue();
+    var tier = geo ? geo.detailVisualTier(d) : d < 35 ? 0 : d < 70 ? 1 : 2;
+    basemap.classList.add("lagebild-basemap--detail-" + tier);
     applyVectorCrtVisibility();
   }
 
@@ -311,7 +386,7 @@
       var q = new URLSearchParams(window.location.search);
       if (q.has("window_min")) prefs.window_min = q.get("window_min");
       if (q.has("radius_km")) prefs.radius_km = q.get("radius_km");
-      /* detail slider removed — ignore legacy ?detail= */
+      if (q.has("detail")) prefs.detail = q.get("detail");
       if (q.has("map_opacity")) prefs.map_opacity = q.get("map_opacity");
       if (q.has("mqtt")) prefs.mqtt = q.get("mqtt");
     } catch (e2) {
@@ -324,7 +399,7 @@
     if (!prefs) return;
     if (windowEl && prefs.window_min != null) windowEl.value = String(prefs.window_min);
     if (radiusEl && prefs.radius_km != null) radiusEl.value = String(prefs.radius_km);
-    /* detail fixed */
+    if (detailEl && prefs.detail != null) detailEl.value = String(prefs.detail);
     if (mapEl && prefs.map_opacity != null) mapEl.value = String(prefs.map_opacity);
     if (mqttEl && prefs.mqtt != null) mqttEl.checked = prefs.mqtt === "1" || prefs.mqtt === true;
   }
@@ -336,8 +411,9 @@
         JSON.stringify({
           window_min: windowMinutes(),
           radius_km: Number(radiusEl && radiusEl.value) || 75,
-          detail: DETAIL_FIXED,
-          map_opacity: Number(mapEl && mapEl.value) || 45,
+          detail: detailValue(),
+          // 0 % Karte ist gültig — kein `|| 45` (sonst springt 0 beim Reload auf 45)
+          map_opacity: mapEl && isFinite(Number(mapEl.value)) ? Number(mapEl.value) : 45,
           mqtt: mqttEl && mqttEl.checked ? "1" : "0",
         })
       );
@@ -363,7 +439,7 @@
       windowLabel.textContent = "Anzeige " + windowMinutes() + " min";
     }
     if (mapLabel && mapEl) mapLabel.textContent = "Karte " + mapEl.value + " %";
-    /* no detail label */
+    if (detailLabel && detailEl) detailLabel.textContent = "Detail " + detailValue() + " %";
     if (radiusLabel && radiusEl) radiusLabel.textContent = "Radius " + radiusEl.value + " km";
     applyMapBrightness();
   }
@@ -529,7 +605,7 @@
 
     var now = Date.now() / 1000;
     var windowS = windowSeconds();
-    var detailPct = DETAIL_FIXED;
+    var detailPct = detailValue();
     var showLabels = detailPct >= 35;
     var activeKeys = {};
 
@@ -744,11 +820,9 @@
       }
     });
 
-    // Lange Decay-Zeit → Nodes zu benannten Regionen-Kringeln zusammenfassen.
-    var clusterInfo = { collapsed: [], skip: {} };
-    if (windowMinutes() >= CLUSTER_MIN_WINDOW_MIN) {
-      clusterInfo = computeClusters(payload, radiusKm);
-    }
+    // Viele Nodes (z. B. lange Decay-Zeit) → dichte Gebiete zu benannten
+    // Regionen-Kringeln zusammenfassen; die Schwelle hängt am Detail-Regler.
+    var clusterInfo = computeClusters(payload, radiusKm, center);
     var hits = [];
 
     nodes.forEach(function (n) {
@@ -1001,7 +1075,7 @@
     q.set("window_min", String(windowMinutes()));
     q.set("radius_km", String(radiusEl.value || 75));
     q.set("include_mqtt", mqttEl && mqttEl.checked ? "1" : "0");
-    q.set("detail", String(DETAIL_FIXED));
+    q.set("detail", String(detailValue()));
     return api + "?" + q.toString();
   }
 
@@ -1538,7 +1612,7 @@
   }
 
   ["input", "change"].forEach(function (ev) {
-    [windowEl, mapEl, radiusEl, mqttEl].forEach(function (el) {
+    [windowEl, mapEl, detailEl, radiusEl, mqttEl].forEach(function (el) {
       if (!el) return;
       el.addEventListener(ev, function () {
         updateLabels();
@@ -1546,6 +1620,12 @@
         if (el === windowEl || el === mqttEl) {
           state.blips = {};
           schedulePoll();
+          return;
+        }
+        if (el === detailEl) {
+          applyDetailVisuals();
+          applyDetailNativeZoom();
+          schedulePollDebounced();
           return;
         }
         if (el === mapEl) {
@@ -1598,6 +1678,15 @@
     windowSeconds: windowSeconds,
     windowMinutes: windowMinutes,
     detailNativeZoom: detailNativeZoom,
+    detailValue: detailValue,
+    clusterBudget: clusterBudget,
+    computeClusters: computeClusters,
+    regionFor: regionFor,
+    regionNames: function () {
+      return REGIONS.map(function (r) {
+        return r[0];
+      });
+    },
     applyDetailVisuals: applyDetailVisuals,
     project: project,
     queryUrl: queryUrl,

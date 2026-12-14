@@ -107,6 +107,8 @@ function boot() {
     "lagebild-window-label": el({ id: "lagebild-window-label" }),
     "lagebild-map-opacity": el({ id: "lagebild-map-opacity", value: "45" }),
     "lagebild-map-label": el({ id: "lagebild-map-label" }),
+    "lagebild-detail": el({ id: "lagebild-detail", value: "100" }),
+    "lagebild-detail-label": el({ id: "lagebild-detail-label" }),
     "lagebild-radius": el({ id: "lagebild-radius", value: "75" }),
     "lagebild-radius-label": el({ id: "lagebild-radius-label" }),
     "lagebild-mqtt": el({ id: "lagebild-mqtt", checked: false }),
@@ -690,6 +692,74 @@ function run() {
               "Failed to construct 'Request': Failed to parse URL from /api/x",
           },
         }),
+      })
+    );
+    return;
+  }
+
+  if (scenario === "detail-zero") {
+    const before = lb.detailValue();
+    h.ids["lagebild-detail"].value = "0";
+    console.log(
+      JSON.stringify({
+        before: before,
+        value: lb.detailValue(),
+        url: lb.queryUrl(),
+        budget: lb.clusterBudget(),
+        nativeZoom: lb.detailNativeZoom(),
+      })
+    );
+    return;
+  }
+
+  if (scenario === "cluster-dynamic") {
+    const center = { lat: 50.6, lon: 9.0 };
+    function ring(n, lat, lon, idBase, heardBase) {
+      const out = [];
+      for (let i = 0; i < n; i++) {
+        out.push({
+          id: idBase + i,
+          lat: lat + Math.cos(i) * 0.03,
+          lon: lon + Math.sin(i) * 0.04,
+          short_name: "N" + (idBase + i),
+          last_heard: heardBase + i,
+        });
+      }
+      return out;
+    }
+    const few = { ts: 1, nodes: ring(10, 50.1, 8.68, 100, 1000) };
+    const many = {
+      ts: 2,
+      nodes: ring(70, 50.1, 8.68, 1000, 1000)
+        .concat(ring(40, 50.92, 9.43, 2000, 5000))
+        .concat(ring(2, 51.5, 10.9, 3000, 100)),
+    };
+    const cFew = lb.computeClusters(few, 180, center);
+    const cMany = lb.computeClusters(many, 180, center);
+    const budget100 = lb.clusterBudget();
+    const visibleMany =
+      many.nodes.length - Object.keys(cMany.skip).length + cMany.collapsed.length;
+    const latestKept = cMany.collapsed.every(function (c) {
+      return c.latest && !cMany.skip[c.latest.id];
+    });
+    h.ids["lagebild-detail"].value = "0";
+    const tight = { ts: 3, nodes: ring(30, 50.1, 8.68, 4000, 1000) };
+    const cTight = lb.computeClusters(tight, 180, center);
+    console.log(
+      JSON.stringify({
+        fewCollapsed: cFew.collapsed.length,
+        manyNames: cMany.collapsed.map(function (c) {
+          return c.name;
+        }),
+        manyCounts: cMany.collapsed.map(function (c) {
+          return c.count;
+        }),
+        budget100: budget100,
+        visibleMany: visibleMany,
+        latestKept: latestKept,
+        tightCollapsed: cTight.collapsed.length,
+        budget0: lb.clusterBudget(),
+        regionNames: lb.regionNames(),
       })
     );
     return;
