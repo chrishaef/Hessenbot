@@ -585,7 +585,7 @@ def create_app(
                 radius_km = int(radius_arg)
         except (TypeError, ValueError):
             radius_km = 100
-        radius_km = max(30, min(100, radius_km))
+        radius_km = max(30, min(180, radius_km))
         style = (request.args.get("style") or "light").strip().lower()
         if style != "dark":
             style = "light"
@@ -640,7 +640,7 @@ def create_app(
             radius_km = int(getattr(st, "lagebild_radius_km", 75) or 75)
         except (TypeError, ValueError):
             radius_km = 75
-        radius_km = max(30, min(100, radius_km))
+        radius_km = max(30, min(180, radius_km))
         data = get_vector_tile_bytes(
             z,
             x,
