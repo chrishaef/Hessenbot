@@ -872,7 +872,7 @@ def render_lagebild_page(*, settings: Any = None) -> str:
     return f"""
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css" crossorigin="">
 <link rel="stylesheet" href="/static/vendor/maplibre/maplibre-gl.css">
-<link rel="stylesheet" href="/static/portal/lagebild.css?v=18">
+<link rel="stylesheet" href="/static/portal/lagebild.css?v=20">
 <div class="lagebild" id="lagebild-root"
      data-api="/api/public/lagebild"
      data-radius="{radius}"
@@ -910,8 +910,8 @@ def render_lagebild_page(*, settings: Any = None) -> str:
          data-opacity="{opacity / 100:.2f}"></div>
     <canvas id="lagebild-canvas" width="900" height="900" aria-label="Lagebild Radar"></canvas>
     <div class="lagebild-n" aria-hidden="true">N</div>
-    <div class="lagebild-tooltip" id="lagebild-tooltip" role="tooltip" hidden></div>
   </div>
+  <div class="lagebild-tooltip" id="lagebild-tooltip" role="tooltip" hidden></div>
   <section class="lagebild-unpos" aria-labelledby="lagebild-unpos-title">
     <h3 class="lagebild-unpos-title" id="lagebild-unpos-title">
       Gehört · ohne Position <span class="lagebild-unpos-count" id="lagebild-unpos-count">0</span>
@@ -952,5 +952,5 @@ def render_lagebild_page(*, settings: Any = None) -> str:
 <script src="/static/portal/lagebild-geo.js?v=14"></script>
 <script src="/static/portal/lagebild-map-life.js?v=14"></script>
 <script src="/static/portal/lagebild-vector-layers.js?v=14"></script>
-<script src="/static/portal/lagebild-radar.js?v=25"></script>
+<script src="/static/portal/lagebild-radar.js?v=27"></script>
 """

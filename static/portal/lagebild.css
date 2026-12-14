@@ -8,6 +8,7 @@
   --lb-glow: rgba(32, 201, 151, 0.55);
   max-width: 960px;
   margin: 0 auto;
+  position: relative; /* Bezug für das Tooltip */
 }
 
 [data-bs-theme="dark"] .lagebild {
@@ -505,4 +506,67 @@
   border: 1.5px dashed var(--lb-hf);
   box-sizing: border-box;
   flex: 0 0 auto;
+}
+
+/* --- v19: Cluster-Popup mit Node-Liste, Mobilansicht --- */
+
+.lagebild-tooltip .lb-tt-members {
+  margin-top: 0.3rem;
+  padding-top: 0.3rem;
+  border-top: 1px dashed var(--lb-ring);
+  max-width: 15rem;
+  white-space: normal;
+  word-spacing: 0.35em;
+  line-height: 1.45;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.72rem;
+  color: var(--lb-hf);
+}
+
+.lagebild-tooltip .lb-tt-more {
+  opacity: 0.7;
+  white-space: nowrap;
+}
+
+@media (max-width: 640px) {
+  .lagebild-tooltip {
+    font-size: 0.72rem;
+    max-width: 13rem;
+  }
+
+  .lagebild-tooltip .lb-tt-members {
+    max-width: 12rem;
+    font-size: 0.68rem;
+  }
+
+  /* Tabelle passt ohne Querscrollen: ID und Hops ausblenden, Name darf umbrechen. */
+  .lagebild-unpos {
+    padding: 0.6rem 0.6rem 0.7rem;
+  }
+
+  .lagebild-unpos-table {
+    font-size: 0.72rem;
+  }
+
+  .lagebild-unpos-table th:nth-child(2),
+  .lagebild-unpos-table td:nth-child(2),
+  .lagebild-unpos-table th:nth-child(5),
+  .lagebild-unpos-table td:nth-child(5) {
+    display: none;
+  }
+
+  .lagebild-unpos-table th,
+  .lagebild-unpos-table td {
+    padding: 0.22rem 0.4rem;
+  }
+
+  .lagebild-unpos-table td:first-child {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .lagebild-unpos-long {
+    display: block;
+    margin-left: 0;
+  }
 }

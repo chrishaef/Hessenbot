@@ -56,6 +56,8 @@
     glStyleOk: false,
     vectorFailedAt: 0,
     glTileErrors: 0,
+    dpr: 1,
+    ui: 1,
     /** Hit targets of the last frame for tooltips: {x,y,r,kind,data} */
     hits: [],
     clusterCache: { key: "", collapsed: [], skip: {} },
@@ -238,11 +240,14 @@
   //    (sinkt mit der Überlast, 12 → 3). Router und Einzelnodes im Einzugs-
   //    bereich gehören dazu — am Kringel bleibt nur der zuletzt gehörte Node.
   // Weniger Nodes (kürzeres Fenster, kleinerer Radius) → Cluster lösen sich auf.
-  function computeClusters(payload, radiusKm, center) {
+  function computeClusters(payload, radiusKm, center, uiScale) {
     var all = payload.nodes || [];
     var budget = clusterBudget();
+    // Kleiner Scope → Marker relativ größer → früher zusammenfassen/verschmelzen.
+    var ui = Math.max(0.5, Math.min(1, uiScale || 1));
     var key =
-      String(payload.ts || 0) + "|" + radiusKm + "|" + budget + "|" + all.length;
+      String(payload.ts || 0) + "|" + radiusKm + "|" + budget + "|" + all.length +
+      "|" + Math.round(ui * 20);
     if (state.clusterCache.key === key) return state.clusterCache;
     var empty = { key: key, collapsed: [], skip: {}, memberOf: {} };
     var botId = (payload.bot && payload.bot.node_id) || 0;
@@ -271,7 +276,7 @@
     // Regel 2 (Dichte): liegen die Nodes einer Region auf dem Schirm so eng,
     // dass sich Marker und Labels überdecken, wird sie immer eingeklappt —
     // auch unter dem Budget. Reinzoomen (kleinerer Radius) löst sie wieder auf.
-    var denseLimit = clusterDenseLimit();
+    var denseLimit = clusterDenseLimit() / ui;
     var groups = {};
     var order = [];
     var loose = []; // keiner eingeklappten Region zugeordnet
@@ -342,7 +347,7 @@
         hidden: [],
         extentKm: extentKm,
         // Einzugsbereich: alles, was optisch am Kringel klebt, gehört dazu.
-        reachKm: Math.max(extentKm, radiusKm * 0.14) * 1.25,
+        reachKm: Math.max(extentKm, (radiusKm * 0.14) / ui) * 1.25,
         pulse: 0,
       });
     }
@@ -386,7 +391,7 @@
 
   // Kringel-Radius in Pixeln: wächst mit Anzahl und Ausdehnung, bleibt aber lesbar.
   function clusterRadiusPx(c, radiusKm, r) {
-    var byCount = 10 + 3 * Math.sqrt(c.count);
+    var byCount = (10 + 3 * Math.sqrt(c.count)) * (state.ui || 1);
     var byExtent = ((c.extentKm || 0) / Math.max(1, radiusKm)) * r * 0.5;
     return Math.min(r * 0.16, Math.max(byCount, byExtent));
   }
@@ -665,7 +670,8 @@
   function drawShortName(ctx, x, y, name, color, markerSize) {
     if (!name) return;
     var label = String(name).slice(0, 4);
-    ctx.font = "600 10px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
+    var fpx = Math.max(8, Math.round(10 * Math.max(0.85, state.ui || 1)));
+    ctx.font = "600 " + fpx + "px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
     ctx.textAlign = "left";
     ctx.textBaseline = "middle";
     var tx = x + markerSize + 4;
@@ -680,11 +686,16 @@
   function draw() {
     if (!canvas) return;
     var ctx = canvas.getContext("2d");
-    var w = canvas.width;
-    var h = canvas.height;
+    var dpr = state.dpr || 1;
+    var w = canvas.width / dpr;
+    var h = canvas.height / dpr;
+    if (ctx.setTransform) ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     var cx = w / 2;
     var cy = h / 2;
     var r = Math.min(w, h) * RADAR_RADIUS_FRAC;
+    // Kleine Scopes (Handy): Kringel und Schrift proportional verkleinern.
+    var ui = Math.max(0.7, Math.min(1, r / 300));
+    state.ui = ui;
     ctx.clearRect(0, 0, w, h);
 
     var radiusKm = Number(radiusEl && radiusEl.value) || 75;
@@ -793,9 +804,12 @@
 
     // Cluster vor den Ereignissen bestimmen: Linien und Pulse eingeklappter
     // Mitglieder hängen am Kringel, nicht an unsichtbaren Einzelpunkten.
-    var clusterInfo = computeClusters(payload, radiusKm, center);
+    var clusterInfo = computeClusters(payload, radiusKm, center, ui);
+    // Auch der sichtbare "letzte Node" gehört für Linien zu seinem Kringel.
+    var latestOf = {};
     clusterInfo.collapsed.forEach(function (c) {
       c.pulse = 0;
+      if (c.latest && c.latest.id != null) latestOf[c.latest.id] = c;
     });
     function clusterOf(id) {
       return id != null && clusterInfo.memberOf ? clusterInfo.memberOf[id] || null : null;
@@ -820,7 +834,31 @@
       return { x: cx + (ddx * lim) / dd, y: cy + (ddy * lim) / dd, off: true };
     }
 
-    var chordMax = {};
+    // Bot außerhalb des Scopes (Regionsansicht, reingezoomt): Linien starten am Rand.
+    var botDraw = clampToScope(botPt);
+    // Strecke Bot→Ziel am Scope-Rand kappen (Schnittpunkt, nicht radial verschoben).
+    function clipToScope(p) {
+      var lim = r - 6;
+      var ex = p.x - cx;
+      var ey = p.y - cy;
+      if (ex * ex + ey * ey <= lim * lim) return { x: p.x, y: p.y, off: false };
+      var bx = botDraw.x - cx;
+      var by = botDraw.y - cy;
+      var dx2 = p.x - botDraw.x;
+      var dy2 = p.y - botDraw.y;
+      var qa = dx2 * dx2 + dy2 * dy2;
+      var qb = 2 * (bx * dx2 + by * dy2);
+      var qc = bx * bx + by * by - lim * lim;
+      var disc = qb * qb - 4 * qa * qc;
+      if (qa <= 0 || disc < 0) {
+        var c0 = clampToScope(p);
+        return { x: c0.x, y: c0.y, off: true };
+      }
+      var t = (-qb + Math.sqrt(disc)) / (2 * qa);
+      t = Math.max(0, Math.min(1, t));
+      return { x: botDraw.x + dx2 * t, y: botDraw.y + dy2 * t, off: true };
+    }
+    var chords = {};
     var trMax = {};
     events.forEach(function (ev) {
       var lclass = ev.line_class || (ev.port === "TRACEROUTE" ? "tr" : "heard");
@@ -852,63 +890,50 @@
       }
 
       if (lclass === "directed") {
+        // Direktverkehr wird nicht einzeln gezeichnet, sondern pro Ziel gebündelt
+        // (ein Strich je Kringel/Node, Dicke nach Anzahl) — s. chords unten.
         var peerLat = ev.dir === "out" ? ev.to_lat : ev.from_lat;
         var peerLon = ev.dir === "out" ? ev.to_lon : ev.from_lon;
+        var peerId = ev.dir === "out" ? ev.to_id : ev.from_id;
         if (peerLat == null || peerLon == null) {
-          if (ev.from_id && payload.center && ev.from_id === payload.center.node_id) {
+          if (ev.from_id && botId && ev.from_id === botId) {
             peerLat = ev.to_lat;
             peerLon = ev.to_lon;
+            peerId = ev.to_id;
           } else {
             peerLat = ev.from_lat;
             peerLon = ev.from_lon;
+            peerId = ev.from_id;
           }
         }
         if (peerLat == null || peerLon == null) return;
-        var ack = ev.ack_state || null;
-        // Partner im Kringel → Linie endet am Kringel
-        var peerId = ev.dir === "out" ? ev.to_id : ev.from_id;
-        var peerCluster = clusterOf(peerId);
+        var peerCluster = clusterOf(peerId) || (peerId != null ? latestOf[peerId] : null) || null;
         if (peerCluster) {
           peerLat = peerCluster.lat;
           peerLon = peerCluster.lon;
         }
-        var pPeer = clampToScope(project(peerLat, peerLon, center, radiusKm, cx, cy, r));
-        var aBot = { x: botPt.x, y: botPt.y };
-        var fromPt = ev.dir === "out" ? aBot : pPeer;
-        var toPt = ev.dir === "out" ? pPeer : aBot;
-        var ck = peerCluster
-          ? "d:c:" + peerCluster.name + ":" + (ev.dir || "") + ":" + (ack || "")
-          : "d:" + Math.min(ev.from_id || 0, ev.to_id || 0) + "-" + Math.max(ev.from_id || 0, ev.to_id || 0);
-        if (chordMax[ck] != null && chordMax[ck] >= vis.alpha) return;
-        chordMax[ck] = vis.alpha;
-        // Zustellstatus (mesh-ACK) färbt ausgehende Linien: bestätigt / NAK.
-        var lineColor = color;
-        var lineDash = [];
-        var glow = ev.direct_rf && !ev.via_mqtt;
-        if (ack === "delivered") {
-          lineColor = hfColor();
-          glow = true;
-        } else if (ack === "failed" || ack === "pki") {
-          lineColor = nakColor();
-          lineDash = [5, 4];
-          glow = false;
+        var end = clipToScope(project(peerLat, peerLon, center, radiusKm, cx, cy, r));
+        var ck;
+        if (peerCluster) ck = "c:" + peerCluster.name;
+        else if (end.off) {
+          // Ziele außerhalb des Radius: je Richtung (15°-Sektor) ein Strich
+          ck = "off:" + Math.round(Math.atan2(end.y - botDraw.y, end.x - botDraw.x) / 0.26);
+        } else ck = "n:" + peerId;
+        var ch = chords[ck];
+        if (!ch) {
+          ch = chords[ck] = {
+            x: end.x, y: end.y, off: end.off, n: 0, alpha: 0,
+            out: false, inn: false, delivered: 0, failed: 0, other: 0, mqttOnly: true,
+          };
         }
-        // Partner außerhalb des Radius: gedimmt, endet am Rand
-        ctx.globalAlpha = pPeer.off ? vis.alpha * 0.55 : vis.alpha;
-        if (pPeer.off) glow = false;
-        ctx.strokeStyle = lineColor;
-        ctx.setLineDash(lineDash);
-        ctx.lineWidth = glow ? 2.4 : 1.4;
-        ctx.shadowBlur = glow ? 6 : 0;
-        ctx.shadowColor = glow ? lineColor : "transparent";
-        ctx.beginPath();
-        ctx.moveTo(fromPt.x, fromPt.y);
-        ctx.lineTo(toPt.x, toPt.y);
-        ctx.stroke();
-        ctx.shadowBlur = 0;
-        ctx.setLineDash([]);
-        drawArrow(ctx, fromPt.x, fromPt.y, toPt.x, toPt.y, glow ? 9 : 7);
-        ctx.globalAlpha = 1;
+        ch.n += 1;
+        ch.alpha = Math.max(ch.alpha, vis.alpha);
+        if (ev.dir === "out") ch.out = true;
+        else ch.inn = true;
+        if (ev.ack_state === "delivered") ch.delivered += 1;
+        else if (ev.ack_state === "failed" || ev.ack_state === "pki") ch.failed += 1;
+        else ch.other += 1;
+        if (!ev.via_mqtt) ch.mqttOnly = false;
         return;
       }
 
@@ -1018,6 +1043,50 @@
       }
     });
 
+    // Gebündelter Direktverkehr: ein Strich je Ziel. Grunddicke dünn, mit der
+    // Anzahl der Nachrichten dicker (log). Pfeilspitze je Richtung; rot
+    // gestrichelt nur, wenn ALLE Zustellungen fehlschlugen, sonst rote Spitze.
+    Object.keys(chords).forEach(function (key) {
+      var ch = chords[key];
+      var width = Math.min(3.4, 1 + 0.6 * (Math.log(ch.n) / Math.LN2));
+      var allFailed = ch.failed > 0 && ch.delivered === 0 && ch.other === 0;
+      var lineColor = allFailed ? nakColor() : ch.mqttOnly ? mqttColor() : hfColor();
+      var glow = ch.delivered > 0 && !ch.off;
+      ctx.lineJoin = "round";
+      ctx.lineCap = "round";
+      ctx.globalAlpha = ch.off ? ch.alpha * 0.55 : ch.alpha;
+      ctx.strokeStyle = lineColor;
+      ctx.setLineDash(allFailed ? [5, 4] : []);
+      ctx.lineWidth = width;
+      ctx.shadowBlur = glow ? 4 : 0;
+      ctx.shadowColor = glow ? lineColor : "transparent";
+      ctx.beginPath();
+      ctx.moveTo(botDraw.x, botDraw.y);
+      ctx.lineTo(ch.x, ch.y);
+      ctx.stroke();
+      ctx.shadowBlur = 0;
+      ctx.setLineDash([]);
+      var head = 5.5 + width;
+      ctx.lineWidth = Math.max(1.2, width * 0.8);
+      if (ch.out || !ch.inn) {
+        ctx.strokeStyle = ch.failed > 0 ? nakColor() : lineColor;
+        drawArrow(ctx, botDraw.x, botDraw.y, ch.x, ch.y, head);
+      }
+      if (ch.inn) {
+        ctx.strokeStyle = lineColor;
+        // Spitze kurz vor dem Turm, damit sie nicht unter dem Marker liegt
+        var dxh = botDraw.x - ch.x;
+        var dyh = botDraw.y - ch.y;
+        var lenh = Math.sqrt(dxh * dxh + dyh * dyh) || 1;
+        var back = Math.min(lenh * 0.4, 11);
+        drawArrow(
+          ctx, ch.x, ch.y,
+          botDraw.x - (dxh / lenh) * back, botDraw.y - (dyh / lenh) * back, head
+        );
+      }
+      ctx.globalAlpha = 1;
+    });
+
     var hits = [];
     // Label-Entzerrung: ein Label wird nur gezeichnet, wenn sein Kasten frei ist.
     // Reihenfolge = Priorität: Kringel, dann Router, dann zuletzt gehörte Nodes.
@@ -1067,7 +1136,8 @@
       // Beschriftung: Platz jetzt reservieren, Text erst nach den Nodes zeichnen
       // (liegt dann obenauf und wird von keinem Punkt überdeckt).
       var text = c.name + " · " + c.count;
-      var tw = text.length * 6.6 + 6;
+      var cfpx = ui < 0.9 ? 9 : 11;
+      var tw = text.length * (cfpx * 0.6) + 6;
       // Ausweichen, wenn ein Nachbar-Kringel den Platz schon belegt:
       // oben → unten → rechts → links; notfalls trotzdem oben.
       var spots = [
@@ -1084,7 +1154,7 @@
         }
       }
       if (!spot) spot = spots[0];
-      clusterLabels.push({ text: text, x: spot.x, y: spot.y, align: spot.align });
+      clusterLabels.push({ text: text, x: spot.x, y: spot.y, align: spot.align, fpx: cfpx });
       hits.push({ x: p.x, y: p.y, r: cr + 4, kind: "cluster", data: c });
     });
 
@@ -1142,7 +1212,7 @@
     });
 
     clusterLabels.forEach(function (cl) {
-      ctx.font = "bold 11px sans-serif";
+      ctx.font = "bold " + (cl.fpx || 11) + "px sans-serif";
       ctx.textAlign = cl.align || "center";
       ctx.textBaseline = "alphabetic";
       ctx.lineWidth = 4;
@@ -1229,8 +1299,9 @@
   function onCanvasMove(evt) {
     if (!tooltipEl || !canvas) return;
     var rect = canvas.getBoundingClientRect();
-    var sx = canvas.width / rect.width;
-    var sy = canvas.height / rect.height;
+    var hitDpr = state.dpr || 1;
+    var sx = canvas.width / hitDpr / rect.width;
+    var sy = canvas.height / hitDpr / rect.height;
     var px = (evt.clientX - rect.left) * sx;
     var py = (evt.clientY - rect.top) * sy;
     var best = null;
@@ -1255,11 +1326,29 @@
         "<br>Standort des Bots";
     } else if (best.kind === "cluster") {
       var c = best.data;
+      // Aktive Nodes des Kringels, zuletzt gehörte zuerst
+      var members = (c.members || []).slice().sort(function (m1, m2) {
+        return (m2.last_heard || 0) - (m1.last_heard || 0);
+      });
+      var maxShown = (state.ui || 1) < 0.9 ? 12 : 24;
+      var names = members.slice(0, maxShown).map(function (m) {
+        var label = escapeHtml(m.short_name || hexId(m.id));
+        if (m.is_router) {
+          return '<span style="color:' + routerColor(m) + '">' + label + "</span>";
+        }
+        if (m.via_mqtt) return '<span class="lb-tt-mqtt">' + label + "</span>";
+        return label;
+      });
       html =
         '<span class="lb-tt-title">' + escapeHtml(c.name) + "</span><br>" +
         c.count + " Nodes im Cluster" +
         (c.routers ? " · davon " + c.routers + " Router" : "") + "<br>" +
-        "Zuletzt: " + escapeHtml((c.latest && c.latest.short_name) || hexId(c.latest && c.latest.id));
+        "Zuletzt: " + escapeHtml((c.latest && c.latest.short_name) || hexId(c.latest && c.latest.id)) +
+        '<div class="lb-tt-members">' + names.join(" ") +
+        (members.length > maxShown
+          ? ' <span class="lb-tt-more">+' + (members.length - maxShown) + " weitere</span>"
+          : "") +
+        "</div>";
     } else {
       var n = best.data;
       var via = n.rf && n.mqtt
@@ -1277,12 +1366,17 @@
     }
     tooltipEl.innerHTML = html;
     tooltipEl.hidden = false;
-    var wrap = canvas.parentElement;
-    var wrect = wrap.getBoundingClientRect();
+    // Relativ zum Lagebild-Container (nicht zum runden Scope — der schneidet ab).
+    var wrect = root.getBoundingClientRect();
+    var tw = tooltipEl.offsetWidth;
+    var th = tooltipEl.offsetHeight;
     var tx = evt.clientX - wrect.left + 14;
-    var ty = evt.clientY - wrect.top + 10;
-    tooltipEl.style.left = Math.min(tx, wrect.width - tooltipEl.offsetWidth - 8) + "px";
-    tooltipEl.style.top = Math.min(ty, wrect.height - tooltipEl.offsetHeight - 8) + "px";
+    var ty = evt.clientY - wrect.top + 12;
+    // Kein Platz rechts/unten → links bzw. über dem Finger/Cursor anzeigen
+    if (tx + tw > wrect.width - 4) tx = evt.clientX - wrect.left - tw - 14;
+    if (ty + th > wrect.height - 4) ty = evt.clientY - wrect.top - th - 12;
+    tooltipEl.style.left = Math.max(4, Math.min(tx, wrect.width - tw - 4)) + "px";
+    tooltipEl.style.top = Math.max(4, ty) + "px";
   }
 
   function escapeHtml(s) {
@@ -1336,9 +1430,12 @@
 
   function radarRadiusPx() {
     if (canvas && canvas.width > 0) {
+      var rDpr = state.dpr || 1;
+      var lw = canvas.width / rDpr;
+      var lh = canvas.height / rDpr;
       return geo
-        ? geo.radarRadiusPx(canvas.width, canvas.height)
-        : Math.max(1, Math.min(canvas.width, canvas.height) * RADAR_RADIUS_FRAC);
+        ? geo.radarRadiusPx(lw, lh)
+        : Math.max(1, Math.min(lw, lh) * RADAR_RADIUS_FRAC);
     }
     var el = basemap || (canvas && canvas.parentElement);
     if (!el) return geo ? geo.radarRadiusPx(350, 350) : 161;
@@ -1796,8 +1893,12 @@
     if (!canvas || !canvas.parentElement) return;
     var box = canvas.parentElement.getBoundingClientRect();
     var size = Math.max(280, Math.floor(Math.min(box.width, box.height)));
-    canvas.width = size;
-    canvas.height = size;
+    // Backing-Store in Gerätepixeln (scharf auf HiDPI/Handy); gezeichnet wird
+    // weiter in CSS-Pixeln (setTransform in draw()).
+    var dpr = Math.max(1, Math.min(3, (typeof window !== "undefined" && window.devicePixelRatio) || 1));
+    state.dpr = dpr;
+    canvas.width = Math.round(size * dpr);
+    canvas.height = Math.round(size * dpr);
     if (state.map) {
       try {
         state.map.invalidateSize({ animate: false });
