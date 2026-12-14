@@ -872,7 +872,7 @@ def render_lagebild_page(*, settings: Any = None) -> str:
     return f"""
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css" crossorigin="">
 <link rel="stylesheet" href="/static/vendor/maplibre/maplibre-gl.css">
-<link rel="stylesheet" href="/static/portal/lagebild.css?v=17">
+<link rel="stylesheet" href="/static/portal/lagebild.css?v=18">
 <div class="lagebild" id="lagebild-root"
      data-api="/api/public/lagebild"
      data-radius="{radius}"
@@ -952,5 +952,5 @@ def render_lagebild_page(*, settings: Any = None) -> str:
 <script src="/static/portal/lagebild-geo.js?v=14"></script>
 <script src="/static/portal/lagebild-map-life.js?v=14"></script>
 <script src="/static/portal/lagebild-vector-layers.js?v=14"></script>
-<script src="/static/portal/lagebild-radar.js?v=23"></script>
+<script src="/static/portal/lagebild-radar.js?v=24"></script>
 """

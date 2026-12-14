@@ -748,12 +748,25 @@ function run() {
     h.ids["lagebild-detail"].value = "0";
     const tight = { ts: 3, nodes: ring(30, 50.1, 8.68, 4000, 1000) };
     const cTight = lb.computeClusters(tight, 180, center);
-    // Router bleiben einzeln sichtbar und zählen nicht in den Kringel
+    // Router gehören zum Kringel: sichtbar bleibt nur der zuletzt gehörte Node.
+    // Nicht mehr gehörte Router (in_window=false) werden ausgeblendet, zählen nicht.
     const withRouters = { ts: 5, nodes: ring(30, 50.1, 8.68, 7000, 1000) };
     withRouters.nodes.slice(0, 6).forEach(function (n) {
       n.is_router = true;
     });
+    withRouters.nodes.push({
+      id: 7999, lat: 50.11, lon: 8.69, short_name: "OLD", is_router: true,
+      in_window: false, last_heard: 1,
+    });
     const cRouters = lb.computeClusters(withRouters, 180, center);
+    // Einzelnodes einer kleinen Nachbarregion direkt am Kringel werden mitgezählt
+    h.ids["lagebild-detail"].value = "100";
+    const halo = {
+      ts: 6,
+      nodes: ring(90, 50.1, 8.68, 8000, 1000).concat(ring(3, 50.09, 8.45, 8500, 10)),
+    };
+    const cHalo = lb.computeClusters(halo, 135, center);
+    h.ids["lagebild-detail"].value = "0";
     console.log(
       JSON.stringify({
         fewCollapsed: cFew.collapsed.length,
@@ -771,9 +784,15 @@ function run() {
         latestKept: latestKept,
         tightCollapsed: cTight.collapsed.length,
         routerClusterCount: cRouters.collapsed.length ? cRouters.collapsed[0].count : 0,
+        routerClusterRouters: cRouters.collapsed.length ? cRouters.collapsed[0].routers : 0,
         routersHidden: withRouters.nodes.filter(function (n) {
           return n.is_router && cRouters.skip[n.id];
         }).length,
+        routersVisible: withRouters.nodes.length - Object.keys(cRouters.skip).length,
+        haloNames: cHalo.collapsed.map(function (c) {
+          return c.name + ":" + c.count;
+        }),
+        haloVisible: halo.nodes.length - Object.keys(cHalo.skip).length,
         budget0: lb.clusterBudget(),
         regionNames: lb.regionNames(),
       })

@@ -170,9 +170,19 @@ class LagebildDetailAndClusterTests(unittest.TestCase):
         # Weniger Detail → kleineres Budget → 30 Nodes clustern bereits
         self.assertEqual(row["budget0"], 20)
         self.assertEqual(row["tightCollapsed"], 1)
-        # Router bleiben dauerhaft einzeln: nicht im Kringel, nicht mitgezählt
-        self.assertEqual(row["routerClusterCount"], 24)
-        self.assertEqual(row["routersHidden"], 0)
+        # Router gehören zum Kringel und werden mitgezählt; der seit Tagen
+        # nicht gehörte Router wird ausgeblendet, zählt aber nicht.
+        self.assertEqual(row["routerClusterCount"], 30)
+        self.assertEqual(row["routerClusterRouters"], 6)
+        self.assertEqual(row["routersHidden"], 7)
+        # Am Kringel bleibt genau EIN Node sichtbar: der zuletzt gehörte
+        self.assertEqual(row["routersVisible"], 1)
+
+    def test_no_halo_of_single_nodes_next_to_cluster(self) -> None:
+        row = _harness("cluster-dynamic")
+        # 3 Nodes einer kleinen Nachbarregion kleben am Kringel → mitgezählt
+        self.assertEqual(row["haloNames"], ["Rhein-Main:93"])
+        self.assertEqual(row["haloVisible"], 1)
 
     def test_region_names_contain_no_city_names(self) -> None:
         row = _harness("cluster-dynamic")

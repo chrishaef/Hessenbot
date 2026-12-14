@@ -387,11 +387,9 @@
   content: "]";
 }
 
+/* Alle Zeilen sichtbar, kein Scrollbereich (nur schmale Displays scrollen quer). */
 .lagebild-unpos-scroll {
-  max-height: 20rem;
-  overflow: auto;
-  scrollbar-color: var(--lb-hf) transparent;
-  scrollbar-width: thin;
+  overflow-x: auto;
 }
 
 .lagebild-unpos-table {
@@ -420,9 +418,6 @@
 }
 
 .lagebild-unpos-table th {
-  position: sticky;
-  top: 0;
-  background: var(--lb-scope-bg);
   font-weight: 700;
   letter-spacing: 0.08em;
   text-transform: uppercase;

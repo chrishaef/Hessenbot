@@ -228,8 +228,9 @@
   // Dynamisches Clustering nach Node-Anzahl im Radar:
   //  - unter dem Budget: keine Cluster, jede Node einzeln
   //  - darüber: jede Node gehört zur nächstgelegenen Region; eine Region klappt
-  //    KOMPLETT zu einem Kringel ein, sobald sie die Mindestgröße erreicht.
-  //    Die Mindestgröße sinkt mit der Überlast (12 → 3).
+  //    KOMPLETT zu einem Kringel ein, sobald sie die Mindestgröße erreicht
+  //    (sinkt mit der Überlast, 12 → 3). Router und Einzelnodes im Einzugs-
+  //    bereich gehören dazu — am Kringel bleibt nur der zuletzt gehörte Node.
   // Weniger Nodes (kürzeres Fenster, kleinerer Radius) → Cluster lösen sich auf.
   function computeClusters(payload, radiusKm, center) {
     var all = payload.nodes || [];
@@ -238,17 +239,17 @@
       String(payload.ts || 0) + "|" + radiusKm + "|" + budget + "|" + all.length;
     if (state.clusterCache.key === key) return state.clusterCache;
     var empty = { key: key, collapsed: [], skip: {}, memberOf: {} };
-    var nodes = [];
+    var botId = (payload.bot && payload.bot.node_id) || 0;
+    var nodes = []; // im Fenster gehört, im Scope → zählen gegen das Budget
+    var stale = []; // dauerhafte Router, im Fenster nicht gehört → zählen nicht
     var i, j;
     for (i = 0; i < all.length; i++) {
       var a = all[i];
       if (!a || a.lat == null || a.lon == null) continue;
-      // Router sind dauerhaft einzeln sichtbar, der Bot hat seinen Turm.
-      if (a.is_router) continue;
-      if (payload.bot && a.id === payload.bot.node_id) continue;
-      // Nur was im Scope liegt, zählt gegen das Budget.
+      if (botId && a.id === botId) continue; // der Bot hat seinen Turm
       if (center && kmDist(center.lat, center.lon, a.lat, a.lon) > radiusKm) continue;
-      nodes.push(a);
+      if (a.in_window === false) stale.push(a);
+      else nodes.push(a);
     }
     if (nodes.length <= budget) {
       state.clusterCache = empty;
@@ -261,30 +262,34 @@
     );
     var groups = {};
     var order = [];
+    var loose = []; // keiner eingeklappten Region zugeordnet
     for (i = 0; i < nodes.length; i++) {
       var n = nodes[i];
       var region = regionFor(n.lat, n.lon);
-      if (!region) continue; // weitab jeder Region → bleibt Einzelnode
+      if (!region) {
+        loose.push(n);
+        continue;
+      }
       var g = groups[region[0]];
       if (!g) {
-        g = { name: region[0], sumLat: 0, sumLon: 0, members: [], latest: null };
+        g = { name: region[0], sumLat: 0, sumLon: 0, members: [] };
         groups[region[0]] = g;
         order.push(g);
       }
       g.members.push(n);
       g.sumLat += n.lat;
       g.sumLon += n.lon;
-      if (!g.latest || (n.last_heard || 0) > (g.latest.last_heard || 0)) g.latest = n;
     }
     order.sort(function (x, y) {
       return y.members.length - x.members.length;
     });
     var collapsed = [];
-    var skip = {};
-    var memberOf = {};
     for (i = 0; i < order.length; i++) {
       var grp = order[i];
-      if (grp.members.length < minSize) break;
+      if (grp.members.length < minSize) {
+        loose = loose.concat(grp.members);
+        continue;
+      }
       var cLat = grp.sumLat / grp.members.length;
       var cLon = grp.sumLon / grp.members.length;
       var extentKm = 0;
@@ -294,21 +299,62 @@
           kmDist(cLat, cLon, grp.members[j].lat, grp.members[j].lon)
         );
       }
-      var cluster = {
+      collapsed.push({
         lat: cLat,
         lon: cLon,
-        count: grp.members.length,
         name: grp.name,
-        latest: grp.latest,
+        members: grp.members.slice(),
+        hidden: [],
         extentKm: extentKm,
+        // Einzugsbereich: alles, was optisch am Kringel klebt, gehört dazu.
+        reachKm: Math.max(extentKm, radiusKm * 0.14) * 1.25,
         pulse: 0,
-      };
-      collapsed.push(cluster);
-      for (j = 0; j < grp.members.length; j++) {
-        // Der zuletzt gehörte Node bleibt als Einzel-Blip am Kringel.
-        if (grp.latest && grp.members[j].id === grp.latest.id) continue;
-        skip[grp.members[j].id] = 1;
-        memberOf[grp.members[j].id] = cluster;
+      });
+    }
+    function nearestCluster(lat, lon) {
+      var best = null;
+      var bestKm = 1e9;
+      for (var ci = 0; ci < collapsed.length; ci++) {
+        var d = kmDist(lat, lon, collapsed[ci].lat, collapsed[ci].lon);
+        if (d <= collapsed[ci].reachKm && d < bestKm) {
+          bestKm = d;
+          best = collapsed[ci];
+        }
+      }
+      return best;
+    }
+    // Einzelnodes kleiner Nachbarregionen direkt am Kringel werden mitgezählt —
+    // sonst bleibt um jeden Kringel ein Hof aus Punkten stehen.
+    for (i = 0; i < loose.length; i++) {
+      var near = nearestCluster(loose[i].lat, loose[i].lon);
+      if (near) near.members.push(loose[i]);
+    }
+    // Nicht mehr gehörte Router im Einzugsbereich: ausgeblendet, nicht mitgezählt.
+    for (i = 0; i < stale.length; i++) {
+      var nearStale = nearestCluster(stale[i].lat, stale[i].lon);
+      if (nearStale) nearStale.hidden.push(stale[i]);
+    }
+    var skip = {};
+    var memberOf = {};
+    for (i = 0; i < collapsed.length; i++) {
+      var c = collapsed[i];
+      c.latest = null;
+      c.routers = 0;
+      for (j = 0; j < c.members.length; j++) {
+        var m = c.members[j];
+        if (m.is_router) c.routers += 1;
+        if (!c.latest || (m.last_heard || 0) > (c.latest.last_heard || 0)) c.latest = m;
+      }
+      c.count = c.members.length;
+      // Am Kringel bleibt NUR der zuletzt gehörte Node sichtbar.
+      for (j = 0; j < c.members.length; j++) {
+        if (c.latest && c.members[j].id === c.latest.id) continue;
+        skip[c.members[j].id] = 1;
+        memberOf[c.members[j].id] = c;
+      }
+      for (j = 0; j < c.hidden.length; j++) {
+        skip[c.hidden[j].id] = 1;
+        memberOf[c.hidden[j].id] = c;
       }
     }
     state.clusterCache = { key: key, collapsed: collapsed, skip: skip, memberOf: memberOf };
@@ -547,46 +593,48 @@
     ctx.stroke();
   }
 
-  // Bot-Marker: Funkturm mit Wellen, an der echten Bot-Position.
+  // Bot-Marker: kleiner Funkturm mit Wellen, an der echten Bot-Position.
+  var TOWER_SCALE = 0.62;
   function drawTower(ctx, x, y, color) {
+    var k = TOWER_SCALE;
     ctx.save();
     ctx.setLineDash([]);
     ctx.globalAlpha = 1;
     ctx.beginPath();
-    ctx.arc(x, y, 14, 0, Math.PI * 2);
+    ctx.arc(x, y, 14 * k, 0, Math.PI * 2);
     ctx.fillStyle = "rgba(5, 8, 7, 0.78)";
     ctx.fill();
     ctx.lineCap = "round";
     ctx.strokeStyle = color;
     ctx.fillStyle = color;
     ctx.shadowColor = color;
-    ctx.shadowBlur = 6;
-    ctx.lineWidth = 1.8;
+    ctx.shadowBlur = 4;
+    ctx.lineWidth = 1.4;
     ctx.beginPath();
-    ctx.moveTo(x, y - 4);
-    ctx.lineTo(x, y + 10);
-    ctx.moveTo(x, y - 3);
-    ctx.lineTo(x - 6, y + 10);
-    ctx.moveTo(x, y - 3);
-    ctx.lineTo(x + 6, y + 10);
-    ctx.moveTo(x - 3.4, y + 4.5);
-    ctx.lineTo(x + 3.4, y + 4.5);
+    ctx.moveTo(x, y - 4 * k);
+    ctx.lineTo(x, y + 10 * k);
+    ctx.moveTo(x, y - 3 * k);
+    ctx.lineTo(x - 6 * k, y + 10 * k);
+    ctx.moveTo(x, y - 3 * k);
+    ctx.lineTo(x + 6 * k, y + 10 * k);
+    ctx.moveTo(x - 3.4 * k, y + 4.5 * k);
+    ctx.lineTo(x + 3.4 * k, y + 4.5 * k);
     ctx.stroke();
     ctx.beginPath();
-    ctx.arc(x, y - 6, 2.2, 0, Math.PI * 2);
+    ctx.arc(x, y - 6 * k, 2.2 * k, 0, Math.PI * 2);
     ctx.fill();
-    ctx.lineWidth = 1.3;
+    ctx.lineWidth = 1.1;
     ctx.beginPath();
-    ctx.arc(x, y - 6, 6, Math.PI * 0.78, Math.PI * 1.22);
+    ctx.arc(x, y - 6 * k, 6 * k, Math.PI * 0.78, Math.PI * 1.22);
     ctx.stroke();
     ctx.beginPath();
-    ctx.arc(x, y - 6, 6, -Math.PI * 0.22, Math.PI * 0.22);
+    ctx.arc(x, y - 6 * k, 6 * k, -Math.PI * 0.22, Math.PI * 0.22);
     ctx.stroke();
     ctx.beginPath();
-    ctx.arc(x, y - 6, 10, Math.PI * 0.82, Math.PI * 1.18);
+    ctx.arc(x, y - 6 * k, 10 * k, Math.PI * 0.82, Math.PI * 1.18);
     ctx.stroke();
     ctx.beginPath();
-    ctx.arc(x, y - 6, 10, -Math.PI * 0.18, Math.PI * 0.18);
+    ctx.arc(x, y - 6 * k, 10 * k, -Math.PI * 0.18, Math.PI * 0.18);
     ctx.stroke();
     ctx.restore();
   }
@@ -644,19 +692,28 @@
     ctx.lineTo(cx, cy + r);
     ctx.stroke();
 
-    // Entfernungsringe um den BOT (nicht um die Bildmitte): km = Abstand zum Bot.
+    // Entfernungsringe konzentrisch um die Bildmitte (klassisches Radarbild).
     rings.forEach(function (km) {
       var rr = (km / radiusKm) * r;
       ctx.beginPath();
-      ctx.arc(botPt.x, botPt.y, rr, 0, Math.PI * 2);
+      ctx.arc(cx, cy, rr, 0, Math.PI * 2);
       ctx.strokeStyle = ringColor;
       ctx.stroke();
       ctx.fillStyle = hfColor();
       ctx.globalAlpha = 0.75;
       ctx.font = "11px sans-serif";
-      ctx.fillText(String(Math.round(km)) + " km", botPt.x + 4, botPt.y - rr + 12);
+      ctx.fillText(String(Math.round(km)) + " km", cx + 4, cy - rr + 12);
       ctx.globalAlpha = 1;
     });
+    // Regionsansicht: kleiner Punkt markiert die Bildmitte (der Bot steht woanders).
+    if (Math.abs(botPt.x - cx) > 3 || Math.abs(botPt.y - cy) > 3) {
+      ctx.beginPath();
+      ctx.arc(cx, cy, 2.2, 0, Math.PI * 2);
+      ctx.fillStyle = hfColor();
+      ctx.globalAlpha = 0.8;
+      ctx.fill();
+      ctx.globalAlpha = 1;
+    }
 
     // Sweep — Winkel vor dem Schritt merken, damit Überfahrt erkannt wird
     state.lastSweep = state.sweep;
@@ -958,7 +1015,7 @@
     }
 
     // Der Funkturm belegt seinen Platz zuerst — kein Label darf ihn kreuzen.
-    reserveBox(botPt.x - 15, botPt.y - 18, 30, 32);
+    reserveBox(botPt.x - 10, botPt.y - 12, 20, 22);
 
     // Kringel zuerst: Region · Anzahl. Ihre Beschriftung hat Vorrang.
     var clusterLabels = [];
@@ -1078,7 +1135,7 @@
 
     // Bot: gelber Funkturm an seiner echten Position
     drawTower(ctx, botPt.x, botPt.y, botColor());
-    state.hits.push({ x: botPt.x, y: botPt.y, r: 14, kind: "bot", data: bot || {} });
+    state.hits.push({ x: botPt.x, y: botPt.y, r: 10, kind: "bot", data: bot || {} });
 
     ctx.restore();
     if (typeof document !== "undefined" && document.hidden) {
@@ -1177,7 +1234,8 @@
       var c = best.data;
       html =
         '<span class="lb-tt-title">' + escapeHtml(c.name) + "</span><br>" +
-        c.count + " Nodes im Cluster<br>" +
+        c.count + " Nodes im Cluster" +
+        (c.routers ? " · davon " + c.routers + " Router" : "") + "<br>" +
         "Zuletzt: " + escapeHtml((c.latest && c.latest.short_name) || hexId(c.latest && c.latest.id));
     } else {
       var n = best.data;
