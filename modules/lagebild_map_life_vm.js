@@ -727,7 +727,24 @@ function run() {
       }
       return out;
     }
-    const few = { ts: 1, nodes: ring(10, 50.1, 8.68, 100, 1000) };
+    // Wenige, weit verstreute Nodes: nichts überlappt → alles einzeln
+    const spots = [
+      [50.1, 8.68], [50.58, 8.68], [51.31, 9.5], [50.92, 9.43], [50.55, 9.68],
+      [49.68, 8.63], [50.02, 8.02], [51.07, 9.03], [50.36, 8.82], [50.27, 9.35],
+    ];
+    const few = {
+      ts: 1,
+      nodes: spots.map(function (p, i) {
+        return { id: 100 + i, lat: p[0], lon: p[1], short_name: "S" + i, last_heard: 1000 + i };
+      }),
+    };
+    // Dichter Haufen unter dem Budget: überlappt bei 135 km → klappt ein …
+    const clump = { ts: 7, nodes: ring(9, 51.31, 9.5, 9000, 1000) };
+    const cClump = lb.computeClusters(clump, 135, center);
+    // … und löst sich beim Reinzoomen (5 km um den Haufen) wieder auf.
+    const cZoom = lb.computeClusters(
+      { ts: 8, nodes: clump.nodes }, 5, { lat: 51.31, lon: 9.5 }
+    );
     const many = {
       ts: 2,
       nodes: ring(70, 50.1, 8.68, 1000, 1000)
@@ -770,6 +787,10 @@ function run() {
     console.log(
       JSON.stringify({
         fewCollapsed: cFew.collapsed.length,
+        clumpNames: cClump.collapsed.map(function (c) {
+          return c.name + ":" + c.count;
+        }),
+        zoomCollapsed: cZoom.collapsed.length,
         manyNames: cMany.collapsed.map(function (c) {
           return c.name;
         }),

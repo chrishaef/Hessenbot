@@ -952,5 +952,5 @@ def render_lagebild_page(*, settings: Any = None) -> str:
 <script src="/static/portal/lagebild-geo.js?v=14"></script>
 <script src="/static/portal/lagebild-map-life.js?v=14"></script>
 <script src="/static/portal/lagebild-vector-layers.js?v=14"></script>
-<script src="/static/portal/lagebild-radar.js?v=24"></script>
+<script src="/static/portal/lagebild-radar.js?v=25"></script>
 """

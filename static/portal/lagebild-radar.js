@@ -225,6 +225,12 @@
     return Math.round(20 + detailValue() * 0.6);
   }
 
+  // Ab welchem mittleren Node-Abstand (Anteil des Radar-Radius) eine Region als
+  // "überlappt" gilt: 5 % bei vollem Detail, bis 12 % bei Detail 0.
+  function clusterDenseLimit() {
+    return 0.05 + ((100 - detailValue()) / 100) * 0.07;
+  }
+
   // Dynamisches Clustering nach Node-Anzahl im Radar:
   //  - unter dem Budget: keine Cluster, jede Node einzeln
   //  - darüber: jede Node gehört zur nächstgelegenen Region; eine Region klappt
@@ -251,15 +257,21 @@
       if (a.in_window === false) stale.push(a);
       else nodes.push(a);
     }
-    if (nodes.length <= budget) {
+    if (nodes.length < CLUSTER_MIN_SIZE) {
       state.clusterCache = empty;
       return empty;
     }
+    // Regel 1 (Anzahl): über dem Budget klappen Regionen ab minSize ein.
+    var overBudget = nodes.length > budget;
     var overload = nodes.length / Math.max(1, budget);
     var minSize = Math.max(
       CLUSTER_MIN_SIZE,
       Math.min(12, Math.round(12 / overload))
     );
+    // Regel 2 (Dichte): liegen die Nodes einer Region auf dem Schirm so eng,
+    // dass sich Marker und Labels überdecken, wird sie immer eingeklappt —
+    // auch unter dem Budget. Reinzoomen (kleinerer Radius) löst sie wieder auf.
+    var denseLimit = clusterDenseLimit();
     var groups = {};
     var order = [];
     var loose = []; // keiner eingeklappten Region zugeordnet
@@ -284,12 +296,20 @@
       return y.members.length - x.members.length;
     });
     var collapsed = [];
+    function nearestCluster(lat, lon) {
+      var best = null;
+      var bestKm = 1e9;
+      for (var ci = 0; ci < collapsed.length; ci++) {
+        var d = kmDist(lat, lon, collapsed[ci].lat, collapsed[ci].lon);
+        if (d <= collapsed[ci].reachKm && d < bestKm) {
+          bestKm = d;
+          best = collapsed[ci];
+        }
+      }
+      return best;
+    }
     for (i = 0; i < order.length; i++) {
       var grp = order[i];
-      if (grp.members.length < minSize) {
-        loose = loose.concat(grp.members);
-        continue;
-      }
       var cLat = grp.sumLat / grp.members.length;
       var cLon = grp.sumLon / grp.members.length;
       var extentKm = 0;
@@ -298,6 +318,21 @@
           extentKm,
           kmDist(cLat, cLon, grp.members[j].lat, grp.members[j].lon)
         );
+      }
+      // Mittlerer Node-Abstand als Anteil des Radar-Radius
+      var spacing = extentKm / Math.sqrt(grp.members.length) / Math.max(1, radiusKm);
+      var byCount = overBudget && grp.members.length >= minSize;
+      var byDensity = grp.members.length >= CLUSTER_MIN_SIZE && spacing < denseLimit;
+      if (!byCount && !byDensity) {
+        loose = loose.concat(grp.members);
+        continue;
+      }
+      // Liegt die Gruppe im Einzugsbereich eines größeren Kringels (order ist
+      // absteigend sortiert), geht sie darin auf — keine Ringe ineinander.
+      var host = nearestCluster(cLat, cLon);
+      if (host) {
+        host.members = host.members.concat(grp.members);
+        continue;
       }
       collapsed.push({
         lat: cLat,
@@ -310,18 +345,6 @@
         reachKm: Math.max(extentKm, radiusKm * 0.14) * 1.25,
         pulse: 0,
       });
-    }
-    function nearestCluster(lat, lon) {
-      var best = null;
-      var bestKm = 1e9;
-      for (var ci = 0; ci < collapsed.length; ci++) {
-        var d = kmDist(lat, lon, collapsed[ci].lat, collapsed[ci].lon);
-        if (d <= collapsed[ci].reachKm && d < bestKm) {
-          bestKm = d;
-          best = collapsed[ci];
-        }
-      }
-      return best;
     }
     // Einzelnodes kleiner Nachbarregionen direkt am Kringel werden mitgezählt —
     // sonst bleibt um jeden Kringel ein Hof aus Punkten stehen.

@@ -153,8 +153,13 @@ class LagebildDetailAndClusterTests(unittest.TestCase):
 
     def test_clusters_scale_with_node_count(self) -> None:
         row = _harness("cluster-dynamic")
-        # Wenige Nodes: nichts wird zusammengefasst
+        # Wenige, verstreute Nodes: nichts wird zusammengefasst
         self.assertEqual(row["fewCollapsed"], 0)
+        # Dichte-Regel: ein Haufen, der sich auf dem Schirm überdeckt, klappt
+        # auch unter dem Budget ein (Nordhessen bei kurzem Fenster) …
+        self.assertEqual(row["clumpNames"], ["Nordhessen:9"])
+        # … und löst sich beim Reinzoomen wieder in Einzelnodes auf.
+        self.assertEqual(row["zoomCollapsed"], 0)
         # Viele Nodes: dichte Gebiete werden zu Regionen-Kringeln
         self.assertEqual(row["manyNames"], ["Rhein-Main", "Knüll"])
         self.assertEqual(row["manyCounts"], [70, 40])
