@@ -99,7 +99,9 @@ class VectorRewriteTests(unittest.TestCase):
         self.assertNotEqual(water["paint"]["fill-color"].lower(), "#0000ff")
 
     def test_zoom_clamp(self) -> None:
-        self.assertIsNone(vec.validate_vector_xyz(6, 0, 0))
+        # MapLibre-Zoom = Leaflet-Zoom − 1: 180 km auf dem Handy braucht z5-Kacheln.
+        self.assertIsNone(vec.validate_vector_xyz(4, 0, 0))
+        self.assertEqual(vec.validate_vector_xyz(5, 0, 0), (5, 0, 0))
         self.assertIsNone(vec.validate_vector_xyz(15, 0, 0))
         self.assertIsNone(vec.validate_vector_xyz(12, 0, 0))
         self.assertIsNone(vec.validate_vector_xyz(14, 1, 1))

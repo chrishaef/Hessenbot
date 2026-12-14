@@ -69,6 +69,7 @@
   var mapLife = typeof LagebildMapLife !== "undefined" ? LagebildMapLife : null;
   var vectorLayers =
     typeof LagebildVectorLayers !== "undefined" ? LagebildVectorLayers : null;
+  var stateBorder = typeof LagebildHessen !== "undefined" ? LagebildHessen : null;
   var TWO_PI = Math.PI * 2;
   var SWEEP_STEP = 0.012;
   var RADAR_RADIUS_FRAC = geo ? geo.RADAR_RADIUS_FRAC : 0.46;
@@ -534,14 +535,66 @@
     return pad(d.getHours()) + ":" + pad(d.getMinutes()) + ":" + pad(d.getSeconds());
   }
 
+  function mercY(latDeg) {
+    var p = (Math.max(-85, Math.min(85, latDeg)) * Math.PI) / 180;
+    return Math.log(Math.tan(Math.PI / 4 + p / 2));
+  }
+
+  // Web-Mercator mit Maßstab am Mittelpunkt — dieselbe Ebene wie die Hintergrundkarte.
   function project(lat, lon, center, radiusKm, cx, cy, r) {
-    var dLat = ((lat - center.lat) * Math.PI) / 180;
-    var dLon = ((lon - center.lon) * Math.PI) / 180;
-    var cos = Math.cos((center.lat * Math.PI) / 180);
-    var north = dLat * 6371;
-    var east = dLon * cos * 6371;
+    var off;
+    if (geo && geo.mercatorOffsetKm) {
+      off = geo.mercatorOffsetKm(lat, lon, center.lat, center.lon);
+    } else {
+      var cos = Math.cos((center.lat * Math.PI) / 180);
+      off = {
+        east: (((lon - center.lon) * Math.PI) / 180) * cos * 6378.137,
+        north: (mercY(lat) - mercY(center.lat)) * cos * 6378.137,
+      };
+    }
     var scale = r / Math.max(1, radiusKm);
-    return { x: cx + east * scale, y: cy - north * scale };
+    return { x: cx + off.east * scale, y: cy - off.north * scale };
+  }
+
+  function borderColor() {
+    return "#e5383b";
+  }
+
+  /** Landesgrenze (static/portal/lagebild-hessen.js) als Linie; Aufrufer clippt auf den Scope. */
+  function drawStateBorder(ctx, center, radiusKm, cx, cy, r, ui) {
+    if (!stateBorder || !stateBorder.rings || !stateBorder.rings.length) return;
+    var key = [center.lat, center.lon, radiusKm, cx, cy, r].join("|");
+    var cache = state.borderCache;
+    if (!cache || cache.key !== key) {
+      var paths = [];
+      for (var ri = 0; ri < stateBorder.rings.length; ri++) {
+        var ring = stateBorder.rings[ri];
+        var pts = new Array(ring.length);
+        for (var pi = 0; pi < ring.length; pi++) {
+          pts[pi] = project(ring[pi][0], ring[pi][1], center, radiusKm, cx, cy, r);
+        }
+        paths.push(pts);
+      }
+      cache = state.borderCache = { key: key, paths: paths };
+    }
+    ctx.save();
+    ctx.setLineDash([]);
+    ctx.lineJoin = "round";
+    ctx.strokeStyle = borderColor();
+    ctx.lineWidth = 2 * ui;
+    ctx.globalAlpha = 0.92;
+    ctx.shadowColor = "rgba(229, 56, 59, 0.55)";
+    ctx.shadowBlur = 4;
+    for (var k = 0; k < cache.paths.length; k++) {
+      var path = cache.paths[k];
+      if (path.length < 2) continue;
+      ctx.beginPath();
+      ctx.moveTo(path[0].x, path[0].y);
+      for (var q = 1; q < path.length; q++) ctx.lineTo(path[q].x, path[q].y);
+      ctx.closePath();
+      ctx.stroke();
+    }
+    ctx.restore();
   }
 
   function ringKm(radiusKm) {
@@ -739,6 +792,7 @@
       ctx.fillText(String(Math.round(km)) + " km", cx + 4, cy - rr + 12);
       ctx.globalAlpha = 1;
     });
+    drawStateBorder(ctx, center, radiusKm, cx, cy, r, ui);
     // Regionsansicht: kleiner Punkt markiert die Bildmitte (der Bot steht woanders).
     if (Math.abs(botPt.x - cx) > 3 || Math.abs(botPt.y - cy) > 3) {
       ctx.beginPath();
@@ -1425,7 +1479,7 @@
     return url || "";
   }
 
-  var VIEW_ZOOM_MIN = geo ? geo.VIEW_ZOOM_MIN : 7;
+  var VIEW_ZOOM_MIN = geo ? geo.VIEW_ZOOM_MIN : 5;
   var VIEW_ZOOM_MAX = geo ? geo.VIEW_ZOOM_MAX : 14;
 
   function radarRadiusPx() {
@@ -1657,7 +1711,9 @@
     }
   }
 
-  function syncVectorBasemap(data, lat, lon, zoom) {
+  function syncVectorBasemap(data, lat, lon, viewZoom) {
+    // viewZoom ist Leaflet-Maßstab (256-px-Kacheln); MapLibre zählt eine Stufe tiefer.
+    var zoom = geo && geo.glZoomForView ? geo.glZoomForView(viewZoom) : viewZoom - 1;
     var mapInfo = (data && data.map) || {};
     var styleUrl = vectorStyleUrl(mapInfo);
     if (!styleUrl || !vectorSupported() || vectorBlocked()) return false;
@@ -1740,6 +1796,9 @@
     if (attrEl) {
       if (mapInfo.attribution) {
         attrEl.textContent = mapInfo.attribution;
+        attrEl.hidden = false;
+      } else if (stateBorder && stateBorder.attribution) {
+        attrEl.textContent = "Landesgrenze: " + stateBorder.attribution;
         attrEl.hidden = false;
       } else {
         attrEl.textContent = "";

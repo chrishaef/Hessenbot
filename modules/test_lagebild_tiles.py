@@ -614,6 +614,13 @@ class TileRouteTests(unittest.TestCase):
         self.assertIn("/static/portal/lagebild-vector-layers.js", html)
         self.assertIn("/static/portal/lagebild-radar.js", html)
         self.assertIn("/static/vendor/maplibre/maplibre-gl.js", html)
+        # Landesgrenze: Umriss muss vor dem Radar-Skript geladen sein.
+        self.assertIn("/static/portal/lagebild-hessen.js", html)
+        self.assertLess(
+            html.index("/static/portal/lagebild-hessen.js"),
+            html.index("/static/portal/lagebild-radar.js"),
+        )
+        self.assertIn("Landesgrenze Hessen", html)
 
 
 class AcpConfigFieldTests(unittest.TestCase):

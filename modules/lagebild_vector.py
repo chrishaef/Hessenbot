@@ -30,7 +30,8 @@ from modules.lagebild_tiles import (
 from modules.log import logger
 from modules.paths import ensure_parent_dir
 
-VECTOR_ZOOM_MIN = 7
+# MapLibre zoom = Leaflet zoom − 1: 180 km on a phone scope needs z5 tiles.
+VECTOR_ZOOM_MIN = 5
 # Native MVT ceiling matches raster (z8–11). View zoom may overscale in MapLibre.
 VECTOR_ZOOM_MAX = ZOOM_MAX
 MAX_VECTOR_BYTES = 2 * 1024 * 1024

@@ -6,8 +6,13 @@ from typing import Any
 
 MERCATOR_MPP_Z0 = 156543.03392
 RADAR_RADIUS_FRAC = 0.46
-VIEW_ZOOM_MIN = 7.0
+# 5: auch ein 280-px-Scope (Handy) zeigt 180 km Radius maßstabsgetreu (z ≈ 6,15).
+VIEW_ZOOM_MIN = 5.0
 VIEW_ZOOM_MAX = 14.0
+# MapLibre rechnet mit 512-px-Kacheln: gleicher Maßstab = Leaflet-Zoom − 1.
+GL_ZOOM_OFFSET = 1.0
+# Äquatorradius, passend zu MERCATOR_MPP_Z0 (2π·R/256).
+EARTH_RADIUS_KM = 6378.137
 NATIVE_ZOOM_MIN = 8
 NATIVE_ZOOM_MAX = 11
 WINDOW_MIN_MIN = 1
@@ -32,6 +37,26 @@ def clamp_view_zoom(z: float, zmin: float, zmax_view: float) -> float:
     if not math.isfinite(z):
         return zmin
     return max(zmin, min(zmax_view, z))
+
+
+def gl_zoom_for_view(view_zoom: float) -> float:
+    """MapLibre zoom that shows the same scale as Leaflet ``view_zoom``."""
+    return float(view_zoom) - GL_ZOOM_OFFSET
+
+
+def _mercator_y(lat_deg: float) -> float:
+    p = math.radians(max(-85.0, min(85.0, float(lat_deg))))
+    return math.log(math.tan(math.pi / 4.0 + p / 2.0))
+
+
+def mercator_offset_km(
+    lat: float, lon: float, center_lat: float, center_lon: float
+) -> tuple[float, float]:
+    """(east, north) in km on the basemap's Web-Mercator plane, scale taken at the center."""
+    cos_c = math.cos(math.radians(center_lat))
+    east = math.radians(lon - center_lon) * cos_c * EARTH_RADIUS_KM
+    north = (_mercator_y(lat) - _mercator_y(center_lat)) * cos_c * EARTH_RADIUS_KM
+    return east, north
 
 
 def mercator_meters_per_pixel(lat: float, zoom: float) -> float:
@@ -88,7 +113,7 @@ def detail_visual_tier(detail: int) -> int:
     return 2
 
 
-def project_equirect_km(
+def project_radar_px(
     lat: float,
     lon: float,
     center_lat: float,
@@ -97,10 +122,10 @@ def project_equirect_km(
     radius_px: float,
 ) -> tuple[float, float]:
     """Radar plane offset in px from center (matches lagebild-radar.js project)."""
-    d_lat = math.radians(lat - center_lat)
-    d_lon = math.radians(lon - center_lon)
-    cos_c = math.cos(math.radians(center_lat))
-    north_km = d_lat * 6371.0
-    east_km = d_lon * cos_c * 6371.0
+    east_km, north_km = mercator_offset_km(lat, lon, center_lat, center_lon)
     scale = radius_px / max(1.0, float(radius_km))
     return east_km * scale, north_km * scale
+
+
+# Alter Name (die Projektion war früher äquirektangulär).
+project_equirect_km = project_radar_px

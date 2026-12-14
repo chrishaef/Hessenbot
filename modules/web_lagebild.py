@@ -143,8 +143,8 @@ def resolve_view_center(mode: Optional[str] = None) -> Dict[str, Any]:
     m = str(mode or getattr(st, "lagebild_view_center", "region") or "region").strip().lower()
     if m != "bot":
         try:
-            lat = float(getattr(st, "lagebild_view_lat", 50.6))
-            lon = float(getattr(st, "lagebild_view_lon", 9.0))
+            lat = float(getattr(st, "lagebild_view_lat", 50.53))
+            lon = float(getattr(st, "lagebild_view_lon", 9.15))
             return {"lat": lat, "lon": lon, "node_id": bot.get("node_id", 0), "mode": "region"}
         except (TypeError, ValueError):
             pass
@@ -872,7 +872,7 @@ def render_lagebild_page(*, settings: Any = None) -> str:
     return f"""
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css" crossorigin="">
 <link rel="stylesheet" href="/static/vendor/maplibre/maplibre-gl.css">
-<link rel="stylesheet" href="/static/portal/lagebild.css?v=20">
+<link rel="stylesheet" href="/static/portal/lagebild.css?v=21">
 <div class="lagebild" id="lagebild-root"
      data-api="/api/public/lagebild"
      data-radius="{radius}"
@@ -941,6 +941,7 @@ def render_lagebild_page(*, settings: Any = None) -> str:
     <li><span class="lagebild-leg-line lagebild-leg-line--ack" aria-hidden="true"></span> Zustellung bestätigt</li>
     <li><span class="lagebild-leg-line lagebild-leg-line--nak" aria-hidden="true"></span> Zustellung fehlgeschlagen</li>
     <li><span class="lagebild-leg-cluster" aria-hidden="true"></span> Cluster (Region · Anzahl)</li>
+    <li><span class="lagebild-leg-line lagebild-leg-line--border" aria-hidden="true"></span> Landesgrenze Hessen</li>
   </ul>
   <p class="lagebild-status" id="lagebild-status" role="status">
     0 Nodes auf dem Lagebild · Letztes Paket — · 0 Pakete ohne Standort
@@ -949,8 +950,9 @@ def render_lagebild_page(*, settings: Any = None) -> str:
 </div>
 <script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
 <script src="/static/vendor/maplibre/maplibre-gl.js"></script>
-<script src="/static/portal/lagebild-geo.js?v=14"></script>
+<script src="/static/portal/lagebild-geo.js?v=15"></script>
+<script src="/static/portal/lagebild-hessen.js?v=1"></script>
 <script src="/static/portal/lagebild-map-life.js?v=14"></script>
 <script src="/static/portal/lagebild-vector-layers.js?v=14"></script>
-<script src="/static/portal/lagebild-radar.js?v=27"></script>
+<script src="/static/portal/lagebild-radar.js?v=28"></script>
 """
