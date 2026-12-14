@@ -12,7 +12,7 @@ from typing import Any, Optional
 from modules.log import logger
 from modules.paths import ensure_parent_dir, path_in_repo
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 _REQUIRED_V1_TABLES = (
     "schema_meta",
     "nodes",
@@ -187,6 +187,15 @@ class TelemetryRecord:
     unit: Optional[str] = None
 
 
+@dataclass(frozen=True)
+class AckRecord:
+    """Mesh delivery outcome for an own send, keyed by the sent packet_id."""
+
+    packet_id: int
+    state: str  # 'delivered' | 'failed' | 'pki'
+    ts: float
+
+
 def config_from_module_settings(settings: Any) -> MeshStoreConfig:
     """Build MeshStoreConfig from modules.settings attributes (fallbacks safe)."""
     return MeshStoreConfig(
@@ -317,6 +326,11 @@ def migrate(conn: sqlite3.Connection) -> int:
         _set_schema_version(conn, 5)
         version = 5
         logger.info("System: mesh_store migrated to schema_version=%s", version)
+    if version < 6:
+        _migrate_to_v6(conn)
+        _set_schema_version(conn, 6)
+        version = 6
+        logger.info("System: mesh_store migrated to schema_version=%s", version)
     return version
 
 
@@ -373,6 +387,18 @@ def _migrate_to_v5(conn: sqlite3.Connection) -> None:
             "ALTER TABLE packet_observations ADD COLUMN last_hop_mqtt "
             "INTEGER NOT NULL DEFAULT 0"
         )
+    conn.commit()
+
+
+def _migrate_to_v6(conn: sqlite3.Connection) -> None:
+    """ack_state/ack_ts: mesh delivery outcome for own sends with wantAck.
+
+    NULL = no ACK requested/observed, 'delivered', 'failed', 'pki'.
+    """
+    if not _obs_has_column(conn, "ack_state"):
+        conn.execute("ALTER TABLE packet_observations ADD COLUMN ack_state TEXT")
+    if not _obs_has_column(conn, "ack_ts"):
+        conn.execute("ALTER TABLE packet_observations ADD COLUMN ack_ts REAL")
     conn.commit()
 
 
@@ -613,6 +639,9 @@ class MeshStore:
     def enqueue_telemetry(self, record: TelemetryRecord) -> bool:
         return self._enqueue("telemetry", record)
 
+    def enqueue_ack(self, record: AckRecord) -> bool:
+        return self._enqueue("ack", record)
+
     def enqueue_retention(self) -> bool:
         """Mark retention pending outside the RX queue so floods cannot starve it."""
         if not self.cfg.enabled or not self._started:
@@ -834,6 +863,8 @@ class MeshStore:
                     self._write_traceroute(conn, tr)
                 elif kind == "telemetry":
                     self._write_telemetry(conn, payload)
+                elif kind == "ack":
+                    self._write_ack(conn, payload)
             conn.commit()
         except sqlite3.Error:
             try:
@@ -1010,6 +1041,13 @@ class MeshStore:
             VALUES (?,?,?,?,?)
             """,
             (float(r.ts), int(r.node_id), str(r.metric), float(r.value), r.unit),
+        )
+
+    def _write_ack(self, conn: sqlite3.Connection, r: AckRecord) -> None:
+        # packet_id is unique on observations since v4 — targets the own TX row.
+        conn.execute(
+            "UPDATE packet_observations SET ack_state=?, ack_ts=? WHERE packet_id=?",
+            (str(r.state), float(r.ts), int(r.packet_id)),
         )
 
     def _apply_retention(self, conn: sqlite3.Connection) -> dict[str, int]:

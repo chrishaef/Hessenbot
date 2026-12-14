@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from modules.mesh_store.store import (
     SCHEMA_VERSION,
+    AckRecord,
     MeshStore,
     MeshStoreConfig,
     MeshStoreError,
@@ -21,6 +22,7 @@ from modules.mesh_store.store import (
 
 __all__ = [
     "SCHEMA_VERSION",
+    "AckRecord",
     "MeshStore",
     "MeshStoreConfig",
     "MeshStoreError",

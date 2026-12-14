@@ -20,7 +20,8 @@ def _node(args: list[str]) -> str:
     node = shutil.which("node")
     if not node:
         raise unittest.SkipTest("node not on PATH")
-    return subprocess.check_output([node, *args], text=True, cwd=_ROOT)
+    # Node schreibt UTF-8; ohne explizites encoding dekodiert Windows mit cp1252.
+    return subprocess.check_output([node, *args], encoding="utf-8", cwd=_ROOT)
 
 
 def _harness(scenario: str) -> dict:
@@ -138,6 +139,68 @@ class LagebildRadarLifecycleTests(unittest.TestCase):
         self.assertFalse(row["noTileFetch"])
         self.assertFalse(row["tileAbort"])
         self.assertTrue(row["parseUrl"])
+
+
+class LagebildDetailAndClusterTests(unittest.TestCase):
+    def test_detail_zero_is_zero_not_default(self) -> None:
+        # Regression: `Number(value) || 50` machte aus 0 % den Default.
+        row = _harness("detail-zero")
+        self.assertEqual(row["before"], 100)
+        self.assertEqual(row["value"], 0)
+        self.assertIn("detail=0", row["url"])
+        self.assertEqual(row["budget"], 20)
+        self.assertEqual(row["nativeZoom"], 9)
+
+    def test_clusters_scale_with_node_count(self) -> None:
+        row = _harness("cluster-dynamic")
+        # Wenige, verstreute Nodes: nichts wird zusammengefasst
+        self.assertEqual(row["fewCollapsed"], 0)
+        # Dichte-Regel: ein Haufen, der sich auf dem Schirm überdeckt, klappt
+        # auch unter dem Budget ein (Nordhessen bei kurzem Fenster) …
+        self.assertEqual(row["clumpNames"], ["Nordhessen:9"])
+        # … und löst sich beim Reinzoomen wieder in Einzelnodes auf.
+        self.assertEqual(row["zoomCollapsed"], 0)
+        # Viele Nodes: dichte Gebiete werden zu Regionen-Kringeln
+        self.assertEqual(row["manyNames"], ["Rhein-Main", "Knüll"])
+        self.assertEqual(row["manyCounts"], [70, 40])
+        self.assertLessEqual(row["visibleMany"], row["budget100"])
+        # Eine Region klappt komplett ein (kein Hof aus Einzelnodes): alle
+        # Mitglieder bis auf den jeweils zuletzt gehörten sind versteckt.
+        self.assertEqual(row["hiddenMany"], 69 + 39)
+        self.assertEqual(row["memberOfMany"], row["hiddenMany"])
+        # Der zuletzt gehörte Node bleibt neben dem Kringel sichtbar
+        self.assertTrue(row["latestKept"])
+        # Nodes außerhalb des Radius lösen kein Clustering aus
+        self.assertEqual(row["farCollapsed"], 0)
+        # Weniger Detail → kleineres Budget → 30 Nodes clustern bereits
+        self.assertEqual(row["budget0"], 20)
+        self.assertEqual(row["tightCollapsed"], 1)
+        # Router gehören zum Kringel und werden mitgezählt; der seit Tagen
+        # nicht gehörte Router wird ausgeblendet, zählt aber nicht.
+        self.assertEqual(row["routerClusterCount"], 30)
+        self.assertEqual(row["routerClusterRouters"], 6)
+        self.assertEqual(row["routersHidden"], 7)
+        # Am Kringel bleibt genau EIN Node sichtbar: der zuletzt gehörte
+        self.assertEqual(row["routersVisible"], 1)
+
+    def test_no_halo_of_single_nodes_next_to_cluster(self) -> None:
+        row = _harness("cluster-dynamic")
+        # 3 Nodes einer kleinen Nachbarregion kleben am Kringel → mitgezählt
+        self.assertEqual(row["haloNames"], ["Rhein-Main:93"])
+        self.assertEqual(row["haloVisible"], 1)
+
+    def test_region_names_contain_no_city_names(self) -> None:
+        row = _harness("cluster-dynamic")
+        cities = (
+            "Frankfurt", "Wiesbaden", "Kassel", "Darmstadt", "Offenbach", "Hanau",
+            "Gießen", "Marburg", "Fulda", "Wetzlar", "Limburg", "Mainz",
+            "Aschaffenburg", "Hersfeld", "Eschwege", "Korbach", "Friedberg",
+            "Rüsselsheim", "Bensheim", "Dillenburg", "Göttingen", "Siegen",
+        )
+        for name in row["regionNames"]:
+            for city in cities:
+                self.assertNotIn(city, name, f"Städtename in Region: {name}")
+        self.assertIn("Knüll", row["regionNames"])
 
 
 if __name__ == "__main__":

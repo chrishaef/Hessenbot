@@ -1931,6 +1931,17 @@ def _log_dm_delivery_result(packet, dest_node, device_id):
             f"System: DM delivery confirmed Device:{device_id} To:{dest_name} Node:{dest_node} "
             f"RequestId:{request_id}"
         )
+    # Lagebild: ACK-Ergebnis an die TX-Observation im mesh_store heften
+    try:
+        from modules.mesh_store.ingest import record_ack_outcome
+
+        record_ack_outcome(
+            request_id,
+            ok=mesh_ok,
+            pki=(not mesh_ok) and str(error_reason).startswith('PKI_'),
+        )
+    except Exception as e:
+        logger.debug(f"System: mesh_store ack hook failed: {e}")
     # BBS-DM Nutzer-ACK path: Node-Empfang vs. Nutzer bestätigt getrennt melden
     try:
         if bbs_enabled:

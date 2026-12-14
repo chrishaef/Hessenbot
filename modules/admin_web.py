@@ -520,6 +520,8 @@ def create_app(
         except (TypeError, ValueError):
             detail = 50
         include_mqtt = request.args.get("include_mqtt", "0") in ("1", "true", "True")
+        center_arg = (request.args.get("center") or "").strip().lower()
+        center_mode = center_arg if center_arg in ("bot", "region") else None
         try:
             payload = collect_lagebild_payload(
                 window_s=window_s,
@@ -527,6 +529,7 @@ def create_app(
                 radius_km=radius_km,
                 include_mqtt=include_mqtt,
                 detail=detail,
+                center_mode=center_mode,
             )
         except Exception:
             from modules.lagebild_radar_geo import parse_window_seconds
@@ -573,30 +576,25 @@ def create_app(
         from flask import Response
 
         from modules.lagebild_tiles import get_tile_bytes
-        from modules.web_lagebild import lagebild_access_allowed, resolve_bot_center
+        from modules.web_lagebild import lagebild_access_allowed
 
         if not lagebild_access_allowed(current_user=current_user):
             return ("Forbidden", 403)
-        try:
-            radius_arg = request.args.get("radius_km")
-            if radius_arg is None or str(radius_arg).strip() == "":
-                radius_km = 100
-            else:
-                radius_km = int(radius_arg)
-        except (TypeError, ValueError):
-            radius_km = 100
-        radius_km = max(30, min(100, radius_km))
+        # radius_km in der URL wird ignoriert: erlaubt ist immer die feste
+        # Kachel-Region (180 km um Bot oder Regionszentrum, s. tile_anchor).
         style = (request.args.get("style") or "light").strip().lower()
         if style != "dark":
             style = "light"
-        center = resolve_bot_center()
+        from modules.web_lagebild import TILE_REGION_RADIUS_KM, tile_anchor
+
+        center = tile_anchor(z, x, y)
         data = get_tile_bytes(
             z,
             x,
             y,
             lat=float(center.get("lat") or 50.0),
             lon=float(center.get("lon") or 9.0),
-            radius_km=radius_km,
+            radius_km=TILE_REGION_RADIUS_KM,
             allow_upstream=True,
             style=style,
         )
@@ -629,18 +627,14 @@ def create_app(
         from flask import Response
 
         from modules.lagebild_vector import get_vector_tile_bytes
-        from modules.web_lagebild import lagebild_access_allowed, resolve_bot_center
+        from modules.web_lagebild import lagebild_access_allowed
 
         if not lagebild_access_allowed(current_user=current_user):
             return ("Forbidden", 403)
-        center = resolve_bot_center()
-        try:
-            import modules.settings as st
+        from modules.web_lagebild import TILE_REGION_RADIUS_KM, tile_anchor
 
-            radius_km = int(getattr(st, "lagebild_radius_km", 75) or 75)
-        except (TypeError, ValueError):
-            radius_km = 75
-        radius_km = max(30, min(100, radius_km))
+        center = tile_anchor(z, x, y)
+        radius_km = TILE_REGION_RADIUS_KM
         data = get_vector_tile_bytes(
             z,
             x,

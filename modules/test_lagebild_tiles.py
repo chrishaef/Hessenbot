@@ -589,7 +589,8 @@ class TileRouteTests(unittest.TestCase):
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(resp.data, blob)
         kwargs = getb.call_args.kwargs
-        self.assertEqual(kwargs.get("radius_km"), 100)
+        # Feste Kachel-Region: 180 km um Bot oder Regionszentrum
+        self.assertEqual(kwargs.get("radius_km"), 180)
         self.assertEqual(kwargs.get("style"), "light")
 
     def test_route_403_when_access_denied(self) -> None:

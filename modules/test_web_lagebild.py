@@ -22,6 +22,24 @@ from modules.lagebild_lines import extra_return_edges, undirected_hop_edges
 from modules.mesh_store import ingest as ms_ingest
 from modules import web_lagebild as lb
 
+_PREV_VIEW_CENTER = None
+
+
+def setUpModule() -> None:
+    # Bestandstests gehen von "Radar um den Bot" aus; das Regionszentrum
+    # (Default) wird in LagebildViewCenterTests explizit geprüft.
+    global _PREV_VIEW_CENTER
+    import modules.settings as st
+
+    _PREV_VIEW_CENTER = getattr(st, "lagebild_view_center", "region")
+    st.lagebild_view_center = "bot"
+
+
+def tearDownModule() -> None:
+    import modules.settings as st
+
+    st.lagebild_view_center = _PREV_VIEW_CENTER
+
 
 class LagebildAccessTests(unittest.TestCase):
     def test_public_default(self) -> None:
@@ -1783,6 +1801,239 @@ class LagebildHaversineTests(unittest.TestCase):
         self.assertGreater(hi_lat, 50.11)
         self.assertLess(lo_lon, 8.68)
         self.assertGreater(hi_lon, 8.68)
+
+
+class LagebildPayloadV6Tests(unittest.TestCase):
+    """rf/mqtt-Flags, Rand-Radar-Liste, ACK-Status, Radius-Clamp (Rework-Delta)."""
+
+    def setUp(self) -> None:
+        ms_ingest.reset_ingest_state_for_tests()
+        self._td = tempfile.TemporaryDirectory()
+        self.path = os.path.join(self._td.name, "mesh_store.db")
+        self.store = MeshStore(
+            MeshStoreConfig(enabled=True, db_path=self.path, flush_interval_s=0.05)
+        )
+        self.assertTrue(self.store.start())
+        ms_ingest.bind_store(self.store)
+        now = time.time()
+        self.now = now
+        # Dual-Node: erst MQTT, dann Funk gehört → beide Fenster-Flags
+        self.store.enqueue_upsert_node(
+            NodeRecord(node_id=11, short_name="DUAL", lat=50.12, lon=8.68,
+                       via_mqtt=1, last_heard=now - 10, role=0)
+        )
+        self.store.enqueue_upsert_node(
+            NodeRecord(node_id=11, short_name="DUAL", lat=50.12, lon=8.68,
+                       via_mqtt=0, last_heard=now, role=0)
+        )
+        # Ohne Position gehört: einmal Funk, einmal nur MQTT
+        self.store.enqueue_upsert_node(
+            NodeRecord(node_id=12, short_name="NOPO", long_name="Ohne Position",
+                       hops_away=3, via_mqtt=0, last_heard=now, role=0)
+        )
+        self.store.enqueue_upsert_node(
+            NodeRecord(node_id=13, short_name="NOPM", via_mqtt=1, last_heard=now, role=0)
+        )
+        # Eigener TX (Bot 99 → 11) mit packet_id + ACK-Ergebnis
+        self.store.enqueue_observation(
+            ObservationRecord(
+                ts=now, from_id=99, to_id=11, port="TEXT_MESSAGE", via_mqtt=0,
+                packet_id=31337, from_lat=50.11, from_lon=8.68,
+                to_lat=50.12, to_lon=8.68, directed=1,
+            )
+        )
+        from modules.mesh_store import AckRecord
+
+        self.store.enqueue_ack(AckRecord(packet_id=31337, state="delivered", ts=now))
+        deadline = time.time() + 3.0
+        while time.time() < deadline:
+            conn = self.store.connect_readonly()
+            try:
+                row = conn.execute(
+                    "SELECT ack_state FROM packet_observations WHERE packet_id=31337"
+                ).fetchone()
+            finally:
+                conn.close()
+            if row is not None and row["ack_state"] == "delivered":
+                break
+            time.sleep(0.05)
+
+    def tearDown(self) -> None:
+        self.store.stop(timeout=5)
+        ms_ingest.reset_ingest_state_for_tests()
+        self._td.cleanup()
+
+    def _payload(self, **kwargs: object) -> dict:
+        with mock.patch.object(
+            lb,
+            "resolve_bot_center",
+            return_value={"lat": 50.11, "lon": 8.68, "node_id": 99},
+        ), mock.patch.object(lb, "_active_mesh_store", return_value=self.store):
+            return lb.collect_lagebild_payload(**kwargs)
+
+    def test_dual_node_rf_mqtt_flags(self) -> None:
+        payload = self._payload(window_s=300, radius_km=30, include_mqtt=True)
+        dual = next(n for n in payload["nodes"] if n["id"] == 11)
+        self.assertTrue(dual["rf"])
+        self.assertTrue(dual["mqtt"])
+        self.assertEqual(dual["via_mqtt"], 0)  # Funk im Fenster → grün
+
+    def test_unpositioned_nodes_listed_and_mqtt_filtered(self) -> None:
+        payload = self._payload(window_s=300, radius_km=30, include_mqtt=False)
+        unpos = {n["id"]: n for n in payload["nodes_unpositioned"]}
+        self.assertIn(12, unpos)
+        self.assertNotIn(13, unpos)  # nur-MQTT ohne Funk — bei MQTT aus versteckt
+        self.assertEqual(unpos[12]["short_name"], "NOPO")
+        # Tabellenfelder: Langname und Hops
+        self.assertEqual(unpos[12]["long_name"], "Ohne Position")
+        self.assertEqual(unpos[12]["hops_away"], 3)
+        self.assertEqual(payload["stats"]["nodes_unpositioned"], len(unpos))
+        with_mqtt = self._payload(window_s=300, radius_km=30, include_mqtt=True)
+        ids = {n["id"] for n in with_mqtt["nodes_unpositioned"]}
+        self.assertIn(13, ids)
+
+    def test_ack_state_on_directed_event(self) -> None:
+        payload = self._payload(window_s=300, radius_km=30, include_mqtt=True)
+        ev = next(
+            e for e in payload["events"]
+            if e.get("port") == "TEXT_MESSAGE" and e.get("from_id") == 99
+        )
+        self.assertEqual(ev["ack_state"], "delivered")
+        self.assertTrue(ev["directed"])
+
+    def test_radius_clamp_extends_to_hessen(self) -> None:
+        self.assertEqual(lb._clamp_radius_km(180), 180)
+        self.assertEqual(lb._clamp_radius_km(500), 180)
+        self.assertEqual(lb._clamp_radius_km(10), 30)
+
+
+class LagebildViewCenterTests(unittest.TestCase):
+    """Ansicht auf die Region zentriert, Bot an echter Position; Router dauerhaft."""
+
+    BOT = {"lat": 50.11, "lon": 8.68, "node_id": 99}
+
+    def setUp(self) -> None:
+        ms_ingest.reset_ingest_state_for_tests()
+        self._td = tempfile.TemporaryDirectory()
+        self.path = os.path.join(self._td.name, "mesh_store.db")
+        self.store = MeshStore(
+            MeshStoreConfig(enabled=True, db_path=self.path, flush_interval_s=0.05)
+        )
+        self.assertTrue(self.store.start())
+        ms_ingest.bind_store(self.store)
+        now = time.time()
+        old = now - 10 * 86400
+        # Kassel (Nordhessen): ~140 km vom Bot, ~85 km von der Hessen-Mitte
+        self.store.enqueue_upsert_node(
+            NodeRecord(node_id=21, short_name="KS", lat=51.31, lon=9.50,
+                       via_mqtt=0, last_heard=now, role=0)
+        )
+        # Router, seit 10 Tagen nicht gehört → bleibt sichtbar
+        self.store.enqueue_upsert_node(
+            NodeRecord(node_id=22, short_name="RTR", lat=50.55, lon=9.05,
+                       via_mqtt=0, last_heard=old, role=2)
+        )
+        self.store.enqueue_upsert_node(
+            NodeRecord(node_id=23, short_name="LATE", lat=50.60, lon=9.10,
+                       via_mqtt=0, last_heard=old, role=11)
+        )
+        # Normale Node, seit 10 Tagen nicht gehört → fällt raus
+        self.store.enqueue_upsert_node(
+            NodeRecord(node_id=24, short_name="ALT", lat=50.58, lon=9.02,
+                       via_mqtt=0, last_heard=old, role=0)
+        )
+        deadline = time.time() + 3.0
+        while time.time() < deadline:
+            conn = self.store.connect_readonly()
+            try:
+                c = conn.execute("SELECT COUNT(*) FROM nodes").fetchone()[0]
+            finally:
+                conn.close()
+            if int(c) >= 4:
+                break
+            time.sleep(0.05)
+
+    def tearDown(self) -> None:
+        self.store.stop(timeout=5)
+        ms_ingest.reset_ingest_state_for_tests()
+        self._td.cleanup()
+
+    def _payload(self, **kwargs: object) -> dict:
+        settings = SimpleNamespace(
+            lagebild_view_center="region", lagebild_view_lat=50.6, lagebild_view_lon=9.0
+        )
+        import modules.settings as st
+
+        with mock.patch.object(
+            lb, "resolve_bot_center", return_value=dict(self.BOT)
+        ), mock.patch.object(
+            lb, "_active_mesh_store", return_value=self.store
+        ), mock.patch.object(
+            st, "lagebild_view_center", settings.lagebild_view_center
+        ), mock.patch.object(
+            st, "lagebild_view_lat", settings.lagebild_view_lat, create=True
+        ), mock.patch.object(
+            st, "lagebild_view_lon", settings.lagebild_view_lon, create=True
+        ):
+            return lb.collect_lagebild_payload(**kwargs)
+
+    def test_region_center_differs_from_bot(self) -> None:
+        payload = self._payload(window_s=300, radius_km=135, center_mode="region")
+        self.assertEqual(payload["center_mode"], "region")
+        self.assertAlmostEqual(payload["center"]["lat"], 50.6)
+        self.assertAlmostEqual(payload["center"]["lon"], 9.0)
+        # Bot bleibt an seiner echten Position und ist über node_id erkennbar
+        self.assertAlmostEqual(payload["bot"]["lat"], 50.11)
+        self.assertAlmostEqual(payload["bot"]["lon"], 8.68)
+        self.assertEqual(payload["bot"]["node_id"], 99)
+        self.assertEqual(payload["center"]["node_id"], 99)
+
+    def test_region_view_shows_north_hessen_at_135km(self) -> None:
+        region = self._payload(window_s=300, radius_km=135, center_mode="region")
+        by_id = {n["id"]: n for n in region["nodes"]}
+        self.assertIn(21, by_id)
+        # Entfernung im Tooltip bezieht sich auf den Bot, nicht auf die Bildmitte
+        self.assertGreater(by_id[21]["dist_km"], 130)
+        # Um den Bot zentriert reicht derselbe Radius nicht bis Kassel
+        bot = self._payload(window_s=300, radius_km=135, center_mode="bot")
+        self.assertEqual(bot["center_mode"], "bot")
+        self.assertNotIn(21, {n["id"] for n in bot["nodes"]})
+
+    def test_routers_persist_beyond_window(self) -> None:
+        payload = self._payload(window_s=300, radius_km=135, center_mode="region")
+        by_id = {n["id"]: n for n in payload["nodes"]}
+        self.assertIn(22, by_id)
+        self.assertIn(23, by_id)
+        self.assertNotIn(24, by_id)  # normale Node altert aus
+        self.assertTrue(by_id[22]["is_router"])
+        self.assertFalse(by_id[22]["in_window"])
+        self.assertEqual(by_id[23]["role"], 11)  # ROUTER_LATE → eigene Farbe
+        self.assertTrue(by_id[21]["in_window"])
+
+    def test_tile_anchor_accepts_region_tiles_far_from_bot(self) -> None:
+        import math
+
+        from modules.lagebild_tiles import tile_in_bot_region
+
+        def tile(lat: float, lon: float, z: int) -> tuple[int, int]:
+            n = 1 << z
+            x = int((lon + 180.0) / 360.0 * n)
+            y = int(
+                (1.0 - math.asinh(math.tan(math.radians(lat))) / math.pi) / 2.0 * n
+            )
+            return x, y
+
+        far_bot = {"lat": 47.5, "lon": 7.6, "node_id": 99}  # weit südlich von Hessen
+        x, y = tile(51.31, 9.50, 9)
+        self.assertFalse(
+            tile_in_bot_region(9, x, y, lat=far_bot["lat"], lon=far_bot["lon"], radius_km=180.0)
+        )
+        with mock.patch.object(lb, "resolve_bot_center", return_value=dict(far_bot)):
+            anchor = lb.tile_anchor(9, x, y)
+        self.assertAlmostEqual(anchor["lat"], 50.6, places=1)
+        self.assertTrue(
+            tile_in_bot_region(9, x, y, lat=anchor["lat"], lon=anchor["lon"], radius_km=180.0)
+        )
 
 
 if __name__ == "__main__":

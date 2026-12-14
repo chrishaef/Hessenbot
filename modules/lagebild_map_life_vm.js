@@ -107,6 +107,8 @@ function boot() {
     "lagebild-window-label": el({ id: "lagebild-window-label" }),
     "lagebild-map-opacity": el({ id: "lagebild-map-opacity", value: "45" }),
     "lagebild-map-label": el({ id: "lagebild-map-label" }),
+    "lagebild-detail": el({ id: "lagebild-detail", value: "100" }),
+    "lagebild-detail-label": el({ id: "lagebild-detail-label" }),
     "lagebild-radius": el({ id: "lagebild-radius", value: "75" }),
     "lagebild-radius-label": el({ id: "lagebild-radius-label" }),
     "lagebild-mqtt": el({ id: "lagebild-mqtt", checked: false }),
@@ -690,6 +692,130 @@ function run() {
               "Failed to construct 'Request': Failed to parse URL from /api/x",
           },
         }),
+      })
+    );
+    return;
+  }
+
+  if (scenario === "detail-zero") {
+    const before = lb.detailValue();
+    h.ids["lagebild-detail"].value = "0";
+    console.log(
+      JSON.stringify({
+        before: before,
+        value: lb.detailValue(),
+        url: lb.queryUrl(),
+        budget: lb.clusterBudget(),
+        nativeZoom: lb.detailNativeZoom(),
+      })
+    );
+    return;
+  }
+
+  if (scenario === "cluster-dynamic") {
+    const center = { lat: 50.6, lon: 9.0 };
+    function ring(n, lat, lon, idBase, heardBase) {
+      const out = [];
+      for (let i = 0; i < n; i++) {
+        out.push({
+          id: idBase + i,
+          lat: lat + Math.cos(i) * 0.03,
+          lon: lon + Math.sin(i) * 0.04,
+          short_name: "N" + (idBase + i),
+          last_heard: heardBase + i,
+        });
+      }
+      return out;
+    }
+    // Wenige, weit verstreute Nodes: nichts überlappt → alles einzeln
+    const spots = [
+      [50.1, 8.68], [50.58, 8.68], [51.31, 9.5], [50.92, 9.43], [50.55, 9.68],
+      [49.68, 8.63], [50.02, 8.02], [51.07, 9.03], [50.36, 8.82], [50.27, 9.35],
+    ];
+    const few = {
+      ts: 1,
+      nodes: spots.map(function (p, i) {
+        return { id: 100 + i, lat: p[0], lon: p[1], short_name: "S" + i, last_heard: 1000 + i };
+      }),
+    };
+    // Dichter Haufen unter dem Budget: überlappt bei 135 km → klappt ein …
+    const clump = { ts: 7, nodes: ring(9, 51.31, 9.5, 9000, 1000) };
+    const cClump = lb.computeClusters(clump, 135, center);
+    // … und löst sich beim Reinzoomen (5 km um den Haufen) wieder auf.
+    const cZoom = lb.computeClusters(
+      { ts: 8, nodes: clump.nodes }, 5, { lat: 51.31, lon: 9.5 }
+    );
+    const many = {
+      ts: 2,
+      nodes: ring(70, 50.1, 8.68, 1000, 1000)
+        .concat(ring(40, 50.92, 9.43, 2000, 5000))
+        .concat(ring(2, 51.5, 10.9, 3000, 100)),
+    };
+    const cFew = lb.computeClusters(few, 180, center);
+    const cMany = lb.computeClusters(many, 180, center);
+    const budget100 = lb.clusterBudget();
+    const visibleMany =
+      many.nodes.length - Object.keys(cMany.skip).length + cMany.collapsed.length;
+    const latestKept = cMany.collapsed.every(function (c) {
+      return c.latest && !cMany.skip[c.latest.id];
+    });
+    // Nodes außerhalb des Radius zählen nicht gegen das Budget
+    const far = { ts: 4, nodes: ring(100, 51.31, 9.5, 6000, 1000) };
+    const cFar = lb.computeClusters(far, 30, { lat: 50.1, lon: 8.68 });
+    h.ids["lagebild-detail"].value = "0";
+    const tight = { ts: 3, nodes: ring(30, 50.1, 8.68, 4000, 1000) };
+    const cTight = lb.computeClusters(tight, 180, center);
+    // Router gehören zum Kringel: sichtbar bleibt nur der zuletzt gehörte Node.
+    // Nicht mehr gehörte Router (in_window=false) werden ausgeblendet, zählen nicht.
+    const withRouters = { ts: 5, nodes: ring(30, 50.1, 8.68, 7000, 1000) };
+    withRouters.nodes.slice(0, 6).forEach(function (n) {
+      n.is_router = true;
+    });
+    withRouters.nodes.push({
+      id: 7999, lat: 50.11, lon: 8.69, short_name: "OLD", is_router: true,
+      in_window: false, last_heard: 1,
+    });
+    const cRouters = lb.computeClusters(withRouters, 180, center);
+    // Einzelnodes einer kleinen Nachbarregion direkt am Kringel werden mitgezählt
+    h.ids["lagebild-detail"].value = "100";
+    const halo = {
+      ts: 6,
+      nodes: ring(90, 50.1, 8.68, 8000, 1000).concat(ring(3, 50.09, 8.45, 8500, 10)),
+    };
+    const cHalo = lb.computeClusters(halo, 135, center);
+    h.ids["lagebild-detail"].value = "0";
+    console.log(
+      JSON.stringify({
+        fewCollapsed: cFew.collapsed.length,
+        clumpNames: cClump.collapsed.map(function (c) {
+          return c.name + ":" + c.count;
+        }),
+        zoomCollapsed: cZoom.collapsed.length,
+        manyNames: cMany.collapsed.map(function (c) {
+          return c.name;
+        }),
+        manyCounts: cMany.collapsed.map(function (c) {
+          return c.count;
+        }),
+        budget100: budget100,
+        visibleMany: visibleMany,
+        hiddenMany: Object.keys(cMany.skip).length,
+        memberOfMany: Object.keys(cMany.memberOf).length,
+        farCollapsed: cFar.collapsed.length,
+        latestKept: latestKept,
+        tightCollapsed: cTight.collapsed.length,
+        routerClusterCount: cRouters.collapsed.length ? cRouters.collapsed[0].count : 0,
+        routerClusterRouters: cRouters.collapsed.length ? cRouters.collapsed[0].routers : 0,
+        routersHidden: withRouters.nodes.filter(function (n) {
+          return n.is_router && cRouters.skip[n.id];
+        }).length,
+        routersVisible: withRouters.nodes.length - Object.keys(cRouters.skip).length,
+        haloNames: cHalo.collapsed.map(function (c) {
+          return c.name + ":" + c.count;
+        }),
+        haloVisible: halo.nodes.length - Object.keys(cHalo.skip).length,
+        budget0: lb.clusterBudget(),
+        regionNames: lb.regionNames(),
       })
     );
     return;

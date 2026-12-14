@@ -283,7 +283,10 @@ BEHAVIOR: Dict[TooltipKey, str] = {
     # ── lagebild ──
     ("lagebild", "enabled"): "True: Menüpunkt und Seite /lagebild. Daten kommen erst bei [meshStore] enabled=True.",
     ("lagebild", "access"): "public = für alle; users = nur eingeloggt mit Permission Lagebild (Admin immer).",
-    ("lagebild", "radiusKm"): "Standard-Radar-Radius in km (30–100).",
+    ("lagebild", "radiusKm"): "Standard-Radar-Radius in km (30–180). 135 zeigt ganz Hessen.",
+    ("lagebild", "viewCenter"): "Ansichtszentrum: region = fester Mittelpunkt (viewLat/viewLon), bot = um den Bot.",
+    ("lagebild", "viewLat"): "Breitengrad des Regionszentrums (Default 50.6 = Hessen-Mitte).",
+    ("lagebild", "viewLon"): "Längengrad des Regionszentrums (Default 9.0 = Hessen-Mitte).",
     ("lagebild", "tileUrlLight"): "Upstream-URL helles Portal-Theme mit {z}/{x}/{y}. Leer = für Hell keine Basiskarte. Nur On-Demand über den Proxy; Env HESSENBOT_TILE_URL_LIGHT. Keine URL ins Repo committen.",
     ("lagebild", "tileUrlDark"): "Upstream-URL dunkles Portal-Theme mit {z}/{x}/{y}. Leer = für Dunkel keine Basiskarte (Fallback Hell falls gesetzt). Env HESSENBOT_TILE_URL_DARK.",
     ("lagebild", "vectorStyleOsm"): "MapLibre-Style-URL (osm/bright) des Vektordienstes. Leer = kein Vektor; Raster-Fallback wenn tileUrl* gesetzt. Nur config.ini/ACP. Env HESSENBOT_VECTOR_STYLE_OSM.",
