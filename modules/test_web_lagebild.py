@@ -1785,5 +1785,105 @@ class LagebildHaversineTests(unittest.TestCase):
         self.assertGreater(hi_lon, 8.68)
 
 
+class LagebildPayloadV6Tests(unittest.TestCase):
+    """rf/mqtt-Flags, Rand-Radar-Liste, ACK-Status, Radius-Clamp (Rework-Delta)."""
+
+    def setUp(self) -> None:
+        ms_ingest.reset_ingest_state_for_tests()
+        self._td = tempfile.TemporaryDirectory()
+        self.path = os.path.join(self._td.name, "mesh_store.db")
+        self.store = MeshStore(
+            MeshStoreConfig(enabled=True, db_path=self.path, flush_interval_s=0.05)
+        )
+        self.assertTrue(self.store.start())
+        ms_ingest.bind_store(self.store)
+        now = time.time()
+        self.now = now
+        # Dual-Node: erst MQTT, dann Funk gehört → beide Fenster-Flags
+        self.store.enqueue_upsert_node(
+            NodeRecord(node_id=11, short_name="DUAL", lat=50.12, lon=8.68,
+                       via_mqtt=1, last_heard=now - 10, role=0)
+        )
+        self.store.enqueue_upsert_node(
+            NodeRecord(node_id=11, short_name="DUAL", lat=50.12, lon=8.68,
+                       via_mqtt=0, last_heard=now, role=0)
+        )
+        # Ohne Position gehört: einmal Funk, einmal nur MQTT
+        self.store.enqueue_upsert_node(
+            NodeRecord(node_id=12, short_name="NOPO", via_mqtt=0, last_heard=now, role=0)
+        )
+        self.store.enqueue_upsert_node(
+            NodeRecord(node_id=13, short_name="NOPM", via_mqtt=1, last_heard=now, role=0)
+        )
+        # Eigener TX (Bot 99 → 11) mit packet_id + ACK-Ergebnis
+        self.store.enqueue_observation(
+            ObservationRecord(
+                ts=now, from_id=99, to_id=11, port="TEXT_MESSAGE", via_mqtt=0,
+                packet_id=31337, from_lat=50.11, from_lon=8.68,
+                to_lat=50.12, to_lon=8.68, directed=1,
+            )
+        )
+        from modules.mesh_store import AckRecord
+
+        self.store.enqueue_ack(AckRecord(packet_id=31337, state="delivered", ts=now))
+        deadline = time.time() + 3.0
+        while time.time() < deadline:
+            conn = self.store.connect_readonly()
+            try:
+                row = conn.execute(
+                    "SELECT ack_state FROM packet_observations WHERE packet_id=31337"
+                ).fetchone()
+            finally:
+                conn.close()
+            if row is not None and row["ack_state"] == "delivered":
+                break
+            time.sleep(0.05)
+
+    def tearDown(self) -> None:
+        self.store.stop(timeout=5)
+        ms_ingest.reset_ingest_state_for_tests()
+        self._td.cleanup()
+
+    def _payload(self, **kwargs: object) -> dict:
+        with mock.patch.object(
+            lb,
+            "resolve_bot_center",
+            return_value={"lat": 50.11, "lon": 8.68, "node_id": 99},
+        ), mock.patch.object(lb, "_active_mesh_store", return_value=self.store):
+            return lb.collect_lagebild_payload(**kwargs)
+
+    def test_dual_node_rf_mqtt_flags(self) -> None:
+        payload = self._payload(window_s=300, radius_km=30, include_mqtt=True)
+        dual = next(n for n in payload["nodes"] if n["id"] == 11)
+        self.assertTrue(dual["rf"])
+        self.assertTrue(dual["mqtt"])
+        self.assertEqual(dual["via_mqtt"], 0)  # Funk im Fenster → grün
+
+    def test_unpositioned_nodes_listed_and_mqtt_filtered(self) -> None:
+        payload = self._payload(window_s=300, radius_km=30, include_mqtt=False)
+        unpos = {n["id"]: n for n in payload["nodes_unpositioned"]}
+        self.assertIn(12, unpos)
+        self.assertNotIn(13, unpos)  # nur-MQTT ohne Funk — bei MQTT aus versteckt
+        self.assertEqual(unpos[12]["short_name"], "NOPO")
+        self.assertEqual(payload["stats"]["nodes_unpositioned"], len(unpos))
+        with_mqtt = self._payload(window_s=300, radius_km=30, include_mqtt=True)
+        ids = {n["id"] for n in with_mqtt["nodes_unpositioned"]}
+        self.assertIn(13, ids)
+
+    def test_ack_state_on_directed_event(self) -> None:
+        payload = self._payload(window_s=300, radius_km=30, include_mqtt=True)
+        ev = next(
+            e for e in payload["events"]
+            if e.get("port") == "TEXT_MESSAGE" and e.get("from_id") == 99
+        )
+        self.assertEqual(ev["ack_state"], "delivered")
+        self.assertTrue(ev["directed"])
+
+    def test_radius_clamp_extends_to_hessen(self) -> None:
+        self.assertEqual(lb._clamp_radius_km(180), 180)
+        self.assertEqual(lb._clamp_radius_km(500), 180)
+        self.assertEqual(lb._clamp_radius_km(10), 30)
+
+
 if __name__ == "__main__":
     unittest.main()

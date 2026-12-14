@@ -20,6 +20,9 @@
   var mqttEl = document.getElementById("lagebild-mqtt");
 
   var attrEl = document.getElementById("lagebild-attribution");
+  var tooltipEl = document.getElementById("lagebild-tooltip");
+  var sideCanvas = document.getElementById("lagebild-side-canvas");
+  var sideStatusEl = document.getElementById("lagebild-side-status");
 
   var state = {
     payload: null,
@@ -43,6 +46,9 @@
     glStyleOk: false,
     vectorFailedAt: 0,
     glTileErrors: 0,
+    /** Hit targets of the last frame for tooltips: {x,y,r,kind,data} */
+    hits: [],
+    clusterCache: { key: "", collapsed: [], skip: {} },
   };
 
   var PREFS_KEY = "hessenbot-lagebild-prefs";
@@ -114,6 +120,132 @@
 
   function hfColor() {
     return cssColor("--lb-hf", "#20c997");
+  }
+
+  function nakColor() {
+    return "#ff5c5c";
+  }
+
+  // Stabiler Pseudo-Winkel pro Node-ID (Rand-Radar ohne Position).
+  function hashAngle(id) {
+    var h = 2166136261;
+    var s = String(id);
+    for (var i = 0; i < s.length; i++) {
+      h ^= s.charCodeAt(i);
+      h = (h * 16777619) >>> 0;
+    }
+    return (h % 3600) / 3600 * Math.PI * 2;
+  }
+
+  function kmDist(aLat, aLon, bLat, bLon) {
+    var kx = Math.cos((((aLat + bLat) / 2) * Math.PI) / 180) * 111.32;
+    var dx = (bLon - aLon) * kx;
+    var dy = (bLat - aLat) * 110.57;
+    return Math.sqrt(dx * dx + dy * dy);
+  }
+
+  // Ortsnamen für Cluster-Beschriftung (Hessen + nahes Umland).
+  var PLACES = [
+    ["Rhein-Main", 50.08, 8.7],
+    ["Wiesbaden", 50.08, 8.24],
+    ["Mainz", 50.0, 8.27],
+    ["Darmstadt", 49.87, 8.65],
+    ["Bergstraße", 49.64, 8.64],
+    ["Odenwald", 49.68, 9.0],
+    ["Aschaffenburg", 49.98, 9.15],
+    ["Hanau", 50.13, 8.92],
+    ["Main-Kinzig", 50.2, 9.19],
+    ["Wetterau", 50.34, 8.75],
+    ["Hochtaunus", 50.28, 8.57],
+    ["Limburg", 50.39, 8.06],
+    ["Rheingau", 49.98, 7.93],
+    ["Gießen", 50.58, 8.68],
+    ["Wetzlar", 50.55, 8.5],
+    ["Lahn-Dill", 50.74, 8.29],
+    ["Marburg", 50.81, 8.77],
+    ["Vogelsberg", 50.64, 9.39],
+    ["Fulda", 50.55, 9.68],
+    ["Bad Hersfeld", 50.87, 9.71],
+    ["Schwalm-Eder", 50.93, 9.21],
+    ["Kassel", 51.32, 9.49],
+    ["Waldeck", 51.27, 8.87],
+    ["Werra-Meißner", 51.19, 10.05],
+  ];
+
+  function placeNameFor(lat, lon) {
+    var best = null;
+    var bestKm = 1e9;
+    for (var i = 0; i < PLACES.length; i++) {
+      var d = kmDist(lat, lon, PLACES[i][1], PLACES[i][2]);
+      if (d < bestKm) {
+        bestKm = d;
+        best = PLACES[i][0];
+      }
+    }
+    return bestKm <= 35 ? best : null;
+  }
+
+  var CLUSTER_MIN_WINDOW_MIN = 30; // langer Decay → clustern
+  var CLUSTER_MIN_SIZE = 4;
+
+  // Greedy-Distanz-Clustering; Cache pro Payload/Radius/Fenster.
+  function computeClusters(payload, radiusKm) {
+    var key = String(payload.ts || 0) + "|" + radiusKm + "|" + windowMinutes();
+    if (state.clusterCache.key === key) return state.clusterCache;
+    var nodes = payload.nodes || [];
+    var clusterKm = Math.max(8, radiusKm / 9);
+    var clusters = [];
+    var i, j;
+    for (i = 0; i < nodes.length; i++) {
+      var n = nodes[i];
+      if (n.lat == null || n.lon == null) continue;
+      var hit = null;
+      for (j = 0; j < clusters.length; j++) {
+        if (kmDist(n.lat, n.lon, clusters[j].lat, clusters[j].lon) <= clusterKm) {
+          hit = clusters[j];
+          break;
+        }
+      }
+      if (!hit) {
+        hit = { lat: n.lat, lon: n.lon, members: [], latest: null };
+        clusters.push(hit);
+      }
+      hit.members.push(n);
+      // Zentroid nachführen
+      var cLat = 0;
+      var cLon = 0;
+      for (j = 0; j < hit.members.length; j++) {
+        cLat += hit.members[j].lat;
+        cLon += hit.members[j].lon;
+      }
+      hit.lat = cLat / hit.members.length;
+      hit.lon = cLon / hit.members.length;
+      if (!hit.latest || (n.last_heard || 0) > (hit.latest.last_heard || 0)) {
+        hit.latest = n;
+      }
+    }
+    var collapsed = [];
+    var skip = {};
+    for (i = 0; i < clusters.length; i++) {
+      var c = clusters[i];
+      if (c.members.length < CLUSTER_MIN_SIZE) continue;
+      var name = placeNameFor(c.lat, c.lon);
+      if (!name && c.latest) name = c.latest.short_name || "Cluster";
+      collapsed.push({
+        lat: c.lat,
+        lon: c.lon,
+        count: c.members.length,
+        name: name || "Cluster",
+        latest: c.latest,
+      });
+      for (j = 0; j < c.members.length; j++) {
+        // Der zuletzt gehörte Node bleibt als Einzel-Blip neben dem Kringel.
+        if (c.latest && c.members[j].id === c.latest.id) continue;
+        skip[c.members[j].id] = 1;
+      }
+    }
+    state.clusterCache = { key: key, collapsed: collapsed, skip: skip };
+    return state.clusterCache;
   }
 
   function mqttColor() {
@@ -476,18 +608,31 @@
         var ck = "d:" + Math.min(ev.from_id || 0, ev.to_id || 0) + "-" + Math.max(ev.from_id || 0, ev.to_id || 0);
         if (chordMax[ck] != null && chordMax[ck] >= vis.alpha) return;
         chordMax[ck] = vis.alpha;
-        ctx.globalAlpha = vis.alpha;
-        ctx.strokeStyle = color;
-        ctx.setLineDash([]);
+        // Zustellstatus (mesh-ACK) färbt ausgehende Linien: bestätigt / NAK.
+        var ack = ev.ack_state || null;
+        var lineColor = color;
+        var lineDash = [];
         var glow = ev.direct_rf && !ev.via_mqtt;
+        if (ack === "delivered") {
+          lineColor = hfColor();
+          glow = true;
+        } else if (ack === "failed" || ack === "pki") {
+          lineColor = nakColor();
+          lineDash = [5, 4];
+          glow = false;
+        }
+        ctx.globalAlpha = vis.alpha;
+        ctx.strokeStyle = lineColor;
+        ctx.setLineDash(lineDash);
         ctx.lineWidth = glow ? 2.4 : 1.4;
         ctx.shadowBlur = glow ? 6 : 0;
-        ctx.shadowColor = glow ? hfColor() : "transparent";
+        ctx.shadowColor = glow ? lineColor : "transparent";
         ctx.beginPath();
         ctx.moveTo(fromPt.x, fromPt.y);
         ctx.lineTo(toPt.x, toPt.y);
         ctx.stroke();
         ctx.shadowBlur = 0;
+        ctx.setLineDash([]);
         drawArrow(ctx, fromPt.x, fromPt.y, toPt.x, toPt.y, glow ? 9 : 7);
         ctx.globalAlpha = 1;
         return;
@@ -599,7 +744,15 @@
       }
     });
 
+    // Lange Decay-Zeit → Nodes zu benannten Regionen-Kringeln zusammenfassen.
+    var clusterInfo = { collapsed: [], skip: {} };
+    if (windowMinutes() >= CLUSTER_MIN_WINDOW_MIN) {
+      clusterInfo = computeClusters(payload, radiusKm);
+    }
+    var hits = [];
+
     nodes.forEach(function (n) {
+      if (clusterInfo.skip[n.id]) return;
       var p = project(n.lat, n.lon, center, radiusKm, cx, cy, r);
       var heard = n.last_heard || now;
       var age = Math.max(0, now - heard);
@@ -609,10 +762,30 @@
       var vis = visibilityFor("node", id, heard, ang, age, windowS);
       if (!vis.show) return;
       var color = n.via_mqtt ? mqttColor() : hfColor();
+      var dual = !!(n.rf && n.mqtt);
       var marker = n.is_router ? 6 : 3.5;
       ctx.globalAlpha = vis.alpha;
       if (n.is_router) {
         drawDiamond(ctx, p.x, p.y, marker, hfColor());
+        if (dual) {
+          // MQTT-Halbring um den Router-Diamanten
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, marker + 2.5, -Math.PI / 2, Math.PI / 2);
+          ctx.strokeStyle = mqttColor();
+          ctx.lineWidth = 1.6;
+          ctx.stroke();
+        }
+        if (showLabels) drawShortName(ctx, p.x, p.y, n.short_name, hfColor(), marker);
+      } else if (dual) {
+        // Funk + MQTT im Fenster: zweifarbiger Marker (links HF, rechts MQTT)
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, marker, Math.PI / 2, (3 * Math.PI) / 2);
+        ctx.fillStyle = hfColor();
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, marker, -Math.PI / 2, Math.PI / 2);
+        ctx.fillStyle = mqttColor();
+        ctx.fill();
         if (showLabels) drawShortName(ctx, p.x, p.y, n.short_name, hfColor(), marker);
       } else {
         ctx.beginPath();
@@ -622,9 +795,34 @@
         if (showLabels) drawShortName(ctx, p.x, p.y, n.short_name, color, marker);
       }
       ctx.globalAlpha = 1;
+      hits.push({ x: p.x, y: p.y, r: marker + 6, kind: "node", data: n });
     });
 
+    clusterInfo.collapsed.forEach(function (c) {
+      var p = project(c.lat, c.lon, center, radiusKm, cx, cy, r);
+      var cr = 10 + 3 * Math.sqrt(c.count);
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, cr, 0, Math.PI * 2);
+      ctx.setLineDash([4, 3]);
+      ctx.strokeStyle = hfColor();
+      ctx.lineWidth = 1.4;
+      ctx.globalAlpha = 0.9;
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = "rgba(32, 201, 151, 0.08)";
+      ctx.fill();
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = hfColor();
+      ctx.font = "bold 11px sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText(c.name + " · " + c.count, p.x, p.y - cr - 4);
+      ctx.textAlign = "start";
+      hits.push({ x: p.x, y: p.y, r: cr + 4, kind: "cluster", data: c });
+    });
+
+    state.hits = hits;
     pruneBlips(activeKeys);
+    drawSide(payload, now, windowS);
 
     // Bot center
     ctx.beginPath();
@@ -641,6 +839,146 @@
       return;
     }
     state.raf = requestAnimationFrame(draw);
+  }
+
+  // Rand-Radar: gehörte Nodes ohne Position. Stabiler Winkel per ID-Hash,
+  // Abstand zur Mitte wächst mit dem Alter (frisch = innen).
+  function drawSide(payload, now, windowS) {
+    if (!sideCanvas) return;
+    var ctx = sideCanvas.getContext("2d");
+    var w = sideCanvas.width;
+    var h = sideCanvas.height;
+    var cx = w / 2;
+    var cy = h / 2;
+    var r = Math.min(w, h) * 0.46;
+    ctx.clearRect(0, 0, w, h);
+    ctx.strokeStyle = "rgba(32, 201, 151, 0.28)";
+    ctx.lineWidth = 1;
+    [0.33, 0.66, 1].forEach(function (f) {
+      ctx.beginPath();
+      ctx.arc(cx, cy, r * f, 0, Math.PI * 2);
+      ctx.stroke();
+    });
+    ctx.beginPath();
+    ctx.moveTo(cx - r, cy);
+    ctx.lineTo(cx + r, cy);
+    ctx.moveTo(cx, cy - r);
+    ctx.lineTo(cx, cy + r);
+    ctx.stroke();
+    var list = (payload && payload.nodes_unpositioned) || [];
+    list.forEach(function (n) {
+      var heard = n.last_heard || now;
+      var age = Math.max(0, now - heard);
+      var frac = Math.min(1, age / Math.max(1, windowS));
+      var alpha = Math.max(0.2, 1 - frac * 0.8);
+      var ang = hashAngle(n.id);
+      var rr = r * (0.18 + frac * 0.75);
+      var x = cx + Math.cos(ang) * rr;
+      var y = cy + Math.sin(ang) * rr;
+      var color = n.rf && n.mqtt ? hfColor() : n.via_mqtt ? mqttColor() : hfColor();
+      ctx.globalAlpha = alpha;
+      if (n.is_router) {
+        drawDiamond(ctx, x, y, 4.5, color);
+      } else {
+        ctx.beginPath();
+        ctx.arc(x, y, 3, 0, Math.PI * 2);
+        ctx.fillStyle = color;
+        ctx.fill();
+      }
+      if (n.rf && n.mqtt) {
+        ctx.beginPath();
+        ctx.arc(x, y, 5, -Math.PI / 2, Math.PI / 2);
+        ctx.strokeStyle = mqttColor();
+        ctx.lineWidth = 1.3;
+        ctx.stroke();
+      }
+      drawShortName(ctx, x, y, n.short_name, color, 3);
+      ctx.globalAlpha = 1;
+    });
+    if (sideStatusEl) {
+      sideStatusEl.textContent = list.length
+        ? list.length + " Node" + (list.length === 1 ? "" : "s") + " ohne Position im Fenster"
+        : "Keine Nodes ohne Position im Fenster";
+    }
+  }
+
+  function ageText(sec) {
+    if (sec < 60) return "<1 min";
+    var m = Math.floor(sec / 60);
+    if (m < 60) return m + " min";
+    var hh = Math.floor(m / 60);
+    return hh + " h " + (m % 60) + " min";
+  }
+
+  function hexId(id) {
+    try {
+      return "!" + (Number(id) >>> 0).toString(16);
+    } catch (e) {
+      return String(id);
+    }
+  }
+
+  function hideTooltip() {
+    if (tooltipEl) tooltipEl.hidden = true;
+  }
+
+  function onCanvasMove(evt) {
+    if (!tooltipEl || !canvas) return;
+    var rect = canvas.getBoundingClientRect();
+    var sx = canvas.width / rect.width;
+    var sy = canvas.height / rect.height;
+    var px = (evt.clientX - rect.left) * sx;
+    var py = (evt.clientY - rect.top) * sy;
+    var best = null;
+    var bestD = 1e9;
+    (state.hits || []).forEach(function (hit) {
+      var d = Math.hypot(hit.x - px, hit.y - py);
+      if (d <= Math.max(hit.r, 10) * sx && d < bestD) {
+        bestD = d;
+        best = hit;
+      }
+    });
+    if (!best) {
+      hideTooltip();
+      return;
+    }
+    var now = Date.now() / 1000;
+    var html = "";
+    if (best.kind === "cluster") {
+      var c = best.data;
+      html =
+        '<span class="lb-tt-title">' + escapeHtml(c.name) + "</span><br>" +
+        c.count + " Nodes im Cluster<br>" +
+        "Zuletzt: " + escapeHtml((c.latest && c.latest.short_name) || hexId(c.latest && c.latest.id));
+    } else {
+      var n = best.data;
+      var via = n.rf && n.mqtt
+        ? 'Funk + <span class="lb-tt-mqtt">MQTT</span>'
+        : n.via_mqtt
+          ? '<span class="lb-tt-mqtt">MQTT</span>'
+          : "Funk";
+      html =
+        '<span class="lb-tt-title">' +
+        escapeHtml(n.short_name || hexId(n.id)) +
+        "</span> " + hexId(n.id) + "<br>" +
+        (n.is_router ? "Router · " : "") + via + "<br>" +
+        "Gehört vor " + ageText(Math.max(0, now - (n.last_heard || now))) +
+        (n.dist_km != null ? " · " + n.dist_km + " km" : "");
+    }
+    tooltipEl.innerHTML = html;
+    tooltipEl.hidden = false;
+    var wrap = canvas.parentElement;
+    var wrect = wrap.getBoundingClientRect();
+    var tx = evt.clientX - wrect.left + 14;
+    var ty = evt.clientY - wrect.top + 10;
+    tooltipEl.style.left = Math.min(tx, wrect.width - tooltipEl.offsetWidth - 8) + "px";
+    tooltipEl.style.top = Math.min(ty, wrect.height - tooltipEl.offsetHeight - 8) + "px";
+  }
+
+  function escapeHtml(s) {
+    return String(s == null ? "" : s).replace(/[&<>"']/g, function (ch) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch];
+    });
   }
 
   function updateStatus(payload) {
@@ -1220,6 +1558,12 @@
       });
     });
   });
+
+  if (canvas) {
+    canvas.addEventListener("pointermove", onCanvasMove);
+    canvas.addEventListener("pointerleave", hideTooltip);
+    canvas.addEventListener("pointerdown", onCanvasMove);
+  }
 
   window.addEventListener("resize", resize);
   window.addEventListener("pagehide", function () {

@@ -311,3 +311,85 @@
     font-size: 0.68rem;
   }
 }
+
+/* --- v15: Tooltip, Rand-Radar (ohne Position), Dual/ACK/Cluster-Legende --- */
+
+.lagebild-tooltip {
+  position: absolute;
+  z-index: 30;
+  pointer-events: none;
+  max-width: 15rem;
+  padding: 0.4rem 0.6rem;
+  border-radius: 0.4rem;
+  background: rgba(5, 10, 8, 0.92);
+  border: 1px solid var(--lb-glow);
+  color: #d7fff1;
+  font-size: 0.78rem;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+
+.lagebild-tooltip .lb-tt-title {
+  font-weight: 600;
+  color: var(--lb-hf);
+}
+
+.lagebild-tooltip .lb-tt-mqtt {
+  color: var(--lb-mqtt);
+}
+
+.lagebild-side {
+  margin: 0.9rem auto 0;
+  width: min(100%, 300px);
+  text-align: center;
+}
+
+.lagebild-side-title {
+  font-size: 0.82rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--lb-hf);
+  opacity: 0.85;
+  margin: 0 0 0.35rem;
+}
+
+#lagebild-side-canvas {
+  width: min(100%, 260px);
+  aspect-ratio: 1 / 1;
+  border-radius: 50%;
+  background: var(--lb-scope-bg);
+  box-shadow:
+    0 0 0 1.5px var(--lb-glow),
+    inset 0 0 30px rgba(0, 0, 0, 0.6);
+}
+
+.lagebild-side-status {
+  margin: 0.35rem 0 0;
+  font-size: 0.75rem;
+  opacity: 0.75;
+}
+
+.lagebild-leg-node--dual {
+  background: linear-gradient(90deg, var(--lb-hf) 0 50%, var(--lb-mqtt) 50% 100%);
+}
+
+.lagebild-leg-line--ack {
+  border-top-width: 3px;
+  border-top-color: var(--lb-hf);
+  filter: drop-shadow(0 0 4px var(--lb-hf));
+}
+
+.lagebild-leg-line--nak {
+  border-top-style: dashed;
+  border-top-color: #ff5c5c;
+}
+
+.lagebild-leg-cluster {
+  display: inline-block;
+  width: 0.85rem;
+  height: 0.85rem;
+  border-radius: 50%;
+  border: 1.5px dashed var(--lb-hf);
+  box-sizing: border-box;
+  flex: 0 0 auto;
+}

@@ -12,6 +12,7 @@ PORTAL_AREA_LAGEBILD = "lagebild"
 _ROUTER_ROLES = frozenset({2, 3, 4, 11})  # ROUTER, ROUTER_CLIENT, REPEATER, ROUTER_LATE
 _CENTER_TTL_S = 45.0
 _NODES_ROW_CAP = 500
+_UNPOSITIONED_CAP = 40
 _COORD_DECIMALS = 5  # public Lagebild JSON only (NodeDB JSON unchanged)
 _center_cache: Dict[str, Any] = {"ts": 0.0, "value": None}
 
@@ -130,11 +131,12 @@ def resolve_bot_center() -> Dict[str, Any]:
 
 
 def _clamp_radius_km(raw: Any, default: int = 75) -> int:
+    # 180 km from a central-Hessen bot covers the whole state (N tip ~175 km).
     try:
         val = int(raw)
     except (TypeError, ValueError):
         val = default
-    return max(30, min(100, val))
+    return max(30, min(180, val))
 
 
 def _parse_window_seconds(*, window_min: Any = None, window_s: Any = None) -> int:
@@ -214,9 +216,11 @@ def collect_lagebild_payload(
         "detail": detail,
         "center": center_public,
         "nodes": [],
+        "nodes_unpositioned": [],
         "events": [],
         "stats": {
             "nodes_on_map": 0,
+            "nodes_unpositioned": 0,
             "last_packet_ts": None,
             "packets_without_position": 0,
             "store_enabled": bool(getattr(st, "mesh_store_enabled", False)),
@@ -286,8 +290,14 @@ def collect_lagebild_payload(
         event_limit = 80 + int(detail) * 4  # 80–480 non-TR
         # Pos + BBox in SQL so LIMIT applies after discarding null/far rows (W2).
         # Traceroutes come from traceroute_paths (no from_lat drop).
+        obs_cols = {
+            str(r[1])
+            for r in conn.execute("PRAGMA table_info(packet_observations)").fetchall()
+        }
+        ack_sel = "o.ack_state, " if "ack_state" in obs_cols else "NULL AS ack_state, "
         obs_rows = conn.execute(
             "SELECT o.id, o.ts, o.from_id, o.to_id, o.port, o.hops, o.via_mqtt, "
+            f"{ack_sel}"
             "o.direct_rf, o.directed, "
             "o.from_lat, o.from_lon, o.to_lat, o.to_lon, "
             "COALESCE(o.from_lat, fn.lat) AS eff_from_lat, "
@@ -409,6 +419,9 @@ def collect_lagebild_payload(
                     "role": role,
                     "short_name": n["short_name"] or "",
                     "via_mqtt": via,
+                    # Dual-transport flags for split markers (both within window).
+                    "rf": rf_in_window,
+                    "mqtt": mqtt_in_window,
                     "last_heard": display_heard,
                     "is_router": is_router,
                     "dist_km": round(dist, 2),
@@ -452,6 +465,7 @@ def collect_lagebild_payload(
                 "from_id": from_id,
                 "to_id": to_id,
                 "port": port,
+                "ack_state": row["ack_state"],
                 "via_mqtt": via,
                 "from_lat": _round_coord(flat_f),
                 "from_lon": _round_coord(flon_f),
@@ -706,6 +720,43 @@ def collect_lagebild_payload(
         else:
             nodes_out = list(by_id.values())
 
+        # Gehört, aber ohne Position: fürs Rand-Radar. Kein BBox-Filter möglich.
+        if include_mqtt:
+            unpos_window_sql = "(last_heard_rf >= ? OR last_heard_mqtt >= ?)"
+            unpos_params: tuple = (cut, cut, _UNPOSITIONED_CAP)
+        else:
+            unpos_window_sql = "last_heard_rf >= ?"
+            unpos_params = (cut, _UNPOSITIONED_CAP)
+        unpos_rows = conn.execute(
+            "SELECT node_id, short_name, role, last_heard, last_heard_rf, "
+            "last_heard_mqtt FROM nodes "
+            "WHERE (lat IS NULL OR lon IS NULL) "
+            f"AND {unpos_window_sql} "
+            "ORDER BY last_heard DESC LIMIT ?",
+            unpos_params,
+        ).fetchall()
+        unpositioned_out: List[Dict[str, Any]] = []
+        for n in unpos_rows:
+            heard_rf = float(n["last_heard_rf"]) if n["last_heard_rf"] is not None else 0.0
+            heard_mqtt = (
+                float(n["last_heard_mqtt"]) if n["last_heard_mqtt"] is not None else 0.0
+            )
+            rf_w = heard_rf >= cut
+            mqtt_w = heard_mqtt >= cut
+            role = int(n["role"]) if n["role"] is not None else None
+            unpositioned_out.append(
+                {
+                    "id": int(n["node_id"]),
+                    "short_name": n["short_name"] or "",
+                    "role": role,
+                    "is_router": role in _ROUTER_ROLES,
+                    "rf": rf_w,
+                    "mqtt": mqtt_w,
+                    "via_mqtt": 0 if rf_w else 1,
+                    "last_heard": float(n["last_heard"] or 0),
+                }
+            )
+
         return {
             "ts": now,
             "live": True,
@@ -720,9 +771,11 @@ def collect_lagebild_payload(
                 "node_id": center.get("node_id", 0),
             },
             "nodes": nodes_out,
+            "nodes_unpositioned": unpositioned_out,
             "events": events_out,
             "stats": {
                 "nodes_on_map": len(nodes_out),
+                "nodes_unpositioned": len(unpositioned_out),
                 "last_packet_ts": last_packet_ts,
                 "packets_without_position": int(without_pos),
                 "store_enabled": True,
@@ -745,7 +798,7 @@ def render_lagebild_page(*, settings: Any = None) -> str:
     return f"""
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css" crossorigin="">
 <link rel="stylesheet" href="/static/vendor/maplibre/maplibre-gl.css">
-<link rel="stylesheet" href="/static/portal/lagebild.css?v=14">
+<link rel="stylesheet" href="/static/portal/lagebild.css?v=15">
 <div class="lagebild" id="lagebild-root"
      data-api="/api/public/lagebild"
      data-radius="{radius}"
@@ -761,7 +814,7 @@ def render_lagebild_page(*, settings: Any = None) -> str:
     </div>
     <div class="lagebild-ctrl lagebild-ctrl--grow">
       <label for="lagebild-radius" id="lagebild-radius-label">Radius {radius} km</label>
-      <input type="range" id="lagebild-radius" min="30" max="100" step="5" value="{radius}">
+      <input type="range" id="lagebild-radius" min="30" max="180" step="5" value="{radius}">
     </div>
     <div class="lagebild-ctrl form-check">
       <input class="form-check-input" type="checkbox" id="lagebild-mqtt">
@@ -773,6 +826,13 @@ def render_lagebild_page(*, settings: Any = None) -> str:
          data-opacity="{opacity / 100:.2f}"></div>
     <canvas id="lagebild-canvas" width="900" height="900" aria-label="Lagebild Radar"></canvas>
     <div class="lagebild-n" aria-hidden="true">N</div>
+    <div class="lagebild-tooltip" id="lagebild-tooltip" role="tooltip" hidden></div>
+  </div>
+  <div class="lagebild-side" id="lagebild-side">
+    <h3 class="lagebild-side-title">Gehört · ohne Position</h3>
+    <canvas id="lagebild-side-canvas" width="260" height="260"
+            aria-label="Nodes ohne Position"></canvas>
+    <p class="lagebild-side-status" id="lagebild-side-status">—</p>
   </div>
   <ul class="lagebild-legend" aria-label="Legende">
     <li><span class="lagebild-leg-bot" aria-hidden="true"></span> Bot</li>
@@ -784,6 +844,10 @@ def render_lagebild_page(*, settings: Any = None) -> str:
     <li><span class="lagebild-leg-line lagebild-leg-line--tr-oh" aria-hidden="true"></span> Mitgehörte Traceroute</li>
     <li><span class="lagebild-leg-line lagebild-leg-line--direct" aria-hidden="true"></span> Direktverbindung Funk</li>
     <li><span class="lagebild-leg-pulse" aria-hidden="true"></span> Gehört</li>
+    <li><span class="lagebild-leg-node lagebild-leg-node--dual" aria-hidden="true"></span> Funk + MQTT</li>
+    <li><span class="lagebild-leg-line lagebild-leg-line--ack" aria-hidden="true"></span> Zustellung bestätigt</li>
+    <li><span class="lagebild-leg-line lagebild-leg-line--nak" aria-hidden="true"></span> Zustellung fehlgeschlagen</li>
+    <li><span class="lagebild-leg-cluster" aria-hidden="true"></span> Cluster (Region · Anzahl)</li>
   </ul>
   <p class="lagebild-status" id="lagebild-status" role="status">
     0 Nodes auf dem Lagebild · Letztes Paket — · 0 Pakete ohne Standort
@@ -795,5 +859,5 @@ def render_lagebild_page(*, settings: Any = None) -> str:
 <script src="/static/portal/lagebild-geo.js?v=14"></script>
 <script src="/static/portal/lagebild-map-life.js?v=14"></script>
 <script src="/static/portal/lagebild-vector-layers.js?v=14"></script>
-<script src="/static/portal/lagebild-radar.js?v=19"></script>
+<script src="/static/portal/lagebild-radar.js?v=20"></script>
 """
