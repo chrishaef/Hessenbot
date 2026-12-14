@@ -25,6 +25,7 @@
   var radiusEl = document.getElementById("lagebild-radius");
   var radiusLabel = document.getElementById("lagebild-radius-label");
   var mqttEl = document.getElementById("lagebild-mqtt");
+  var centerBotEl = document.getElementById("lagebild-center-bot");
 
   var attrEl = document.getElementById("lagebild-attribution");
   var tooltipEl = document.getElementById("lagebild-tooltip");
@@ -60,7 +61,7 @@
     clusterCache: { key: "", collapsed: [], skip: {} },
   };
 
-  var PREFS_KEY = "hessenbot-lagebild-prefs";
+  var PREFS_KEY = "hessenbot-lagebild-prefs-v2";
 
   var geo = typeof LagebildGeo !== "undefined" ? LagebildGeo : null;
   var mapLife = typeof LagebildMapLife !== "undefined" ? LagebildMapLife : null;
@@ -133,6 +134,15 @@
 
   function nakColor() {
     return "#ff5c5c";
+  }
+
+  function botColor() {
+    return "#ffd23f";
+  }
+
+  // Router rot, ROUTER_LATE (Rolle 11) orange.
+  function routerColor(n) {
+    return n && n.role === 11 ? "#ff9f1c" : "#ff4d4d";
   }
 
   function kmDist(aLat, aLon, bLat, bLon) {
@@ -233,6 +243,9 @@
     for (i = 0; i < all.length; i++) {
       var a = all[i];
       if (!a || a.lat == null || a.lon == null) continue;
+      // Router sind dauerhaft einzeln sichtbar, der Bot hat seinen Turm.
+      if (a.is_router) continue;
+      if (payload.bot && a.id === payload.bot.node_id) continue;
       // Nur was im Scope liegt, zählt gegen das Budget.
       if (center && kmDist(center.lat, center.lon, a.lat, a.lon) > radiusKm) continue;
       nodes.push(a);
@@ -378,6 +391,7 @@
       if (q.has("detail")) prefs.detail = q.get("detail");
       if (q.has("map_opacity")) prefs.map_opacity = q.get("map_opacity");
       if (q.has("mqtt")) prefs.mqtt = q.get("mqtt");
+      if (q.has("center")) prefs.center_bot = q.get("center") === "bot" ? "1" : "0";
     } catch (e2) {
       /* ignore */
     }
@@ -391,6 +405,9 @@
     if (detailEl && prefs.detail != null) detailEl.value = String(prefs.detail);
     if (mapEl && prefs.map_opacity != null) mapEl.value = String(prefs.map_opacity);
     if (mqttEl && prefs.mqtt != null) mqttEl.checked = prefs.mqtt === "1" || prefs.mqtt === true;
+    if (centerBotEl && prefs.center_bot != null) {
+      centerBotEl.checked = prefs.center_bot === "1" || prefs.center_bot === true;
+    }
   }
 
   function savePrefs() {
@@ -404,6 +421,7 @@
           // 0 % Karte ist gültig — kein `|| 45` (sonst springt 0 beim Reload auf 45)
           map_opacity: mapEl && isFinite(Number(mapEl.value)) ? Number(mapEl.value) : 45,
           mqtt: mqttEl && mqttEl.checked ? "1" : "0",
+          center_bot: centerBotEl && centerBotEl.checked ? "1" : "0",
         })
       );
     } catch (e) {
@@ -516,6 +534,63 @@
     ctx.fill();
   }
 
+  function drawDiamondOutline(ctx, x, y, size, color) {
+    ctx.beginPath();
+    ctx.moveTo(x, y - size);
+    ctx.lineTo(x + size, y);
+    ctx.lineTo(x, y + size);
+    ctx.lineTo(x - size, y);
+    ctx.closePath();
+    ctx.setLineDash([]);
+    ctx.lineWidth = 1.6;
+    ctx.strokeStyle = color;
+    ctx.stroke();
+  }
+
+  // Bot-Marker: Funkturm mit Wellen, an der echten Bot-Position.
+  function drawTower(ctx, x, y, color) {
+    ctx.save();
+    ctx.setLineDash([]);
+    ctx.globalAlpha = 1;
+    ctx.beginPath();
+    ctx.arc(x, y, 14, 0, Math.PI * 2);
+    ctx.fillStyle = "rgba(5, 8, 7, 0.78)";
+    ctx.fill();
+    ctx.lineCap = "round";
+    ctx.strokeStyle = color;
+    ctx.fillStyle = color;
+    ctx.shadowColor = color;
+    ctx.shadowBlur = 6;
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.moveTo(x, y - 4);
+    ctx.lineTo(x, y + 10);
+    ctx.moveTo(x, y - 3);
+    ctx.lineTo(x - 6, y + 10);
+    ctx.moveTo(x, y - 3);
+    ctx.lineTo(x + 6, y + 10);
+    ctx.moveTo(x - 3.4, y + 4.5);
+    ctx.lineTo(x + 3.4, y + 4.5);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(x, y - 6, 2.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.lineWidth = 1.3;
+    ctx.beginPath();
+    ctx.arc(x, y - 6, 6, Math.PI * 0.78, Math.PI * 1.22);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(x, y - 6, 6, -Math.PI * 0.22, Math.PI * 0.22);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(x, y - 6, 10, Math.PI * 0.82, Math.PI * 1.18);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(x, y - 6, 10, -Math.PI * 0.18, Math.PI * 0.18);
+    ctx.stroke();
+    ctx.restore();
+  }
+
   function drawShortName(ctx, x, y, name, color, markerSize) {
     if (!name) return;
     var label = String(name).slice(0, 4);
@@ -544,6 +619,13 @@
     var radiusKm = Number(radiusEl && radiusEl.value) || 75;
     var payload = state.payload || {};
     var center = payload.center || { lat: 50.1, lon: 8.7 };
+    // Ansichtsmittelpunkt (center) ≠ Bot: der Bot hat seine eigene Position.
+    var bot = payload.bot || null;
+    var botId = (bot && bot.node_id) || (payload.center && payload.center.node_id) || 0;
+    var botPt =
+      bot && bot.lat != null && bot.lon != null
+        ? project(bot.lat, bot.lon, center, radiusKm, cx, cy, r)
+        : { x: cx, y: cy };
     var rings = ringKm(radiusKm);
     var ringColor = "rgba(32, 201, 151, 0.28)";
 
@@ -562,16 +644,17 @@
     ctx.lineTo(cx, cy + r);
     ctx.stroke();
 
+    // Entfernungsringe um den BOT (nicht um die Bildmitte): km = Abstand zum Bot.
     rings.forEach(function (km) {
       var rr = (km / radiusKm) * r;
       ctx.beginPath();
-      ctx.arc(cx, cy, rr, 0, Math.PI * 2);
+      ctx.arc(botPt.x, botPt.y, rr, 0, Math.PI * 2);
       ctx.strokeStyle = ringColor;
       ctx.stroke();
       ctx.fillStyle = hfColor();
       ctx.globalAlpha = 0.75;
       ctx.font = "11px sans-serif";
-      ctx.fillText(String(Math.round(km)) + " km", cx + 4, cy - rr + 12);
+      ctx.fillText(String(Math.round(km)) + " km", botPt.x + 4, botPt.y - rr + 12);
       ctx.globalAlpha = 1;
     });
 
@@ -666,7 +749,7 @@
       var visOpts = {};
       if (lclass === "tr" && ev.tr_scope === "overheard") visOpts = { spanMul: 0.45, steep: true };
       else if (ev.direct_rf && !ev.via_mqtt) visOpts = { floor: 0.15 };
-      var ax = ev.from_lat != null ? project(ev.from_lat, ev.from_lon, center, radiusKm, cx, cy, r) : { x: cx, y: cy };
+      var ax = ev.from_lat != null ? project(ev.from_lat, ev.from_lon, center, radiusKm, cx, cy, r) : { x: botPt.x, y: botPt.y };
       var ang = screenAngle(ax.x, ax.y, cx, cy);
       var visId = (ev.from_id || 0) + "-" + heard + "-" + (ev.port || "") + "-" + lclass;
       activeKeys[blipKey("ev", visId, heard)] = true;
@@ -710,7 +793,7 @@
           peerLon = peerCluster.lon;
         }
         var pPeer = clampToScope(project(peerLat, peerLon, center, radiusKm, cx, cy, r));
-        var aBot = { x: cx, y: cy };
+        var aBot = { x: botPt.x, y: botPt.y };
         var fromPt = ev.dir === "out" ? aBot : pPeer;
         var toPt = ev.dir === "out" ? pPeer : aBot;
         var ck = peerCluster
@@ -874,6 +957,9 @@
       drawShortName(ctx, x, y, name, color, marker);
     }
 
+    // Der Funkturm belegt seinen Platz zuerst — kein Label darf ihn kreuzen.
+    reserveBox(botPt.x - 15, botPt.y - 18, 30, 32);
+
     // Kringel zuerst: Region · Anzahl. Ihre Beschriftung hat Vorrang.
     var clusterLabels = [];
     clusterInfo.collapsed.forEach(function (c) {
@@ -924,6 +1010,7 @@
 
     nodes.forEach(function (n) {
       if (clusterInfo.skip[n.id]) return;
+      if (botId && n.id === botId) return; // Bot bekommt den Funkturm
       var p = project(n.lat, n.lon, center, radiusKm, cx, cy, r);
       var heard = n.last_heard || now;
       var age = Math.max(0, now - heard);
@@ -931,13 +1018,18 @@
       var id = n.id != null ? n.id : n.short_name || "?";
       activeKeys[blipKey("node", id, heard)] = true;
       var vis = visibilityFor("node", id, heard, ang, age, windowS);
+      // Router sind dauerhaft sichtbar: kein Sweep-Reveal, kein Ausaltern.
+      if (n.is_router) vis = { show: true, alpha: 1 };
       if (!vis.show) return;
       var color = n.via_mqtt ? mqttColor() : hfColor();
       var dual = !!(n.rf && n.mqtt);
       var marker = n.is_router ? 6 : 3.5;
       ctx.globalAlpha = vis.alpha;
       if (n.is_router) {
-        drawDiamond(ctx, p.x, p.y, marker, hfColor());
+        var rColor = routerColor(n);
+        // Im Fenster gehört = gefüllt; länger nicht gehört = nur Umriss.
+        if (n.in_window === false) drawDiamondOutline(ctx, p.x, p.y, marker, rColor);
+        else drawDiamond(ctx, p.x, p.y, marker, rColor);
         if (dual) {
           // MQTT-Halbring um den Router-Diamanten
           ctx.beginPath();
@@ -946,7 +1038,7 @@
           ctx.lineWidth = 1.6;
           ctx.stroke();
         }
-        labelIfFree(p.x, p.y, n.short_name, hfColor(), marker);
+        labelIfFree(p.x, p.y, n.short_name, rColor, marker);
       } else if (dual) {
         // Funk + MQTT im Fenster: zweifarbiger Marker (links HF, rechts MQTT)
         ctx.beginPath();
@@ -984,14 +1076,9 @@
     state.hits = hits;
     pruneBlips(activeKeys);
 
-    // Bot center
-    ctx.beginPath();
-    ctx.moveTo(cx, cy - 7);
-    ctx.lineTo(cx + 6, cy + 5);
-    ctx.lineTo(cx - 6, cy + 5);
-    ctx.closePath();
-    ctx.fillStyle = hfColor();
-    ctx.fill();
+    // Bot: gelber Funkturm an seiner echten Position
+    drawTower(ctx, botPt.x, botPt.y, botColor());
+    state.hits.push({ x: botPt.x, y: botPt.y, r: 14, kind: "bot", data: bot || {} });
 
     ctx.restore();
     if (typeof document !== "undefined" && document.hidden) {
@@ -1020,7 +1107,13 @@
       return (
         "<tr><td>" + name + "</td>" +
         "<td>" + hexId(n.id) + "</td>" +
-        "<td>" + (n.is_router ? "Router" : "Node") + "</td>" +
+        "<td>" +
+        (n.is_router
+          ? n.role === 11
+            ? '<span class="lb-type-router-late">Router Late</span>'
+            : '<span class="lb-type-router">Router</span>'
+          : "Node") +
+        "</td>" +
         "<td>" + via + "</td>" +
         "<td>" + (n.hops_away != null ? n.hops_away : "—") + "</td>" +
         "<td>vor " + ageText(Math.max(0, now - (n.last_heard || now))) + "</td></tr>"
@@ -1037,6 +1130,7 @@
     var m = Math.floor(sec / 60);
     if (m < 60) return m + " min";
     var hh = Math.floor(m / 60);
+    if (hh >= 48) return Math.floor(hh / 24) + " Tagen";
     return hh + " h " + (m % 60) + " min";
   }
 
@@ -1074,7 +1168,12 @@
     }
     var now = Date.now() / 1000;
     var html = "";
-    if (best.kind === "cluster") {
+    if (best.kind === "bot") {
+      html =
+        '<span class="lb-tt-title" style="color:' + botColor() + '">Bot</span> ' +
+        (best.data && best.data.node_id ? hexId(best.data.node_id) : "") +
+        "<br>Standort des Bots";
+    } else if (best.kind === "cluster") {
       var c = best.data;
       html =
         '<span class="lb-tt-title">' + escapeHtml(c.name) + "</span><br>" +
@@ -1091,9 +1190,9 @@
         '<span class="lb-tt-title">' +
         escapeHtml(n.short_name || hexId(n.id)) +
         "</span> " + hexId(n.id) + "<br>" +
-        (n.is_router ? "Router · " : "") + via + "<br>" +
+        (n.is_router ? (n.role === 11 ? "Router Late · " : "Router · ") : "") + via + "<br>" +
         "Gehört vor " + ageText(Math.max(0, now - (n.last_heard || now))) +
-        (n.dist_km != null ? " · " + n.dist_km + " km" : "");
+        (n.dist_km != null ? " · " + n.dist_km + " km zum Bot" : "");
     }
     tooltipEl.innerHTML = html;
     tooltipEl.hidden = false;
@@ -1132,6 +1231,7 @@
     q.set("radius_km", String(radiusEl.value || 75));
     q.set("include_mqtt", mqttEl && mqttEl.checked ? "1" : "0");
     q.set("detail", String(detailValue()));
+    if (centerBotEl) q.set("center", centerBotEl.checked ? "bot" : "region");
     return api + "?" + q.toString();
   }
 
@@ -1669,12 +1769,12 @@
   }
 
   ["input", "change"].forEach(function (ev) {
-    [windowEl, mapEl, detailEl, radiusEl, mqttEl].forEach(function (el) {
+    [windowEl, mapEl, detailEl, radiusEl, mqttEl, centerBotEl].forEach(function (el) {
       if (!el) return;
       el.addEventListener(ev, function () {
         updateLabels();
         savePrefs();
-        if (el === windowEl || el === mqttEl) {
+        if (el === windowEl || el === mqttEl || el === centerBotEl) {
           state.blips = {};
           schedulePoll();
           return;

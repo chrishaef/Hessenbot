@@ -748,6 +748,12 @@ function run() {
     h.ids["lagebild-detail"].value = "0";
     const tight = { ts: 3, nodes: ring(30, 50.1, 8.68, 4000, 1000) };
     const cTight = lb.computeClusters(tight, 180, center);
+    // Router bleiben einzeln sichtbar und zählen nicht in den Kringel
+    const withRouters = { ts: 5, nodes: ring(30, 50.1, 8.68, 7000, 1000) };
+    withRouters.nodes.slice(0, 6).forEach(function (n) {
+      n.is_router = true;
+    });
+    const cRouters = lb.computeClusters(withRouters, 180, center);
     console.log(
       JSON.stringify({
         fewCollapsed: cFew.collapsed.length,
@@ -764,6 +770,10 @@ function run() {
         farCollapsed: cFar.collapsed.length,
         latestKept: latestKept,
         tightCollapsed: cTight.collapsed.length,
+        routerClusterCount: cRouters.collapsed.length ? cRouters.collapsed[0].count : 0,
+        routersHidden: withRouters.nodes.filter(function (n) {
+          return n.is_router && cRouters.skip[n.id];
+        }).length,
         budget0: lb.clusterBudget(),
         regionNames: lb.regionNames(),
       })

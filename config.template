@@ -573,8 +573,13 @@ nodeRetainDays = 30
 enabled = True
 # public = everyone; users = login + Permission „Lagebild“ (Administrator immer).
 access = public
-# Default radar radius in km (clamped 30–100).
-radiusKm = 75
+# Default radar radius in km (clamped 30–180). 135 zeigt ganz Hessen um das Regionszentrum.
+radiusKm = 135
+# Ansichtszentrum: region = fester Mittelpunkt (viewLat/viewLon, Default Hessen-Mitte),
+# bot = Radar um den Bot. Der Bot wird immer an seiner echten Position als Funkturm gezeichnet.
+viewCenter = region
+viewLat = 50.6
+viewLon = 9.0
 # Upstream tile templates with {z}/{x}/{y}. Empty = radar only for that portal theme.
 # Set separately for light and dark basemap (portal theme switches the layer at runtime).
 # Leave empty in the repo; put real URLs only in local config.ini / ACP (never commit them).

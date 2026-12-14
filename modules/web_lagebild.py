@@ -130,6 +130,54 @@ def resolve_bot_center() -> Dict[str, Any]:
     return result
 
 
+def resolve_view_center(mode: Optional[str] = None) -> Dict[str, Any]:
+    """Mittelpunkt der Ansicht — nicht zwingend der Bot.
+
+    ``region`` (Default): fester Mittelpunkt aus ``[lagebild] viewLat/viewLon``
+    (Hessen-Mitte), damit das ganze Land den Scope füllt. ``bot``: Radar um den Bot.
+    ``node_id`` ist immer die Bot-Node (Frontend erkennt daran den Bot).
+    """
+    import modules.settings as st
+
+    bot = resolve_bot_center()
+    m = str(mode or getattr(st, "lagebild_view_center", "region") or "region").strip().lower()
+    if m != "bot":
+        try:
+            lat = float(getattr(st, "lagebild_view_lat", 50.6))
+            lon = float(getattr(st, "lagebild_view_lon", 9.0))
+            return {"lat": lat, "lon": lon, "node_id": bot.get("node_id", 0), "mode": "region"}
+        except (TypeError, ValueError):
+            pass
+    return {"lat": bot["lat"], "lon": bot["lon"], "node_id": bot.get("node_id", 0), "mode": "bot"}
+
+
+TILE_REGION_RADIUS_KM = 180
+
+
+def tile_anchor(z: int, x: int, y: int) -> Dict[str, Any]:
+    """Kachel-Region: 180 km um den Bot ODER um das Regionszentrum.
+
+    Die Karte muss beide Ansichten bedienen (Bot- und Hessen-zentriert), bleibt
+    aber auf diese zwei Kreise begrenzt (kein offener Tile-Proxy).
+    """
+    from modules.lagebild_tiles import tile_in_bot_region
+
+    bot = resolve_bot_center()
+    region = resolve_view_center("region")
+    for anchor in (bot, region):
+        try:
+            if tile_in_bot_region(
+                z, x, y,
+                lat=float(anchor["lat"]),
+                lon=float(anchor["lon"]),
+                radius_km=float(TILE_REGION_RADIUS_KM),
+            ):
+                return {"lat": float(anchor["lat"]), "lon": float(anchor["lon"])}
+        except Exception:
+            continue
+    return {"lat": float(bot["lat"]), "lon": float(bot["lon"])}
+
+
 def _clamp_radius_km(raw: Any, default: int = 75) -> int:
     # 180 km from a central-Hessen bot covers the whole state (N tip ~175 km).
     try:
@@ -175,6 +223,7 @@ def collect_lagebild_payload(
     include_mqtt: bool = False,
     detail: int = 100,
     live: bool = True,  # ignored; kept for call-site compatibility
+    center_mode: Optional[str] = None,
 ) -> Dict[str, Any]:
     import modules.settings as st
 
@@ -186,7 +235,14 @@ def collect_lagebild_payload(
     radius_km = _clamp_radius_km(radius_km, int(getattr(st, "lagebild_radius_km", 75) or 75))
     detail = max(0, min(100, int(detail)))
     include_mqtt = bool(include_mqtt)
-    center = resolve_bot_center()
+    # center = Ansichtsmittelpunkt (Region oder Bot); bot = echte Bot-Position.
+    bot = resolve_bot_center()
+    center = resolve_view_center(center_mode)
+    bot_public = {
+        "lat": _round_coord(float(bot["lat"])),
+        "lon": _round_coord(float(bot["lon"])),
+        "node_id": bot.get("node_id", 0),
+    }
     opacity = int(getattr(st, "lagebild_map_opacity_default", 45) or 45)
     opacity = max(0, min(100, opacity))
     now = time.time()
@@ -215,6 +271,8 @@ def collect_lagebild_payload(
         "include_mqtt": include_mqtt,
         "detail": detail,
         "center": center_public,
+        "center_mode": center.get("mode", "bot"),
+        "bot": bot_public,
         "nodes": [],
         "nodes_unpositioned": [],
         "events": [],
@@ -285,7 +343,8 @@ def collect_lagebild_payload(
             cid = 0
         if cid:
             bot_ids.add(cid)
-        bot_center = {"lat": clat, "lon": clon}
+        blat, blon = float(bot["lat"]), float(bot["lon"])
+        bot_center = {"lat": blat, "lon": blon}
 
         event_limit = 80 + int(detail) * 4  # 80–480 non-TR
         # Pos + BBox in SQL so LIMIT applies after discarding null/far rows (W2).
@@ -364,18 +423,20 @@ def collect_lagebild_payload(
         # Dual-path: RF in window → green; else MQTT in window → purple.
         # MQTT-off still shows Dual-Nodes that were heard on Funk in the window.
         # Prefer bare `>= ?` (NULL fails the compare) so indexes stay usable (K1).
+        # Router sind Infrastruktur und bleiben dauerhaft sichtbar — unabhängig
+        # vom Anzeigefenster (solange die Node-Zeile existiert, s. nodeRetainDays).
         if include_mqtt:
             node_window_sql = (
                 "AND (last_heard_rf >= ? OR last_heard_mqtt >= ? "
-                "OR (role IN (2, 3, 4, 11) AND last_heard >= ?))"
+                "OR role IN (2, 3, 4, 11))"
             )
-            node_params: tuple = (cut, cut, cut, lat_min, lat_max, lon_min, lon_max, _NODES_ROW_CAP)
+            node_params: tuple = (cut, cut, lat_min, lat_max, lon_min, lon_max, _NODES_ROW_CAP)
         else:
             node_window_sql = (
                 "AND (last_heard_rf >= ? "
-                "OR (role IN (2, 3, 4, 11) AND last_heard >= ?))"
+                "OR role IN (2, 3, 4, 11))"
             )
-            node_params = (cut, cut, lat_min, lat_max, lon_min, lon_max, _NODES_ROW_CAP)
+            node_params = (cut, lat_min, lat_max, lon_min, lon_max, _NODES_ROW_CAP)
         node_rows = conn.execute(
             "SELECT node_id, short_name, role, lat, lon, via_mqtt, last_heard, "
             "last_heard_rf, last_heard_mqtt "
@@ -422,9 +483,11 @@ def collect_lagebild_payload(
                     # Dual-transport flags for split markers (both within window).
                     "rf": rf_in_window,
                     "mqtt": mqtt_in_window,
+                    # False nur bei Routern, die außerhalb des Fensters gehört wurden
+                    "in_window": bool(rf_in_window or mqtt_in_window),
                     "last_heard": display_heard,
                     "is_router": is_router,
-                    "dist_km": round(dist, 2),
+                    "dist_km": round(_haversine_km(blat, blon, nlat, nlon), 2),
                 }
             )
 
@@ -714,7 +777,9 @@ def collect_lagebild_payload(
                         "via_mqtt": via,
                         "last_heard": float(ev.get("ts") or now),
                         "is_router": is_router,
-                        "dist_km": round(dist, 2),
+                        "dist_km": round(
+                            _haversine_km(blat, blon, float(lat_v), float(lon_v)), 2
+                        ),
                     }
             nodes_out = list(by_id.values())
         else:
@@ -772,6 +837,8 @@ def collect_lagebild_payload(
                 "lon": _round_coord(clon),
                 "node_id": center.get("node_id", 0),
             },
+            "center_mode": center.get("mode", "bot"),
+            "bot": bot_public,
             "nodes": nodes_out,
             "nodes_unpositioned": unpositioned_out,
             "events": events_out,
@@ -795,12 +862,17 @@ def render_lagebild_page(*, settings: Any = None) -> str:
     import modules.settings as st
 
     settings = settings or st
-    radius = _clamp_radius_km(getattr(settings, "lagebild_radius_km", 75))
+    radius = _clamp_radius_km(getattr(settings, "lagebild_radius_km", 135), 135)
     opacity = max(0, min(100, int(getattr(settings, "lagebild_map_opacity_default", 45) or 45)))
+    center_bot_chk = (
+        " checked"
+        if str(getattr(settings, "lagebild_view_center", "region")).lower() == "bot"
+        else ""
+    )
     return f"""
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css" crossorigin="">
 <link rel="stylesheet" href="/static/vendor/maplibre/maplibre-gl.css">
-<link rel="stylesheet" href="/static/portal/lagebild.css?v=16">
+<link rel="stylesheet" href="/static/portal/lagebild.css?v=17">
 <div class="lagebild" id="lagebild-root"
      data-api="/api/public/lagebild"
      data-radius="{radius}"
@@ -822,9 +894,15 @@ def render_lagebild_page(*, settings: Any = None) -> str:
       <label for="lagebild-radius" id="lagebild-radius-label">Radius {radius} km</label>
       <input type="range" id="lagebild-radius" min="30" max="180" step="5" value="{radius}">
     </div>
-    <div class="lagebild-ctrl form-check">
-      <input class="form-check-input" type="checkbox" id="lagebild-mqtt">
-      <label class="form-check-label" for="lagebild-mqtt">MQTT einbeziehen</label>
+    <div class="lagebild-ctrl lagebild-ctrl--checks">
+      <div class="form-check">
+        <input class="form-check-input" type="checkbox" id="lagebild-mqtt">
+        <label class="form-check-label" for="lagebild-mqtt">MQTT einbeziehen</label>
+      </div>
+      <div class="form-check">
+        <input class="form-check-input" type="checkbox" id="lagebild-center-bot"{center_bot_chk}>
+        <label class="form-check-label" for="lagebild-center-bot">Auf Bot zentrieren</label>
+      </div>
     </div>
   </div>
   <div class="lagebild-scope-wrap">
@@ -849,9 +927,10 @@ def render_lagebild_page(*, settings: Any = None) -> str:
     <p class="lagebild-unpos-empty" id="lagebild-unpos-empty">Keine Nodes ohne Position im Fenster.</p>
   </section>
   <ul class="lagebild-legend" aria-label="Legende">
-    <li><span class="lagebild-leg-bot" aria-hidden="true"></span> Bot</li>
+    <li><svg class="lagebild-leg-tower" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 5v10M8 6l-4 9M8 6l4 9M5.6 11.5h4.8" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><circle cx="8" cy="4" r="1.5" fill="currentColor"/><path d="M4.6 1.6a4.6 4.6 0 0 0 0 4.8M11.4 1.6a4.6 4.6 0 0 1 0 4.8" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linecap="round"/></svg> Bot</li>
     <li><span class="lagebild-leg-node" aria-hidden="true"></span> Node (HF)</li>
-    <li><span class="lagebild-leg-router" aria-hidden="true"></span> Router</li>
+    <li><span class="lagebild-leg-router" aria-hidden="true"></span> Router (dauerhaft)</li>
+    <li><span class="lagebild-leg-router lagebild-leg-router--late" aria-hidden="true"></span> Router Late</li>
     <li><span class="lagebild-leg-mqtt" aria-hidden="true"></span> MQTT</li>
     <li><span class="lagebild-leg-line lagebild-leg-line--msg" aria-hidden="true"></span> Verkehr mit dem Bot</li>
     <li><span class="lagebild-leg-line lagebild-leg-line--tr" aria-hidden="true"></span> Traceroute Funk (gestrichelt; MQTT-Abschnitte magenta)</li>
@@ -873,5 +952,5 @@ def render_lagebild_page(*, settings: Any = None) -> str:
 <script src="/static/portal/lagebild-geo.js?v=14"></script>
 <script src="/static/portal/lagebild-map-life.js?v=14"></script>
 <script src="/static/portal/lagebild-vector-layers.js?v=14"></script>
-<script src="/static/portal/lagebild-radar.js?v=22"></script>
+<script src="/static/portal/lagebild-radar.js?v=23"></script>
 """

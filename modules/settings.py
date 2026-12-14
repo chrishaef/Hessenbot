@@ -766,11 +766,25 @@ try:
     ).strip().lower()
     if lagebild_access not in ('public', 'users'):
         lagebild_access = 'public'
-    lagebild_radius_km = config.getint('lagebild', 'radiusKm', fallback=75)
+    lagebild_radius_km = config.getint('lagebild', 'radiusKm', fallback=135)
     if lagebild_radius_km < 30:
         lagebild_radius_km = 30
-    if lagebild_radius_km > 100:
-        lagebild_radius_km = 100
+    if lagebild_radius_km > 180:
+        lagebild_radius_km = 180
+    # View center of the radar. Default = centre of Hessen so the whole state
+    # fills the scope; the bot is drawn at its real position (tower marker).
+    # viewCenter = region | bot
+    lagebild_view_center = (
+        config.get('lagebild', 'viewCenter', fallback='region') or 'region'
+    ).strip().lower()
+    if lagebild_view_center not in ('region', 'bot'):
+        lagebild_view_center = 'region'
+    lagebild_view_lat = config.getfloat('lagebild', 'viewLat', fallback=50.6)
+    lagebild_view_lon = config.getfloat('lagebild', 'viewLon', fallback=9.0)
+    if not (-90.0 <= lagebild_view_lat <= 90.0):
+        lagebild_view_lat = 50.6
+    if not (-180.0 <= lagebild_view_lon <= 180.0):
+        lagebild_view_lon = 9.0
     # Empty light/dark URLs = radar only (no silent default upstream). Env overrides.
     # Legacy tileUrl (pre light/dark split) feeds light only when tileUrlLight is empty.
     _legacy_tile_url = (config.get('lagebild', 'tileUrl', fallback='') or '').strip()

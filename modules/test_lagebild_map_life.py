@@ -170,6 +170,9 @@ class LagebildDetailAndClusterTests(unittest.TestCase):
         # Weniger Detail → kleineres Budget → 30 Nodes clustern bereits
         self.assertEqual(row["budget0"], 20)
         self.assertEqual(row["tightCollapsed"], 1)
+        # Router bleiben dauerhaft einzeln: nicht im Kringel, nicht mitgezählt
+        self.assertEqual(row["routerClusterCount"], 24)
+        self.assertEqual(row["routersHidden"], 0)
 
     def test_region_names_contain_no_city_names(self) -> None:
         row = _harness("cluster-dynamic")
