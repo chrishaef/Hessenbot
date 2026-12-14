@@ -74,6 +74,8 @@ class LagebildRadarLifecycleTests(unittest.TestCase):
         self.assertGreaterEqual(row["setStyle"], 1)
         self.assertTrue(row["sameGl"])
         self.assertTrue(row["zoomChanged"])
+        # Regression: ungekürzter Leaflet-Zoom zeigte die Vektorkarte doppelt so groß.
+        self.assertAlmostEqual(row["glZoomBelowView30"], 1.0, places=6)
         self.assertFalse(row["styleHasRadius"])
         self.assertEqual(row["engine"], "maplibre")
         self.assertNotIn("radius_km", row["styleUrl"] or "")

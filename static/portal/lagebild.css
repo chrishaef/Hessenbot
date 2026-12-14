@@ -498,6 +498,11 @@
   border-top-color: #ff5c5c;
 }
 
+.lagebild-leg-line--border {
+  border-top-color: #e5383b;
+  box-shadow: 0 0 4px rgba(229, 56, 59, 0.55);
+}
+
 .lagebild-leg-cluster {
   display: inline-block;
   width: 0.85rem;

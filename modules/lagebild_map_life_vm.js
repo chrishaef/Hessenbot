@@ -478,6 +478,9 @@ function run() {
         setStyle: h.stats.setStyle,
         sameGl: gl1 === gl,
         zoomChanged: z0 !== z1,
+        // MapLibre (512-px-Kacheln) braucht für denselben Maßstab Leaflet-Zoom − 1.
+        glZoomBelowView30:
+          lb.zoomForRadarScale(50.11, 30, lb.radarRadiusPx()) - z1,
         styleHasRadius: /radius_km=/.test(String(gl && gl.styleUrl)),
         engine: lb.getState().engine,
         styleUrl: gl && gl.styleUrl,

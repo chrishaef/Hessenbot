@@ -2030,7 +2030,7 @@ class LagebildViewCenterTests(unittest.TestCase):
         )
         with mock.patch.object(lb, "resolve_bot_center", return_value=dict(far_bot)):
             anchor = lb.tile_anchor(9, x, y)
-        self.assertAlmostEqual(anchor["lat"], 50.6, places=1)
+        self.assertAlmostEqual(anchor["lat"], 50.53, places=2)
         self.assertTrue(
             tile_in_bot_region(9, x, y, lat=anchor["lat"], lon=anchor["lon"], radius_km=180.0)
         )

@@ -4,8 +4,13 @@
 
   var MERCATOR_MPP_Z0 = 156543.03392;
   var RADAR_RADIUS_FRAC = 0.46;
-  var VIEW_ZOOM_MIN = 7;
+  // 5: auch ein 280-px-Scope (Handy) zeigt 180 km Radius maßstabsgetreu (z ≈ 6,15).
+  var VIEW_ZOOM_MIN = 5;
   var VIEW_ZOOM_MAX = 14;
+  // MapLibre rechnet mit 512-px-Kacheln: gleicher Maßstab = Leaflet-Zoom − 1.
+  var GL_ZOOM_OFFSET = 1;
+  // Äquatorradius, passend zu MERCATOR_MPP_Z0 (2π·R/256).
+  var EARTH_RADIUS_KM = 6378.137;
 
   function radarRadiusPx(canvasW, canvasH) {
     var w = canvasW || 350;
@@ -23,6 +28,25 @@
   function clampViewZoom(z, zmin, zmaxView) {
     if (!isFinite(z)) return zmin;
     return Math.max(zmin, Math.min(zmaxView, z));
+  }
+
+  function glZoomForView(viewZoom) {
+    return Number(viewZoom) - GL_ZOOM_OFFSET;
+  }
+
+  function mercatorY(latDeg) {
+    var p = (Math.max(-85, Math.min(85, Number(latDeg))) * Math.PI) / 180;
+    return Math.log(Math.tan(Math.PI / 4 + p / 2));
+  }
+
+  /** Lage relativ zum Mittelpunkt in km, in der Web-Mercator-Ebene der Karte
+   *  (Maßstab am Mittelpunkt) — Nodes liegen damit exakt auf der Hintergrundkarte. */
+  function mercatorOffsetKm(lat, lon, centerLat, centerLon) {
+    var cos = Math.cos((Number(centerLat) * Math.PI) / 180);
+    return {
+      east: ((Number(lon) - Number(centerLon)) * Math.PI / 180) * cos * EARTH_RADIUS_KM,
+      north: (mercatorY(lat) - mercatorY(centerLat)) * cos * EARTH_RADIUS_KM,
+    };
   }
 
   function mercatorMetersPerPixel(lat, zoom) {
@@ -63,6 +87,10 @@
     RADAR_RADIUS_FRAC: RADAR_RADIUS_FRAC,
     VIEW_ZOOM_MIN: VIEW_ZOOM_MIN,
     VIEW_ZOOM_MAX: VIEW_ZOOM_MAX,
+    GL_ZOOM_OFFSET: GL_ZOOM_OFFSET,
+    EARTH_RADIUS_KM: EARTH_RADIUS_KM,
+    glZoomForView: glZoomForView,
+    mercatorOffsetKm: mercatorOffsetKm,
     radarRadiusPx: radarRadiusPx,
     zoomForRadarScale: zoomForRadarScale,
     clampViewZoom: clampViewZoom,

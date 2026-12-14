@@ -779,12 +779,12 @@ try:
     ).strip().lower()
     if lagebild_view_center not in ('region', 'bot'):
         lagebild_view_center = 'region'
-    lagebild_view_lat = config.getfloat('lagebild', 'viewLat', fallback=50.6)
-    lagebild_view_lon = config.getfloat('lagebild', 'viewLon', fallback=9.0)
+    lagebild_view_lat = config.getfloat('lagebild', 'viewLat', fallback=50.53)
+    lagebild_view_lon = config.getfloat('lagebild', 'viewLon', fallback=9.15)
     if not (-90.0 <= lagebild_view_lat <= 90.0):
-        lagebild_view_lat = 50.6
+        lagebild_view_lat = 50.53
     if not (-180.0 <= lagebild_view_lon <= 180.0):
-        lagebild_view_lon = 9.0
+        lagebild_view_lon = 9.15
     # Empty light/dark URLs = radar only (no silent default upstream). Env overrides.
     # Legacy tileUrl (pre light/dark split) feeds light only when tileUrlLight is empty.
     _legacy_tile_url = (config.get('lagebild', 'tileUrl', fallback='') or '').strip()
