@@ -28,8 +28,10 @@
 
   var attrEl = document.getElementById("lagebild-attribution");
   var tooltipEl = document.getElementById("lagebild-tooltip");
-  var sideCanvas = document.getElementById("lagebild-side-canvas");
-  var sideStatusEl = document.getElementById("lagebild-side-status");
+  var unposBody = document.getElementById("lagebild-unpos-body");
+  var unposTable = document.getElementById("lagebild-unpos-table");
+  var unposEmpty = document.getElementById("lagebild-unpos-empty");
+  var unposCount = document.getElementById("lagebild-unpos-count");
 
   var state = {
     payload: null,
@@ -133,17 +135,6 @@
     return "#ff5c5c";
   }
 
-  // Stabiler Pseudo-Winkel pro Node-ID (Rand-Radar ohne Position).
-  function hashAngle(id) {
-    var h = 2166136261;
-    var s = String(id);
-    for (var i = 0; i < s.length; i++) {
-      h ^= s.charCodeAt(i);
-      h = (h * 16777619) >>> 0;
-    }
-    return (h % 3600) / 3600 * Math.PI * 2;
-  }
-
   function kmDist(aLat, aLon, bLat, bLon) {
     var kx = Math.cos((((aLat + bLat) / 2) * Math.PI) / 180) * 111.32;
     var dx = (bLon - aLon) * kx;
@@ -205,14 +196,6 @@
   ];
   var REGION_MAX_KM = 45;
   var CLUSTER_MIN_SIZE = 3;
-  var COMPASS = ["N", "NO", "O", "SO", "S", "SW", "W", "NW"];
-
-  // Himmelsrichtung von A nach B (8 Sektoren, deutsch abgekürzt).
-  function compassDir(aLat, aLon, bLat, bLon) {
-    var kx = Math.cos((((aLat + bLat) / 2) * Math.PI) / 180);
-    var ang = (Math.atan2((bLon - aLon) * kx, bLat - aLat) * 180) / Math.PI;
-    return COMPASS[Math.round(((ang + 360) % 360) / 45) % 8];
-  }
 
   function regionFor(lat, lon) {
     var best = null;
@@ -232,92 +215,98 @@
     return Math.round(20 + detailValue() * 0.6);
   }
 
-  // Dynamisches Clustering nach Node-Anzahl:
+  // Dynamisches Clustering nach Node-Anzahl im Radar:
   //  - unter dem Budget: keine Cluster, jede Node einzeln
-  //  - darüber: Distanz-Cluster, deren Zellgröße mit der Überlast wächst;
-  //    eingeklappt wird ab einer Mindestgröße, die mit der Überlast sinkt.
+  //  - darüber: jede Node gehört zur nächstgelegenen Region; eine Region klappt
+  //    KOMPLETT zu einem Kringel ein, sobald sie die Mindestgröße erreicht.
+  //    Die Mindestgröße sinkt mit der Überlast (12 → 3).
   // Weniger Nodes (kürzeres Fenster, kleinerer Radius) → Cluster lösen sich auf.
   function computeClusters(payload, radiusKm, center) {
-    var nodes = payload.nodes || [];
+    var all = payload.nodes || [];
     var budget = clusterBudget();
-    var key = String(payload.ts || 0) + "|" + radiusKm + "|" + budget;
+    var key =
+      String(payload.ts || 0) + "|" + radiusKm + "|" + budget + "|" + all.length;
     if (state.clusterCache.key === key) return state.clusterCache;
-    var empty = { key: key, collapsed: [], skip: {} };
+    var empty = { key: key, collapsed: [], skip: {}, memberOf: {} };
+    var nodes = [];
+    var i, j;
+    for (i = 0; i < all.length; i++) {
+      var a = all[i];
+      if (!a || a.lat == null || a.lon == null) continue;
+      // Nur was im Scope liegt, zählt gegen das Budget.
+      if (center && kmDist(center.lat, center.lon, a.lat, a.lon) > radiusKm) continue;
+      nodes.push(a);
+    }
     if (nodes.length <= budget) {
       state.clusterCache = empty;
       return empty;
     }
     var overload = nodes.length / Math.max(1, budget);
-    var cellKm = (radiusKm / 10) * Math.max(1, Math.min(3, Math.sqrt(overload)));
-    var clusters = [];
-    var i, j;
-    for (i = 0; i < nodes.length; i++) {
-      var n = nodes[i];
-      if (n.lat == null || n.lon == null) continue;
-      var hit = null;
-      for (j = 0; j < clusters.length; j++) {
-        if (kmDist(n.lat, n.lon, clusters[j].lat, clusters[j].lon) <= cellKm) {
-          hit = clusters[j];
-          break;
-        }
-      }
-      if (!hit) {
-        hit = { lat: n.lat, lon: n.lon, sumLat: 0, sumLon: 0, members: [], latest: null };
-        clusters.push(hit);
-      }
-      hit.members.push(n);
-      hit.sumLat += n.lat;
-      hit.sumLon += n.lon;
-      hit.lat = hit.sumLat / hit.members.length;
-      hit.lon = hit.sumLon / hit.members.length;
-      if (!hit.latest || (n.last_heard || 0) > (hit.latest.last_heard || 0)) {
-        hit.latest = n;
-      }
-    }
-    // Mindestgröße sinkt mit der Überlast: knapp über Budget klappen nur
-    // große Ballungen ein (≥12), bei starker Überlast schon Dreiergruppen.
     var minSize = Math.max(
       CLUSTER_MIN_SIZE,
       Math.min(12, Math.round(12 / overload))
     );
-    clusters.sort(function (a, b) {
-      return b.members.length - a.members.length;
+    var groups = {};
+    var order = [];
+    for (i = 0; i < nodes.length; i++) {
+      var n = nodes[i];
+      var region = regionFor(n.lat, n.lon);
+      if (!region) continue; // weitab jeder Region → bleibt Einzelnode
+      var g = groups[region[0]];
+      if (!g) {
+        g = { name: region[0], sumLat: 0, sumLon: 0, members: [], latest: null };
+        groups[region[0]] = g;
+        order.push(g);
+      }
+      g.members.push(n);
+      g.sumLat += n.lat;
+      g.sumLon += n.lon;
+      if (!g.latest || (n.last_heard || 0) > (g.latest.last_heard || 0)) g.latest = n;
+    }
+    order.sort(function (x, y) {
+      return y.members.length - x.members.length;
     });
     var collapsed = [];
     var skip = {};
-    var usedNames = {};
-    for (i = 0; i < clusters.length; i++) {
-      var c = clusters[i];
-      if (c.members.length < minSize) break;
-      var region = regionFor(c.lat, c.lon);
-      var name;
-      if (region) {
-        name = region[0];
-        if (usedNames[name]) {
-          // Gleiche Region mehrfach → Himmelsrichtung relativ zum Regionskern
-          name = region[0] + " " + compassDir(region[1], region[2], c.lat, c.lon);
-        }
-      } else if (center) {
-        name = "Sektor " + compassDir(center.lat, center.lon, c.lat, c.lon);
-      } else {
-        name = "Cluster";
+    var memberOf = {};
+    for (i = 0; i < order.length; i++) {
+      var grp = order[i];
+      if (grp.members.length < minSize) break;
+      var cLat = grp.sumLat / grp.members.length;
+      var cLon = grp.sumLon / grp.members.length;
+      var extentKm = 0;
+      for (j = 0; j < grp.members.length; j++) {
+        extentKm = Math.max(
+          extentKm,
+          kmDist(cLat, cLon, grp.members[j].lat, grp.members[j].lon)
+        );
       }
-      usedNames[name] = 1;
-      collapsed.push({
-        lat: c.lat,
-        lon: c.lon,
-        count: c.members.length,
-        name: name,
-        latest: c.latest,
-      });
-      for (j = 0; j < c.members.length; j++) {
-        // Der zuletzt gehörte Node bleibt als Einzel-Blip neben dem Kringel.
-        if (c.latest && c.members[j].id === c.latest.id) continue;
-        skip[c.members[j].id] = 1;
+      var cluster = {
+        lat: cLat,
+        lon: cLon,
+        count: grp.members.length,
+        name: grp.name,
+        latest: grp.latest,
+        extentKm: extentKm,
+        pulse: 0,
+      };
+      collapsed.push(cluster);
+      for (j = 0; j < grp.members.length; j++) {
+        // Der zuletzt gehörte Node bleibt als Einzel-Blip am Kringel.
+        if (grp.latest && grp.members[j].id === grp.latest.id) continue;
+        skip[grp.members[j].id] = 1;
+        memberOf[grp.members[j].id] = cluster;
       }
     }
-    state.clusterCache = { key: key, collapsed: collapsed, skip: skip };
+    state.clusterCache = { key: key, collapsed: collapsed, skip: skip, memberOf: memberOf };
     return state.clusterCache;
+  }
+
+  // Kringel-Radius in Pixeln: wächst mit Anzahl und Ausdehnung, bleibt aber lesbar.
+  function clusterRadiusPx(c, radiusKm, r) {
+    var byCount = 10 + 3 * Math.sqrt(c.count);
+    var byExtent = ((c.extentKm || 0) / Math.max(1, radiusKm)) * r * 0.5;
+    return Math.min(r * 0.16, Math.max(byCount, byExtent));
   }
 
   function mqttColor() {
@@ -639,6 +628,35 @@
       });
     });
 
+    // Cluster vor den Ereignissen bestimmen: Linien und Pulse eingeklappter
+    // Mitglieder hängen am Kringel, nicht an unsichtbaren Einzelpunkten.
+    var clusterInfo = computeClusters(payload, radiusKm, center);
+    clusterInfo.collapsed.forEach(function (c) {
+      c.pulse = 0;
+    });
+    function clusterOf(id) {
+      return id != null && clusterInfo.memberOf ? clusterInfo.memberOf[id] || null : null;
+    }
+    function snapPts(pts) {
+      for (var si2 = 0; si2 < pts.length; si2++) {
+        var sc = clusterOf(pts[si2].id);
+        if (!sc) continue;
+        var sp = project(sc.lat, sc.lon, center, radiusKm, cx, cy, r);
+        pts[si2].x = sp.x;
+        pts[si2].y = sp.y;
+      }
+      return pts;
+    }
+    // Ziel außerhalb des Radius → Linie endet am Scope-Rand (mit Pfeil dort).
+    function clampToScope(p) {
+      var ddx = p.x - cx;
+      var ddy = p.y - cy;
+      var dd = Math.sqrt(ddx * ddx + ddy * ddy);
+      var lim = r - 6;
+      if (dd <= lim) return { x: p.x, y: p.y, off: false };
+      return { x: cx + (ddx * lim) / dd, y: cy + (ddy * lim) / dd, off: true };
+    }
+
     var chordMax = {};
     var trMax = {};
     events.forEach(function (ev) {
@@ -659,6 +677,12 @@
       ctx.lineCap = "round";
 
       if (lclass === "heard") {
+        var heardCluster = clusterOf(ev.from_id);
+        if (heardCluster) {
+          // Eingeklapptes Mitglied: der Kringel pulsiert statt eines Einzelpulses
+          heardCluster.pulse = Math.max(heardCluster.pulse || 0, vis.alpha);
+          return;
+        }
         drawPulse(ctx, ax.x, ax.y, vis.alpha, color);
         ctx.globalAlpha = 1;
         return;
@@ -677,15 +701,24 @@
           }
         }
         if (peerLat == null || peerLon == null) return;
-        var pPeer = project(peerLat, peerLon, center, radiusKm, cx, cy, r);
+        var ack = ev.ack_state || null;
+        // Partner im Kringel → Linie endet am Kringel
+        var peerId = ev.dir === "out" ? ev.to_id : ev.from_id;
+        var peerCluster = clusterOf(peerId);
+        if (peerCluster) {
+          peerLat = peerCluster.lat;
+          peerLon = peerCluster.lon;
+        }
+        var pPeer = clampToScope(project(peerLat, peerLon, center, radiusKm, cx, cy, r));
         var aBot = { x: cx, y: cy };
         var fromPt = ev.dir === "out" ? aBot : pPeer;
         var toPt = ev.dir === "out" ? pPeer : aBot;
-        var ck = "d:" + Math.min(ev.from_id || 0, ev.to_id || 0) + "-" + Math.max(ev.from_id || 0, ev.to_id || 0);
+        var ck = peerCluster
+          ? "d:c:" + peerCluster.name + ":" + (ev.dir || "") + ":" + (ack || "")
+          : "d:" + Math.min(ev.from_id || 0, ev.to_id || 0) + "-" + Math.max(ev.from_id || 0, ev.to_id || 0);
         if (chordMax[ck] != null && chordMax[ck] >= vis.alpha) return;
         chordMax[ck] = vis.alpha;
         // Zustellstatus (mesh-ACK) färbt ausgehende Linien: bestätigt / NAK.
-        var ack = ev.ack_state || null;
         var lineColor = color;
         var lineDash = [];
         var glow = ev.direct_rf && !ev.via_mqtt;
@@ -697,7 +730,9 @@
           lineDash = [5, 4];
           glow = false;
         }
-        ctx.globalAlpha = vis.alpha;
+        // Partner außerhalb des Radius: gedimmt, endet am Rand
+        ctx.globalAlpha = pPeer.off ? vis.alpha * 0.55 : vis.alpha;
+        if (pPeer.off) glow = false;
         ctx.strokeStyle = lineColor;
         ctx.setLineDash(lineDash);
         ctx.lineWidth = glow ? 2.4 : 1.4;
@@ -716,8 +751,8 @@
 
       if (lclass === "tr") {
         var overheard = ev.tr_scope === "overheard";
-        var fwd = polylinePts(ev.route, center, radiusKm, cx, cy, r);
-        var back = polylinePts(ev.route_back, center, radiusKm, cx, cy, r);
+        var fwd = snapPts(polylinePts(ev.route, center, radiusKm, cx, cy, r));
+        var back = snapPts(polylinePts(ev.route_back, center, radiusKm, cx, cy, r));
         var edgeKey = function (pts) {
           var keys = [];
           var i;
@@ -820,10 +855,72 @@
       }
     });
 
-    // Viele Nodes (z. B. lange Decay-Zeit) → dichte Gebiete zu benannten
-    // Regionen-Kringeln zusammenfassen; die Schwelle hängt am Detail-Regler.
-    var clusterInfo = computeClusters(payload, radiusKm, center);
     var hits = [];
+    // Label-Entzerrung: ein Label wird nur gezeichnet, wenn sein Kasten frei ist.
+    // Reihenfolge = Priorität: Kringel, dann Router, dann zuletzt gehörte Nodes.
+    var labelBoxes = [];
+    function reserveBox(x, y, w, h) {
+      for (var bi = 0; bi < labelBoxes.length; bi++) {
+        var b = labelBoxes[bi];
+        if (x < b.x + b.w && x + w > b.x && y < b.y + b.h && y + h > b.y) return false;
+      }
+      labelBoxes.push({ x: x, y: y, w: w, h: h });
+      return true;
+    }
+    function labelIfFree(x, y, name, color, marker) {
+      if (!showLabels || !name) return;
+      var text = String(name).slice(0, 4);
+      if (!reserveBox(x + marker + 3, y - 6, text.length * 6.4 + 4, 12)) return;
+      drawShortName(ctx, x, y, name, color, marker);
+    }
+
+    // Kringel zuerst: Region · Anzahl. Ihre Beschriftung hat Vorrang.
+    var clusterLabels = [];
+    clusterInfo.collapsed.forEach(function (c) {
+      var p = project(c.lat, c.lon, center, radiusKm, cx, cy, r);
+      var cr = clusterRadiusPx(c, radiusKm, r);
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, cr, 0, Math.PI * 2);
+      ctx.fillStyle = "rgba(32, 201, 151, 0.08)";
+      ctx.fill();
+      ctx.setLineDash([4, 3]);
+      ctx.strokeStyle = hfColor();
+      ctx.lineWidth = 1.4;
+      ctx.globalAlpha = 0.9;
+      ctx.stroke();
+      ctx.setLineDash([]);
+      if (c.pulse > 0) {
+        // Ein eingeklapptes Mitglied wurde gehört → der Kringel pulsiert
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, cr + 5, 0, Math.PI * 2);
+        ctx.globalAlpha = Math.min(1, c.pulse * 0.8);
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+      }
+      ctx.globalAlpha = 1;
+      // Beschriftung: Platz jetzt reservieren, Text erst nach den Nodes zeichnen
+      // (liegt dann obenauf und wird von keinem Punkt überdeckt).
+      var text = c.name + " · " + c.count;
+      var tw = text.length * 6.6 + 6;
+      // Ausweichen, wenn ein Nachbar-Kringel den Platz schon belegt:
+      // oben → unten → rechts → links; notfalls trotzdem oben.
+      var spots = [
+        { x: p.x, y: p.y - cr - 6, align: "center", bx: p.x - tw / 2, by: p.y - cr - 18 },
+        { x: p.x, y: p.y + cr + 15, align: "center", bx: p.x - tw / 2, by: p.y + cr + 3 },
+        { x: p.x + cr + 6, y: p.y + 4, align: "left", bx: p.x + cr + 4, by: p.y - 8 },
+        { x: p.x - cr - 6, y: p.y + 4, align: "right", bx: p.x - cr - 4 - tw, by: p.y - 8 },
+      ];
+      var spot = null;
+      for (var sp2 = 0; sp2 < spots.length; sp2++) {
+        if (reserveBox(spots[sp2].bx, spots[sp2].by, tw, 15)) {
+          spot = spots[sp2];
+          break;
+        }
+      }
+      if (!spot) spot = spots[0];
+      clusterLabels.push({ text: text, x: spot.x, y: spot.y, align: spot.align });
+      hits.push({ x: p.x, y: p.y, r: cr + 4, kind: "cluster", data: c });
+    });
 
     nodes.forEach(function (n) {
       if (clusterInfo.skip[n.id]) return;
@@ -849,7 +946,7 @@
           ctx.lineWidth = 1.6;
           ctx.stroke();
         }
-        if (showLabels) drawShortName(ctx, p.x, p.y, n.short_name, hfColor(), marker);
+        labelIfFree(p.x, p.y, n.short_name, hfColor(), marker);
       } else if (dual) {
         // Funk + MQTT im Fenster: zweifarbiger Marker (links HF, rechts MQTT)
         ctx.beginPath();
@@ -860,43 +957,32 @@
         ctx.arc(p.x, p.y, marker, -Math.PI / 2, Math.PI / 2);
         ctx.fillStyle = mqttColor();
         ctx.fill();
-        if (showLabels) drawShortName(ctx, p.x, p.y, n.short_name, hfColor(), marker);
+        labelIfFree(p.x, p.y, n.short_name, hfColor(), marker);
       } else {
         ctx.beginPath();
         ctx.arc(p.x, p.y, marker, 0, Math.PI * 2);
         ctx.fillStyle = color;
         ctx.fill();
-        if (showLabels) drawShortName(ctx, p.x, p.y, n.short_name, color, marker);
+        labelIfFree(p.x, p.y, n.short_name, color, marker);
       }
       ctx.globalAlpha = 1;
       hits.push({ x: p.x, y: p.y, r: marker + 6, kind: "node", data: n });
     });
 
-    clusterInfo.collapsed.forEach(function (c) {
-      var p = project(c.lat, c.lon, center, radiusKm, cx, cy, r);
-      var cr = 10 + 3 * Math.sqrt(c.count);
-      ctx.beginPath();
-      ctx.arc(p.x, p.y, cr, 0, Math.PI * 2);
-      ctx.setLineDash([4, 3]);
-      ctx.strokeStyle = hfColor();
-      ctx.lineWidth = 1.4;
-      ctx.globalAlpha = 0.9;
-      ctx.stroke();
-      ctx.setLineDash([]);
-      ctx.fillStyle = "rgba(32, 201, 151, 0.08)";
-      ctx.fill();
-      ctx.globalAlpha = 1;
-      ctx.fillStyle = hfColor();
+    clusterLabels.forEach(function (cl) {
       ctx.font = "bold 11px sans-serif";
-      ctx.textAlign = "center";
-      ctx.fillText(c.name + " · " + c.count, p.x, p.y - cr - 4);
+      ctx.textAlign = cl.align || "center";
+      ctx.textBaseline = "alphabetic";
+      ctx.lineWidth = 4;
+      ctx.strokeStyle = "rgba(5, 8, 7, 0.92)";
+      ctx.strokeText(cl.text, cl.x, cl.y);
+      ctx.fillStyle = hfColor();
+      ctx.fillText(cl.text, cl.x, cl.y);
       ctx.textAlign = "start";
-      hits.push({ x: p.x, y: p.y, r: cr + 4, kind: "cluster", data: c });
     });
 
     state.hits = hits;
     pruneBlips(activeKeys);
-    drawSide(payload, now, windowS);
 
     // Bot center
     ctx.beginPath();
@@ -915,65 +1001,35 @@
     state.raf = requestAnimationFrame(draw);
   }
 
-  // Rand-Radar: gehörte Nodes ohne Position. Stabiler Winkel per ID-Hash,
-  // Abstand zur Mitte wächst mit dem Alter (frisch = innen).
-  function drawSide(payload, now, windowS) {
-    if (!sideCanvas) return;
-    var ctx = sideCanvas.getContext("2d");
-    var w = sideCanvas.width;
-    var h = sideCanvas.height;
-    var cx = w / 2;
-    var cy = h / 2;
-    var r = Math.min(w, h) * 0.46;
-    ctx.clearRect(0, 0, w, h);
-    ctx.strokeStyle = "rgba(32, 201, 151, 0.28)";
-    ctx.lineWidth = 1;
-    [0.33, 0.66, 1].forEach(function (f) {
-      ctx.beginPath();
-      ctx.arc(cx, cy, r * f, 0, Math.PI * 2);
-      ctx.stroke();
-    });
-    ctx.beginPath();
-    ctx.moveTo(cx - r, cy);
-    ctx.lineTo(cx + r, cy);
-    ctx.moveTo(cx, cy - r);
-    ctx.lineTo(cx, cy + r);
-    ctx.stroke();
+  // Tabelle „Gehört · ohne Position": ohne Standort ergibt ein Radar keinen
+  // Sinn — Name, ID, Weg, Hops und Alter stehen als Liste unter dem Scope.
+  function renderUnpositioned(payload) {
+    if (!unposBody) return;
     var list = (payload && payload.nodes_unpositioned) || [];
-    list.forEach(function (n) {
-      var heard = n.last_heard || now;
-      var age = Math.max(0, now - heard);
-      var frac = Math.min(1, age / Math.max(1, windowS));
-      var alpha = Math.max(0.2, 1 - frac * 0.8);
-      var ang = hashAngle(n.id);
-      var rr = r * (0.18 + frac * 0.75);
-      var x = cx + Math.cos(ang) * rr;
-      var y = cy + Math.sin(ang) * rr;
-      var color = n.rf && n.mqtt ? hfColor() : n.via_mqtt ? mqttColor() : hfColor();
-      ctx.globalAlpha = alpha;
-      if (n.is_router) {
-        drawDiamond(ctx, x, y, 4.5, color);
-      } else {
-        ctx.beginPath();
-        ctx.arc(x, y, 3, 0, Math.PI * 2);
-        ctx.fillStyle = color;
-        ctx.fill();
+    var now = Date.now() / 1000;
+    var rows = list.map(function (n) {
+      var via = n.rf && n.mqtt
+        ? 'Funk + <span class="lb-via-mqtt">MQTT</span>'
+        : n.via_mqtt
+          ? '<span class="lb-via-mqtt">MQTT</span>'
+          : "Funk";
+      var name = escapeHtml(n.short_name || "—");
+      if (n.long_name) {
+        name += ' <span class="lb-unpos-long">' + escapeHtml(n.long_name) + "</span>";
       }
-      if (n.rf && n.mqtt) {
-        ctx.beginPath();
-        ctx.arc(x, y, 5, -Math.PI / 2, Math.PI / 2);
-        ctx.strokeStyle = mqttColor();
-        ctx.lineWidth = 1.3;
-        ctx.stroke();
-      }
-      drawShortName(ctx, x, y, n.short_name, color, 3);
-      ctx.globalAlpha = 1;
+      return (
+        "<tr><td>" + name + "</td>" +
+        "<td>" + hexId(n.id) + "</td>" +
+        "<td>" + (n.is_router ? "Router" : "Node") + "</td>" +
+        "<td>" + via + "</td>" +
+        "<td>" + (n.hops_away != null ? n.hops_away : "—") + "</td>" +
+        "<td>vor " + ageText(Math.max(0, now - (n.last_heard || now))) + "</td></tr>"
+      );
     });
-    if (sideStatusEl) {
-      sideStatusEl.textContent = list.length
-        ? list.length + " Node" + (list.length === 1 ? "" : "s") + " ohne Position im Fenster"
-        : "Keine Nodes ohne Position im Fenster";
-    }
+    unposBody.innerHTML = rows.join("");
+    if (unposEmpty) unposEmpty.hidden = list.length > 0;
+    if (unposTable) unposTable.hidden = list.length === 0;
+    if (unposCount) unposCount.textContent = String(list.length);
   }
 
   function ageText(sec) {
@@ -1547,6 +1603,7 @@
       .then(function (data) {
         state.payload = data;
         updateStatus(data);
+        renderUnpositioned(data);
         syncBasemap(data);
       })
       .catch(function () {

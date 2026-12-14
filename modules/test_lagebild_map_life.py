@@ -159,8 +159,14 @@ class LagebildDetailAndClusterTests(unittest.TestCase):
         self.assertEqual(row["manyNames"], ["Rhein-Main", "Knüll"])
         self.assertEqual(row["manyCounts"], [70, 40])
         self.assertLessEqual(row["visibleMany"], row["budget100"])
+        # Eine Region klappt komplett ein (kein Hof aus Einzelnodes): alle
+        # Mitglieder bis auf den jeweils zuletzt gehörten sind versteckt.
+        self.assertEqual(row["hiddenMany"], 69 + 39)
+        self.assertEqual(row["memberOfMany"], row["hiddenMany"])
         # Der zuletzt gehörte Node bleibt neben dem Kringel sichtbar
         self.assertTrue(row["latestKept"])
+        # Nodes außerhalb des Radius lösen kein Clustering aus
+        self.assertEqual(row["farCollapsed"], 0)
         # Weniger Detail → kleineres Budget → 30 Nodes clustern bereits
         self.assertEqual(row["budget0"], 20)
         self.assertEqual(row["tightCollapsed"], 1)

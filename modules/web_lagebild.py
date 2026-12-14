@@ -728,8 +728,8 @@ def collect_lagebild_payload(
             unpos_window_sql = "last_heard_rf >= ?"
             unpos_params = (cut, _UNPOSITIONED_CAP)
         unpos_rows = conn.execute(
-            "SELECT node_id, short_name, role, last_heard, last_heard_rf, "
-            "last_heard_mqtt FROM nodes "
+            "SELECT node_id, short_name, long_name, role, hops_away, last_heard, "
+            "last_heard_rf, last_heard_mqtt FROM nodes "
             "WHERE (lat IS NULL OR lon IS NULL) "
             f"AND {unpos_window_sql} "
             "ORDER BY last_heard DESC LIMIT ?",
@@ -748,6 +748,8 @@ def collect_lagebild_payload(
                 {
                     "id": int(n["node_id"]),
                     "short_name": n["short_name"] or "",
+                    "long_name": n["long_name"] or "",
+                    "hops_away": int(n["hops_away"]) if n["hops_away"] is not None else None,
                     "role": role,
                     "is_router": role in _ROUTER_ROLES,
                     "rf": rf_w,
@@ -798,7 +800,7 @@ def render_lagebild_page(*, settings: Any = None) -> str:
     return f"""
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css" crossorigin="">
 <link rel="stylesheet" href="/static/vendor/maplibre/maplibre-gl.css">
-<link rel="stylesheet" href="/static/portal/lagebild.css?v=15">
+<link rel="stylesheet" href="/static/portal/lagebild.css?v=16">
 <div class="lagebild" id="lagebild-root"
      data-api="/api/public/lagebild"
      data-radius="{radius}"
@@ -832,12 +834,20 @@ def render_lagebild_page(*, settings: Any = None) -> str:
     <div class="lagebild-n" aria-hidden="true">N</div>
     <div class="lagebild-tooltip" id="lagebild-tooltip" role="tooltip" hidden></div>
   </div>
-  <div class="lagebild-side" id="lagebild-side">
-    <h3 class="lagebild-side-title">Gehört · ohne Position</h3>
-    <canvas id="lagebild-side-canvas" width="260" height="260"
-            aria-label="Nodes ohne Position"></canvas>
-    <p class="lagebild-side-status" id="lagebild-side-status">—</p>
-  </div>
+  <section class="lagebild-unpos" aria-labelledby="lagebild-unpos-title">
+    <h3 class="lagebild-unpos-title" id="lagebild-unpos-title">
+      Gehört · ohne Position <span class="lagebild-unpos-count" id="lagebild-unpos-count">0</span>
+    </h3>
+    <div class="lagebild-unpos-scroll">
+      <table class="lagebild-unpos-table" id="lagebild-unpos-table" hidden>
+        <thead>
+          <tr><th>Node</th><th>ID</th><th>Typ</th><th>Weg</th><th>Hops</th><th>Zuletzt gehört</th></tr>
+        </thead>
+        <tbody id="lagebild-unpos-body"></tbody>
+      </table>
+    </div>
+    <p class="lagebild-unpos-empty" id="lagebild-unpos-empty">Keine Nodes ohne Position im Fenster.</p>
+  </section>
   <ul class="lagebild-legend" aria-label="Legende">
     <li><span class="lagebild-leg-bot" aria-hidden="true"></span> Bot</li>
     <li><span class="lagebild-leg-node" aria-hidden="true"></span> Node (HF)</li>
@@ -863,5 +873,5 @@ def render_lagebild_page(*, settings: Any = None) -> str:
 <script src="/static/portal/lagebild-geo.js?v=14"></script>
 <script src="/static/portal/lagebild-map-life.js?v=14"></script>
 <script src="/static/portal/lagebild-vector-layers.js?v=14"></script>
-<script src="/static/portal/lagebild-radar.js?v=21"></script>
+<script src="/static/portal/lagebild-radar.js?v=22"></script>
 """

@@ -1810,7 +1810,8 @@ class LagebildPayloadV6Tests(unittest.TestCase):
         )
         # Ohne Position gehört: einmal Funk, einmal nur MQTT
         self.store.enqueue_upsert_node(
-            NodeRecord(node_id=12, short_name="NOPO", via_mqtt=0, last_heard=now, role=0)
+            NodeRecord(node_id=12, short_name="NOPO", long_name="Ohne Position",
+                       hops_away=3, via_mqtt=0, last_heard=now, role=0)
         )
         self.store.enqueue_upsert_node(
             NodeRecord(node_id=13, short_name="NOPM", via_mqtt=1, last_heard=now, role=0)
@@ -1865,6 +1866,9 @@ class LagebildPayloadV6Tests(unittest.TestCase):
         self.assertIn(12, unpos)
         self.assertNotIn(13, unpos)  # nur-MQTT ohne Funk — bei MQTT aus versteckt
         self.assertEqual(unpos[12]["short_name"], "NOPO")
+        # Tabellenfelder: Langname und Hops
+        self.assertEqual(unpos[12]["long_name"], "Ohne Position")
+        self.assertEqual(unpos[12]["hops_away"], 3)
         self.assertEqual(payload["stats"]["nodes_unpositioned"], len(unpos))
         with_mqtt = self._payload(window_s=300, radius_km=30, include_mqtt=True)
         ids = {n["id"] for n in with_mqtt["nodes_unpositioned"]}

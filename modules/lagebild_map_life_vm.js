@@ -742,6 +742,9 @@ function run() {
     const latestKept = cMany.collapsed.every(function (c) {
       return c.latest && !cMany.skip[c.latest.id];
     });
+    // Nodes außerhalb des Radius zählen nicht gegen das Budget
+    const far = { ts: 4, nodes: ring(100, 51.31, 9.5, 6000, 1000) };
+    const cFar = lb.computeClusters(far, 30, { lat: 50.1, lon: 8.68 });
     h.ids["lagebild-detail"].value = "0";
     const tight = { ts: 3, nodes: ring(30, 50.1, 8.68, 4000, 1000) };
     const cTight = lb.computeClusters(tight, 180, center);
@@ -756,6 +759,9 @@ function run() {
         }),
         budget100: budget100,
         visibleMany: visibleMany,
+        hiddenMany: Object.keys(cMany.skip).length,
+        memberOfMany: Object.keys(cMany.memberOf).length,
+        farCollapsed: cFar.collapsed.length,
         latestKept: latestKept,
         tightCollapsed: cTight.collapsed.length,
         budget0: lb.clusterBudget(),
