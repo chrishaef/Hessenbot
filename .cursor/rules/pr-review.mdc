@@ -1,0 +1,60 @@
+---
+description: Independent PR review checklist and reporting for Hessenbot
+alwaysApply: true
+---
+
+# PR Review
+
+When Chris asks for an independent review (or a recheck after fixes), treat it as read-only unless he also asks to fix findings.
+
+## Independence
+
+- Review on a fresh checkout of the PR head; do not reuse the author’s working assumptions.
+- Read the PR description, the full diff, and prior review reports for the same workstream when they exist.
+- Do not push, leave GitHub review comments, or change code unless Chris explicitly asks.
+- No screenshots or videos unless Chris asks; for UI, prefer a running preview link.
+
+## Verdict
+
+Pick exactly one overall verdict and put it first:
+
+- **safe to merge** — no open blockers; residual notes are non-blocking
+- **mit Änderungen** — blockers or must-fix before merge
+- **nicht merge-ready** — broken CI, wrong scope, secrets, or broken Meshhessen defaults
+
+State CI status (and a local test run when feasible). Rechecks must say what changed since the last review and whether prior blockers are closed.
+
+## Checklist
+
+Always cover what the diff touches; skip only with a one-line reason.
+
+1. **Scope** — Diff matches the PR title/intent; no drive-by refactors; no unrelated secrets or real host URLs / User-Agents that must stay local.
+2. **Security** — New API endpoints: auth/rights checks present (or intentional public with a rights hook prepared); parameterized SQL only — flag string-built queries and injection risks; no secrets or private data in public HTML/JSON.
+3. **Config** — New keys in `config.template` → `settings.py` → Admin tooltips; no silent Meshhessen behaviour flips; migration / `update.sh` path when needed.
+4. **Data & store** — Schema version, backup/WAL notes, retention; ingest correctness (RF vs MQTT, dual-path). Migrations must be backward-compatible for existing DBs; never drop or rename columns without an explicit migration path and operator warning.
+5. **Performance** — Flag DB queries inside loops (N+1); prefer batched/joined reads on hot paths (portal APIs, ingest, Lagebild).
+6. **Meshhessen** — Do not silently change defaults or channel behaviour (e.g. `ignoreDefaultChannel`); keep visible mesh commands in sync with portal command help.
+7. **Mesh / MQTT** — Packet paths, dedup, traceroute heuristics, TX/RX semantics match stated behaviour.
+8. **Async / hot path** — No blocking DB or network I/O on MQTT/receive paths; do not bypass writer queue or packet dedup.
+9. **Portal / ACP** — CSP, public vs auth routes, rights hooks, cache-bust of static assets; no extra warning/hint copy in UI/changelog unless Chris asked.
+10. **Public surfaces** — Lagebild/public APIs: explicit field whitelist; no PSKs, secrets, or private logs; do not weaken tile-proxy allowlist or rate limits.
+11. **Tests / CI** — New behaviour has tests where practical; existing suite green; note gaps explicitly.
+12. **Ops** — Install/update deps (`sqlite3`, vendors); deploy steps Chris must run (stop/backup/update/start) when schema or config merge matters; mention cache-bust / schema version in changelog when deploy action is required.
+
+## Severity
+
+- **W** (blocker) — wrong behaviour, security/secret leak, data loss risk, broken update path, failing CI that this PR causes.
+- **M** (should fix) — correctness edge case, missing test for risky path, docs/config drift that will confuse operators.
+- **K** (note) — style, naming, non-blocking trailer/attribution noise, optional follow-ups.
+
+## Report shape
+
+Write a short report (Store `docs/review-pr-<n>-….md` when the review is substantial):
+
+1. Verdict + CI/local evidence (one short block)
+2. Scope / files touched
+3. Findings as W/M/K with file references and why it matters
+4. Recheck section when re-reviewing: prior items closed / still open
+5. Deploy notes for Chris only when action is required after merge
+
+Keep the chat summary to the verdict, open blockers, and any decision Chris must make.
