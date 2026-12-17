@@ -296,6 +296,12 @@ BEHAVIOR: Dict[TooltipKey, str] = {
     ("lagebild", "tileCacheMb"): "Max. Größe des lokalen Kachel-Caches in MiB (16–512). Bei Überschreitung älteste Kacheln löschen.",
     ("lagebild", "tileCacheDir"): "Verzeichnis für gecachte Kacheln (z. B. data/maptiles). Nicht committen.",
     ("lagebild", "mapOpacityDefault"): "Standard-Kartentransparenz in Prozent (0–100).",
+    # ── antenna ──
+    ("antenna", "enabled"): "True: Befehl ant (per DM) und Portalseite /antenne. Node-Besitzer pflegen Höhe, Gewinn, Art und Platzierung ihrer Antenne.",
+    ("antenna", "antenna_db"): "Pfad zur lokalen Antennen-Datenbank (relativ zum Repo oder absolut). Nicht committen.",
+    ("antenna", "apiUrl"): "Basis-URL des Meshhessen-MQTT-Webadmin ohne Pfad, z. B. https://mqtt-request.example.org. Leer = nur lokal speichern. Nur https (http nur im eigenen Netz, das Token geht sonst im Klartext raus). Env HESSENBOT_ANTENNA_API_URL.",
+    ("antenna", "apiToken"): "Bearer-Token für die Annahme-API des Webadmin (dort NODE_ANTENNA_API_TOKEN). Leer = keine Übertragung. Nur config.ini/ACP, nie ins Repo. Env HESSENBOT_ANTENNA_API_TOKEN.",
+    ("antenna", "syncIntervalMin"): "Minuten zwischen Wiederholversuchen für noch nicht übertragene Einträge (1–1440). Neue Einträge gehen sofort raus.",
     # ── webAdmin ──
     ("webAdmin", "enabled"): "True: Web-UI unter /admin (Login); / zeigt öffentliche Statistik.",
     ("webAdmin", "host"): "IP, an die der Webserver bindet (0.0.0.0 = von überall erreichbar).",
@@ -349,6 +355,7 @@ _SECTION_ENABLED: Dict[str, str] = {
     "fileMon": "Datei-Überwachung und Shell-Befehle ein- oder ausschalten.",
     "dataPersistence": "Automatisches Speichern von Bot-Daten ein- oder ausschalten.",
     "meshStore": "Gemeinsame Mesh-Beobachtungs-/Telemetrie-Datenbank ein- oder ausschalten.",
+    "antenna": "Antennenpflege (Befehl ant und Portalseite /antenne) ein- oder ausschalten.",
     "webAdmin": "Web-Admin-Oberfläche ein- oder ausschalten.",
 }
 

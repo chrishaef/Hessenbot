@@ -315,7 +315,33 @@ else:
 multiple_interface = False
 if interface2_enabled or interface3_enabled or interface4_enabled or interface5_enabled or interface6_enabled or interface7_enabled or interface8_enabled or interface9_enabled:
     multiple_interface = True
-    
+
+
+def read_antenna_settings(cfg) -> dict:
+    """[antenna] aus der Config lesen (Attributname → Wert).
+
+    Eigene Funktion, weil der ACP-Fallback ohne Modul-Reload (admin_web_ops) dieselben Werte
+    braucht: Schlüssel wie ``enabled`` oder ``apiUrl`` sind nur zusammen mit der Sektion eindeutig.
+    apiUrl/apiToken leer = nur lokal speichern. Env überschreibt die Config.
+    """
+    sync_min = cfg.getint('antenna', 'syncIntervalMin', fallback=5)
+    sync_min = max(1, min(1440, sync_min))
+    return {
+        'antenna_enabled': cfg.getboolean('antenna', 'enabled', fallback=False),
+        'antenna_db': (
+            cfg.get('antenna', 'antenna_db', fallback='data/antenna.db') or 'data/antenna.db'
+        ).strip() or 'data/antenna.db',
+        'antenna_api_url': (
+            os.environ.get('HESSENBOT_ANTENNA_API_URL', '').strip()
+            or (cfg.get('antenna', 'apiUrl', fallback='') or '').strip()
+        ).rstrip('/'),
+        'antenna_api_token': (
+            os.environ.get('HESSENBOT_ANTENNA_API_TOKEN', '').strip()
+            or (cfg.get('antenna', 'apiToken', fallback='') or '').strip()
+        ),
+        'antenna_sync_interval_sec': sync_min * 60,
+    }
+
 
 # variables from the config.ini file
 try:
@@ -828,6 +854,14 @@ try:
         lagebild_map_opacity_default = 0
     if lagebild_map_opacity_default > 100:
         lagebild_map_opacity_default = 100
+
+    # Antennenpflege (ant / Portal /antenne) + Übertragung an den Meshhessen-MQTT-Webadmin.
+    _antenna_cfg = read_antenna_settings(config)
+    antenna_enabled = _antenna_cfg['antenna_enabled']
+    antenna_db = _antenna_cfg['antenna_db']
+    antenna_api_url = _antenna_cfg['antenna_api_url']
+    antenna_api_token = _antenna_cfg['antenna_api_token']
+    antenna_sync_interval_sec = _antenna_cfg['antenna_sync_interval_sec']
 except Exception as e:
     print(f"System: Error reading config file: {e}")
     print("System: Check the config.ini against config.template file for missing sections or values.")

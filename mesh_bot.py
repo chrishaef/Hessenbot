@@ -140,6 +140,11 @@ def auto_response(message, snr, rssi, hop, pkiStatus, message_from_id, channel_n
             message, message_from_id, isDM
         )
 
+    if getattr(my_settings, "antenna_enabled", False):
+        default_commands["ant"] = lambda: handle_antenna(
+            message, message_from_id, deviceID, isDM
+        )
+
     # set the command handler
     command_handler = default_commands
     cmds = [] # list to hold the commands found in the message
@@ -410,6 +415,12 @@ def handle_blitzwatch(message, message_from_id, deviceID, isDM=True):
     from modules.blitzwatch import handle_blitzwatch_command
 
     return handle_blitzwatch_command(message, message_from_id, deviceID, is_dm=bool(isDM))
+
+
+def handle_antenna(message, message_from_id, deviceID, isDM=True):
+    from modules.antenna import handle_antenna_command
+
+    return handle_antenna_command(message, message_from_id, deviceID, is_dm=bool(isDM))
 
 
 def _resolve_cmd_location(

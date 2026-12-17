@@ -604,6 +604,22 @@ tileCacheDir = data/maptiles
 # Default basemap opacity percent (0–100).
 mapOpacityDefault = 45
 
+[antenna]
+# Antennenpflege: Node-Besitzer tragen Höhe über Grund, Gewinn, Art und Platzierung ihrer
+# Antenne ein — per DM (ant h12 g5,5 o) oder im Portal unter /antenne (Code per "ant web").
+# Der Meshhessen Client rechnet daraus, wo eine Node voraussichtlich zu hören ist.
+enabled = False
+# Lokale Datenbank (relativ zum Repo oder absolut). Nicht committen.
+antenna_db = data/antenna.db
+# Übertragung an den Meshhessen-MQTT-Webadmin (PUT /api/v1/node-antennas/<node>).
+# Leave empty in the repo; put the real URL/token only in local config.ini / ACP (never commit them).
+# apiUrl = Basis-URL ohne Pfad; apiToken = NODE_ANTENNA_API_TOKEN des Webadmin.
+# Beide leer = Einträge bleiben nur lokal. Env: HESSENBOT_ANTENNA_API_URL / HESSENBOT_ANTENNA_API_TOKEN.
+apiUrl =
+apiToken =
+# Minuten zwischen Wiederholversuchen für noch nicht übertragene Einträge (1–1440)
+syncIntervalMin = 5
+
 [webAdmin]
 # Flask UI: http://<host>:<port>/ = Statistik (öffentlich), /admin = Login-Backend; /login → /admin
 enabled = False

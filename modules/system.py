@@ -84,6 +84,14 @@ if whoami_enabled:
     trap_list = trap_list + trap_list_whoami
     help_message = help_message + ", whoami"
 
+# Antennenpflege (ant): Node-Besitzer pflegen Antennendaten; Übertragung an den MQTT-Webadmin
+if antenna_enabled:
+    from modules.antenna import initialize_antenna_database, trap_list_antenna
+
+    trap_list = trap_list + trap_list_antenna
+    help_message = help_message + ", ant"
+    initialize_antenna_database()
+
 # Solar Conditions Configuration
 if solar_conditions_enabled:
     from modules.space import * # from the spudgunman/meshing-around repo
@@ -4583,6 +4591,16 @@ async def watchdog():
                     logger.debug(intData + f" Firmware:{firmware}")
                     localTelemetryData[0][f'lastAlert{i}'] = intData
         
+        # Antennenpflege: offene Übertragungen an den Webadmin erneut versuchen
+        # (eigener Takt + Hintergrund-Thread, blockiert die Schleife nicht)
+        if antenna_enabled:
+            try:
+                from modules.antenna import sync_tick
+
+                sync_tick()
+            except Exception as e:
+                logger.error(f"System: Antenna sync error: {e}")
+
         # check for noisy telemetry
         if noisyNodeLogging:
             noisyTelemetryCheck()

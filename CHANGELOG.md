@@ -12,6 +12,7 @@ Notable changes for Hessenbot (Meshhessen). Format inspired by [Keep a Changelog
 
 ### Added
 
+- **Antennenpflege:** Node-Besitzer tragen Höhe über Grund, Gewinn, Art (Rundstrahler/Richtantenne mit Öffnungswinkel und Ausrichtung), Platzierung und Zusatzinfo ihrer Antenne ein. Per Funk nur als DM und so kurz wie möglich (`ant h12 g5,5 o`, `ant w60 a270`, `ant r`, `ant z …`, `ant del`; Teiländerungen, dBd-Umrechnung), im Portal unter `/antenne` nach Einmal-Code aus `ant web` (wie Blitzwatch, mit CSRF-Schutz). Lokale DB `data/antenna.db`; Übertragung an den Meshhessen-MQTT-Webadmin (`PUT/DELETE /api/v1/node-antennas/<node>`, Bearer-Token) sofort im Hintergrund und mit Wiederholung samt Backoff. Config `[antenna]` (Default `enabled=False`), Env `HESSENBOT_ANTENNA_API_URL` / `HESSENBOT_ANTENNA_API_TOKEN`; Befehlshilfe, Datenschutzhinweis und ACP-Einstellungen ergänzt
 - **Lagebild Vektorkacheln:** MapLibre (vendored) + Same-Origin-Proxy für Style/MVT/Glyphen/Sprites; Phosphor-Stil hell/dunkel; Detail schaltet Layer-Gruppen; Raster bleibt Fallback wenn Vektor nicht konfiguriert oder der Style scheitert (401/404)
 
 ### Fixed

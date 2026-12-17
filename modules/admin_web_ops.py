@@ -1744,6 +1744,24 @@ def _patch_settings_from_config(st) -> None:
                     setattr(st, attr, st.config[section].get(key, ""))
             except (ValueError, AttributeError):
                 continue
+    _patch_antenna_settings(st)
+
+
+def _patch_antenna_settings(st) -> None:
+    """[antenna] sektionsbezogen spiegeln.
+
+    Die Alias-Tabelle oben kennt nur Schlüsselnamen. ``enabled`` steht in vielen Sektionen,
+    ``syncIntervalMin`` muss in Sekunden umgerechnet werden — deshalb liest settings das selbst.
+    """
+    reader = getattr(st, "read_antenna_settings", None)
+    if reader is None:
+        return
+    try:
+        values = reader(st.config)
+    except (ValueError, AttributeError):
+        return
+    for attr, value in values.items():
+        setattr(st, attr, value)
 
 
 def _sync_wx_extra_trap_list() -> None:
@@ -1780,6 +1798,27 @@ def _sync_metar_trap_list() -> None:
     without = tuple(t for t in sm.trap_list if t not in trap_list_metar)
     if st.location_enabled and getattr(st, "metar_enabled", True):
         sm.trap_list = without + trap_list_metar
+    else:
+        sm.trap_list = without
+
+
+def _sync_antenna_trap_list() -> None:
+    """ant in trap_list nach Web-Admin-Änderung (ohne Bot-Neustart)."""
+    import modules.settings as st
+
+    try:
+        import modules.system as sm
+        from modules.antenna import initialize_antenna_database, trap_list_antenna
+    except Exception:
+        return
+
+    enabled = bool(getattr(st, "antenna_enabled", False))
+    # system.py kennt die Variable erst nach einem Start mit [antenna]; hier immer setzen.
+    sm.antenna_enabled = enabled
+    without = tuple(t for t in sm.trap_list if t not in trap_list_antenna)
+    if enabled:
+        sm.trap_list = without + trap_list_antenna
+        initialize_antenna_database()
     else:
         sm.trap_list = without
 
@@ -1832,6 +1871,7 @@ def reload_runtime_settings() -> bool:
     _sync_settings_to_system()
     _sync_metar_trap_list()
     _sync_wx_extra_trap_list()
+    _sync_antenna_trap_list()
 
     try:
         rebuild_scheduler_jobs()

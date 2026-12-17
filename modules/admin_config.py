@@ -33,6 +33,7 @@ SECTION_ORDER = [
     "dataPersistence",
     "meshStore",
     "lagebild",
+    "antenna",
     "webAdmin",
 ]
 
@@ -58,6 +59,7 @@ SECTION_TITLES = {
     "dataPersistence": "Datenspeicher",
     "meshStore": "Mesh-Store (Lagebild/Telemetrie)",
     "lagebild": "Lagebild (Radar)",
+    "antenna": "Antennenpflege",
     "webAdmin": "Web-Admin",
 }
 
@@ -85,6 +87,11 @@ FIELD_LABELS = {
     ("general", "packetDedupMaxEntries"): "Dedup-Cache Größe",
     ("general", "respond_by_dm_only"): "Antworten nur per DM",
     ("general", "spaceWeather"): "Weltraumwetter (sun, satpass, …)",
+    ("antenna", "enabled"): "Antennenpflege aktiv (ant + /antenne)",
+    ("antenna", "antenna_db"): "Antennen-Datenbank (SQLite)",
+    ("antenna", "apiUrl"): "MQTT-Webadmin: Basis-URL",
+    ("antenna", "apiToken"): "MQTT-Webadmin: API-Token",
+    ("antenna", "syncIntervalMin"): "Wiederholversuch alle (Minuten)",
     ("webAdmin", "publicUrl"): "Öffentliche Portal-URL",
     ("webAdmin", "users_db"): "ACP-Benutzer-Datenbank (SQLite)",
     ("webAdmin", "log_dir"): "Log-Ordner (Admin)",
@@ -127,6 +134,7 @@ PASSWORD_KEYS = frozenset(
         "secret_key",
         "api_token",
         "api_token_hash",
+        "apiToken",
     }
 )
 
