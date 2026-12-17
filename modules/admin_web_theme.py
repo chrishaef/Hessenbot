@@ -101,6 +101,7 @@ def portal_navbar(
     faq_href: str = "/faq",
     dash_view_tabs: bool = False,
     show_lagebild: bool = False,
+    show_antenna: bool = False,
 ) -> str:
     admin_btn = ""
     if admin_href:
@@ -115,6 +116,11 @@ def portal_navbar(
         if show_lagebild
         else ""
     )
+    antenna_link = (
+        _dash_nav_link("Antenne", "broadcast", "/antenne", active=(active == "antenna"))
+        if show_antenna
+        else ""
+    )
     # Öffentlich: Statistik-Seite nutzt Buttons für BBS/NodeDB-Umschaltung; sonst einheitliche Link-Leiste.
     if dash_view_tabs and active == "stats":
         nav_primary = f"""
@@ -123,6 +129,7 @@ def portal_navbar(
         {lagebild_link}
         {_dash_nav_link("Befehle", "terminal", chref)}
         {_dash_nav_link("Blitzwatch", "lightning-charge", "/mein-blitzwatch")}
+        {antenna_link}
         {_dash_nav_button("bbs", "BBS", "inboxes")}
         {_dash_nav_button("nodedb", "NodeDB", "diagram-3")}
         {_dash_nav_link("FAQ/Hilfe", "life-preserver", fhref)}
@@ -134,6 +141,7 @@ def portal_navbar(
         {lagebild_link}
         {_dash_nav_link("Befehle", "terminal", chref, active=(active == "commands"))}
         {_dash_nav_link("Blitzwatch", "lightning-charge", "/mein-blitzwatch", active=(active == "blitzwatch"))}
+        {antenna_link}
         {_dash_nav_link("BBS", "inboxes", "/#bbs")}
         {_dash_nav_link("NodeDB", "diagram-3", "/#nodedb")}
         {_dash_nav_link("FAQ/Hilfe", "life-preserver", fhref, active=(active == "faq"))}
@@ -210,11 +218,18 @@ def portal_shell_start(
             show_lagebild = show_lagebild_nav(current_user=current_user)
         except Exception:
             show_lagebild = False
+    try:
+        import modules.settings as _st
+
+        show_antenna = bool(getattr(_st, "antenna_enabled", False))
+    except Exception:
+        show_antenna = False
     nav = portal_navbar(
         active=active_nav,
         admin_href=admin_href,
         dash_view_tabs=dash_view_tabs,
         show_lagebild=bool(show_lagebild),
+        show_antenna=show_antenna,
     )
     csrf_bits = ""
     if csrf_token:

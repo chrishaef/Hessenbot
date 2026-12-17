@@ -21,6 +21,7 @@ from modules import admin_web_auth as awa
 
 from flask import (
     Flask,
+    abort,
     flash,
     get_flashed_messages,
     jsonify,
@@ -434,6 +435,110 @@ def create_app(
             location_on=location_on,
         )
         return _render_public_blitzwatch(body)
+
+    ANT_PORTAL_TTL_SEC = 3600
+
+    def _ant_portal_nid():
+        nid = session.get("ant_portal_nid")
+        exp = session.get("ant_portal_exp") or 0
+        try:
+            if nid and float(exp) > time.time():
+                return int(nid)
+        except (TypeError, ValueError):
+            pass
+        session.pop("ant_portal_nid", None)
+        session.pop("ant_portal_exp", None)
+        return None
+
+    def _ant_portal_set(nid: int) -> None:
+        session["ant_portal_nid"] = int(nid)
+        session["ant_portal_exp"] = time.time() + ANT_PORTAL_TTL_SEC
+
+    def _ant_portal_clear() -> None:
+        session.pop("ant_portal_nid", None)
+        session.pop("ant_portal_exp", None)
+
+    def _render_public_antenna(body: str):
+        return (
+            portal_shell_start(
+                title="Antenne – Hessenbot",
+                active_nav="antenna",
+                particles=True,
+                admin_href=url_for(
+                    "choose" if current_user.is_authenticated else "admin_login"
+                ),
+            )
+            + '<div class="portal-wrapper portal-wrapper--stats"><main class="portal-main">'
+            + '<div class="home-content container-fluid py-4">'
+            + _flash_markup()
+            + body
+            + "</div></main></div>"
+            + portal_shell_end()
+        )
+
+    @app.route("/antenne", methods=["GET", "POST"])
+    @limiter.limit("25 per minute", methods=["POST"])
+    def antenna_public():
+        from modules import antenna as ant
+        from modules.web_antenna import build_antenna_public_html
+        import modules.settings as st
+
+        if not getattr(st, "antenna_enabled", False):
+            abort(404)
+
+        if request.method == "POST":
+            # Öffentliche Seite: CSRF auch ohne ACP-Login prüfen (Token liegt in der Session).
+            if not awa.csrf_ok_request(session, request):
+                flash(awa.CSRF_FAIL_MESSAGE, "error")
+                return redirect(url_for("antenna_public"))
+            action = (request.form.get("action") or "").strip()
+            if action == "logout":
+                _ant_portal_clear()
+                flash("Sitzung beendet.", "info")
+                return redirect(url_for("antenna_public"))
+            if action == "unlock":
+                nid, err = ant.consume_web_code(request.form.get("code") or "")
+                if err:
+                    flash(err, "error")
+                else:
+                    _ant_portal_set(int(nid))
+                    flash("Antennendaten geöffnet.", "success")
+                return redirect(url_for("antenna_public"))
+            nid = _ant_portal_nid()
+            if not nid:
+                flash("Bitte zuerst den Code aus der Bot-DM eingeben.", "error")
+                return redirect(url_for("antenna_public"))
+            _ant_portal_set(nid)
+            if action == "delete":
+                if ant.delete_entry(nid):
+                    ant.kick_sync()
+                    flash("Antennendaten gelöscht.", "success")
+                else:
+                    flash("Für diese Node war nichts eingetragen.", "info")
+                return redirect(url_for("antenna_public"))
+            if action != "save":
+                return redirect(url_for("antenna_public"))
+            form = request.form.to_dict()
+            ok, msg = ant.apply_web_form(nid, form)
+            if ok:
+                ant.wait_for_sync(2.0)
+                flash(msg, "success")
+                return redirect(url_for("antenna_public"))
+            # Fehler: Eingaben stehen lassen, nichts gespeichert.
+            flash(msg, "error")
+            return _render_public_antenna(
+                build_antenna_public_html(
+                    node_id=nid,
+                    csrf_token=awa.ensure_csrf_token(session),
+                    form=form,
+                )
+            )
+
+        body = build_antenna_public_html(
+            node_id=_ant_portal_nid(),
+            csrf_token=awa.ensure_csrf_token(session),
+        )
+        return _render_public_antenna(body)
 
     @app.route("/")
     def index_dashboard():

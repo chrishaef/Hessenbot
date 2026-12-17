@@ -33,6 +33,7 @@ SECTION_ORDER = [
     "dataPersistence",
     "meshStore",
     "lagebild",
+    "antenna",
     "webAdmin",
 ]
 
@@ -58,6 +59,7 @@ SECTION_TITLES = {
     "dataPersistence": "Datenspeicher",
     "meshStore": "Mesh-Store (Lagebild/Telemetrie)",
     "lagebild": "Lagebild (Radar)",
+    "antenna": "Antennenpflege",
     "webAdmin": "Web-Admin",
 }
 
@@ -127,6 +129,7 @@ PASSWORD_KEYS = frozenset(
         "secret_key",
         "api_token",
         "api_token_hash",
+        "apiToken",
     }
 )
 

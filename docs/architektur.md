@@ -101,6 +101,7 @@ Abhängigkeiten: [`requirements.txt`](../requirements.txt). Pinning erfolgt übe
 | `GET /` | Statistik-Dashboard |
 | `GET /befehle` | Befehlshilfe |
 | `GET/POST /mein-blitzwatch` | Blitzwatch per DM-Code |
+| `GET/POST /antenne` | Antennenpflege per DM-Code (`[antenna] enabled`) |
 | `GET /faq`, `POST /faq/pki-check` | FAQ / PKI |
 | `GET /bbs`, `/nodedb`, `/impressum`, `/datenschutz` | Öffentliche Seiten |
 | `GET/POST /admin` | ACP-Login / Übersicht |

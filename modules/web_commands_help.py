@@ -458,6 +458,39 @@ def _sections() -> List[CommandSection]:
             section_enabled=lambda: getattr(st, "polls_enabled", False),
         ),
         CommandSection(
+            "Antenne (Reichweiten-Karte)",
+            "bi-broadcast",
+            "Trag Höhe über Grund, Gewinn, Art und Platzierung deiner Antenne ein — der Meshhessen Client "
+            "rechnet daraus, wo deine Node voraussichtlich zu hören ist. "
+            "Ändern geht <strong>nur per DM</strong> an den Bot; der Eintrag gilt für die Node, von der die "
+            "Nachricht kommt. Du schickst nur, was sich ändert. "
+            'Bequemer im Browser: <a href="/antenne">Antenne</a> (Code per <code>ant web</code>).',
+            (
+                _cmd(f"{p}ant", "Zeigt die hinterlegten Antennendaten deiner Node."),
+                _cmd(
+                    f"{p}ant h12 g5,5 o",
+                    "12 m über Grund (nicht über dem Meer), 5,5 dBi Gewinn, Outdoor. "
+                    "i = Indoor. Gewinn in dBd: g6dbd (der Bot rechnet 2,15 dazu).",
+                ),
+                _cmd(
+                    f"{p}ant w60 a270",
+                    "Richtantenne: 60° Öffnungswinkel, Hauptstrahlrichtung 270°. "
+                    "Statt Grad auch aN, aNO, aO, aSO, aS, aSW, aW, aNW.",
+                ),
+                _cmd(f"{p}ant r", "Rundstrahler (löscht Öffnungswinkel und Richtung)."),
+                _cmd(
+                    f"{p}ant z 5 m H155, Hauswand im Norden",
+                    "Zusatzinfo, immer als letztes: Kabeltyp und -länge, Antennentyp, Sichthindernisse. "
+                    "Nichts Persönliches. ant z- leert sie.",
+                ),
+                _cmd(f"{p}ant del", "Löscht die Antennendaten deiner Node."),
+                _cmd(f"{p}ant web", "Schickt den 5-stelligen Code für /antenne (Menü Antenne)."),
+                _cmd(f"{p}ant?", "Kurzhilfe per Funk."),
+            ),
+            section_enabled=lambda: getattr(st, "antenna_enabled", False),
+            intro_html=True,
+        ),
+        CommandSection(
             "Nachrichten & Feeds",
             "bi-newspaper",
             "",

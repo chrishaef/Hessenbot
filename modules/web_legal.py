@@ -204,6 +204,29 @@ def render_datenschutz_page_body(st) -> str:
 
     contact_line = _mailto(email) if email else "die im Impressum genannte Adresse"
 
+    # Antennenpflege: nur nennen, wenn die Funktion an ist; Weitergabe nur, wenn konfiguriert.
+    antenna_data_li = ""
+    antenna_retention = ""
+    antenna_recipients = ""
+    if getattr(st, "antenna_enabled", False):
+        antenna_data_li = """    <li>
+      <strong>Antennenpflege:</strong> Von dir eingetragene Antennendaten (Höhe über Grund,
+      Gewinn, Art, Öffnungswinkel, Ausrichtung, Platzierung, Zusatzinfo) werden der
+      jeweiligen Node-ID zugeordnet und in einer lokalen Datenbank gespeichert.
+    </li>
+"""
+        antenna_retention = (
+            " Antennendaten bleiben gespeichert, bis du sie löschst"
+            " (<code>ant del</code> per DM oder auf der Seite „Antenne“) oder der Betreiber sie entfernt."
+        )
+        if getattr(st, "antenna_api_url", "") and getattr(st, "antenna_api_token", ""):
+            antenna_recipients = (
+                " Antennendaten aus der Antennenpflege überträgt der Bot zusammen mit Node-ID und"
+                " Node-Namen an den MQTT-Dienst von Meshhessen. Dort sind sie — ohne die Zusatzinfo —"
+                " öffentlich abrufbar, damit der Meshhessen Client die Reichweite deiner Node"
+                " berechnen kann. Löschst du den Eintrag, wird er auch dort entfernt."
+            )
+
     extra_block = ""
     if extra:
         extra_html = html_escape(extra).replace("\n", "<br>")
@@ -260,7 +283,7 @@ def render_datenschutz_page_body(st) -> str:
       Home-/Zusatzorte) werden der jeweiligen Node-ID zugeordnet und in einer
       lokalen Datenbank gespeichert.
     </li>
-    <li>
+{antenna_data_li}    <li>
       <strong>Web-Sitzungen:</strong> Für den Admin-Login und die zeitlich begrenzte
       Blitzwatch-Web-Freischaltung (PIN aus der Bot-DM) werden Session-Cookies
       gesetzt. Die PIN selbst wird nur kurzzeitig und gehasht vorgehalten.
@@ -297,7 +320,7 @@ def render_datenschutz_page_body(st) -> str:
     gespeichert, bis du sie zurücksetzt oder der Betreiber sie entfernt.
     Session-Cookies enden mit dem Browser-Ende bzw. nach Ablauf der Sitzung
     (Blitzwatch-Webzugang typischerweise ca. 1&nbsp;Stunde). Web-PINs verfallen
-    nach kurzer Zeit (ca. 15&nbsp;Minuten) und sind einmalig.
+    nach kurzer Zeit (ca. 15&nbsp;Minuten) und sind einmalig.{antenna_retention}
   </p>
 
   <h2 class="h5 mt-4 mb-2">6. Empfänger / Dritte</h2>
@@ -306,7 +329,7 @@ def render_datenschutz_page_body(st) -> str:
     Daten können im Mesh sichtbar sein (Funk/MQTT), soweit du sie selbst sendest oder
     dein Gerät sie ausstrahlt. Für die Darstellung dieses Portals können externe
     Ressourcen geladen werden (z. B. CSS/Icons über CDN-Anbieter). Dabei kann die
-    IP-Adresse an den jeweiligen CDN-Betreiber übermittelt werden.
+    IP-Adresse an den jeweiligen CDN-Betreiber übermittelt werden.{antenna_recipients}
   </p>
 
   <h2 class="h5 mt-4 mb-2">7. Cookies</h2>

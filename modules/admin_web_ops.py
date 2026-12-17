@@ -1784,6 +1784,27 @@ def _sync_metar_trap_list() -> None:
         sm.trap_list = without
 
 
+def _sync_antenna_trap_list() -> None:
+    """ant in trap_list nach Web-Admin-Änderung (ohne Bot-Neustart)."""
+    import modules.settings as st
+
+    try:
+        import modules.system as sm
+        from modules.antenna import initialize_antenna_database, trap_list_antenna
+    except Exception:
+        return
+
+    enabled = bool(getattr(st, "antenna_enabled", False))
+    # system.py kennt die Variable erst nach einem Start mit [antenna]; hier immer setzen.
+    sm.antenna_enabled = enabled
+    without = tuple(t for t in sm.trap_list if t not in trap_list_antenna)
+    if enabled:
+        sm.trap_list = without + trap_list_antenna
+        initialize_antenna_database()
+    else:
+        sm.trap_list = without
+
+
 def _sync_settings_to_system() -> None:
     import modules.settings as st
 
@@ -1832,6 +1853,7 @@ def reload_runtime_settings() -> bool:
     _sync_settings_to_system()
     _sync_metar_trap_list()
     _sync_wx_extra_trap_list()
+    _sync_antenna_trap_list()
 
     try:
         rebuild_scheduler_jobs()

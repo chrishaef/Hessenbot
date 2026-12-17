@@ -27,6 +27,7 @@ Zusätzlich stellt er die **Webseite** für Meshhessen bereit: öffentliche Stat
 - **Mesh-Befehle** — Ping/QSL, Trace, Standort, Wetter, Blitz, BBS, Umfragen und mehr, angepasst an kurze Funkpakete
 - **Warnungen DE** — `!warning` am Standort (NINA/Katwarn/MoWaS/DWD); `!dealert` für ganz Hessen
 - **Blitzwatch** — Nähe-Warnung zu Home und Zusatzorten, Steuerung per Mesh und Web-Code
+- **Antennenpflege** — Node-Besitzer tragen Höhe, Gewinn, Art und Platzierung ihrer Antenne ein (DM `ant …` oder Portal `/antenne`); der Bot überträgt sie an den Meshhessen-MQTT-Webadmin für die Reichweiten-Karte
 - **Öffentliches Portal** — Dashboard, Befehle, NodeDB, BBS, FAQ, Blitzwatch-Hilfe
 - **Admin Control Panel** — Mesh-DM/Group-DM, Node-Einstellungen, Scheduler, Logs, Update/Neustart (mit Rechten)
 - **DM-Zustellüberwachung** — Mesh-ACKs, BBS-Warteschlange, Lesebestätigung
@@ -84,6 +85,7 @@ BBS-DM Lesebestätigung und weitere Beispiele (Windows Client / App):
 | `!wx` / `!uv` / `!regen` / `!blitz` | Wetter & Blitz (optional Ort/Koordinaten) |
 | `!warning` / `!dealert` | Standort-Warnungen bzw. ganz Hessen |
 | `!blitzwatch` / `web` | Nähe-Warnung konfigurieren / Web-Code |
+| `ant h12 g5,5 o` / `ant web` | Antennendaten der eigenen Node pflegen (nur DM) / Web-Code für `/antenne` |
 | `!sysinfo` | Kompakte Bot-/Host-Infos (+ Portal-URL) |
 | `!bbslist` / `!bbspost` … | Pinnwand / BBS-DM |
 | `!messages` | Letzte Kanalnachrichten (Store & Forward) |

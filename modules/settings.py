@@ -828,6 +828,27 @@ try:
         lagebild_map_opacity_default = 0
     if lagebild_map_opacity_default > 100:
         lagebild_map_opacity_default = 100
+
+    # Antennenpflege (ant / Portal /antenne) + Übertragung an den Meshhessen-MQTT-Webadmin.
+    # apiUrl/apiToken leer = nur lokal speichern. Env überschreibt die Config.
+    antenna_enabled = config.getboolean('antenna', 'enabled', fallback=False)
+    antenna_db = (
+        config.get('antenna', 'antenna_db', fallback='data/antenna.db') or 'data/antenna.db'
+    ).strip() or 'data/antenna.db'
+    antenna_api_url = (
+        os.environ.get('HESSENBOT_ANTENNA_API_URL', '').strip()
+        or (config.get('antenna', 'apiUrl', fallback='') or '').strip()
+    ).rstrip('/')
+    antenna_api_token = (
+        os.environ.get('HESSENBOT_ANTENNA_API_TOKEN', '').strip()
+        or (config.get('antenna', 'apiToken', fallback='') or '').strip()
+    )
+    _antenna_sync_min = config.getint('antenna', 'syncIntervalMin', fallback=5)
+    if _antenna_sync_min < 1:
+        _antenna_sync_min = 1
+    if _antenna_sync_min > 1440:
+        _antenna_sync_min = 1440
+    antenna_sync_interval_sec = _antenna_sync_min * 60
 except Exception as e:
     print(f"System: Error reading config file: {e}")
     print("System: Check the config.ini against config.template file for missing sections or values.")
