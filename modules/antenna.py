@@ -88,6 +88,10 @@ _VALUE_KEYS = frozenset({"h", "g", "w", "a"})
 
 _sync_lock = threading.Lock()
 _sync_thread: Optional[threading.Thread] = None
+# Zustand des Hintergrund-Syncs (unter _kick_lock): läuft gerade / währenddessen neu angestoßen.
+_kick_lock = threading.Lock()
+_sync_running = False
+_sync_again = False
 _last_tick_ts = 0.0
 
 
@@ -412,11 +416,14 @@ def _fields_of(entry: Optional[dict[str, Any]]) -> dict[str, Any]:
 
 
 def fields_are_empty(fields: dict[str, Any]) -> bool:
+    """True, wenn keine Angabe zur Antenne selbst drinsteht.
+
+    Eine Zusatzinfo allein zählt nicht: Die Reichweiten-Karte kann damit nichts rechnen.
+    """
     return (
         fields.get("height_m") is None
         and fields.get("gain_dbi") is None
         and fields.get("placement") is None
-        and not fields.get("note")
         and (fields.get("kind") or KIND_OMNI) == KIND_OMNI
     )
 
@@ -441,6 +448,8 @@ def merge_changes(
         if key in changes:
             fields[key] = changes[key]
     if fields_are_empty(fields):
+        if fields.get("note"):
+            return None, "Zusatzinfo allein reicht nicht. Erst Antenne angeben, z. B. ant h12 g5 o"
         return None, "Keine Antennenangabe enthalten"
     return fields, None
 
@@ -718,7 +727,10 @@ def apply_web_form(node_id: int, form: dict[str, Any]) -> tuple[bool, str]:
     if errors:
         return False, " · ".join(errors)
     if fields_are_empty(fields):
-        return False, "Bitte mindestens eine Angabe eintragen (Höhe, Gewinn oder Platzierung)."
+        return False, (
+            "Bitte mindestens Höhe, Gewinn, Platzierung oder eine Richtantenne eintragen. "
+            "Eine Zusatzinfo allein reicht nicht."
+        )
     save_entry(int(node_id), fields, source="web")
     kick_sync()
     return True, "Antennendaten gespeichert."
@@ -982,20 +994,40 @@ def sync_pending(max_items: int = SYNC_BATCH) -> int:
 
 def kick_sync() -> None:
     """Übertragung im Hintergrund anstoßen (blockiert weder Funk-Antwort noch Web-Request)."""
-    global _sync_thread
+    global _sync_thread, _sync_running, _sync_again
     if not sync_configured():
         return
-    if _sync_thread is not None and _sync_thread.is_alive():
-        return
+    with _kick_lock:
+        if _sync_running:
+            # Der laufende Durchgang hat seine Liste schon gelesen: danach direkt noch einer,
+            # sonst wartet diese Änderung bis zum nächsten sync_tick.
+            _sync_again = True
+            return
+        _sync_running = True
+        _sync_again = False
+        thread = threading.Thread(target=_sync_worker, name="antenna-sync", daemon=True)
+        _sync_thread = thread
+    try:
+        thread.start()
+    except RuntimeError as e:
+        with _kick_lock:
+            _sync_running = False
+        logger.error(f"Antenna: Sync-Thread nicht gestartet: {e}")
 
-    def _run() -> None:
+
+def _sync_worker() -> None:
+    """Offene Einträge übertragen; wiederholen, solange währenddessen neu angestoßen wurde."""
+    global _sync_running, _sync_again
+    while True:
         try:
             sync_pending()
         except Exception as e:
             logger.error(f"Antenna: Sync-Lauf abgebrochen: {e}")
-
-    _sync_thread = threading.Thread(target=_run, name="antenna-sync", daemon=True)
-    _sync_thread.start()
+        with _kick_lock:
+            if not _sync_again:
+                _sync_running = False
+                return
+            _sync_again = False
 
 
 def wait_for_sync(timeout: float = 2.0) -> None:

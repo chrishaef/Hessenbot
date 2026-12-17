@@ -195,6 +195,15 @@ class CommandTests(_AntennaCase):
             self.assertIn("Hilfe: ant ?", out)
         self.assertIsNone(ant.get_entry(NODE))
 
+    def test_note_alone_is_not_an_entry(self):
+        out = self.cmd("ant z 5 m H155, Hauswand im Norden")
+        self.assertTrue(out.startswith("❌"), out)
+        self.assertIn("Zusatzinfo allein reicht nicht", out)
+        self.assertIsNone(ant.get_entry(NODE))
+        # Zusammen mit einer Antennenangabe geht sie durch
+        self.assertIn("gespeichert", self.cmd("ant h12 z 5 m H155"))
+        self.assertEqual(ant.get_entry(NODE)["note"], "5 m H155")
+
     def test_height_above_ground_hint_and_missing_fields(self):
         out = self.cmd("ant h120")
         self.assertIn("über Grund, nicht über NN", out)
@@ -293,12 +302,24 @@ class WebFormTests(_AntennaCase):
             {"height_m": "5", "note": "x" * 121},
             {},
             {"kind": "rundstrahler"},
+            {"kind": "rundstrahler", "note": "nur eine Zusatzinfo"},
         ]
         for form in cases:
             ok, msg = ant.apply_web_form(NODE, form)
             self.assertFalse(ok, form)
             self.assertTrue(msg)
         self.assertIsNone(ant.get_entry(NODE))
+
+    def test_note_alone_message_names_what_is_missing(self):
+        ok, msg = ant.apply_web_form(NODE, {"kind": "rundstrahler", "note": "nur eine Zusatzinfo"})
+        self.assertFalse(ok)
+        for word in ("Höhe", "Gewinn", "Platzierung", "Richtantenne", "Zusatzinfo allein"):
+            self.assertIn(word, msg)
+        # Eine Richtantenne ohne Höhe/Gewinn ist eine Angabe zur Antenne
+        ok, msg = ant.apply_web_form(
+            NODE, {"kind": "richtantenne", "beam_deg": "60", "orientation": "sw", "note": "Yagi"}
+        )
+        self.assertTrue(ok, msg)
 
     def test_omni_form_drops_directional_values(self):
         ok, _ = ant.apply_web_form(
@@ -453,6 +474,155 @@ class SyncTests(_AntennaCase):
         with mock.patch.object(ant.time, "time", return_value=ant.time.time() + 301):
             ant.sync_tick()
         self.assertEqual(ant.kick_sync.call_count, 2)
+
+
+class BackgroundSyncTests(_AntennaCase):
+    """kick_sync mit echtem Hintergrund-Thread, die HTTP-Schicht ist ersetzt."""
+
+    api_url = "https://webadmin.example.org"
+    api_token = "test-token-0123456789"
+
+    def test_kick_during_running_pass_is_not_lost(self):
+        other = 0x11111111
+        started = threading.Event()
+        release = threading.Event()
+        calls = []
+
+        def slow(method, node_id, payload):
+            calls.append(node_id)
+            if len(calls) == 1:
+                # Erste Übertragung hängt, bis die zweite Node ihren Eintrag geschickt hat
+                started.set()
+                release.wait(5)
+            return (201, {"ok": True})
+
+        with mock.patch.object(ant, "_http_request", side_effect=slow), \
+                mock.patch.object(ant, "sync_tick") as tick:
+            self.cmd("ant h12")
+            self.assertTrue(started.wait(5), "Sync-Thread läuft nicht an")
+            self.cmd("ant h3", node=other)
+            release.set()
+            ant.wait_for_sync(5.0)
+            tick.assert_not_called()
+
+        self.assertEqual(calls, [NODE, other], "zweiter Eintrag geht ohne sync_tick raus")
+        self.assertEqual(ant.get_entry(NODE)["sync_state"], "synced")
+        self.assertEqual(ant.get_entry(other)["sync_state"], "synced")
+        self.assertFalse(ant._sync_running)
+
+    def test_next_kick_after_finished_pass_starts_again(self):
+        calls = []
+
+        def fake(method, node_id, payload):
+            calls.append(node_id)
+            return (201, {"ok": True})
+
+        with mock.patch.object(ant, "_http_request", side_effect=fake):
+            self.cmd("ant h12")
+            ant.wait_for_sync(5.0)
+            self.cmd("ant h13")
+            ant.wait_for_sync(5.0)
+        self.assertEqual(calls, [NODE, NODE])
+        self.assertEqual(ant.get_entry(NODE)["sync_state"], "synced")
+
+    def test_failed_thread_start_does_not_block_later_kicks(self):
+        with mock.patch.object(ant, "_http_request", return_value=(201, {"ok": True})):
+            with mock.patch.object(ant.threading.Thread, "start", side_effect=RuntimeError("can't start")):
+                self.cmd("ant h12")
+            self.assertFalse(ant._sync_running)
+            self.assertEqual(ant.get_entry(NODE)["sync_state"], "pending")
+            ant.kick_sync()
+            ant.wait_for_sync(5.0)
+        self.assertEqual(ant.get_entry(NODE)["sync_state"], "synced")
+
+
+class ConfigIntegrationTests(unittest.TestCase):
+    """ACP: Beschriftungen und der Reload-Fallback kennen [antenna]."""
+
+    KEYS = ("enabled", "antenna_db", "apiUrl", "apiToken", "syncIntervalMin")
+
+    def test_template_keys_have_labels(self):
+        import configparser
+
+        from modules import admin_config
+
+        template = configparser.ConfigParser()
+        template.optionxform = str
+        template.read(os.path.join(parent_path, "config.template"), encoding="utf-8")
+        self.assertEqual(sorted(template["antenna"].keys()), sorted(self.KEYS))
+        for key in self.KEYS:
+            self.assertNotEqual(admin_config.field_label("antenna", key), key, key)
+
+    def test_reload_fallback_reads_antenna_section_only(self):
+        import configparser
+        import types
+
+        try:
+            from modules import admin_web_ops as ops
+        except Exception as e:  # Flask-Stack fehlt
+            self.skipTest(f"admin_web_ops nicht importierbar: {e}")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = os.path.join(tmp, "config.ini")
+            with open(cfg_path, "w", encoding="utf-8") as fh:
+                fh.write(
+                    "[antenna]\n"
+                    "enabled = True\n"
+                    "antenna_db = data/other.db\n"
+                    "apiUrl = https://webadmin.example.org/\n"
+                    "apiToken = fallback-token-0123456789\n"
+                    "syncIntervalMin = 7\n"
+                    "\n"
+                    # Gleiche Schlüsselnamen in einer späteren Sektion dürfen nichts überschreiben
+                    "[zzOther]\n"
+                    "enabled = False\n"
+                    "apiUrl = https://elsewhere.example.org\n"
+                    "apiToken = other\n"
+                    "syncIntervalMin = 99\n"
+                )
+            cfg = configparser.ConfigParser()
+            cfg.optionxform = str
+            fake = types.SimpleNamespace(
+                config=cfg,
+                config_file=cfg_path,
+                read_antenna_settings=st.read_antenna_settings,
+                antenna_enabled=False,
+                antenna_db="data/antenna.db",
+                antenna_api_url="",
+                antenna_api_token="",
+                antenna_sync_interval_sec=300,
+            )
+            env = {k: v for k, v in os.environ.items() if not k.startswith("HESSENBOT_ANTENNA_")}
+            with mock.patch.dict(os.environ, env, clear=True):
+                ops._patch_settings_from_config(fake)
+
+        self.assertIs(fake.antenna_enabled, True)
+        self.assertEqual(fake.antenna_db, "data/other.db")
+        self.assertEqual(fake.antenna_api_url, "https://webadmin.example.org")
+        self.assertEqual(fake.antenna_api_token, "fallback-token-0123456789")
+        self.assertEqual(fake.antenna_sync_interval_sec, 7 * 60)
+
+    def test_reader_clamps_interval_and_defaults_without_section(self):
+        import configparser
+
+        cfg = configparser.ConfigParser()
+        env = {k: v for k, v in os.environ.items() if not k.startswith("HESSENBOT_ANTENNA_")}
+        with mock.patch.dict(os.environ, env, clear=True):
+            values = st.read_antenna_settings(cfg)
+            self.assertEqual(
+                values,
+                {
+                    "antenna_enabled": False,
+                    "antenna_db": "data/antenna.db",
+                    "antenna_api_url": "",
+                    "antenna_api_token": "",
+                    "antenna_sync_interval_sec": 300,
+                },
+            )
+            cfg.read_string("[antenna]\nsyncIntervalMin = 0\n")
+            self.assertEqual(st.read_antenna_settings(cfg)["antenna_sync_interval_sec"], 60)
+            cfg.read_string("[antenna]\nsyncIntervalMin = 99999\n")
+            self.assertEqual(st.read_antenna_settings(cfg)["antenna_sync_interval_sec"], 1440 * 60)
 
 
 class _FakeWebadmin(BaseHTTPRequestHandler):

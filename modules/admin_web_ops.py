@@ -1744,6 +1744,24 @@ def _patch_settings_from_config(st) -> None:
                     setattr(st, attr, st.config[section].get(key, ""))
             except (ValueError, AttributeError):
                 continue
+    _patch_antenna_settings(st)
+
+
+def _patch_antenna_settings(st) -> None:
+    """[antenna] sektionsbezogen spiegeln.
+
+    Die Alias-Tabelle oben kennt nur Schlüsselnamen. ``enabled`` steht in vielen Sektionen,
+    ``syncIntervalMin`` muss in Sekunden umgerechnet werden — deshalb liest settings das selbst.
+    """
+    reader = getattr(st, "read_antenna_settings", None)
+    if reader is None:
+        return
+    try:
+        values = reader(st.config)
+    except (ValueError, AttributeError):
+        return
+    for attr, value in values.items():
+        setattr(st, attr, value)
 
 
 def _sync_wx_extra_trap_list() -> None:

@@ -131,7 +131,8 @@ def render_antenna_guide() -> str:
         <tr><td class="cmd-help-cmd"><code>ant r</code></td><td>Wieder Rundstrahler</td></tr>
         <tr><td class="cmd-help-cmd"><code>ant g6dbd</code></td><td>Gewinn in dBd — der Bot rechnet 2,15 dazu</td></tr>
         <tr><td class="cmd-help-cmd"><code>ant z 5 m H155, Hauswand im Norden</code></td>
-            <td>Zusatzinfo, immer als letztes (<code>ant z-</code> leert sie)</td></tr>
+            <td>Zusatzinfo, immer als letztes und nur zusätzlich zu einer Antennenangabe
+                (<code>ant z-</code> leert sie)</td></tr>
         <tr><td class="cmd-help-cmd"><code>ant</code></td><td>Zeigt deinen Eintrag</td></tr>
         <tr><td class="cmd-help-cmd"><code>ant del</code></td><td>Löscht deinen Eintrag</td></tr>
         <tr><td class="cmd-help-cmd"><code>ant web</code></td><td>Schickt den Code für diese Seite</td></tr>

@@ -481,7 +481,8 @@ def _sections() -> List[CommandSection]:
                 _cmd(
                     f"{p}ant z 5 m H155, Hauswand im Norden",
                     "Zusatzinfo, immer als letztes: Kabeltyp und -länge, Antennentyp, Sichthindernisse. "
-                    "Nichts Persönliches. ant z- leert sie.",
+                    "Nichts Persönliches. Allein reicht sie nicht, erst Höhe, Gewinn oder Platzierung eintragen. "
+                    "ant z- leert sie.",
                 ),
                 _cmd(f"{p}ant del", "Löscht die Antennendaten deiner Node."),
                 _cmd(f"{p}ant web", "Schickt den 5-stelligen Code für /antenne (Menü Antenne)."),
