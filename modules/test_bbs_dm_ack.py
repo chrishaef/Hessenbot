@@ -525,7 +525,8 @@ class BbsDmAckTests(unittest.TestCase):
                 "dm_delivery_24h": None,
                 "log_dir": "logs",
                 "generated_at": "2026-11-05 12:00:00",
-            }
+            },
+            view="bbs",
         )
         self.assertNotIn("Dashboard:", page)
         self.assertIn("dash-dm-item", page)

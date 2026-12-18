@@ -40,6 +40,7 @@ Always cover what the diff touches; skip only with a one-line reason.
 10. **Public surfaces** — Lagebild/public APIs: explicit field whitelist; no PSKs, secrets, or private logs; do not weaken tile-proxy allowlist or rate limits.
 11. **Tests / CI** — New behaviour has tests where practical; existing suite green; note gaps explicitly.
 12. **Ops** — Install/update deps (`sqlite3`, vendors); deploy steps Chris must run (stop/backup/update/start) when schema or config merge matters; mention cache-bust / schema version in changelog when deploy action is required.
+13. **Orphans** — When a PR replaces a route or feature: flag leftover obsolete files, unused static assets, dead CSS/params, and stale CHANGELOG/docs that still describe the old path.
 
 ## Severity
 

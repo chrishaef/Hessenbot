@@ -2328,8 +2328,18 @@ def _safe_link_status() -> Optional[Dict[str, Any]]:
         return None
 
 
-def collect_runtime_stats() -> Dict[str, Any]:
+LIVE_VIEWS = ("stats", "bbs", "nodedb")
+
+
+def collect_runtime_stats(*, view: str = "stats") -> Dict[str, Any]:
+    """Runtime fragments for one public dashboard view (stats | bbs | nodedb).
+
+    Only the active view loads its heavy lists (BBS messages / NodeDB rows).
+    """
     import modules.settings as st
+
+    if view not in LIVE_VIEWS:
+        view = "stats"
 
     out: Dict[str, Any] = {
         "motd": getattr(st, "MOTD", "—"),
@@ -2348,57 +2358,67 @@ def collect_runtime_stats() -> Dict[str, Any]:
         "link_status": None,
     }
     out["link_status"] = _safe_link_status()
-    try:
-        import modules.bbstools as bbs
 
-        public = _load_bbs_public_messages()
-        out["bbs_public_messages"] = public
-        out["bbs_public_count"] = len(public)
-        dm_queue = _load_bbs_dm_queue()
-        out["bbs_dm_queue"] = dm_queue
-        out["bbs_dm_count"] = len(dm_queue)
+    if view in ("stats", "bbs"):
         try:
-            from modules import bbs_group_dm as gdm
+            public = _load_bbs_public_messages()
+            out["bbs_public_count"] = len(public)
+            if view == "bbs":
+                out["bbs_public_messages"] = public
+            dm_queue = _load_bbs_dm_queue()
+            out["bbs_dm_count"] = len(dm_queue)
+            if view == "bbs":
+                out["bbs_dm_queue"] = dm_queue
+            try:
+                from modules import bbs_group_dm as gdm
 
-            groups = gdm.list_public_group_dms()
-            out["bbs_group_dm"] = groups
-            out["bbs_group_dm_count"] = len(groups)
+                groups = gdm.list_public_group_dms()
+                out["bbs_group_dm_count"] = len(groups)
+                if view == "bbs":
+                    out["bbs_group_dm"] = groups
+            except Exception:
+                pass
         except Exception:
-            out["bbs_group_dm"] = []
-            out["bbs_group_dm_count"] = 0
-    except Exception:
-        out["bbs_public_messages"] = _load_bbs_public_messages()
-        out["bbs_public_count"] = len(out["bbs_public_messages"])
-        out["bbs_dm_queue"] = _load_bbs_dm_queue()
-        out["bbs_dm_count"] = len(out["bbs_dm_queue"])
-        out["bbs_group_dm"] = []
-        out["bbs_group_dm_count"] = 0
+            public = _load_bbs_public_messages()
+            out["bbs_public_count"] = len(public)
+            if view == "bbs":
+                out["bbs_public_messages"] = public
+            dm_queue = _load_bbs_dm_queue()
+            out["bbs_dm_count"] = len(dm_queue)
+            if view == "bbs":
+                out["bbs_dm_queue"] = dm_queue
 
-    out["mesh_leaderboard"] = _load_mesh_leaderboard()
+    if view == "stats":
+        out["mesh_leaderboard"] = _load_mesh_leaderboard()
 
-    try:
-        from modules import admin_web_ops as ops
+    if view in ("stats", "nodedb"):
+        try:
+            from modules import admin_web_ops as ops
 
-        ifaces = ops.iter_radio_interfaces()
-        out["interfaces_active"] = len(ifaces)
-        total = 0
-        for i in ifaces:
-            err, rows = ops.list_node_rows(i)
-            out["node_tables"].append({"iface": i, "error": err, "rows": rows})
-            if err:
-                out["node_summary"].append(f"IF{i}: {err}")
-                continue
-            total += len(rows)
-            local = next((r for r in rows if r.get("is_self")), None)
-            if local:
-                out["node_summary"].append(
-                    f"IF{i}: {local['shortName']} ({local['node_id']}) — {len(rows)} Knoten"
-                )
-            else:
-                out["node_summary"].append(f"IF{i}: {len(rows)} Knoten in NodeDB")
-        out["mesh_nodes_total"] = total
-    except Exception as e:
-        out["node_summary"].append(f"NodeDB: {e!s}")
+            ifaces = ops.iter_radio_interfaces()
+            out["interfaces_active"] = len(ifaces)
+            total = 0
+            for i in ifaces:
+                err, rows = ops.list_node_rows(i)
+                if view == "nodedb":
+                    out["node_tables"].append({"iface": i, "error": err, "rows": rows})
+                if err:
+                    if view == "nodedb":
+                        out["node_summary"].append(f"IF{i}: {err}")
+                    continue
+                total += len(rows)
+                if view == "nodedb":
+                    local = next((r for r in rows if r.get("is_self")), None)
+                    if local:
+                        out["node_summary"].append(
+                            f"IF{i}: {local['shortName']} ({local['node_id']}) — {len(rows)} Knoten"
+                        )
+                    else:
+                        out["node_summary"].append(f"IF{i}: {len(rows)} Knoten in NodeDB")
+            out["mesh_nodes_total"] = total
+        except Exception as e:
+            if view == "nodedb":
+                out["node_summary"].append(f"NodeDB: {e!s}")
 
     return out
 
@@ -2412,7 +2432,25 @@ def _want_ack_on_dm_enabled() -> bool:
         return True
 
 
-def collect_dashboard(log_dir: str) -> Dict[str, Any]:
+def _empty_dashboard_log() -> Dict[str, Any]:
+    return {
+        "total_messages": 0,
+        "command_counts": {},
+        "unique_users": [],
+        "command_timestamps": [],
+        "recent_messages": [],
+        "hourly_activity": {},
+        "bbs_dm_delivered": [],
+        "bbs_dm_queued": [],
+        "node_rx_counts_by_id": {},
+        "node_rx_counts_24h_by_id": {},
+    }
+
+
+def collect_dashboard(log_dir: str, view: str = "stats") -> Dict[str, Any]:
+    """Collect data for one public dashboard view (default: Statistik)."""
+    if view not in LIVE_VIEWS:
+        view = "stats"
     try:
         # Use the cached channel list; forcing a rebuild here would do live radio
         # I/O on every page load and compete with the packet handler. Channel
@@ -2426,31 +2464,41 @@ def collect_dashboard(log_dir: str) -> Dict[str, Any]:
     log_path = os.path.join(base, "meshbot.log")
     if not os.path.isfile(log_path):
         log_path = path_in_repo("logs/meshbot.log")
-    want_ack_dm = _want_ack_on_dm_enabled()
-    dm_delivery_24h = None
-    if want_ack_dm:
-        try:
-            from modules.dm_delivery_stats import parse_dm_delivery_stats_24h
 
-            dm_delivery_24h = parse_dm_delivery_stats_24h(log_dir)
-        except Exception:
-            dm_delivery_24h = {
-                "confirmed": 0,
-                "failed_pki": 0,
-                "failed_other": 0,
-                "hours": 24,
-                "lines_scanned": 0,
-                "top_problem_nodes": [],
-            }
+    want_ack_dm = False
+    dm_delivery_24h = None
+    if view == "stats":
+        want_ack_dm = _want_ack_on_dm_enabled()
+        if want_ack_dm:
+            try:
+                from modules.dm_delivery_stats import parse_dm_delivery_stats_24h
+
+                dm_delivery_24h = parse_dm_delivery_stats_24h(log_dir)
+            except Exception:
+                dm_delivery_24h = {
+                    "confirmed": 0,
+                    "failed_pki": 0,
+                    "failed_other": 0,
+                    "hours": 24,
+                    "lines_scanned": 0,
+                    "top_problem_nodes": [],
+                }
+
+    if view == "nodedb":
+        log_data: Dict[str, Any] = _empty_dashboard_log()
+    else:
+        log_data = parse_meshbot_log(log_path)
+
     return {
         "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "repo": repo_root(),
         "log_path": log_path,
         "log_dir": os.path.dirname(os.path.realpath(log_path)),
-        "log": parse_meshbot_log(log_path),
-        "runtime": collect_runtime_stats(),
+        "log": log_data,
+        "runtime": collect_runtime_stats(view=view),
         "want_ack_on_dm": want_ack_dm,
         "dm_delivery_24h": dm_delivery_24h,
+        "view": view,
     }
 
 
@@ -2709,14 +2757,14 @@ def _list_items(items: List[str], empty: str = "Keine Einträge") -> str:
 
 
 def _render_public_nodedb(node_tables: List[Dict[str, Any]], *, with_script: bool = True) -> str:
+    if not node_tables:
+        return '<p class="text-muted mb-0">Keine Meshtastic-Schnittstelle verbunden.</p>'
+
     from modules.admin_web_ops import (
         nodedb_row_attrs,
         nodedb_search_toolbar_html,
         nodedb_sortable_th,
     )
-
-    if not node_tables:
-        return '<p class="text-muted mb-0">Keine Meshtastic-Schnittstelle verbunden.</p>'
 
     parts: List[str] = []
     for block in node_tables:
@@ -2849,9 +2897,6 @@ def _kpi_cards(log: Dict[str, Any], rt: Dict[str, Any], cmd: Any) -> List[Any]:
         ("hardware", _safe_status_card(_hardware_status_card, link, "LoRa Transceiver", "hardware")),
         ("mqtt", _safe_status_card(_mqtt_status_card, link, "MQTT-Status", "mqtt")),
     ]
-
-
-LIVE_VIEWS = ("stats", "bbs", "nodedb")
 
 
 def _section_html(icon: str, title: str, body: str, *, intro: str = "", badge: Optional[int] = None) -> str:
@@ -3178,7 +3223,7 @@ def collect_live_payload(
         hit = _live_cache.get(key)
         if hit is not None and (now - hit["ts"]) < _LIVE_TTL_SEC:
             return hit["payload"]
-    data = collect_dashboard(log_dir)
+    data = collect_dashboard(log_dir, view=view)
     payload: Dict[str, Any] = {
         "ts": now,
         "view": view,
@@ -3198,19 +3243,22 @@ def _command_counter(log: Dict[str, Any]) -> Counter:
     return raw_cmd if isinstance(raw_cmd, Counter) else Counter(raw_cmd)
 
 
-def render_dashboard_page(data: Dict[str, Any]) -> str:
+def render_dashboard_page(data: Dict[str, Any], view: str = "stats") -> str:
+    """Render one public dashboard page (stats | bbs | nodedb) — no multi-panel payload."""
+    if view not in LIVE_VIEWS:
+        view = str(data.get("view") or "stats")
+    if view not in LIVE_VIEWS:
+        view = "stats"
+
     log = data["log"]
-    rt = data["runtime"]
-    chart_data_json = json.dumps(_chart_payload(data), ensure_ascii=False)
-    cards = [html for _key, html in _kpi_cards(log, rt, _command_counter(log))]
-    st = _stats_sections(data)
-    bbs = _bbs_sections(data)
-    nodedb = _nodedb_sections(data)["nodedb"]
     log_note = ""
     if log.get("log_error"):
-        log_note = f'<p class="alert alert-info mb-3"><i class="bi bi-info-circle me-2"></i>{html_escape(log["log_error"])}</p>'
+        log_note = (
+            f'<p class="alert alert-info mb-3"><i class="bi bi-info-circle me-2"></i>'
+            f'{html_escape(log["log_error"])}</p>'
+        )
 
-    return f"""
+    hero = """
 <div class="hero-section mb-4">
   <div class="row align-items-center g-3">
     <div class="col-lg-8">
@@ -3220,16 +3268,33 @@ def render_dashboard_page(data: Dict[str, Any]) -> str:
     </div>
   </div>
 </div>
-{log_note}
+"""
 
-<div class="dash-panels" id="dash-live-root" data-api="/api/public/dashboard-live">
-<div data-dash-panel="stats">
+    if view == "bbs":
+        bbs = _bbs_sections(data)
+        panel = f"""
+<div class="section-card mb-4" data-live-section="bbs_public">{bbs["bbs_public"]}</div>
+<div class="section-card mb-4" data-live-section="bbs_dm">{bbs["bbs_dm"]}</div>
+<div class="section-card mb-4" data-live-section="bbs_group_dm">{bbs["bbs_group_dm"]}</div>
+"""
+        scripts = '<script src="/static/portal/dashboard-live.js?v=7"></script>'
+    elif view == "nodedb":
+        nodedb = _nodedb_sections(data)["nodedb"]
+        panel = f'<div class="section-card mb-4" data-live-section="nodedb">{nodedb}</div>'
+        scripts = """
+<script src="/static/portal/nodedb-search.js"></script>
+<script src="/static/portal/nodedb-sort.js"></script>
+<script src="/static/portal/dashboard-live.js?v=7"></script>
+"""
+    else:
+        rt = data["runtime"]
+        chart_data_json = json.dumps(_chart_payload(data), ensure_ascii=False)
+        cards = [html for _key, html in _kpi_cards(log, rt, _command_counter(log))]
+        st = _stats_sections(data)
+        panel = f"""
 <div class="stat-grid" id="dash-kpi-grid">{"".join(cards)}</div>
-
 <div class="section-card mb-4" data-live-section="motd">{st["motd"]}</div>
-
 <div class="section-card mb-4" data-live-section="activity">{st["activity"]}</div>
-
 <div class="row g-3 mb-4 dash-equal-cards dash-charts-pair">
   <div class="col-lg-6">
     <div class="section-card h-100" data-live-section="cmd_chart">{st["cmd_chart"]}</div>
@@ -3238,7 +3303,6 @@ def render_dashboard_page(data: Dict[str, Any]) -> str:
     <div class="section-card h-100" data-live-section="dm_delivery">{st["dm_delivery"]}</div>
   </div>
 </div>
-
 <div class="row g-3 mb-4 dash-equal-cards">
   <div class="col-lg-6 d-flex">
     <div class="section-card flex-fill d-flex flex-column w-100" data-live-section="messages">{st["messages"]}</div>
@@ -3247,7 +3311,6 @@ def render_dashboard_page(data: Dict[str, Any]) -> str:
     <div class="section-card flex-fill d-flex flex-column w-100" data-live-section="leaderboard">{st["leaderboard"]}</div>
   </div>
 </div>
-
 <div class="row g-3 mb-4">
   <div class="col-lg-6">
     <div class="section-card" data-live-section="recent_cmds">{st["recent_cmds"]}</div>
@@ -3256,27 +3319,20 @@ def render_dashboard_page(data: Dict[str, Any]) -> str:
     <div class="section-card" data-live-section="recent_msgs">{st["recent_msgs"]}</div>
   </div>
 </div>
-</div>
-
-<div data-dash-panel="bbs" hidden>
-<div class="section-card mb-4" data-live-section="bbs_public">{bbs["bbs_public"]}</div>
-
-<div class="section-card mb-4" data-live-section="bbs_dm">{bbs["bbs_dm"]}</div>
-
-<div class="section-card mb-4" data-live-section="bbs_group_dm">{bbs["bbs_group_dm"]}</div>
-</div>
-
-<div data-dash-panel="nodedb" hidden>
-<div class="section-card mb-4" data-live-section="nodedb">{nodedb}</div>
-</div>
-</div>
-<script src="/static/portal/nodedb-search.js"></script>
-<script src="/static/portal/nodedb-sort.js"></script>
-
+"""
+        scripts = f"""
 <script type="application/json" id="dash-chart-data">{chart_data_json}</script>
 <script src="/static/portal/chart.umd.min.js"></script>
 <script src="/static/portal/dashboard-charts.js?v=6"></script>
-<script src="/static/portal/dashboard-live.js?v=5"></script>
-<script src="/static/portal/dashboard-views.js?v=6"></script>
+<script src="/static/portal/dashboard-live.js?v=7"></script>
+"""
+
+    return f"""
+{hero}
+{log_note}
+<div class="dash-panels" id="dash-live-root" data-api="/api/public/dashboard-live" data-dash-view="{html_escape(view)}">
+{panel}
+</div>
+{scripts}
 """
 

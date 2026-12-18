@@ -260,16 +260,47 @@ class DashboardStatusCardTests(unittest.TestCase):
         import tempfile
 
         with tempfile.TemporaryDirectory() as td:
-            page = web_dashboard.render_dashboard_page(web_dashboard.collect_dashboard(td))
-        self.assertNotIn("dash-refresh-btn", page)
-        self.assertNotIn("Aktualisieren", page)
-        self.assertNotIn("dash-stand-time", page)
-        self.assertIn('data-api="/api/public/dashboard-live"', page)
+            stats = web_dashboard.render_dashboard_page(
+                web_dashboard.collect_dashboard(td, view="stats"), view="stats"
+            )
+            bbs = web_dashboard.render_dashboard_page(
+                web_dashboard.collect_dashboard(td, view="bbs"), view="bbs"
+            )
+            nodedb = web_dashboard.render_dashboard_page(
+                web_dashboard.collect_dashboard(td, view="nodedb"), view="nodedb"
+            )
+        self.assertNotIn("dash-refresh-btn", stats)
+        self.assertNotIn("Aktualisieren", stats)
+        self.assertNotIn("dash-stand-time", stats)
+        self.assertIn('data-api="/api/public/dashboard-live"', stats)
+        self.assertIn('data-dash-view="stats"', stats)
         for key in (
             "motd", "activity", "cmd_chart", "dm_delivery", "messages", "leaderboard",
-            "recent_cmds", "recent_msgs", "bbs_public", "bbs_dm", "bbs_group_dm", "nodedb",
+            "recent_cmds", "recent_msgs",
         ):
-            self.assertIn(f'data-live-section="{key}"', page)
+            self.assertIn(f'data-live-section="{key}"', stats)
+        self.assertNotIn('data-live-section="bbs_public"', stats)
+        self.assertNotIn('data-live-section="nodedb"', stats)
+        for key in ("bbs_public", "bbs_dm", "bbs_group_dm"):
+            self.assertIn(f'data-live-section="{key}"', bbs)
+        self.assertNotIn('data-live-section="motd"', bbs)
+        self.assertIn('data-live-section="nodedb"', nodedb)
+        self.assertNotIn('data-live-section="bbs_public"', nodedb)
+
+    def test_runtime_skips_heavy_lists_for_other_views(self):
+        with mock.patch.object(
+            web_dashboard,
+            "_load_bbs_public_messages",
+            return_value=[["1", "s", "body", 1, "t"]],
+        ), mock.patch.object(web_dashboard, "_load_bbs_dm_queue", return_value=[{"x": 1}]):
+            stats = web_dashboard.collect_runtime_stats(view="stats")
+            bbs = web_dashboard.collect_runtime_stats(view="bbs")
+            nodedb = web_dashboard.collect_runtime_stats(view="nodedb")
+        self.assertEqual(stats["bbs_public_count"], 1)
+        self.assertEqual(stats["bbs_public_messages"], [])
+        self.assertEqual(bbs["bbs_public_messages"][0][1], "s")
+        self.assertEqual(nodedb["bbs_public_messages"], [])
+        self.assertEqual(nodedb["bbs_public_count"], 0)
 
 
 class CommandsHelpIntroTests(unittest.TestCase):

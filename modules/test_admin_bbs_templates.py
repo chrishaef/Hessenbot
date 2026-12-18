@@ -119,6 +119,22 @@ class AdminBbsReadTemplateTests(unittest.TestCase):
             follow_redirects=True,
         )
 
+    def test_bbs_posts_requires_login(self):
+        r = self.client.get("/bbs/posts", follow_redirects=False)
+        self.assertEqual(r.status_code, 302)
+        loc = r.headers.get("Location") or ""
+        self.assertIn("/admin", loc)
+        self.assertIn("next=", loc)
+        self.assertIn("bbs", loc)
+        self.assertIn("posts", loc)
+
+    def test_bbs_posts_ok_when_logged_in(self):
+        self._login()
+        r = self.client.get("/bbs/posts")
+        self.assertEqual(r.status_code, 200)
+        html = r.get_data(as_text=True)
+        self.assertIn("Löschen", html)
+
     def test_bbs_read_back_link_resolves(self):
         self._login()
         r = self.client.get("/bbs/read/1")
@@ -126,7 +142,7 @@ class AdminBbsReadTemplateTests(unittest.TestCase):
         html = r.get_data(as_text=True)
         self.assertNotIn("url_for(", html)
         self.assertNotIn("%7B%20url_for", html)
-        self.assertIn('href="/bbs"', html)
+        self.assertIn('href="/bbs/posts"', html)
         self.assertIn("Zurück", html)
         self.assertIn("Hessenbot", html)
         self.assertNotIn("Meshhessen Web-Admin", html)
