@@ -14,6 +14,7 @@ Notable changes for Hessenbot (Meshhessen). Format inspired by [Keep a Changelog
 
 ### Fixed
 
+- **!trace:** Warte-Timeout 45 s, Cooldown 60 s (Cooldown überdauert den laufenden Trace). Gleicher Nutzer bei laufendem Trace: „Dein Trace läuft noch — bitte auf die Antwort warten.“ Steht der eigene Auftrag nur in der Queue: weiterhin „Warteschlange“. Nächster Trace startet erst nach Erfolg oder Timeout — nie zwei gleichzeitig.
 - **Lagebild Detail-Regler:** toten Detail-Slider aus der Steuerung entfernt (fest Detail 100); zugehörige Prefs/CSS-Stufen/JS-Tier-Helfer aufgeräumt; API-Default `detail=100`; Cache-Bust `lagebild.css?v=22`, `lagebild-geo.js?v=16`, `lagebild-vector-layers.js?v=15`, `lagebild-radar.js?v=29`
 - **ACP Node-Suche (Mesh-DM / Group-DM):** Keine volle NodeDB-Liste unter leerem Suchfeld; Nodes nur per Suche/Filter (Group-DM: Gruppen bleiben sichtbar; Mesh-DM: NodeDB-Treffer gedeckelt); toter Mesh-DM `dest-picker`-CSS-Rest entfernt; Cache-Bust `mesh-chat.js?v=25`, `group-dm.js?v=4`, `style.css?v=43`
 - **ACP UI (#131/#129/#130 + Audit-M):** Admin-NodeDB / Mesh-Admin-NodeDB / Banliste ohne Mittenumbrüche (`cell-*` + nowrap + horizontal scroll); Mesh-DM- und Group-DM-Sidebar-Listen füllen die Box-Höhe per Flex; News- und Alert-Text-Editor `rows=9` mit Resize-Grenze (`admin-text-editor`); Cache-Bust `style.css?v=42`
