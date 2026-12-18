@@ -117,6 +117,43 @@ class TestSelectNearestOpensky(unittest.TestCase):
         )
         self.assertEqual(picked["icao24"], "aaa111")
 
+    def test_prefer_icao24_outside_budget_returns_best(self):
+        # W1 regression: preferred ~14 km must not beat a near aircraft (~0.8 km).
+        node_lat, node_lon, node_alt = 50.11, 8.68, 1800.0
+        preferred = _state(
+            "aaa111",
+            "AAA1   ",
+            "Germany",
+            8.875,
+            50.11,
+            1800,
+            False,
+            120.0,
+            10.0,
+            1800,
+        )
+        better = _state(
+            "bbb222",
+            "BBB2   ",
+            "Germany",
+            8.69,
+            50.115,
+            1800,
+            False,
+            110.0,
+            20.0,
+            1800,
+        )
+        picked = select_nearest_opensky_aircraft(
+            [preferred, better],
+            node_lat,
+            node_lon,
+            node_alt,
+            prefer_icao24="aaa111",
+        )
+        self.assertEqual(picked["icao24"], "bbb222")
+        self.assertLess(picked["distance_km"], 5.0)
+
 
 class TestFormatHighflyAlert(unittest.TestCase):
     def test_format_with_flight_kmh_and_land(self):

@@ -724,6 +724,8 @@ def select_nearest_opensky_aircraft(
     if preferred is not None and best is not None:
         if preferred_score <= best_score + _OPENSKY_ICAO_PREF_SCORE:
             return preferred
+        # Outside preference budget → stick with the better geometric match.
+        return best
     return preferred if preferred is not None else (best if best is not None else False)
 
 
@@ -890,14 +892,13 @@ def format_highfly_alert(
 def get_openskynetwork(
     lat=0,
     lon=0,
-    altitude=0,
     node_altitude=0,
     altitude_window=_OPENSKY_ALTITUDE_WINDOW_M,
     prefer_icao24: str | None = None,
     max_horizontal_km: float = _OPENSKY_MAX_HORIZONTAL_KM,
 ):
     """
-    Returns the nearest suitable aircraft from OpenSky Network near lat/lon/altitude,
+    Returns the nearest suitable aircraft from OpenSky Network near lat/lon/node_altitude,
     or False if none match. Matching uses horizontal distance + altitude (and optional
     icao24 preference), not altitude-only.
     """
