@@ -10,7 +10,7 @@ Notable changes for Hessenbot (Meshhessen). Format inspired by [Keep a Changelog
 
 ### Changed
 
-- **ACP Traceroute**: Zielwahl per NodeDB-Suche/Autocomplete (wie Mesh-DM); Interface-Auswahl entfernt (ein Interface pro Bot)
+- **ACP Traceroute**: Zielwahl per NodeDB-Suche/Autocomplete (wie Mesh-DM); Interface-Auswahl entfernt (ein Interface pro Bot); Historie mit LoRa/MQTT-Badges + Hop-Zahl; Detail mit Node-Badges, SNR und Transport-Icons je Hop
 - **Lagebild Tile User-Agent**: Default `tileUserAgent` / Runtime-Fallback jetzt `hessenbot-v1.0` (ACL-Präfix `hessenbot-v` + Version); leere Config bleibt Fallback. Live-`config.ini` ggf. per ACP anpassen
 - **Lagebild Phosphor**: CRT-Look wie Meshhessen-Client (dunkles Land mit Wald/Park-Abstufung, helle Straßen nahe Rampenende `#4ae8a8`, Labels mit Halo, Mindestbreite z8–10); Gebäude/POI/Schilde/dichte Road-Labels aus; CRT-Ebenenlogik überschreibt Mute nicht; Phosphor aus OSM-Basis; Karte-% = `brightness` auf Basemap (Nodes voll); Detail-Regler entfernt (fest 100)
 - **Lagebild Linien**: Traceroutes als gestrichelter Hop-Pfad (Bot kräftig, mitgehörte fremde TR dünner/blasser); durchgezogen nur Bot↔Node; POSITION/Broadcast nur Marker; Direktfunk-Glow; TX nach Send-Return im Mesh-Store (`packet_id`-Dedup). Schema v4: `direct_rf`/`directed` an Observations, Unique-Index `packet_id`

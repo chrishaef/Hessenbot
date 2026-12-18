@@ -4345,6 +4345,7 @@ def create_app(
             <th>Zeit</th>
             <th>Status</th>
             <th>Ziel</th>
+            <th>Pfad</th>
             <th>Quelle</th>
             <th>Reason</th>
             <th></th>
@@ -4353,11 +4354,11 @@ def create_app(
         <tbody id="tr-history"></tbody>
       </table>
     </div>
-    <pre id="tr-detail" class="admin-pre mt-2 small" hidden></pre>
+    <div id="tr-detail" class="tr-detail admin-pre mt-2 small" hidden></div>
   </section>
 </div>
 <script type="application/json" id="traceroute-config">{cfg_json}</script>
-<script src="/static/portal/traceroute.js?v=2"></script>
+<script src="/static/portal/traceroute.js?v=3"></script>
 """
         return _render_admin_template(
             "{{ body|safe }}",
@@ -4403,6 +4404,7 @@ def create_app(
                     "path_id": r.get("path_id"),
                 }
             )
+        items = tr.enrich_trace_jobs_for_acp(items)
         return jsonify({"ok": True, "jobs": items})
 
     @app.route("/api/admin/traceroute/start", methods=["POST"])

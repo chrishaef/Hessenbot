@@ -3520,3 +3520,101 @@ code,
   border-radius: 8px;
   background: var(--card-bg);
 }
+
+.traceroute-admin .tr-path-cell {
+  white-space: nowrap;
+}
+
+.traceroute-admin .tr-path-cell .mesh-via-logos,
+.traceroute-admin .tr-detail-head .mesh-via-logos {
+  margin-right: 0.45rem;
+}
+
+.traceroute-admin .tr-hop-badge {
+  display: inline-block;
+  font-size: 0.72rem;
+  color: var(--text-muted, #6c757d);
+  vertical-align: middle;
+}
+
+.traceroute-admin .tr-detail {
+  white-space: normal;
+}
+
+.traceroute-admin .tr-detail-head {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  margin-bottom: 0.65rem;
+}
+
+.traceroute-admin .tr-route-leg {
+  margin-bottom: 0.75rem;
+}
+
+.traceroute-admin .tr-route-leg__title {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--text-muted, #6c757d);
+  margin-bottom: 0.35rem;
+}
+
+.traceroute-admin .tr-route-hops {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 0.25rem;
+}
+
+.traceroute-admin .tr-node-badge {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.05rem;
+  padding: 0.2rem 0.45rem;
+  border: 1px solid var(--card-border);
+  border-radius: 6px;
+  background: var(--card-bg);
+  line-height: 1.2;
+}
+
+.traceroute-admin .tr-node-badge__short {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text-primary, #f0f2f4);
+}
+
+.traceroute-admin .tr-node-badge__hex {
+  font-size: 0.65rem;
+  font-family: var(--mono-font, ui-monospace, monospace);
+  color: var(--text-muted, #6c757d);
+}
+
+.traceroute-admin .tr-route-arrow {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 0.15rem;
+}
+
+.traceroute-admin .tr-edge-meta {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.1rem;
+  min-width: 2.4rem;
+}
+
+.traceroute-admin .tr-edge-meta .mesh-via-logo {
+  height: 0.85rem;
+}
+
+.traceroute-admin .tr-edge-snr {
+  font-size: 0.62rem;
+  color: var(--text-muted, #6c757d);
+  white-space: nowrap;
+}
+
+.traceroute-admin .tr-detail-raw {
+  margin-top: 0.75rem;
+  white-space: pre-wrap;
+}

@@ -228,6 +228,161 @@
     }
   }
 
+  /** Inline LoRa/MQTT logos (same assets as Mesh-DM / KPI). */
+  function transportLogoBadge(kind, title) {
+    const el = document.createElement("span");
+    el.className = "mesh-via-logo mesh-via-logo--" + kind;
+    el.title = title || "";
+    ["", "-dark"].forEach(function (suffix) {
+      const img = document.createElement("img");
+      img.className =
+        "mesh-via-logo-img mesh-via-logo-img--" + (suffix ? "dark" : "light");
+      img.src =
+        "/static/portal/" +
+        kind +
+        "-logo" +
+        suffix +
+        ".png?v=" +
+        (kind === "lora" ? "2" : "1");
+      img.alt = "";
+      img.decoding = "async";
+      el.appendChild(img);
+    });
+    return el;
+  }
+
+  function transportLogoBadges(transport) {
+    const wrap = document.createElement("span");
+    wrap.className = "mesh-via-logos";
+    if (transport === "mqtt") {
+      wrap.appendChild(transportLogoBadge("mqtt", "Pfad über MQTT"));
+      return wrap;
+    }
+    if (transport === "lora") {
+      wrap.appendChild(transportLogoBadge("lora", "Pfad über Funk (LoRa)"));
+      return wrap;
+    }
+    if (transport === "both") {
+      wrap.title = "Gemischt: LoRa und MQTT";
+      wrap.appendChild(transportLogoBadge("lora", "Funk (LoRa)"));
+      wrap.appendChild(transportLogoBadge("mqtt", "MQTT"));
+      return wrap;
+    }
+    wrap.textContent = "—";
+    wrap.className = "text-muted";
+    return wrap;
+  }
+
+  function hopCountLabel(n) {
+    if (n == null || n === "") return "—";
+    const v = Number(n);
+    if (Number.isNaN(v)) return "—";
+    if (v === 0) return "0 Hops";
+    return v + (v === 1 ? " Hop" : " Hops");
+  }
+
+  function renderPathCell(job) {
+    const cell = document.createElement("td");
+    cell.className = "tr-path-cell";
+    const logos = transportLogoBadges(job.transport);
+    cell.appendChild(logos);
+    const hops = document.createElement("span");
+    hops.className = "tr-hop-badge";
+    hops.textContent = hopCountLabel(job.hop_count);
+    cell.appendChild(hops);
+    return cell;
+  }
+
+  function renderNodeBadge(node) {
+    const el = document.createElement("span");
+    el.className = "tr-node-badge";
+    el.title = (node && node.label) || "";
+    const short = document.createElement("span");
+    short.className = "tr-node-badge__short";
+    short.textContent = (node && node.short) || "?";
+    const hex = document.createElement("span");
+    hex.className = "tr-node-badge__hex";
+    hex.textContent = (node && node.hex) || "";
+    el.appendChild(short);
+    el.appendChild(hex);
+    return el;
+  }
+
+  function renderEdgeMeta(edge) {
+    const el = document.createElement("span");
+    el.className = "tr-edge-meta";
+    const kind = (edge && edge.transport) || "unknown";
+    if (kind === "lora") {
+      el.appendChild(transportLogoBadge("lora", "LoRa"));
+    } else if (kind === "mqtt") {
+      el.appendChild(transportLogoBadge("mqtt", "MQTT"));
+    }
+    const snr = document.createElement("span");
+    snr.className = "tr-edge-snr";
+    snr.textContent = ((edge && edge.snr_db) || "?") + " dB";
+    el.appendChild(snr);
+    return el;
+  }
+
+  function renderRouteLeg(title, leg) {
+    const block = document.createElement("div");
+    block.className = "tr-route-leg";
+    const head = document.createElement("div");
+    head.className = "tr-route-leg__title";
+    head.textContent = title;
+    block.appendChild(head);
+    const row = document.createElement("div");
+    row.className = "tr-route-hops";
+    const nodes = (leg && leg.nodes) || [];
+    const edges = (leg && leg.edges) || [];
+    nodes.forEach(function (n, idx) {
+      row.appendChild(renderNodeBadge(n));
+      if (idx < edges.length) {
+        const arrow = document.createElement("span");
+        arrow.className = "tr-route-arrow";
+        arrow.appendChild(renderEdgeMeta(edges[idx]));
+        row.appendChild(arrow);
+      }
+    });
+    block.appendChild(row);
+    return block;
+  }
+
+  function renderDetail(job) {
+    if (!detailEl) return;
+    detailEl.hidden = false;
+    detailEl.innerHTML = "";
+    const route = job && job.route;
+    if (route && route.forward && (route.forward.nodes || []).length) {
+      const head = document.createElement("div");
+      head.className = "tr-detail-head";
+      const logos = transportLogoBadges(route.transport || job.transport);
+      head.appendChild(logos);
+      const hops = document.createElement("span");
+      hops.className = "tr-hop-badge";
+      hops.textContent = hopCountLabel(
+        route.hop_count != null ? route.hop_count : job.hop_count
+      );
+      head.appendChild(hops);
+      detailEl.appendChild(head);
+      detailEl.appendChild(renderRouteLeg("Hin", route.forward));
+      if (route.back && (route.back.nodes || []).length) {
+        detailEl.appendChild(renderRouteLeg("Zurück", route.back));
+      }
+      if (job.result_text) {
+        const pre = document.createElement("pre");
+        pre.className = "tr-detail-raw small text-muted mb-0";
+        pre.textContent = job.result_text;
+        detailEl.appendChild(pre);
+      }
+      return;
+    }
+    const pre = document.createElement("pre");
+    pre.className = "mb-0";
+    pre.textContent = (job && job.result_text) || "(kein Ergebnistext)";
+    detailEl.appendChild(pre);
+  }
+
   function renderHistory(jobs) {
     if (!historyEl) return;
     historyEl.innerHTML = "";
@@ -235,26 +390,40 @@
       if (j.status === "queued" || j.status === "running") return;
       const tr = document.createElement("tr");
       const ts = j.ts_finished || j.ts_enqueued;
-      tr.innerHTML =
-        "<td>" +
-        fmtTs(ts) +
-        "</td><td>" +
-        (j.status || "") +
-        "</td><td>" +
-        (j.dest_label || j.dest_id || "") +
-        "</td><td>" +
-        (j.source || "") +
-        "</td><td>" +
-        (j.fail_reason || "—") +
-        '</td><td><button type="button" class="btn btn-link btn-sm p-0 tr-detail-btn">Detail</button></td>';
-      const btn = tr.querySelector(".tr-detail-btn");
-      if (btn) {
-        btn.addEventListener("click", function () {
-          if (!detailEl) return;
-          detailEl.hidden = false;
-          detailEl.textContent = j.result_text || "(kein Ergebnistext)";
-        });
-      }
+
+      const tdTime = document.createElement("td");
+      tdTime.textContent = fmtTs(ts);
+      tr.appendChild(tdTime);
+
+      const tdStatus = document.createElement("td");
+      tdStatus.textContent = j.status || "";
+      tr.appendChild(tdStatus);
+
+      const tdDest = document.createElement("td");
+      tdDest.textContent = j.dest_label || j.dest_id || "";
+      tr.appendChild(tdDest);
+
+      tr.appendChild(renderPathCell(j));
+
+      const tdSrc = document.createElement("td");
+      tdSrc.textContent = j.source || "";
+      tr.appendChild(tdSrc);
+
+      const tdReason = document.createElement("td");
+      tdReason.textContent = j.fail_reason || "—";
+      tr.appendChild(tdReason);
+
+      const tdBtn = document.createElement("td");
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "btn btn-link btn-sm p-0 tr-detail-btn";
+      btn.textContent = "Detail";
+      btn.addEventListener("click", function () {
+        renderDetail(j);
+      });
+      tdBtn.appendChild(btn);
+      tr.appendChild(tdBtn);
+
       historyEl.appendChild(tr);
     });
   }
