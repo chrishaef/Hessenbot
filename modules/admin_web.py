@@ -4308,10 +4308,13 @@ def create_app(
     <form id="tr-form" class="row g-2 align-items-end">
       <div class="col-md-6">
         <label class="form-label" for="tr-dest-search">Ziel</label>
-        <input type="search" id="tr-dest-search" class="form-control form-control-sm"
-          placeholder="Name, ID oder Node suchen …" autocomplete="off" spellcheck="false">
-        <input type="hidden" id="tr-dest" value="">
-        <ul id="tr-dest-list" class="mesh-dm-user-list tr-dest-list" role="listbox"></ul>
+        <div class="tr-dest-picker">
+          <input type="search" id="tr-dest-search" class="form-control form-control-sm"
+            placeholder="Name, ID oder Node suchen …" autocomplete="off" spellcheck="false"
+            aria-autocomplete="list" aria-controls="tr-dest-list" aria-expanded="false">
+          <input type="hidden" id="tr-dest" value="">
+          <ul id="tr-dest-list" class="mesh-dm-user-list tr-dest-list" role="listbox" hidden></ul>
+        </div>
         <div id="tr-dest-selected" class="small text-muted mt-1" hidden></div>
       </div>
       <div class="col-md-4">
@@ -4346,7 +4349,7 @@ def create_app(
             <th>Status</th>
             <th>Ziel</th>
             <th>Pfad</th>
-            <th>Quelle</th>
+            <th>Von</th>
             <th>Reason</th>
             <th></th>
           </tr>
@@ -4354,11 +4357,11 @@ def create_app(
         <tbody id="tr-history"></tbody>
       </table>
     </div>
-    <div id="tr-detail" class="tr-detail admin-pre mt-2 small" hidden></div>
+    <div id="tr-detail" class="tr-detail mt-2 small" hidden></div>
   </section>
 </div>
 <script type="application/json" id="traceroute-config">{cfg_json}</script>
-<script src="/static/portal/traceroute.js?v=3"></script>
+<script src="/static/portal/traceroute.js?v=4"></script>
 """
         return _render_admin_template(
             "{{ body|safe }}",
@@ -4381,11 +4384,27 @@ def create_app(
         from modules.system import decimal_to_hex, get_name_from_number
 
         rows = tr.list_trace_job_history(days=30, limit=200)
+        acp_names: dict[int, str] = {}
+        try:
+            store = app.config.get("ACP_USER_STORE")
+            if store is not None:
+                for u in store.list_users():
+                    try:
+                        acp_names[int(u["id"])] = str(u.get("username") or "")
+                    except (TypeError, ValueError, KeyError):
+                        continue
+        except Exception:
+            acp_names = {}
         items = []
         for r in rows:
             dest = int(r.get("dest_id") or 0)
             node_int = int(r.get("node_int") or 1)
             short = get_name_from_number(dest, "short", node_int) or "?"
+            rid = r.get("requester_id")
+            acp_user = None
+            db_id = tr.acp_db_id_from_requester(int(rid)) if rid is not None else None
+            if db_id is not None:
+                acp_user = acp_names.get(db_id) or None
             items.append(
                 {
                     "id": r.get("id"),
@@ -4395,7 +4414,13 @@ def create_app(
                     "status": r.get("status"),
                     "dest_id": dest,
                     "dest_label": f"{short} {decimal_to_hex(dest)}",
-                    "requester_id": r.get("requester_id"),
+                    "requester_id": rid,
+                    "requester_label": tr.requester_label_for_job(
+                        requester_id=rid,
+                        source=r.get("source"),
+                        node_int=node_int,
+                        acp_username=acp_user,
+                    ),
                     "node_int": node_int,
                     "channel": r.get("channel"),
                     "source": r.get("source"),

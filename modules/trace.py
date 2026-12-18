@@ -215,8 +215,26 @@ def _persist_job_update(
         logger.debug(f"Trace: job persist update failed id={job_id}: {e}")
 
 
-def _lookup_recent_path_id(dest_id: int, from_id: Optional[int]) -> Optional[int]:
-    """Best-effort link to traceroute_paths after a successful run."""
+def _path_route_score(route_json: Any, route_back_json: Any) -> int:
+    """Intermediate hop count used to prefer reply rows over empty TX requests."""
+    from modules.lagebild_lines import parse_id_list
+
+    return len(parse_id_list(route_json)) + len(parse_id_list(route_back_json))
+
+
+def _lookup_recent_path_id(
+    dest_id: int,
+    local_id: Optional[int],
+    *,
+    around_ts: Optional[float] = None,
+    window_s: float = 600.0,
+) -> Optional[int]:
+    """Best-effort link to traceroute_paths after a successful run.
+
+    Prefer the hop-rich reply (``from=dest``, ``to=local``) over the bot's TX
+    request (``from=local``, ``to=dest``), which usually has empty route/SNR and
+    made ACP history show ``—0 Hops`` / ``? dB`` without LoRa/MQTT logos.
+    """
     store = _mesh_store_for_jobs()
     if store is None:
         return None
@@ -225,27 +243,34 @@ def _lookup_recent_path_id(dest_id: int, from_id: Optional[int]) -> Optional[int
     except Exception:
         return None
     try:
-        if from_id is not None:
-            row = conn.execute(
-                """
-                SELECT id FROM traceroute_paths
-                WHERE to_id=? AND from_id=? AND ts >= ?
-                ORDER BY ts DESC LIMIT 1
-                """,
-                (int(dest_id), int(from_id), time.time() - 600.0),
-            ).fetchone()
-        else:
-            row = conn.execute(
-                """
-                SELECT id FROM traceroute_paths
-                WHERE to_id=? AND ts >= ?
-                ORDER BY ts DESC LIMIT 1
-                """,
-                (int(dest_id), time.time() - 600.0),
-            ).fetchone()
-        if row is None:
-            return None
-        return int(row["id"])
+        center = float(around_ts) if around_ts is not None else time.time()
+        lo = center - float(window_s)
+        hi = center + float(window_s)
+        dest = int(dest_id)
+        rows = conn.execute(
+            """
+            SELECT id, from_id, to_id, route_json, route_back_json, ts
+            FROM traceroute_paths
+            WHERE ts >= ? AND ts <= ? AND (from_id = ? OR to_id = ?)
+            ORDER BY ts DESC
+            LIMIT 40
+            """,
+            (lo, hi, dest, dest),
+        ).fetchall()
+        best_id: Optional[int] = None
+        best_key: Optional[Tuple[int, int, float]] = None
+        local = int(local_id) if local_id is not None else None
+        for r in rows:
+            fid = int(r["from_id"])
+            tid = int(r["to_id"])
+            score = _path_route_score(r["route_json"], r["route_back_json"])
+            is_reply = 1 if (fid == dest and local is not None and tid == local) else 0
+            # Prefer richer routes, then reply-to-local, then newer ts.
+            key = (score, is_reply, float(r["ts"]))
+            if best_key is None or key > best_key:
+                best_key = key
+                best_id = int(r["id"])
+        return best_id
     except Exception:
         return None
     finally:
@@ -253,6 +278,69 @@ def _lookup_recent_path_id(dest_id: int, from_id: Optional[int]) -> Optional[int
             conn.close()
         except Exception:
             pass
+
+
+def _hop_count_from_result_text(text: Optional[str]) -> Optional[int]:
+    """Parse hop count from DM/result text when path JSON is missing or empty."""
+    import re
+
+    if not text:
+        return None
+    m = re.search(r"(\d+)\s+Hops?\b", text, flags=re.IGNORECASE)
+    if m:
+        try:
+            return int(m.group(1))
+        except (TypeError, ValueError):
+            return None
+    if "Direktverbindung" in text:
+        return 0
+    return None
+
+
+def is_acp_requester_id(requester_id: Optional[int]) -> bool:
+    try:
+        return int(requester_id) >= _ACP_REQUESTER_BASE
+    except (TypeError, ValueError):
+        return False
+
+
+def acp_db_id_from_requester(requester_id: int) -> Optional[int]:
+    """Inverse of ``acp_requester_id_for_user`` when keyed by DB id."""
+    try:
+        rid = int(requester_id)
+    except (TypeError, ValueError):
+        return None
+    if rid < _ACP_REQUESTER_BASE:
+        return None
+    return rid - _ACP_REQUESTER_BASE
+
+
+def requester_label_for_job(
+    *,
+    requester_id: Optional[int],
+    source: Optional[str],
+    node_int: int = 1,
+    acp_username: Optional[str] = None,
+) -> str:
+    """Human label for history: mesh node or ACP user (not bare ``mesh``/``acp``).
+
+    Trust ``source`` first — real mesh node ids can fall in the ACP synthetic
+    range (``>= 0x7F000000``), so id-range alone is not decisive.
+    """
+    src = (source or "").lower()
+    rid = None
+    try:
+        rid = int(requester_id) if requester_id is not None else None
+    except (TypeError, ValueError):
+        rid = None
+    if src == "acp" or (not src and rid is not None and is_acp_requester_id(rid)):
+        if acp_username:
+            return f"ACP · {acp_username}"
+        return "ACP"
+    if rid is None:
+        return src or "—"
+    short = get_name_from_number(rid, "short", node_int) or "?"
+    return f"{short} {decimal_to_hex(rid)}"
 
 
 def _node_label(node_num, node_int: int) -> str:
@@ -1453,12 +1541,17 @@ def build_acp_route_summary(
 
 
 def enrich_trace_jobs_for_acp(jobs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """Attach route summary from traceroute_paths when path_id is set."""
+    """Attach route summary from traceroute_paths when path_id is set.
+
+    Re-resolves empty/TX-linked ``path_id`` rows (legacy bug) using the same
+    hop-rich reply preference as ``_lookup_recent_path_id``.
+    """
     store = _mesh_store_for_jobs()
     if store is None or not jobs:
         for j in jobs:
             j.setdefault("route", None)
-            j.setdefault("hop_count", None)
+            hop = _hop_count_from_result_text(j.get("result_text"))
+            j.setdefault("hop_count", hop)
             j.setdefault("transport", None)
         return jobs
     path_ids = [
@@ -1470,21 +1563,59 @@ def enrich_trace_jobs_for_acp(jobs: List[Dict[str, Any]]) -> List[Dict[str, Any]
         paths = store.get_traceroute_paths_by_ids(path_ids)
     except Exception:
         paths = {}
+
+    def _summary_for_path(path: Dict[str, Any], node_int: int) -> Optional[Dict[str, Any]]:
+        try:
+            return build_acp_route_summary(path, node_int=node_int)
+        except Exception:
+            return None
+
     for j in jobs:
         route = None
         hop_count = None
         transport = None
+        node_int = int(j.get("node_int") or 1)
         pid = j.get("path_id")
+        path = None
         if pid is not None and int(pid) in paths:
-            try:
-                route = build_acp_route_summary(
-                    paths[int(pid)],
-                    node_int=int(j.get("node_int") or 1),
+            path = paths[int(pid)]
+            if _path_route_score(path.get("route_json"), path.get("route_back_json")) == 0:
+                # Linked TX request / empty path — try hop-rich reply near finish.
+                better_id = _lookup_recent_path_id(
+                    int(j.get("dest_id") or 0),
+                    _local_node_num(node_int),
+                    around_ts=j.get("ts_finished") or j.get("ts_enqueued"),
                 )
+                if better_id is not None and better_id != int(pid):
+                    try:
+                        better_map = store.get_traceroute_paths_by_ids([better_id])
+                    except Exception:
+                        better_map = {}
+                    if better_id in better_map:
+                        path = better_map[better_id]
+                        j["path_id"] = better_id
+        if path is None and j.get("dest_id") is not None:
+            # No path_id or missing row: still try a timed lookup.
+            better_id = _lookup_recent_path_id(
+                int(j.get("dest_id") or 0),
+                _local_node_num(node_int),
+                around_ts=j.get("ts_finished") or j.get("ts_enqueued"),
+            )
+            if better_id is not None:
+                try:
+                    better_map = store.get_traceroute_paths_by_ids([better_id])
+                except Exception:
+                    better_map = {}
+                path = better_map.get(better_id)
+                if path is not None:
+                    j["path_id"] = better_id
+        if path is not None:
+            route = _summary_for_path(path, node_int)
+            if route is not None:
                 hop_count = route.get("hop_count")
                 transport = route.get("transport")
-            except Exception:
-                route = None
+        if hop_count is None:
+            hop_count = _hop_count_from_result_text(j.get("result_text"))
         j["route"] = route
         j["hop_count"] = hop_count
         j["transport"] = transport
