@@ -7,7 +7,7 @@ import queue
 import threading
 import time
 from dataclasses import dataclass
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import google.protobuf.json_format
 from google.protobuf.message import DecodeError
@@ -26,8 +26,16 @@ trap_list_trace = ("trace",)
 
 _UNK_SNR = -128
 _TRACE_HOP_LIMIT = 7
-_TRACE_INTERFACE_COOLDOWN_S = 65.0
+# Firmware TraceRouteModule.h: cooldownMs = 30000 (silent local drop if faster).
+# Bot hard limit: at most one traceroute send every 60s (airtime; ≥ firmware minimum).
+_TRACE_INTERFACE_COOLDOWN_S = 60.0
 _TRACE_RESULT_MIN_GAP_S = 5.0  # min seconds after job start before result DM (after ack)
+# meshtastic waitForTraceRoute ≈ expireTimeout(20s) * waitFactor(≤hop_limit); hard cap above that.
+_TRACE_HARD_TIMEOUT_S = float(20 * _TRACE_HOP_LIMIT + 40)  # 180s
+_TRACE_STUCK_AFTER_S = _TRACE_HARD_TIMEOUT_S + 30.0  # watchdog slack
+_TRACE_WATCHDOG_INTERVAL_S = 15.0
+# Extra join after hard-timeout unblock so the next queue job cannot overlap radio I/O.
+_TRACE_RADIO_DRAIN_S = _TRACE_INTERFACE_COOLDOWN_S + 10.0
 
 # ROUTING_APP NAK reasons we map to short DE hints (unknown → raw reason).
 _ROUTING_ERROR_HINTS: Dict[str, str] = {
@@ -53,14 +61,38 @@ class _TraceJob:
     requester_id: int
     node_int: int
     channel: int
+    enqueued_mono: float = 0.0
 
 
 _STATE_LOCK = threading.Lock()
 _TRACE_QUEUE: queue.Queue[_TraceJob] = queue.Queue()
 _PENDING_REQUESTERS: set[int] = set()
+_QUEUE_DEPTH = 0  # reliable depth (Queue.empty() is approximate)
 _TRACE_RUNNING = False
+_JOB_STARTED_MONO: Optional[float] = None
+_CURRENT_JOB: Optional[_TraceJob] = None
+_JOB_EPOCH = 0  # bumped on watchdog recovery to drop late DMs from aborted runs
 _DISPATCHER_STARTED = False
+_DISPATCHER_THREAD: Optional[threading.Thread] = None
+_DISPATCHER_GEN = 0  # bumped to retire orphaned dispatcher threads
+_WATCHDOG_STARTED = False
 _INTERFACE_LAST_TRACE_START: Dict[int, float] = {}
+# Mutual exclusion for radio traceroute I/O (queue is serial; this guards hard-timeout workers).
+_RADIO_LOCK = threading.Lock()
+
+# Counters / last outcomes (for logs; Phase B may surface these in ACP).
+_STATS: Dict[str, Any] = {
+    "queued_total": 0,
+    "completed_ok": 0,
+    "completed_fail": 0,
+    "timeouts": 0,
+    "watchdog_recoveries": 0,
+    "last_success_mono": None,
+    "last_fail_mono": None,
+    "last_success_dest": None,
+    "last_fail_dest": None,
+    "last_fail_reason": None,
+}
 
 
 def _node_label(node_num, node_int: int) -> str:
@@ -284,73 +316,156 @@ def format_traceroute_packet(packet: dict, node_int: int, dest_id: int) -> str:
     return "\n".join(lines)
 
 
-def run_traceroute(dest_id: int, node_int: int, channel: int, hop_limit: int = _TRACE_HOP_LIMIT) -> str:
-    """Blocking traceroute on the radio interface (call from a worker thread)."""
+def _try_unblock_wait_for_traceroute(node_int: int) -> None:
+    """Best-effort: unblock a stuck meshtastic waitForTraceRoute via acknowledgment flag."""
     import modules.system as sys
 
     interface = sys.__dict__.get(f"interface{node_int}")
     if interface is None:
-        return f"Trace: Interface {node_int} nicht verbunden."
+        return
+    try:
+        ack = getattr(interface, "_acknowledgment", None)
+        if ack is not None:
+            ack.receivedTraceRoute = True
+    except Exception:
+        pass
 
-    dest = decimal_to_hex(dest_id)
-    captured: Dict[str, Any] = {}
 
-    def on_response(p: dict):
-        captured["packet"] = p
+def run_traceroute(dest_id: int, node_int: int, channel: int, hop_limit: int = _TRACE_HOP_LIMIT) -> str:
+    """Blocking traceroute on the radio interface (one at a time; call via the queue worker)."""
+    import modules.system as sys
+
+    # Never allow overlapping radio traceroute I/O (firmware + airtime).
+    if not _RADIO_LOCK.acquire(blocking=False):
+        logger.error(
+            f"Trace: concurrent run_traceroute blocked dest={dest_id} node_int={node_int}"
+        )
+        return "Trace: Interner Fehler (gleichzeitiger Trace blockiert)."
+
+    try:
+        interface = sys.__dict__.get(f"interface{node_int}")
+        if interface is None:
+            return f"Trace: Interface {node_int} nicht verbunden."
+
+        dest = decimal_to_hex(dest_id)
+        captured: Dict[str, Any] = {}
+
+        def on_response(p: dict):
+            captured["packet"] = p
+            try:
+                interface._acknowledgment.receivedTraceRoute = True
+            except Exception:
+                pass
+            try:
+                from modules.mesh_store.ingest import try_ingest_after_dedup
+
+                try_ingest_after_dedup(p)
+            except Exception:
+                pass
+
+        route_msg = mesh_pb2.RouteDiscovery()
+        node_count = len(interface.nodes) if interface.nodes else 0
+        wait_factor = max(1, min(max(node_count - 1, 0), hop_limit))
+
+        # Cooldown clock: mark at send time (firmware lastTraceRouteTime semantics).
+        _mark_interface_trace_started(node_int)
+
+        sent = interface.sendData(
+            route_msg,
+            destinationId=dest,
+            portNum=portnums_pb2.PortNum.TRACEROUTE_APP,
+            wantResponse=True,
+            onResponse=on_response,
+            channelIndex=channel,
+            hopLimit=hop_limit,
+        )
         try:
-            interface._acknowledgment.receivedTraceRoute = True
+            from modules.link_status import record_outbound
+
+            record_outbound(node_int)
         except Exception:
             pass
         try:
-            from modules.mesh_store.ingest import try_ingest_after_dedup
+            from_id = sys.__dict__.get(f"myNodeNum{node_int}")
+            dest_int = int(dest_id)
+            from modules.mesh_store.ingest import ingest_own_tx
+            from modules.system import _extract_mesh_packet_id
 
-            try_ingest_after_dedup(p)
+            if from_id:
+                ingest_own_tx(
+                    from_id=int(from_id),
+                    to_id=dest_int,
+                    port="TRACEROUTE",
+                    packet_id=_extract_mesh_packet_id(sent),
+                    node_int=node_int,
+                    want_response=1,
+                )
         except Exception:
             pass
+        interface.waitForTraceRoute(wait_factor)
 
-    route_msg = mesh_pb2.RouteDiscovery()
-    node_count = len(interface.nodes) if interface.nodes else 0
-    wait_factor = max(1, min(max(node_count - 1, 0), hop_limit))
+        return format_traceroute_packet(captured.get("packet"), node_int, dest_id)
+    finally:
+        _RADIO_LOCK.release()
 
-    sent = interface.sendData(
-        route_msg,
-        destinationId=dest,
-        portNum=portnums_pb2.PortNum.TRACEROUTE_APP,
-        wantResponse=True,
-        onResponse=on_response,
-        channelIndex=channel,
-        hopLimit=hop_limit,
+
+def _exception_to_trace_result(dest_label: str, exc: BaseException) -> str:
+    err = str(exc).strip()
+    if "Timed out" in err or "timeout" in err.lower() or "Zeitüberschreitung" in err:
+        return f"Trace zu {dest_label}: Zeitüberschreitung (keine Antwort)."
+    if "RouteDiscovery" in err or "Wire format was corrupt" in err:
+        return (
+            f"Trace zu {dest_label}: Antwort unlesbar "
+            "(Protokoll/Firmware — bitte meshtastic-Lib und Node-FW prüfen)."
+        )
+    if not err:
+        return f"Trace zu {dest_label}: fehlgeschlagen."
+    return f"Trace fehlgeschlagen: {err[:120]}"
+
+
+def _result_is_failure(result: str) -> bool:
+    """Heuristic: user-visible failure strings (not a successful route dump)."""
+    if not result:
+        return True
+    markers = (
+        "Zeitüberschreitung",
+        "Routing-Fehler",
+        "nicht erreicht",
+        "unlesbar",
+        "fehlgeschlagen",
+        "leere Antwort",
+        "keine Antwort",
+        "nicht verbunden",
     )
-    try:
-        from modules.link_status import record_outbound
+    return any(m in result for m in markers)
 
-        record_outbound(node_int)
-    except Exception:
-        pass
-    try:
-        from_id = sys.__dict__.get(f"myNodeNum{node_int}")
-        dest_int = int(dest_id)
-        from modules.mesh_store.ingest import ingest_own_tx
-        from modules.system import _extract_mesh_packet_id
 
-        if from_id:
-            ingest_own_tx(
-                from_id=int(from_id),
-                to_id=dest_int,
-                port="TRACEROUTE",
-                packet_id=_extract_mesh_packet_id(sent),
-                node_int=node_int,
-                want_response=1,
-            )
-    except Exception:
-        pass
-    interface.waitForTraceRoute(wait_factor)
-
-    return format_traceroute_packet(captured.get("packet"), node_int, dest_id)
+def _record_job_outcome(job: _TraceJob, result: str, *, timed_out: bool = False) -> None:
+    now = time.monotonic()
+    dest_label = _node_label(job.dest_id, job.node_int)
+    failed = timed_out or _result_is_failure(result)
+    with _STATE_LOCK:
+        if failed:
+            _STATS["completed_fail"] = int(_STATS.get("completed_fail") or 0) + 1
+            if timed_out:
+                _STATS["timeouts"] = int(_STATS.get("timeouts") or 0) + 1
+            _STATS["last_fail_mono"] = now
+            _STATS["last_fail_dest"] = dest_label
+            _STATS["last_fail_reason"] = (result or "")[:160]
+        else:
+            _STATS["completed_ok"] = int(_STATS.get("completed_ok") or 0) + 1
+            _STATS["last_success_mono"] = now
+            _STATS["last_success_dest"] = dest_label
+    level = logger.info if failed else logger.debug
+    level(
+        f"Trace: done ok={not failed} timeout={timed_out} dest={dest_label} "
+        f"requester={job.requester_id} queued_total={_STATS.get('queued_total')} "
+        f"ok={_STATS.get('completed_ok')} fail={_STATS.get('completed_fail')}"
+    )
 
 
 def _wait_interface_cooldown(node_int: int) -> None:
-    """Block until this interface may trigger the next traceroute (65s minimum interval)."""
+    """Block until ≥60s since last traceroute send on this interface (bot hard limit)."""
     while True:
         with _STATE_LOCK:
             last = _INTERFACE_LAST_TRACE_START.get(node_int, 0.0)
@@ -361,6 +476,7 @@ def _wait_interface_cooldown(node_int: int) -> None:
 
 
 def _mark_interface_trace_started(node_int: int) -> None:
+    """Record traceroute send time for the inter-send cooldown."""
     with _STATE_LOCK:
         _INTERFACE_LAST_TRACE_START[node_int] = time.monotonic()
 
@@ -381,73 +497,423 @@ def _send_trace_result_dm(job: _TraceJob, result: str) -> None:
         send_message(result, job.channel, job.requester_id, job.node_int)
 
 
-def _run_trace_job(job: _TraceJob) -> None:
+def _run_traceroute_with_hard_timeout(
+    job: _TraceJob, dest_label: str
+) -> Tuple[str, bool, Optional[threading.Thread]]:
+    """
+    Run run_traceroute with a hard wall-clock timeout.
+
+    Returns (result_text, timed_out, lingering_worker).
+    On timeout always returns a DE error string; caller must drain lingering_worker
+    before the next traceroute so radio I/O never overlaps.
+    """
+    box: Dict[str, Any] = {}
+
+    def worker() -> None:
+        try:
+            box["result"] = run_traceroute(job.dest_id, job.node_int, job.channel)
+        except DecodeError as e:
+            logger.debug(
+                f"Trace: DecodeError dest={job.dest_id} requester={job.requester_id}: {e}"
+            )
+            box["result"] = (
+                f"Trace zu {dest_label}: Antwort unlesbar "
+                "(Protokoll/Firmware — bitte meshtastic-Lib und Node-FW prüfen)."
+            )
+        except Exception as e:
+            logger.debug(
+                f"Trace: failed dest={job.dest_id} requester={job.requester_id}: {e}"
+            )
+            box["result"] = _exception_to_trace_result(dest_label, e)
+
+    t = threading.Thread(
+        target=worker,
+        daemon=True,
+        name=f"trace-run-{job.dest_id:x}",
+    )
+    t.start()
+    t.join(timeout=_TRACE_HARD_TIMEOUT_S)
+    if t.is_alive():
+        logger.warning(
+            f"Trace: hard timeout after {_TRACE_HARD_TIMEOUT_S:.0f}s "
+            f"dest={dest_label} requester={job.requester_id}"
+        )
+        _try_unblock_wait_for_traceroute(job.node_int)
+        return (
+            f"Trace zu {dest_label}: Zeitüberschreitung (keine Antwort).",
+            True,
+            t,
+        )
+    result = box.get("result")
+    if not isinstance(result, str) or not result.strip():
+        return (
+            f"Trace zu {dest_label}: Zeitüberschreitung (keine Antwort).",
+            True,
+            None,
+        )
+    return result, False, None
+
+
+def _drain_radio_worker(worker: Optional[threading.Thread], dest_label: str) -> None:
+    """Join a timed-out radio worker so the next queued traceroute cannot overlap."""
+    if worker is None:
+        return
+    worker.join(timeout=_TRACE_RADIO_DRAIN_S)
+    if worker.is_alive():
+        logger.error(
+            f"Trace: radio worker still alive after drain dest={dest_label}"
+        )
+
+
+def _run_trace_job(job: _TraceJob, epoch: int) -> None:
     import modules.settings as st
 
     job_started = time.monotonic()
     dest_label = _node_label(job.dest_id, job.node_int)
+    result, timed_out, lingering = _run_traceroute_with_hard_timeout(job, dest_label)
     try:
-        result = run_traceroute(job.dest_id, job.node_int, job.channel)
-    except DecodeError as e:
-        # Should be handled in format_traceroute_packet; keep a clear DE fallback.
-        logger.debug(f"Trace: DecodeError dest={job.dest_id} requester={job.requester_id}: {e}")
-        result = (
-            f"Trace zu {dest_label}: Antwort unlesbar "
-            "(Protokoll/Firmware — bitte meshtastic-Lib und Node-FW prüfen)."
-        )
-    except Exception as e:
-        logger.debug(f"Trace: failed dest={job.dest_id} requester={job.requester_id}: {e}")
-        err = str(e).strip()
-        if "Timed out" in err or "timeout" in err.lower():
-            result = f"Trace zu {dest_label}: Zeitüberschreitung (keine Antwort)."
-        elif "RouteDiscovery" in err or "Wire format was corrupt" in err:
-            result = (
-                f"Trace zu {dest_label}: Antwort unlesbar "
-                "(Protokoll/Firmware — bitte meshtastic-Lib und Node-FW prüfen)."
+        with _STATE_LOCK:
+            aborted = epoch != _JOB_EPOCH
+        if aborted:
+            logger.info(
+                f"Trace: drop late result (epoch advanced) dest={dest_label} "
+                f"requester={job.requester_id}"
             )
-        else:
-            result = f"Trace fehlgeschlagen: {err[:120]}"
-    min_gap = max(
-        _TRACE_RESULT_MIN_GAP_S,
-        float(getattr(st, "responseDelay", 0.7) or 0) + 3.0,
-    )
-    elapsed = time.monotonic() - job_started
-    if elapsed < min_gap:
-        time.sleep(min_gap - elapsed)
-    try:
-        _send_trace_result_dm(job, result)
-    except Exception as e:
-        logger.error(f"Trace: DM send failed: {e}")
-
-
-def _trace_dispatcher_loop() -> None:
-    global _TRACE_RUNNING
-    while True:
-        job = _TRACE_QUEUE.get()
+            return
+        _record_job_outcome(job, result, timed_out=timed_out)
+        min_gap = max(
+            _TRACE_RESULT_MIN_GAP_S,
+            float(getattr(st, "responseDelay", 0.7) or 0) + 3.0,
+        )
+        elapsed = time.monotonic() - job_started
+        if elapsed < min_gap:
+            time.sleep(min_gap - elapsed)
+        with _STATE_LOCK:
+            aborted = epoch != _JOB_EPOCH
+        if aborted:
+            return
         try:
+            _send_trace_result_dm(job, result)
+        except Exception as e:
+            logger.error(f"Trace: DM send failed requester={job.requester_id}: {e}")
+    finally:
+        # After DM: hold the queue until radio I/O from a timed-out worker is gone.
+        _drain_radio_worker(lingering, dest_label)
+
+
+def _dispatcher_alive_unlocked() -> bool:
+    t = _DISPATCHER_THREAD
+    return bool(_DISPATCHER_STARTED and t is not None and t.is_alive())
+
+
+def _drain_queue_unlocked() -> List[_TraceJob]:
+    """Remove all queued jobs (caller holds _STATE_LOCK). Depth reset by caller."""
+    global _QUEUE_DEPTH
+    drained: List[_TraceJob] = []
+    while True:
+        try:
+            drained.append(_TRACE_QUEUE.get_nowait())
+        except queue.Empty:
+            break
+        try:
+            _TRACE_QUEUE.task_done()
+        except ValueError:
+            pass
+    _QUEUE_DEPTH = 0
+    return drained
+
+
+def _notify_jobs_aborted(jobs: List[_TraceJob], reason: str) -> None:
+    for job in jobs:
+        dest_label = _node_label(job.dest_id, job.node_int)
+        msg = f"Trace zu {dest_label}: {reason}"
+        try:
+            _send_trace_result_dm(job, msg)
+        except Exception as e:
+            logger.error(f"Trace: abort DM failed requester={job.requester_id}: {e}")
+        _record_job_outcome(job, msg, timed_out=True)
+
+
+def _schedule_abort_dms(jobs: List[_TraceJob], reason: str) -> None:
+    """Send abort DMs off the mesh command path (M3) — never block handle_trace."""
+    if not jobs:
+        return
+
+    def _runner() -> None:
+        try:
+            _notify_jobs_aborted(jobs, reason)
+        except Exception as e:
+            logger.error(f"Trace: abort DM thread failed: {e}")
+
+    threading.Thread(
+        target=_runner,
+        daemon=True,
+        name="trace-abort-dm",
+    ).start()
+
+
+def _retire_dispatcher_unlocked() -> None:
+    """Mark dispatcher bookkeeping dead and bump gen so orphans exit (caller holds lock)."""
+    global _DISPATCHER_STARTED, _DISPATCHER_THREAD, _DISPATCHER_GEN
+    _DISPATCHER_GEN += 1
+    _DISPATCHER_STARTED = False
+    _DISPATCHER_THREAD = None
+
+
+def _recover_stuck_queue(*, force: bool = False) -> bool:
+    """
+    Clear stuck running/queue state and restart dispatcher if needed.
+
+    Returns True if recovery actions were taken.
+    """
+    global _TRACE_RUNNING, _JOB_STARTED_MONO, _CURRENT_JOB, _JOB_EPOCH
+    global _DISPATCHER_STARTED, _DISPATCHER_THREAD, _QUEUE_DEPTH
+
+    now = time.monotonic()
+    with _STATE_LOCK:
+        running = _TRACE_RUNNING
+        started = _JOB_STARTED_MONO
+        depth = _QUEUE_DEPTH
+        dispatcher_ok = _dispatcher_alive_unlocked()
+        current = _CURRENT_JOB
+        stuck_running = (
+            running
+            and started is not None
+            and (now - started) >= _TRACE_STUCK_AFTER_S
+        )
+        stuck_orphan = running and started is None and force
+        dead_dispatcher = (running or depth > 0 or bool(_PENDING_REQUESTERS)) and not dispatcher_ok
+        if not (force or stuck_running or stuck_orphan or dead_dispatcher):
+            return False
+
+        logger.warning(
+            f"Trace: watchdog recovery force={force} stuck_running={stuck_running} "
+            f"dead_dispatcher={dead_dispatcher} running={running} depth={depth} "
+            f"pending={len(_PENDING_REQUESTERS)} age="
+            f"{(now - started) if started is not None else None}"
+        )
+        _STATS["watchdog_recoveries"] = int(_STATS.get("watchdog_recoveries") or 0) + 1
+        _JOB_EPOCH += 1
+
+        aborted: List[_TraceJob] = []
+        if current is not None:
+            aborted.append(current)
+            if current.node_int:
+                # Best-effort unblock a hung waitForTraceRoute on the radio thread.
+                node_int_unblock = current.node_int
+            else:
+                node_int_unblock = None
+        else:
+            node_int_unblock = None
+        aborted.extend(_drain_queue_unlocked())
+
+        pending_snapshot = {
+            rid: (current.node_int if current and current.requester_id == rid else 1)
+            for rid in _PENDING_REQUESTERS
+        }
+        # Prefer node_int/channel from known jobs when synthesizing notify jobs.
+        job_by_requester = {j.requester_id: j for j in aborted}
+        _PENDING_REQUESTERS.clear()
+        _TRACE_RUNNING = False
+        _JOB_STARTED_MONO = None
+        _CURRENT_JOB = None
+        _QUEUE_DEPTH = 0
+        # Retire bookkeeping / orphan threads when dispatcher looked dead or force-reset.
+        if not dispatcher_ok or force:
+            _retire_dispatcher_unlocked()
+
+    if node_int_unblock is not None:
+        _try_unblock_wait_for_traceroute(node_int_unblock)
+
+    reason = "Zeitüberschreitung (Queue zurückgesetzt — bitte erneut !trace)."
+    seen: set[int] = set()
+    unique_jobs: List[_TraceJob] = []
+    for job in aborted:
+        if job.requester_id in seen:
+            continue
+        seen.add(job.requester_id)
+        unique_jobs.append(job)
+    for rid, fallback_node in pending_snapshot.items():
+        if rid in seen:
+            continue
+        known = job_by_requester.get(rid)
+        if known is not None:
+            unique_jobs.append(known)
+        else:
+            unique_jobs.append(
+                _TraceJob(
+                    dest_id=rid,
+                    requester_id=rid,
+                    node_int=fallback_node,
+                    channel=0,
+                )
+            )
+        seen.add(rid)
+    # Off-thread so command-path recover never blocks on send_message (M3).
+    _schedule_abort_dms(unique_jobs, reason)
+
+    _ensure_trace_dispatcher()
+    return True
+
+
+def _trace_dispatcher_loop(my_gen: int) -> None:
+    """Single consumer for `_TRACE_QUEUE`. Exits when superseded by a newer gen."""
+    global _TRACE_RUNNING, _JOB_STARTED_MONO, _CURRENT_JOB, _QUEUE_DEPTH
+    while True:
+        try:
+            job = _TRACE_QUEUE.get(timeout=1.0)
+        except queue.Empty:
+            with _STATE_LOCK:
+                if my_gen != _DISPATCHER_GEN:
+                    logger.debug(f"Trace: dispatcher gen={my_gen} retiring (idle)")
+                    return
+            continue
+
+        took_ownership = False
+        requeue = False
+        drop_aborted = False
+        try:
+            with _STATE_LOCK:
+                if my_gen != _DISPATCHER_GEN:
+                    # Superseded: put job back for the active dispatcher; keep depth.
+                    # put under lock with depth (M1) — depth unchanged here.
+                    _TRACE_QUEUE.put(job)
+                    requeue = True
+                else:
+                    _QUEUE_DEPTH = max(0, _QUEUE_DEPTH - 1)
+                    epoch = _JOB_EPOCH
+                    took_ownership = True
+            if requeue:
+                return
+
             _wait_interface_cooldown(job.node_int)
             with _STATE_LOCK:
-                _TRACE_RUNNING = True
-            _mark_interface_trace_started(job.node_int)
-            _run_trace_job(job)
+                if my_gen != _DISPATCHER_GEN:
+                    # Depth was decremented; restore + put atomically (M1).
+                    _QUEUE_DEPTH += 1
+                    _TRACE_QUEUE.put(job)
+                    requeue = True
+                elif epoch != _JOB_EPOCH:
+                    # Watchdog aborted this epoch — drop (requester already notified).
+                    _PENDING_REQUESTERS.discard(job.requester_id)
+                    drop_aborted = True
+                else:
+                    _TRACE_RUNNING = True
+                    _JOB_STARTED_MONO = time.monotonic()
+                    _CURRENT_JOB = job
+                    epoch = _JOB_EPOCH
+            if requeue:
+                return
+            if drop_aborted:
+                continue
+
+            # Send timestamp is marked inside run_traceroute (at sendData).
+            logger.info(
+                f"Trace: running dest={job.dest_id} requester={job.requester_id} "
+                f"queue_depth={_QUEUE_DEPTH} gen={my_gen}"
+            )
+            _run_trace_job(job, epoch)
         finally:
-            with _STATE_LOCK:
-                _TRACE_RUNNING = False
-                _PENDING_REQUESTERS.discard(job.requester_id)
-            _TRACE_QUEUE.task_done()
+            if took_ownership and not requeue:
+                with _STATE_LOCK:
+                    if _CURRENT_JOB is job:
+                        _TRACE_RUNNING = False
+                        _JOB_STARTED_MONO = None
+                        _CURRENT_JOB = None
+                    _PENDING_REQUESTERS.discard(job.requester_id)
+            try:
+                _TRACE_QUEUE.task_done()
+            except ValueError:
+                pass
+            if requeue:
+                logger.debug(f"Trace: dispatcher gen={my_gen} retiring (requeued)")
+                return
 
 
 def _ensure_trace_dispatcher() -> None:
-    global _DISPATCHER_STARTED
+    global _DISPATCHER_STARTED, _DISPATCHER_THREAD, _DISPATCHER_GEN
     with _STATE_LOCK:
-        if _DISPATCHER_STARTED:
+        if _dispatcher_alive_unlocked():
             return
+        # New generation so any orphaned loop (lost thread ref) exits on timeout/get.
+        _DISPATCHER_GEN += 1
+        my_gen = _DISPATCHER_GEN
         _DISPATCHER_STARTED = True
-        threading.Thread(
+        t = threading.Thread(
             target=_trace_dispatcher_loop,
+            args=(my_gen,),
             daemon=True,
-            name="trace-dispatcher",
+            name=f"trace-dispatcher-{my_gen}",
+        )
+        _DISPATCHER_THREAD = t
+        t.start()
+        logger.debug(f"Trace: dispatcher started gen={my_gen}")
+
+
+def _trace_watchdog_loop() -> None:
+    while True:
+        time.sleep(_TRACE_WATCHDOG_INTERVAL_S)
+        try:
+            _recover_stuck_queue()
+        except Exception as e:
+            logger.error(f"Trace: watchdog error: {e}")
+
+
+def _ensure_trace_watchdog() -> None:
+    global _WATCHDOG_STARTED
+    with _STATE_LOCK:
+        if _WATCHDOG_STARTED:
+            return
+        _WATCHDOG_STARTED = True
+        threading.Thread(
+            target=_trace_watchdog_loop,
+            daemon=True,
+            name="trace-watchdog",
         ).start()
+
+
+def get_trace_runtime_stats() -> Dict[str, Any]:
+    """Snapshot of queue/running counters (for logs/tests; ACP is Phase B)."""
+    with _STATE_LOCK:
+        return {
+            "running": _TRACE_RUNNING,
+            "queue_depth": _QUEUE_DEPTH,
+            "pending_requesters": len(_PENDING_REQUESTERS),
+            "dispatcher_alive": _dispatcher_alive_unlocked(),
+            "job_started_mono": _JOB_STARTED_MONO,
+            "queued_total": _STATS.get("queued_total"),
+            "completed_ok": _STATS.get("completed_ok"),
+            "completed_fail": _STATS.get("completed_fail"),
+            "timeouts": _STATS.get("timeouts"),
+            "watchdog_recoveries": _STATS.get("watchdog_recoveries"),
+            "last_success_mono": _STATS.get("last_success_mono"),
+            "last_fail_mono": _STATS.get("last_fail_mono"),
+            "last_success_dest": _STATS.get("last_success_dest"),
+            "last_fail_dest": _STATS.get("last_fail_dest"),
+            "last_fail_reason": _STATS.get("last_fail_reason"),
+        }
+
+
+def _reset_trace_runtime_for_tests() -> None:
+    """Clear queue/flags/stats between unit tests (does not stop live threads)."""
+    global _TRACE_RUNNING, _JOB_STARTED_MONO, _CURRENT_JOB, _QUEUE_DEPTH, _JOB_EPOCH
+    global _DISPATCHER_STARTED, _DISPATCHER_THREAD, _WATCHDOG_STARTED
+    with _STATE_LOCK:
+        _drain_queue_unlocked()
+        _PENDING_REQUESTERS.clear()
+        _TRACE_RUNNING = False
+        _JOB_STARTED_MONO = None
+        _CURRENT_JOB = None
+        _QUEUE_DEPTH = 0
+        _JOB_EPOCH += 1  # drop late DMs from prior test jobs still in flight
+        # Retire any orphaned dispatcher refs so the next ensure starts a single loop.
+        _retire_dispatcher_unlocked()
+        _INTERFACE_LAST_TRACE_START.clear()
+        for key in list(_STATS.keys()):
+            if key.startswith("last_"):
+                _STATS[key] = None
+            else:
+                _STATS[key] = 0
 
 
 def start_traceroute_to_requester(
@@ -457,28 +923,55 @@ def start_traceroute_to_requester(
     channel: int,
 ) -> str:
     """Queue a traceroute; result is sent via DM. Returns immediate ack text."""
+    global _QUEUE_DEPTH
+
+    _ensure_trace_watchdog()
+    # Recover may schedule abort DMs off-thread (M3); never blocks on send_message.
+    _recover_stuck_queue()
+
     throttled = api_throttle(requester_id, node_int, channel, apiName="trace")
     if throttled:
         return throttled if isinstance(throttled, str) else "⏱️ Bitte etwas langsamer mit !trace."
 
     dest_label = _node_label(dest_id, node_int)
-    job = _TraceJob(dest_id, requester_id, node_int, channel)
+    now = time.monotonic()
+    job = _TraceJob(
+        dest_id=dest_id,
+        requester_id=requester_id,
+        node_int=node_int,
+        channel=channel,
+        enqueued_mono=now,
+    )
 
     with _STATE_LOCK:
+        # Per user: at most one pending/queued/running request (reject, do not replace).
         if requester_id in _PENDING_REQUESTERS:
-            return "⏳ Dein Trace steht bereits in der Warteschlange — bitte warten."
-        busy = _TRACE_RUNNING or not _TRACE_QUEUE.empty()
+            return (
+                "⏳ Dein Trace steht bereits in der Warteschlange — "
+                "bitte auf die Antwort warten."
+            )
+        # Honest busy: another job running or already waiting (not Queue.empty()).
+        busy = _TRACE_RUNNING or _QUEUE_DEPTH > 0
         _PENDING_REQUESTERS.add(requester_id)
+        _QUEUE_DEPTH += 1
+        # M1: depth/pending/put atomic under the same lock (unbounded queue → put never blocks).
+        _TRACE_QUEUE.put(job)
+        depth_now = _QUEUE_DEPTH
+        _STATS["queued_total"] = int(_STATS.get("queued_total") or 0) + 1
+        queued_total = _STATS["queued_total"]
 
-    _TRACE_QUEUE.put(job)
     _ensure_trace_dispatcher()
+    logger.info(
+        f"Trace: queued dest={dest_label} requester={requester_id} "
+        f"busy={busy} depth={depth_now} total={queued_total}"
+    )
 
     if busy:
         return (
             f"⏳ Trace zu {dest_label} in Warteschlange — "
-            "bitte ~65s nach Abschluss der laufenden Trace warten."
+            "bitte ~60s Pause nach dem laufenden Trace warten."
         )
-    return f"🔍 Trace zu {dest_label} gestartet — Bitte ~30s warten."
+    return f"🔍 Trace zu {dest_label} gestartet — Bitte ~60s warten."
 
 
 def trace_help_text() -> str:
