@@ -18,7 +18,7 @@ Notable changes for Hessenbot (Meshhessen). Format inspired by [Keep a Changelog
 
 ### Fixed
 
-- **!trace Queue/Timeout (#134 Phase A):** Hard-Timeout um `run_traceroute`/`waitForTraceRoute` mit Fehler-DM; Queue-Watchdog räumt hängende Jobs und Flags (`_TRACE_RUNNING` / `_PENDING_REQUESTERS`) und startet den Dispatcher neu; „in Warteschlange … ~65s“ nur wenn wirklich busy (zuverlässige Queue-Tiefe statt `Queue.empty()`); Zähler/Logs für queued/running/last success|fail
+- **!trace Queue/Timeout (#134 Phase A):** Hard-Timeout um `run_traceroute`/`waitForTraceRoute` mit Fehler-DM; Queue-Watchdog räumt hängende Jobs und Flags (`_TRACE_RUNNING` / `_PENDING_REQUESTERS`) und startet den Dispatcher neu; strikt seriell (ein Trace gleichzeitig, Radio-Lock); Firmware-Cooldown 30s zwischen Sends (`cooldownMs`); „in Warteschlange … ~30s“ nur wenn wirklich busy; Zähler/Logs für queued/running/last success|fail
 - **Lagebild Traceroute-Kette:** Antwort-Paket als Hin `to+route+from` (wie DM), nicht `from→route→to`; identischer Rückweg eine Kante je Paar; abweichender Rückweg nur Extra-Kanten
 - **Lagebild Vektor-Proxy:** native Kacheln max. z11 (kein öffentlicher z14-Abzug); 429-Backoff wie Raster; Gzip-Inflate mit Größenlimit; nur Basemap/OpenMapTiles auf Style-Host; Style-Cache bei Offline
 - **Lagebild Vektorkarte leer/grün:** MapLibre-Worker braucht absolute Kachel-URLs (`transformRequest`); Phosphor behält Helligkeitskontrast; nach wiederholten echten Tile-Fehlern (HTTP/Netz, kein Abort) Fallback auf Raster/Radar

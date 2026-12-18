@@ -26,12 +26,16 @@ trap_list_trace = ("trace",)
 
 _UNK_SNR = -128
 _TRACE_HOP_LIMIT = 7
-_TRACE_INTERFACE_COOLDOWN_S = 65.0
+# Firmware TraceRouteModule.h: cooldownMs = 30000. Exceeding it → silent local drop (no mesh TX).
+# Chris: ≥30s between sends. Match firmware exactly (not the old ~65s heuristic).
+_TRACE_INTERFACE_COOLDOWN_S = 30.0
 _TRACE_RESULT_MIN_GAP_S = 5.0  # min seconds after job start before result DM (after ack)
 # meshtastic waitForTraceRoute ≈ expireTimeout(20s) * waitFactor(≤hop_limit); hard cap above that.
 _TRACE_HARD_TIMEOUT_S = float(20 * _TRACE_HOP_LIMIT + 40)  # 180s
 _TRACE_STUCK_AFTER_S = _TRACE_HARD_TIMEOUT_S + 30.0  # watchdog slack
 _TRACE_WATCHDOG_INTERVAL_S = 15.0
+# Extra join after hard-timeout unblock so the next queue job cannot overlap radio I/O.
+_TRACE_RADIO_DRAIN_S = _TRACE_INTERFACE_COOLDOWN_S + 10.0
 
 # ROUTING_APP NAK reasons we map to short DE hints (unknown → raw reason).
 _ROUTING_ERROR_HINTS: Dict[str, str] = {
@@ -72,6 +76,8 @@ _DISPATCHER_STARTED = False
 _DISPATCHER_THREAD: Optional[threading.Thread] = None
 _WATCHDOG_STARTED = False
 _INTERFACE_LAST_TRACE_START: Dict[int, float] = {}
+# Mutual exclusion for radio traceroute I/O (queue is serial; this guards hard-timeout workers).
+_RADIO_LOCK = threading.Lock()
 
 # Counters / last outcomes (for logs; Phase B may surface these in ACP).
 _STATS: Dict[str, Any] = {
@@ -325,68 +331,81 @@ def _try_unblock_wait_for_traceroute(node_int: int) -> None:
 
 
 def run_traceroute(dest_id: int, node_int: int, channel: int, hop_limit: int = _TRACE_HOP_LIMIT) -> str:
-    """Blocking traceroute on the radio interface (call from a worker thread)."""
+    """Blocking traceroute on the radio interface (one at a time; call via the queue worker)."""
     import modules.system as sys
 
-    interface = sys.__dict__.get(f"interface{node_int}")
-    if interface is None:
-        return f"Trace: Interface {node_int} nicht verbunden."
+    # Never allow overlapping radio traceroute I/O (firmware + airtime).
+    if not _RADIO_LOCK.acquire(blocking=False):
+        logger.error(
+            f"Trace: concurrent run_traceroute blocked dest={dest_id} node_int={node_int}"
+        )
+        return "Trace: Interner Fehler (gleichzeitiger Trace blockiert)."
 
-    dest = decimal_to_hex(dest_id)
-    captured: Dict[str, Any] = {}
+    try:
+        interface = sys.__dict__.get(f"interface{node_int}")
+        if interface is None:
+            return f"Trace: Interface {node_int} nicht verbunden."
 
-    def on_response(p: dict):
-        captured["packet"] = p
+        dest = decimal_to_hex(dest_id)
+        captured: Dict[str, Any] = {}
+
+        def on_response(p: dict):
+            captured["packet"] = p
+            try:
+                interface._acknowledgment.receivedTraceRoute = True
+            except Exception:
+                pass
+            try:
+                from modules.mesh_store.ingest import try_ingest_after_dedup
+
+                try_ingest_after_dedup(p)
+            except Exception:
+                pass
+
+        route_msg = mesh_pb2.RouteDiscovery()
+        node_count = len(interface.nodes) if interface.nodes else 0
+        wait_factor = max(1, min(max(node_count - 1, 0), hop_limit))
+
+        # Cooldown clock: mark at send time (firmware lastTraceRouteTime semantics).
+        _mark_interface_trace_started(node_int)
+
+        sent = interface.sendData(
+            route_msg,
+            destinationId=dest,
+            portNum=portnums_pb2.PortNum.TRACEROUTE_APP,
+            wantResponse=True,
+            onResponse=on_response,
+            channelIndex=channel,
+            hopLimit=hop_limit,
+        )
         try:
-            interface._acknowledgment.receivedTraceRoute = True
+            from modules.link_status import record_outbound
+
+            record_outbound(node_int)
         except Exception:
             pass
         try:
-            from modules.mesh_store.ingest import try_ingest_after_dedup
+            from_id = sys.__dict__.get(f"myNodeNum{node_int}")
+            dest_int = int(dest_id)
+            from modules.mesh_store.ingest import ingest_own_tx
+            from modules.system import _extract_mesh_packet_id
 
-            try_ingest_after_dedup(p)
+            if from_id:
+                ingest_own_tx(
+                    from_id=int(from_id),
+                    to_id=dest_int,
+                    port="TRACEROUTE",
+                    packet_id=_extract_mesh_packet_id(sent),
+                    node_int=node_int,
+                    want_response=1,
+                )
         except Exception:
             pass
+        interface.waitForTraceRoute(wait_factor)
 
-    route_msg = mesh_pb2.RouteDiscovery()
-    node_count = len(interface.nodes) if interface.nodes else 0
-    wait_factor = max(1, min(max(node_count - 1, 0), hop_limit))
-
-    sent = interface.sendData(
-        route_msg,
-        destinationId=dest,
-        portNum=portnums_pb2.PortNum.TRACEROUTE_APP,
-        wantResponse=True,
-        onResponse=on_response,
-        channelIndex=channel,
-        hopLimit=hop_limit,
-    )
-    try:
-        from modules.link_status import record_outbound
-
-        record_outbound(node_int)
-    except Exception:
-        pass
-    try:
-        from_id = sys.__dict__.get(f"myNodeNum{node_int}")
-        dest_int = int(dest_id)
-        from modules.mesh_store.ingest import ingest_own_tx
-        from modules.system import _extract_mesh_packet_id
-
-        if from_id:
-            ingest_own_tx(
-                from_id=int(from_id),
-                to_id=dest_int,
-                port="TRACEROUTE",
-                packet_id=_extract_mesh_packet_id(sent),
-                node_int=node_int,
-                want_response=1,
-            )
-    except Exception:
-        pass
-    interface.waitForTraceRoute(wait_factor)
-
-    return format_traceroute_packet(captured.get("packet"), node_int, dest_id)
+        return format_traceroute_packet(captured.get("packet"), node_int, dest_id)
+    finally:
+        _RADIO_LOCK.release()
 
 
 def _exception_to_trace_result(dest_label: str, exc: BaseException) -> str:
@@ -445,7 +464,7 @@ def _record_job_outcome(job: _TraceJob, result: str, *, timed_out: bool = False)
 
 
 def _wait_interface_cooldown(node_int: int) -> None:
-    """Block until this interface may trigger the next traceroute (65s minimum interval)."""
+    """Block until ≥30s since last traceroute send on this interface (firmware cooldownMs)."""
     while True:
         with _STATE_LOCK:
             last = _INTERFACE_LAST_TRACE_START.get(node_int, 0.0)
@@ -456,6 +475,7 @@ def _wait_interface_cooldown(node_int: int) -> None:
 
 
 def _mark_interface_trace_started(node_int: int) -> None:
+    """Record traceroute send time for the inter-send cooldown."""
     with _STATE_LOCK:
         _INTERFACE_LAST_TRACE_START[node_int] = time.monotonic()
 
@@ -476,11 +496,15 @@ def _send_trace_result_dm(job: _TraceJob, result: str) -> None:
         send_message(result, job.channel, job.requester_id, job.node_int)
 
 
-def _run_traceroute_with_hard_timeout(job: _TraceJob, dest_label: str) -> Tuple[str, bool]:
+def _run_traceroute_with_hard_timeout(
+    job: _TraceJob, dest_label: str
+) -> Tuple[str, bool, Optional[threading.Thread]]:
     """
     Run run_traceroute with a hard wall-clock timeout.
 
-    Returns (result_text, timed_out). On timeout always returns a DE error string.
+    Returns (result_text, timed_out, lingering_worker).
+    On timeout always returns a DE error string; caller must drain lingering_worker
+    before the next traceroute so radio I/O never overlaps.
     """
     box: Dict[str, Any] = {}
 
@@ -517,14 +541,27 @@ def _run_traceroute_with_hard_timeout(job: _TraceJob, dest_label: str) -> Tuple[
         return (
             f"Trace zu {dest_label}: Zeitüberschreitung (keine Antwort).",
             True,
+            t,
         )
     result = box.get("result")
     if not isinstance(result, str) or not result.strip():
         return (
             f"Trace zu {dest_label}: Zeitüberschreitung (keine Antwort).",
             True,
+            None,
         )
-    return result, False
+    return result, False, None
+
+
+def _drain_radio_worker(worker: Optional[threading.Thread], dest_label: str) -> None:
+    """Join a timed-out radio worker so the next queued traceroute cannot overlap."""
+    if worker is None:
+        return
+    worker.join(timeout=_TRACE_RADIO_DRAIN_S)
+    if worker.is_alive():
+        logger.error(
+            f"Trace: radio worker still alive after drain dest={dest_label}"
+        )
 
 
 def _run_trace_job(job: _TraceJob, epoch: int) -> None:
@@ -532,31 +569,35 @@ def _run_trace_job(job: _TraceJob, epoch: int) -> None:
 
     job_started = time.monotonic()
     dest_label = _node_label(job.dest_id, job.node_int)
-    result, timed_out = _run_traceroute_with_hard_timeout(job, dest_label)
-    with _STATE_LOCK:
-        aborted = epoch != _JOB_EPOCH
-    if aborted:
-        logger.info(
-            f"Trace: drop late result after recovery dest={dest_label} "
-            f"requester={job.requester_id}"
-        )
-        return
-    _record_job_outcome(job, result, timed_out=timed_out)
-    min_gap = max(
-        _TRACE_RESULT_MIN_GAP_S,
-        float(getattr(st, "responseDelay", 0.7) or 0) + 3.0,
-    )
-    elapsed = time.monotonic() - job_started
-    if elapsed < min_gap:
-        time.sleep(min_gap - elapsed)
-    with _STATE_LOCK:
-        aborted = epoch != _JOB_EPOCH
-    if aborted:
-        return
+    result, timed_out, lingering = _run_traceroute_with_hard_timeout(job, dest_label)
     try:
-        _send_trace_result_dm(job, result)
-    except Exception as e:
-        logger.error(f"Trace: DM send failed requester={job.requester_id}: {e}")
+        with _STATE_LOCK:
+            aborted = epoch != _JOB_EPOCH
+        if aborted:
+            logger.info(
+                f"Trace: drop late result (epoch advanced) dest={dest_label} "
+                f"requester={job.requester_id}"
+            )
+            return
+        _record_job_outcome(job, result, timed_out=timed_out)
+        min_gap = max(
+            _TRACE_RESULT_MIN_GAP_S,
+            float(getattr(st, "responseDelay", 0.7) or 0) + 3.0,
+        )
+        elapsed = time.monotonic() - job_started
+        if elapsed < min_gap:
+            time.sleep(min_gap - elapsed)
+        with _STATE_LOCK:
+            aborted = epoch != _JOB_EPOCH
+        if aborted:
+            return
+        try:
+            _send_trace_result_dm(job, result)
+        except Exception as e:
+            logger.error(f"Trace: DM send failed requester={job.requester_id}: {e}")
+    finally:
+        # After DM: hold the queue until radio I/O from a timed-out worker is gone.
+        _drain_radio_worker(lingering, dest_label)
 
 
 def _dispatcher_alive_unlocked() -> bool:
@@ -705,7 +746,7 @@ def _trace_dispatcher_loop() -> None:
                 _JOB_STARTED_MONO = time.monotonic()
                 _CURRENT_JOB = job
                 epoch = _JOB_EPOCH
-            _mark_interface_trace_started(job.node_int)
+            # Send timestamp is marked inside run_traceroute (at sendData).
             logger.info(
                 f"Trace: running dest={job.dest_id} requester={job.requester_id} "
                 f"queue_depth={_QUEUE_DEPTH}"
@@ -855,7 +896,7 @@ def start_traceroute_to_requester(
     if busy:
         return (
             f"⏳ Trace zu {dest_label} in Warteschlange — "
-            "bitte ~65s nach Abschluss der laufenden Trace warten."
+            "bitte ~30s Pause nach dem laufenden Trace warten."
         )
     return f"🔍 Trace zu {dest_label} gestartet — Bitte ~30s warten."
 

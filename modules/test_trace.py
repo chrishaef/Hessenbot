@@ -154,6 +154,13 @@ class TestTraceQueueAndTimeout(unittest.TestCase):
         cls.trace = trace
 
     def setUp(self):
+        # Let a previous test's dispatcher finish before bumping _JOB_EPOCH.
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            st = self.trace.get_trace_runtime_stats()
+            if not st["running"] and int(st["queue_depth"] or 0) == 0:
+                break
+            time.sleep(0.02)
         self.trace._reset_trace_runtime_for_tests()
         self._dms: list = []
         self._label = patch.object(
@@ -170,6 +177,8 @@ class TestTraceQueueAndTimeout(unittest.TestCase):
         self._cooldown = patch.object(self.trace, "_wait_interface_cooldown")
         self._mark = patch.object(self.trace, "_mark_interface_trace_started")
         self._gap = patch.object(self.trace, "_TRACE_RESULT_MIN_GAP_S", 0.0)
+        # Fast radio drain between tests; production uses ~40s.
+        self._drain = patch.object(self.trace, "_TRACE_RADIO_DRAIN_S", 0.05)
         # Skip short result-gap sleeps; keep long sleeps (hang simulations) real.
         # Patching time.sleep affects the shared time module — be selective.
         _real_sleep = time.sleep
@@ -193,6 +202,7 @@ class TestTraceQueueAndTimeout(unittest.TestCase):
         self._cooldown.start()
         self._mark.start()
         self._gap.start()
+        self._drain.start()
         self._sleep.start()
         self._watchdog.start()
         self.addCleanup(self._label.stop)
@@ -201,6 +211,7 @@ class TestTraceQueueAndTimeout(unittest.TestCase):
         self.addCleanup(self._cooldown.stop)
         self.addCleanup(self._mark.stop)
         self.addCleanup(self._gap.stop)
+        self.addCleanup(self._drain.stop)
         self.addCleanup(self._sleep.stop)
         self.addCleanup(self._watchdog.stop)
         self.addCleanup(self.trace._reset_trace_runtime_for_tests)
@@ -250,7 +261,7 @@ class TestTraceQueueAndTimeout(unittest.TestCase):
             )
             self.assertIn("gestartet", ack1)
             self.assertIn("Warteschlange", ack2)
-            self.assertIn("~65s", ack2)
+            self.assertIn("~30s", ack2)
             release.set()
             self.assertTrue(
                 self._wait_for(
@@ -266,16 +277,23 @@ class TestTraceQueueAndTimeout(unittest.TestCase):
 
     def test_hard_timeout_sends_error_dm(self):
         started = threading.Event()
+        # Hang without holding the test for 30s: unblock path ends the worker.
+        stop = threading.Event()
 
         def hang_forever(*_a, **_k):
             started.set()
-            # Real sleep (not modules.trace.time.sleep) so hard-timeout can fire.
-            time.sleep(30)
+            while not stop.wait(0.05):
+                pass
             return "should-not-appear"
+
+        def unblock(_node_int):
+            stop.set()
 
         with patch.object(self.trace, "_TRACE_HARD_TIMEOUT_S", 0.15), patch.object(
             self.trace, "run_traceroute", side_effect=hang_forever
-        ), patch.object(self.trace, "_try_unblock_wait_for_traceroute"):
+        ), patch.object(
+            self.trace, "_try_unblock_wait_for_traceroute", side_effect=unblock
+        ):
             ack = self.trace.start_traceroute_to_requester(
                 dest_id=0x2, requester_id=0xA, node_int=1, channel=0
             )
@@ -291,8 +309,86 @@ class TestTraceQueueAndTimeout(unittest.TestCase):
             stats = self.trace.get_trace_runtime_stats()
             self.assertGreaterEqual(int(stats["timeouts"] or 0), 1)
             self.assertTrue(
-                self._wait_for(lambda: not self.trace.get_trace_runtime_stats()["running"])
+                self._wait_for(
+                    lambda: not self.trace.get_trace_runtime_stats()["running"]
+                )
             )
+
+    def test_cooldown_matches_firmware_30s(self):
+        self.assertEqual(self.trace._TRACE_INTERFACE_COOLDOWN_S, 30.0)
+
+    def test_traces_run_serially_never_concurrent(self):
+        active = 0
+        max_active = 0
+        lock = threading.Lock()
+        release_first = threading.Event()
+        entered_first = threading.Event()
+
+        def serial_trace(dest_id, *_a, **_k):
+            nonlocal active, max_active
+            with lock:
+                active += 1
+                max_active = max(max_active, active)
+            try:
+                if int(dest_id) == 0x2:
+                    entered_first.set()
+                    release_first.wait(timeout=2.0)
+                return f"🔍 Trace → N{int(dest_id):08x}\nDirektverbindung (0 Hops)"
+            finally:
+                with lock:
+                    active -= 1
+
+        with patch.object(self.trace, "_TRACE_HARD_TIMEOUT_S", 30.0), patch(
+            "modules.trace.run_traceroute", side_effect=serial_trace
+        ):
+            self.trace.start_traceroute_to_requester(
+                dest_id=0x2, requester_id=0xA, node_int=1, channel=0
+            )
+            self.assertTrue(self._wait_for(entered_first.is_set, timeout=2.0))
+            with lock:
+                self.assertEqual(active, 1)
+            self.trace.start_traceroute_to_requester(
+                dest_id=0x3, requester_id=0xB, node_int=1, channel=0
+            )
+            # First still blocked: second must be queued, not overlapping.
+            time.sleep(0.15)
+            with lock:
+                self.assertEqual(active, 1)
+                self.assertEqual(max_active, 1)
+            release_first.set()
+            self.assertTrue(
+                self._wait_for(
+                    lambda: (
+                        not self.trace.get_trace_runtime_stats()["running"]
+                        and self.trace.get_trace_runtime_stats()["pending_requesters"]
+                        == 0
+                    )
+                )
+            )
+        self.assertEqual(max_active, 1)
+        self.assertGreaterEqual(
+            int(self.trace.get_trace_runtime_stats()["queued_total"] or 0), 2
+        )
+
+    def test_radio_lock_blocks_concurrent_run_traceroute(self):
+        held = threading.Event()
+        release = threading.Event()
+
+        def hold_lock():
+            self.assertTrue(self.trace._RADIO_LOCK.acquire(blocking=False))
+            held.set()
+            release.wait(timeout=2.0)
+            self.trace._RADIO_LOCK.release()
+
+        t = threading.Thread(target=hold_lock, daemon=True)
+        t.start()
+        self.assertTrue(self._wait_for(held.is_set))
+        try:
+            msg = self.trace.run_traceroute(0x2, 1, 0)
+            self.assertIn("gleichzeitiger Trace blockiert", msg)
+        finally:
+            release.set()
+            t.join(timeout=2.0)
 
     def test_stuck_queue_watchdog_recovers_and_replies(self):
         # Simulate orphaned running state with dead dispatcher bookkeeping.
