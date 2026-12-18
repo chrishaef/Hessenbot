@@ -22,6 +22,8 @@ from modules.mesh_store import (
     ObservationRecord,
     SchemaTooNewError,
     TelemetryRecord,
+    TracerouteJobRecord,
+    TracerouteJobUpdate,
     TracerouteRecord,
     config_from_module_settings,
 )
@@ -470,6 +472,86 @@ class MeshStoreSchemaTests(unittest.TestCase):
             finally:
                 conn.close()
 
+    def test_migrate_v6_to_v7_creates_traceroute_jobs(self) -> None:
+        """M1: schema_version=6 without traceroute_jobs → migrate adds table+indexes."""
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "mesh_store.db")
+            conn = connect_db(path)
+            try:
+                migrate(conn)
+                self.assertEqual(read_schema_version(conn), SCHEMA_VERSION)
+                conn.execute("DROP TABLE IF EXISTS traceroute_jobs")
+                conn.execute(
+                    "UPDATE schema_meta SET value='6' WHERE key='schema_version'"
+                )
+                conn.commit()
+                tables = {
+                    r[0]
+                    for r in conn.execute(
+                        "SELECT name FROM sqlite_master WHERE type='table'"
+                    ).fetchall()
+                }
+                self.assertNotIn("traceroute_jobs", tables)
+                self.assertEqual(read_schema_version(conn), 6)
+
+                ver = migrate(conn)
+                self.assertEqual(ver, SCHEMA_VERSION)
+                self.assertEqual(read_schema_version(conn), SCHEMA_VERSION)
+                tables = {
+                    r[0]
+                    for r in conn.execute(
+                        "SELECT name FROM sqlite_master WHERE type='table'"
+                    ).fetchall()
+                }
+                self.assertIn("traceroute_jobs", tables)
+                cols = {
+                    str(r[1])
+                    for r in conn.execute("PRAGMA table_info(traceroute_jobs)").fetchall()
+                }
+                for name in (
+                    "id",
+                    "ts_enqueued",
+                    "ts_started",
+                    "ts_finished",
+                    "status",
+                    "dest_id",
+                    "requester_id",
+                    "node_int",
+                    "channel",
+                    "source",
+                    "fail_reason",
+                    "result_text",
+                    "path_id",
+                ):
+                    self.assertIn(name, cols)
+                indexes = {
+                    r[0]
+                    for r in conn.execute(
+                        "SELECT name FROM sqlite_master WHERE type='index'"
+                    ).fetchall()
+                }
+                self.assertIn("idx_tr_jobs_enqueued", indexes)
+                self.assertIn("idx_tr_jobs_status_ts", indexes)
+                self.assertIn("idx_tr_jobs_requester_ts", indexes)
+
+                # Idempotent: force v6 again with table present; migrate must keep DDL.
+                conn.execute(
+                    "INSERT INTO traceroute_jobs("
+                    "ts_enqueued, status, dest_id, requester_id, node_int, channel, source"
+                    ") VALUES (?,?,?,?,?,?,?)",
+                    (time.time(), "queued", 1, 2, 1, 0, "mesh"),
+                )
+                conn.execute(
+                    "UPDATE schema_meta SET value='6' WHERE key='schema_version'"
+                )
+                conn.commit()
+                migrate(conn)
+                self.assertEqual(read_schema_version(conn), SCHEMA_VERSION)
+                n = conn.execute("SELECT COUNT(*) FROM traceroute_jobs").fetchone()[0]
+                self.assertEqual(int(n), 1)
+            finally:
+                conn.close()
+
 
 class MeshStoreQueueTests(unittest.TestCase):
     def tearDown(self) -> None:
@@ -595,6 +677,168 @@ class MeshStoreQueueTests(unittest.TestCase):
             else:
                 self.fail("writer did not flush in time")
             store.stop()
+
+    def test_traceroute_job_update_flush(self) -> None:
+        """M2: Create → queued→running→ok/fail via writer; truncate + path_id persist."""
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "mesh_store.db")
+            store = MeshStore(
+                MeshStoreConfig(
+                    enabled=True,
+                    db_path=path,
+                    flush_interval_s=0.05,
+                    batch_size=10,
+                )
+            )
+            self.assertTrue(store.start())
+            now = time.time()
+            ok_job = store.create_traceroute_job(
+                TracerouteJobRecord(
+                    ts_enqueued=now,
+                    status="queued",
+                    dest_id=0x111,
+                    requester_id=0x222,
+                    node_int=1,
+                    channel=0,
+                    source="acp",
+                )
+            )
+            fail_job = store.create_traceroute_job(
+                TracerouteJobRecord(
+                    ts_enqueued=now + 0.01,
+                    status="queued",
+                    dest_id=0x333,
+                    requester_id=0x444,
+                    node_int=1,
+                    channel=1,
+                    source="mesh",
+                )
+            )
+            self.assertIsNotNone(ok_job)
+            self.assertIsNotNone(fail_job)
+
+            self.assertTrue(
+                store.enqueue_traceroute(
+                    TracerouteRecord(
+                        ts=now,
+                        from_id=0x111,
+                        to_id=0x222,
+                        route_json="[1,2]",
+                        route_back_json="[2,1]",
+                    )
+                )
+            )
+            path_id: Optional[int] = None
+            deadline = time.time() + 3.0
+            while time.time() < deadline:
+                conn = store.connect_readonly()
+                try:
+                    row = conn.execute(
+                        "SELECT id FROM traceroute_paths ORDER BY id DESC LIMIT 1"
+                    ).fetchone()
+                finally:
+                    conn.close()
+                if row is not None:
+                    path_id = int(row["id"])
+                    break
+                time.sleep(0.05)
+            else:
+                self.fail("traceroute_paths row did not flush in time")
+            assert path_id is not None
+
+            ts_started = now + 1.0
+            ts_finished_ok = now + 2.0
+            ts_finished_fail = now + 2.5
+            long_result = "R" * 4200
+            long_fail = "F" * 200
+            self.assertTrue(
+                store.enqueue_traceroute_job_update(
+                    TracerouteJobUpdate(
+                        job_id=int(ok_job),
+                        status="running",
+                        ts_started=ts_started,
+                    )
+                )
+            )
+            self.assertTrue(
+                store.enqueue_traceroute_job_update(
+                    TracerouteJobUpdate(
+                        job_id=int(ok_job),
+                        status="ok",
+                        ts_finished=ts_finished_ok,
+                        result_text=long_result,
+                        path_id=path_id,
+                    )
+                )
+            )
+            self.assertTrue(
+                store.enqueue_traceroute_job_update(
+                    TracerouteJobUpdate(
+                        job_id=int(fail_job),
+                        status="running",
+                        ts_started=ts_started,
+                    )
+                )
+            )
+            self.assertTrue(
+                store.enqueue_traceroute_job_update(
+                    TracerouteJobUpdate(
+                        job_id=int(fail_job),
+                        status="fail",
+                        ts_finished=ts_finished_fail,
+                        fail_reason=long_fail,
+                        result_text="timeout",
+                    )
+                )
+            )
+
+            deadline = time.time() + 3.0
+            ok_row = fail_row = None
+            while time.time() < deadline:
+                conn = store.connect_readonly()
+                try:
+                    ok_row = conn.execute(
+                        "SELECT status, ts_started, ts_finished, result_text, path_id, "
+                        "fail_reason, source, dest_id FROM traceroute_jobs WHERE id=?",
+                        (int(ok_job),),
+                    ).fetchone()
+                    fail_row = conn.execute(
+                        "SELECT status, ts_started, ts_finished, fail_reason, "
+                        "result_text, source FROM traceroute_jobs WHERE id=?",
+                        (int(fail_job),),
+                    ).fetchone()
+                finally:
+                    conn.close()
+                if (
+                    ok_row is not None
+                    and fail_row is not None
+                    and str(ok_row["status"]) == "ok"
+                    and str(fail_row["status"]) == "fail"
+                ):
+                    break
+                time.sleep(0.05)
+            else:
+                self.fail("traceroute_job_update did not flush in time")
+            store.stop()
+
+            assert ok_row is not None and fail_row is not None
+            self.assertEqual(str(ok_row["status"]), "ok")
+            self.assertEqual(str(ok_row["source"]), "acp")
+            self.assertEqual(int(ok_row["dest_id"]), 0x111)
+            self.assertAlmostEqual(float(ok_row["ts_started"]), ts_started, places=2)
+            self.assertAlmostEqual(float(ok_row["ts_finished"]), ts_finished_ok, places=2)
+            self.assertEqual(str(ok_row["result_text"]), "R" * 4000)
+            self.assertEqual(int(ok_row["path_id"]), path_id)
+            self.assertIsNone(ok_row["fail_reason"])
+
+            self.assertEqual(str(fail_row["status"]), "fail")
+            self.assertEqual(str(fail_row["source"]), "mesh")
+            self.assertAlmostEqual(float(fail_row["ts_started"]), ts_started, places=2)
+            self.assertAlmostEqual(
+                float(fail_row["ts_finished"]), ts_finished_fail, places=2
+            )
+            self.assertEqual(str(fail_row["fail_reason"]), "F" * 160)
+            self.assertEqual(str(fail_row["result_text"]), "timeout")
 
     def test_writer_survives_flush_error(self) -> None:
         with tempfile.TemporaryDirectory() as td:
