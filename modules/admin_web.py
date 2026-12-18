@@ -640,9 +640,9 @@ def create_app(
         except (TypeError, ValueError):
             radius_km = 75
         try:
-            detail = int(request.args.get("detail", "50"))
+            detail = int(request.args.get("detail", "100"))
         except (TypeError, ValueError):
-            detail = 50
+            detail = 100
         include_mqtt = request.args.get("include_mqtt", "0") in ("1", "true", "True")
         center_arg = (request.args.get("center") or "").strip().lower()
         center_mode = center_arg if center_arg in ("bot", "region") else None

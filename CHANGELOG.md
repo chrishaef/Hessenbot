@@ -14,6 +14,7 @@ Notable changes for Hessenbot (Meshhessen). Format inspired by [Keep a Changelog
 
 ### Fixed
 
+- **Lagebild Detail-Regler:** toten Detail-Slider aus der Steuerung entfernt (fest Detail 100); zugehörige Prefs/CSS-Stufen/JS-Tier-Helfer aufgeräumt; API-Default `detail=100`; Cache-Bust `lagebild.css?v=22`, `lagebild-geo.js?v=16`, `lagebild-vector-layers.js?v=15`, `lagebild-radar.js?v=29`
 - **ACP Node-Suche (Mesh-DM / Group-DM):** Keine volle NodeDB-Liste unter leerem Suchfeld; Nodes nur per Suche/Filter (Group-DM: Gruppen bleiben sichtbar; Mesh-DM: NodeDB-Treffer gedeckelt); toter Mesh-DM `dest-picker`-CSS-Rest entfernt; Cache-Bust `mesh-chat.js?v=25`, `group-dm.js?v=4`, `style.css?v=43`
 - **ACP UI (#131/#129/#130 + Audit-M):** Admin-NodeDB / Mesh-Admin-NodeDB / Banliste ohne Mittenumbrüche (`cell-*` + nowrap + horizontal scroll); Mesh-DM- und Group-DM-Sidebar-Listen füllen die Box-Höhe per Flex; News- und Alert-Text-Editor `rows=9` mit Resize-Grenze (`admin-text-editor`); Cache-Bust `style.css?v=42`
 - **Highfly (#128):** OpenSky-Zuordnung über horizontalen Abstand + Höhe (engere Box, max. ~20 km, `icao24`-Stabilität); kein Blind-Match bei nur einem Flugzeug mehr; Alert mit ShortName + Hex, Vel in km/h, `Land:` = Registrierungsland; typische Route `From:… To:…` per adsbdb (Callsign, nur Anzeige, nicht in DB); fehlende Callsigns/404 still; GPS-Spike-/Absurd-Filter; 30‑Min-Throttle ohne Early-Return
@@ -25,14 +26,14 @@ Notable changes for Hessenbot (Meshhessen). Format inspired by [Keep a Changelog
 
 - **ACP Traceroute**: Zielwahl per NodeDB-Suche/Autocomplete (wie Mesh-DM); Interface-Auswahl entfernt (ein Interface pro Bot); Historie mit LoRa/MQTT-Badges + Hop-Zahl; Detail mit Node-Badges, SNR und Transport-Icons je Hop
 - **Lagebild Tile User-Agent**: Default `tileUserAgent` / Runtime-Fallback jetzt `hessenbot-v1.0` (ACL-Präfix `hessenbot-v` + Version); leere Config bleibt Fallback. Live-`config.ini` ggf. per ACP anpassen
-- **Lagebild Phosphor**: CRT-Look wie Meshhessen-Client (dunkles Land mit Wald/Park-Abstufung, helle Straßen nahe Rampenende `#4ae8a8`, Labels mit Halo, Mindestbreite z8–10); Gebäude/POI/Schilde/dichte Road-Labels aus; CRT-Ebenenlogik überschreibt Mute nicht; Phosphor aus OSM-Basis; Karte-% = `brightness` auf Basemap (Nodes voll); Detail-Regler entfernt (fest 100)
+- **Lagebild Phosphor**: CRT-Look wie Meshhessen-Client (dunkles Land mit Wald/Park-Abstufung, helle Straßen nahe Rampenende `#4ae8a8`, Labels mit Halo, Mindestbreite z8–10); Gebäude/POI/Schilde/dichte Road-Labels aus; CRT-Ebenenlogik überschreibt Mute nicht; Phosphor aus OSM-Basis; Karte-% = `brightness` auf Basemap (Nodes voll); Detail fest 100 (UI-Regler entfernt)
 - **Lagebild Linien**: Traceroutes als gestrichelter Hop-Pfad (Bot kräftig, mitgehörte fremde TR dünner/blasser); durchgezogen nur Bot↔Node; POSITION/Broadcast nur Marker; Direktfunk-Glow; TX nach Send-Return im Mesh-Store (`packet_id`-Dedup). Schema v4: `direct_rf`/`directed` an Observations, Unique-Index `packet_id`
 - **Lagebild Steuerung**: Historie/Live-Modus entfernt; Anzeigezeit per Regler 1–90 min (Radar-Sweep + Verblassen)
 
 ### Added
 
 - **Antennenpflege:** Node-Besitzer tragen Höhe über Grund, Gewinn, Art (Rundstrahler/Richtantenne mit Öffnungswinkel und Ausrichtung), Platzierung und Zusatzinfo ihrer Antenne ein. Per Funk nur als DM und so kurz wie möglich (`ant h12 g5,5 o`, `ant w60 a270`, `ant r`, `ant z …`, `ant del`; Teiländerungen, dBd-Umrechnung), im Portal unter `/antenne` nach Einmal-Code aus `ant web` (wie Blitzwatch, mit CSRF-Schutz). Lokale DB `data/antenna.db`; Übertragung an den Meshhessen-MQTT-Webadmin (`PUT/DELETE /api/v1/node-antennas/<node>`, Bearer-Token) sofort im Hintergrund und mit Wiederholung samt Backoff. Config `[antenna]` (Default `enabled=False`), Env `HESSENBOT_ANTENNA_API_URL` / `HESSENBOT_ANTENNA_API_TOKEN`; Befehlshilfe, Datenschutzhinweis und ACP-Einstellungen ergänzt
-- **Lagebild Vektorkacheln:** MapLibre (vendored) + Same-Origin-Proxy für Style/MVT/Glyphen/Sprites; Phosphor-Stil hell/dunkel; Detail schaltet Layer-Gruppen; Raster bleibt Fallback wenn Vektor nicht konfiguriert oder der Style scheitert (401/404)
+- **Lagebild Vektorkacheln:** MapLibre (vendored) + Same-Origin-Proxy für Style/MVT/Glyphen/Sprites; Phosphor-Stil hell/dunkel; feste CRT-Layer-Gruppen; Raster bleibt Fallback wenn Vektor nicht konfiguriert oder der Style scheitert (401/404)
 
 ### Fixed
 

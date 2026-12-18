@@ -143,16 +143,7 @@ class LagebildRadarLifecycleTests(unittest.TestCase):
         self.assertTrue(row["parseUrl"])
 
 
-class LagebildDetailAndClusterTests(unittest.TestCase):
-    def test_detail_zero_is_zero_not_default(self) -> None:
-        # Regression: `Number(value) || 50` machte aus 0 % den Default.
-        row = _harness("detail-zero")
-        self.assertEqual(row["before"], 100)
-        self.assertEqual(row["value"], 0)
-        self.assertIn("detail=0", row["url"])
-        self.assertEqual(row["budget"], 20)
-        self.assertEqual(row["nativeZoom"], 9)
-
+class LagebildClusterTests(unittest.TestCase):
     def test_clusters_scale_with_node_count(self) -> None:
         row = _harness("cluster-dynamic")
         # Wenige, verstreute Nodes: nichts wird zusammengefasst
@@ -165,6 +156,7 @@ class LagebildDetailAndClusterTests(unittest.TestCase):
         # Viele Nodes: dichte Gebiete werden zu Regionen-Kringeln
         self.assertEqual(row["manyNames"], ["Rhein-Main", "Knüll"])
         self.assertEqual(row["manyCounts"], [70, 40])
+        self.assertEqual(row["budget100"], 80)
         self.assertLessEqual(row["visibleMany"], row["budget100"])
         # Eine Region klappt komplett ein (kein Hof aus Einzelnodes): alle
         # Mitglieder bis auf den jeweils zuletzt gehörten sind versteckt.
@@ -174,8 +166,7 @@ class LagebildDetailAndClusterTests(unittest.TestCase):
         self.assertTrue(row["latestKept"])
         # Nodes außerhalb des Radius lösen kein Clustering aus
         self.assertEqual(row["farCollapsed"], 0)
-        # Weniger Detail → kleineres Budget → 30 Nodes clustern bereits
-        self.assertEqual(row["budget0"], 20)
+        # Dichte unter Budget: 30 Nodes in Rhein-Main → Kringel
         self.assertEqual(row["tightCollapsed"], 1)
         # Router gehören zum Kringel und werden mitgezählt; der seit Tagen
         # nicht gehörte Router wird ausgeblendet, zählt aber nicht.

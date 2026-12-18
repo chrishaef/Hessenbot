@@ -116,12 +116,6 @@ class RadarGeoPythonTests(unittest.TestCase):
         )
         self.assertLess(far, radius)
 
-    def test_detail_native_zoom_tiers(self) -> None:
-        self.assertEqual(geo.detail_native_zoom_tier(0), 9)
-        self.assertEqual(geo.detail_native_zoom_tier(34), 9)
-        self.assertEqual(geo.detail_native_zoom_tier(50), 10)
-        self.assertEqual(geo.detail_native_zoom_tier(100), 11)
-
     def test_window_minutes_api(self) -> None:
         self.assertEqual(geo.parse_window_seconds(window_min=60), 3600)
         self.assertEqual(geo.parse_window_seconds(window_min=1), 60)
@@ -161,10 +155,6 @@ for (const [lat, rKm, w, h] of cases) {{
   );
   console.log(JSON.stringify({{ lat, rKm, w, h, rpx, z, geo: g.geoRadiusKmAtView(lat, z, rpx) }}));
 }}
-const detailCases = [[0, 9, 0], [34, 9, 0], [35, 10, 1], [69, 10, 1], [70, 11, 2], [100, 11, 2]];
-for (const [d, nz, vt] of detailCases) {{
-  console.log(JSON.stringify({{ detail: d, nz: g.detailNativeZoomTier(d), vt: g.detailVisualTier(d) }}));
-}}
 for (const [lat, lon] of [[51.66, 9.4], [49.4, 8.83], [50.0, 7.77]]) {{
   const o = g.mercatorOffsetKm(lat, lon, 50.53, 9.15);
   console.log(JSON.stringify({{ merc: [lat, lon], east: o.east, north: o.north, gl: g.glZoomForView(7.25) }}));
@@ -184,10 +174,6 @@ for (const [raw, exp] of [[0, 1], [1, 1], [60, 60], [120, 90], [\"x\", 60]]) {{
                 continue
             if "wm" in row:
                 self.assertEqual(geo.clamp_window_minutes(row["raw"]), row["wm"])
-                continue
-            if "nz" in row:
-                self.assertEqual(geo.detail_native_zoom_tier(row["detail"]), row["nz"])
-                self.assertEqual(geo.detail_visual_tier(row["detail"]), row["vt"])
                 continue
             r_px = geo.radar_radius_px(row["w"], row["h"])
             self.assertAlmostEqual(r_px, row["rpx"], places=3)

@@ -56,7 +56,7 @@
     return "other";
   }
 
-  /** Fixed CRT groups (Detail-Regler entfernt): Netz + Orte, kein Gebäude/POI/Label-Salat. */
+  /** Fixed CRT groups: Netz + Orte, kein Gebäude/POI/Label-Salat. */
   function groupsForCrt() {
     return {
       land: true,
@@ -76,12 +76,7 @@
     };
   }
 
-  /** @deprecated Detail-Stufen entfallen; Alias auf CRT-Gruppen. */
-  function groupsForTier(_tier) {
-    return groupsForCrt();
-  }
-
-  function visibilityFor(layer, _tier) {
+  function visibilityFor(layer) {
     var allowed = groupsForCrt();
     var g = groupOf(layer);
     if (!allowed[g]) return "none";
@@ -98,7 +93,6 @@
   var api = {
     groupOf: groupOf,
     groupsForCrt: groupsForCrt,
-    groupsForTier: groupsForTier,
     visibilityFor: visibilityFor,
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;

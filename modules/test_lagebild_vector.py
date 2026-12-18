@@ -468,20 +468,18 @@ const muted = {{id:"building", "source-layer":"building", layout:{{visibility:"n
 const m = {{id:"highway-motorway", "source-layer":"transportation", filter:["==","class","motorway"]}};
 const minor = {{id:"place-other", "source-layer":"place"}};
 console.log(JSON.stringify({{
-  b0: v.visibilityFor(b, 0),
-  b2: v.visibilityFor(b, 2),
-  poi2: v.visibilityFor(poi, 2),
-  muted: v.visibilityFor(muted, 2),
-  road: v.visibilityFor(m, 2),
-  placeMinor: v.visibilityFor(minor, 2),
+  b: v.visibilityFor(b),
+  poi: v.visibilityFor(poi),
+  muted: v.visibilityFor(muted),
+  road: v.visibilityFor(m),
+  placeMinor: v.visibilityFor(minor),
   grpB: v.groupOf(b),
   crtBuilding: v.groupsForCrt().building,
 }}));
 """
         row = json.loads(subprocess.check_output([node, "-e", script], text=True).strip())
-        self.assertEqual(row["b0"], "none")
-        self.assertEqual(row["b2"], "none")
-        self.assertEqual(row["poi2"], "none")
+        self.assertEqual(row["b"], "none")
+        self.assertEqual(row["poi"], "none")
         self.assertEqual(row["muted"], "none")
         self.assertEqual(row["road"], "visible")
         self.assertEqual(row["placeMinor"], "none")

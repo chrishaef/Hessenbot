@@ -13,14 +13,9 @@
   var windowLabel = document.getElementById("lagebild-window-label");
   var mapEl = document.getElementById("lagebild-map-opacity");
   var mapLabel = document.getElementById("lagebild-map-label");
-  var detailEl = document.getElementById("lagebild-detail");
-  var detailLabel = document.getElementById("lagebild-detail-label");
-  // 0 ist ein gültiger Wert — nie `Number(x) || default` (0 wäre falsy → Default).
+  /** Detail-Regler entfernt — fest volle Detailstufe (früher Slider = 100). */
   function detailValue() {
-    if (!detailEl) return 100;
-    var d = Number(detailEl.value);
-    if (!isFinite(d)) return 100;
-    return Math.max(0, Math.min(100, d));
+    return 100;
   }
   var radiusEl = document.getElementById("lagebild-radius");
   var radiusLabel = document.getElementById("lagebild-radius-label");
@@ -45,8 +40,6 @@
     map: null,
     tileLayer: null,
     mapKey: "",
-    detailNativeTier: -1,
-    detailApplyTimer: null,
     pollDebounceTimer: null,
     tileGen: 0,
     pendingOldLayers: [],
@@ -223,15 +216,15 @@
     return bestKm <= REGION_MAX_KM ? best : null;
   }
 
-  // Zielzahl sichtbarer Einzel-Blips: mehr Detail → mehr Einzelnodes (20…80).
+  // Zielzahl sichtbarer Einzel-Blips bei festem Detail 100.
   function clusterBudget() {
-    return Math.round(20 + detailValue() * 0.6);
+    return 80;
   }
 
   // Ab welchem mittleren Node-Abstand (Anteil des Radar-Radius) eine Region als
-  // "überlappt" gilt: 5 % bei vollem Detail, bis 12 % bei Detail 0.
+  // "überlappt" gilt (fester Detail-100-Wert: 5 %).
   function clusterDenseLimit() {
-    return 0.05 + ((100 - detailValue()) / 100) * 0.07;
+    return 0.05;
   }
 
   // Dynamisches Clustering nach Node-Anzahl im Radar:
@@ -412,36 +405,7 @@
   }
 
   function detailNativeZoom() {
-    if (geo) return geo.detailNativeZoomTier(detailValue());
-    var d = detailValue();
-    return d < 35 ? 9 : d < 70 ? 10 : 11;
-  }
-
-  function applyDetailVisuals() {
-    if (!basemap) return;
-    // Raster sharpness class follows the detail slider; vector visibility = CRT groups.
-    basemap.classList.remove(
-      "lagebild-basemap--detail-0",
-      "lagebild-basemap--detail-1",
-      "lagebild-basemap--detail-2"
-    );
-    var d = detailValue();
-    var tier = geo ? geo.detailVisualTier(d) : d < 35 ? 0 : d < 70 ? 1 : 2;
-    basemap.classList.add("lagebild-basemap--detail-" + tier);
-    applyVectorCrtVisibility();
-  }
-
-  function applyDetailNativeZoom() {
-    var zNat = detailNativeZoom();
-    if (state.detailNativeTier === zNat) return;
-    state.detailNativeTier = zNat;
-    if (!state.tileLayer || !state.map) return;
-    if (typeof state.tileLayer.setMaxNativeZoom === "function") {
-      state.tileLayer.setMaxNativeZoom(zNat);
-    } else {
-      state.tileLayer.options.maxNativeZoom = zNat;
-    }
-    state.tileLayer.redraw();
+    return 11;
   }
 
   function schedulePollDebounced() {
@@ -463,7 +427,6 @@
       var q = new URLSearchParams(window.location.search);
       if (q.has("window_min")) prefs.window_min = q.get("window_min");
       if (q.has("radius_km")) prefs.radius_km = q.get("radius_km");
-      if (q.has("detail")) prefs.detail = q.get("detail");
       if (q.has("map_opacity")) prefs.map_opacity = q.get("map_opacity");
       if (q.has("mqtt")) prefs.mqtt = q.get("mqtt");
       if (q.has("center")) prefs.center_bot = q.get("center") === "bot" ? "1" : "0";
@@ -477,7 +440,6 @@
     if (!prefs) return;
     if (windowEl && prefs.window_min != null) windowEl.value = String(prefs.window_min);
     if (radiusEl && prefs.radius_km != null) radiusEl.value = String(prefs.radius_km);
-    if (detailEl && prefs.detail != null) detailEl.value = String(prefs.detail);
     if (mapEl && prefs.map_opacity != null) mapEl.value = String(prefs.map_opacity);
     if (mqttEl && prefs.mqtt != null) mqttEl.checked = prefs.mqtt === "1" || prefs.mqtt === true;
     if (centerBotEl && prefs.center_bot != null) {
@@ -492,7 +454,6 @@
         JSON.stringify({
           window_min: windowMinutes(),
           radius_km: Number(radiusEl && radiusEl.value) || 75,
-          detail: detailValue(),
           // 0 % Karte ist gültig — kein `|| 45` (sonst springt 0 beim Reload auf 45)
           map_opacity: mapEl && isFinite(Number(mapEl.value)) ? Number(mapEl.value) : 45,
           mqtt: mqttEl && mqttEl.checked ? "1" : "0",
@@ -521,7 +482,6 @@
       windowLabel.textContent = "Anzeige " + windowMinutes() + " min";
     }
     if (mapLabel && mapEl) mapLabel.textContent = "Karte " + mapEl.value + " %";
-    if (detailLabel && detailEl) detailLabel.textContent = "Detail " + detailValue() + " %";
     if (radiusLabel && radiusEl) radiusLabel.textContent = "Radius " + radiusEl.value + " km";
     applyMapBrightness();
   }
@@ -822,8 +782,7 @@
 
     var now = Date.now() / 1000;
     var windowS = windowSeconds();
-    var detailPct = detailValue();
-    var showLabels = detailPct >= 35;
+    var showLabels = true;
     var activeKeys = {};
 
     var events = payload.events || [];
@@ -1459,7 +1418,6 @@
     q.set("window_min", String(windowMinutes()));
     q.set("radius_km", String(radiusEl.value || 75));
     q.set("include_mqtt", mqttEl && mqttEl.checked ? "1" : "0");
-    q.set("detail", String(detailValue()));
     if (centerBotEl) q.set("center", centerBotEl.checked ? "bot" : "region");
     return api + "?" + q.toString();
   }
@@ -1587,11 +1545,6 @@
         /* ignore */
       }
     }
-  }
-
-  /** @deprecated Alias — Detail-Stufen entfernt. */
-  function applyVectorDetail() {
-    applyVectorCrtVisibility();
   }
 
   function dropGlMap() {
@@ -1746,12 +1699,12 @@
         state.glStyleOk = true;
         state.vectorFailedAt = 0;
         state.glTileErrors = 0;
-        applyVectorDetail();
+        applyVectorCrtVisibility();
       });
       state.glMap.on("style.load", function () {
         state.glStyleOk = true;
         state.glTileErrors = 0;
-        applyVectorDetail();
+        applyVectorCrtVisibility();
       });
       state.glMap.on("error", onVectorMapError);
       return true;
@@ -1769,7 +1722,7 @@
         /* keep previous style */
       }
     } else {
-      applyVectorDetail();
+      applyVectorCrtVisibility();
     }
     return true;
   }
@@ -1877,7 +1830,6 @@
       state.tileLayer.addTo(state.map);
       state.map.setView([lat, lon], zoom, { animate: false });
       state.mapKey = key;
-      state.detailNativeTier = zNativeMax;
       state.tileGen = mapLife ? mapLife.bumpGen(state.tileGen) : state.tileGen + 1;
       setTimeout(function () {
         if (!state.map) return;
@@ -1900,7 +1852,6 @@
       next.addTo(state.map);
       state.tileLayer = next;
       state.mapKey = key;
-      state.detailNativeTier = zNativeMax;
       if (mapLife) {
         state.pendingOldLayers = mapLife.appendPending(state.pendingOldLayers, oldLayer);
       } else if (oldLayer) {
@@ -2010,7 +1961,7 @@
   }
 
   ["input", "change"].forEach(function (ev) {
-    [windowEl, mapEl, detailEl, radiusEl, mqttEl, centerBotEl].forEach(function (el) {
+    [windowEl, mapEl, radiusEl, mqttEl, centerBotEl].forEach(function (el) {
       if (!el) return;
       el.addEventListener(ev, function () {
         updateLabels();
@@ -2018,12 +1969,6 @@
         if (el === windowEl || el === mqttEl || el === centerBotEl) {
           state.blips = {};
           schedulePoll();
-          return;
-        }
-        if (el === detailEl) {
-          applyDetailVisuals();
-          applyDetailNativeZoom();
-          schedulePollDebounced();
           return;
         }
         if (el === mapEl) {
@@ -2065,8 +2010,7 @@
   }
   applyPrefs(readPrefs());
   updateLabels();
-  applyDetailVisuals();
-  state.detailNativeTier = detailNativeZoom();
+  applyVectorCrtVisibility();
   resize();
   schedulePoll();
   startAnim();
@@ -2085,7 +2029,6 @@
         return r[0];
       });
     },
-    applyDetailVisuals: applyDetailVisuals,
     project: project,
     queryUrl: queryUrl,
     sweepCrossed: sweepCrossed,
@@ -2097,7 +2040,6 @@
     mapIdentity: mapIdentity,
     mapTileTpl: mapTileTpl,
     syncBasemap: syncBasemap,
-    applyVectorDetail: applyVectorDetail,
     applyVectorCrtVisibility: applyVectorCrtVisibility,
     vectorStyleUrl: vectorStyleUrl,
     absolutizeResourceUrl: absolutizeResourceUrl,

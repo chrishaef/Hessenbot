@@ -698,7 +698,7 @@ def map_payload_fields(
     *,
     center: dict,
     radius_km: int,
-    detail: int = 50,
+    detail: int = 100,
     opacity: int = 45,
     settings: Any = None,
 ) -> dict:

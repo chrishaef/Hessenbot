@@ -68,20 +68,6 @@
     return Math.max(WINDOW_MIN_MIN, Math.min(WINDOW_MIN_MAX, Math.round(val)));
   }
 
-  function detailNativeZoomTier(detail) {
-    var d = Math.max(0, Math.min(100, Number(detail) || 0));
-    if (d < 35) return 9;
-    if (d < 70) return 10;
-    return 11;
-  }
-
-  function detailVisualTier(detail) {
-    var d = Math.max(0, Math.min(100, Number(detail) || 0));
-    if (d < 35) return 0;
-    if (d < 70) return 1;
-    return 2;
-  }
-
   var api = {
     MERCATOR_MPP_Z0: MERCATOR_MPP_Z0,
     RADAR_RADIUS_FRAC: RADAR_RADIUS_FRAC,
@@ -100,8 +86,6 @@
     WINDOW_MIN_MAX: WINDOW_MIN_MAX,
     WINDOW_MIN_DEFAULT: WINDOW_MIN_DEFAULT,
     clampWindowMinutes: clampWindowMinutes,
-    detailNativeZoomTier: detailNativeZoomTier,
-    detailVisualTier: detailVisualTier,
   };
 
   if (typeof module !== "undefined" && module.exports) {

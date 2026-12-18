@@ -93,26 +93,6 @@ def parse_window_seconds(*, window_min: Any = None, window_s: Any = None) -> int
     return min(WINDOW_MIN_MAX * 60, sec)
 
 
-def detail_native_zoom_tier(detail: int) -> int:
-    """Discrete native tile ceiling for Detail-% (matches lagebild_tiles.detail_max_zoom bands)."""
-    d = max(0, min(100, int(detail)))
-    if d < 35:
-        return 9
-    if d < 70:
-        return 10
-    return 11
-
-
-def detail_visual_tier(detail: int) -> int:
-    """0=coarse … 2=sharp — CSS class suffix on basemap."""
-    d = max(0, min(100, int(detail)))
-    if d < 35:
-        return 0
-    if d < 70:
-        return 1
-    return 2
-
-
 def project_radar_px(
     lat: float,
     lon: float,

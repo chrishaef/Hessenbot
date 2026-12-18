@@ -107,8 +107,6 @@ function boot() {
     "lagebild-window-label": el({ id: "lagebild-window-label" }),
     "lagebild-map-opacity": el({ id: "lagebild-map-opacity", value: "45" }),
     "lagebild-map-label": el({ id: "lagebild-map-label" }),
-    "lagebild-detail": el({ id: "lagebild-detail", value: "100" }),
-    "lagebild-detail-label": el({ id: "lagebild-detail-label" }),
     "lagebild-radius": el({ id: "lagebild-radius", value: "75" }),
     "lagebild-radius-label": el({ id: "lagebild-radius-label" }),
     "lagebild-mqtt": el({ id: "lagebild-mqtt", checked: false }),
@@ -700,21 +698,6 @@ function run() {
     return;
   }
 
-  if (scenario === "detail-zero") {
-    const before = lb.detailValue();
-    h.ids["lagebild-detail"].value = "0";
-    console.log(
-      JSON.stringify({
-        before: before,
-        value: lb.detailValue(),
-        url: lb.queryUrl(),
-        budget: lb.clusterBudget(),
-        nativeZoom: lb.detailNativeZoom(),
-      })
-    );
-    return;
-  }
-
   if (scenario === "cluster-dynamic") {
     const center = { lat: 50.6, lon: 9.0 };
     function ring(n, lat, lon, idBase, heardBase) {
@@ -765,7 +748,7 @@ function run() {
     // Nodes außerhalb des Radius zählen nicht gegen das Budget
     const far = { ts: 4, nodes: ring(100, 51.31, 9.5, 6000, 1000) };
     const cFar = lb.computeClusters(far, 30, { lat: 50.1, lon: 8.68 });
-    h.ids["lagebild-detail"].value = "0";
+    // Dichte unter Budget: 30 Nodes in Rhein-Main → Kringel per Abstandregel.
     const tight = { ts: 3, nodes: ring(30, 50.1, 8.68, 4000, 1000) };
     const cTight = lb.computeClusters(tight, 180, center);
     // Router gehören zum Kringel: sichtbar bleibt nur der zuletzt gehörte Node.
@@ -780,13 +763,11 @@ function run() {
     });
     const cRouters = lb.computeClusters(withRouters, 180, center);
     // Einzelnodes einer kleinen Nachbarregion direkt am Kringel werden mitgezählt
-    h.ids["lagebild-detail"].value = "100";
     const halo = {
       ts: 6,
       nodes: ring(90, 50.1, 8.68, 8000, 1000).concat(ring(3, 50.09, 8.45, 8500, 10)),
     };
     const cHalo = lb.computeClusters(halo, 135, center);
-    h.ids["lagebild-detail"].value = "0";
     console.log(
       JSON.stringify({
         fewCollapsed: cFew.collapsed.length,
@@ -817,7 +798,6 @@ function run() {
           return c.name + ":" + c.count;
         }),
         haloVisible: halo.nodes.length - Object.keys(cHalo.skip).length,
-        budget0: lb.clusterBudget(),
         regionNames: lb.regionNames(),
       })
     );
