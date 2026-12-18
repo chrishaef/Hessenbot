@@ -3511,9 +3511,48 @@ code,
   border-color: var(--card-border);
 }
 
-/* Traceroute ACP: compact NodeDB picker (reuse mesh-dm item styles). */
+/* Traceroute ACP: launch (left) + status metrics (right). */
+.traceroute-admin .tr-launch,
+.traceroute-admin .tr-status-panel,
+.traceroute-admin .tr-history-panel {
+  padding: 1rem 1.15rem;
+}
+
+.traceroute-admin .tr-form {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.65rem;
+  max-width: 18rem;
+}
+
+.traceroute-admin .tr-form-field {
+  width: 100%;
+}
+
+.traceroute-admin .tr-form-field .form-label {
+  margin-bottom: 0.25rem;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.traceroute-admin .tr-channel-select {
+  width: 100%;
+  max-width: 14rem;
+}
+
+.traceroute-admin .tr-form-actions {
+  margin-top: 0.15rem;
+}
+
+.traceroute-admin .tr-form-actions .btn {
+  min-width: 5.5rem;
+}
+
 .traceroute-admin .tr-dest-picker {
   position: relative;
+  width: 100%;
 }
 
 .traceroute-admin .tr-dest-list {
@@ -3537,6 +3576,98 @@ code,
   display: flex;
 }
 
+.traceroute-admin .tr-status-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.55rem;
+}
+
+.traceroute-admin .tr-metric {
+  min-height: 4.25rem;
+  margin: 0;
+  padding: 0.55rem 0.7rem;
+}
+
+.traceroute-admin .tr-metric .metric-label {
+  margin-top: 0;
+}
+
+.traceroute-admin .tr-metric-value {
+  margin: 0.2rem 0 0;
+  font-size: 1.15rem;
+  font-weight: 700;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+}
+
+.traceroute-admin .tr-metric-running {
+  font-size: 1.05rem !important;
+  margin-top: 0.15rem;
+}
+
+.traceroute-admin .tr-metric-sub {
+  margin-top: 0.2rem;
+  text-transform: none;
+  letter-spacing: 0;
+  font-size: 0.68rem;
+  line-height: 1.25;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.traceroute-admin .tr-metric--ok .tr-metric-value {
+  color: var(--green);
+}
+
+.traceroute-admin .tr-metric--fail .tr-metric-value {
+  color: #dc3545;
+}
+
+.traceroute-admin .tr-live-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.traceroute-admin .tr-live-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.35rem 0.55rem;
+  padding: 0.35rem 0.55rem;
+  border: 1px solid var(--card-border);
+  border-radius: 0.5rem;
+  background: var(--card-bg-muted);
+  font-size: 0.78rem;
+}
+
+.traceroute-admin .tr-live-badge {
+  font-size: 0.65rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--text-secondary);
+}
+
+.traceroute-admin .tr-live-item--running .tr-live-badge {
+  color: var(--green);
+}
+
+.traceroute-admin .tr-live-name {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.traceroute-admin .tr-live-src {
+  margin-left: auto;
+  font-size: 0.7rem;
+}
+
 .traceroute-admin .tr-path-cell {
   white-space: nowrap;
 }
@@ -3558,8 +3689,8 @@ code,
   white-space: normal;
   padding: 0.75rem 0.85rem;
   border: 1px solid var(--card-border);
-  border-radius: 8px;
-  background: var(--card-bg);
+  border-radius: 0.75rem;
+  background: var(--card-glass, var(--card-bg));
 }
 
 .traceroute-admin .tr-detail-head {
@@ -3614,23 +3745,73 @@ code,
 
 .traceroute-admin .tr-route-connector {
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
-  flex: 1 1 2.75rem;
-  min-width: 2.75rem;
-  max-width: 4.5rem;
-  min-height: 2.1rem;
-  margin: 0 0.1rem;
-  padding: 0 0.25rem;
-  border-top: 2px solid var(--card-border);
+  flex: 1 1 3.25rem;
+  min-width: 3.25rem;
+  max-width: 5rem;
+  min-height: 2.4rem;
+  margin: 0 0.15rem;
+  padding: 0.15rem 0.2rem 0;
   position: relative;
+  gap: 0.12rem;
+}
+
+/* Directional arrow shaft + head between stations. */
+.traceroute-admin .tr-route-arrow {
+  position: relative;
+  display: block;
+  width: 100%;
+  max-width: 3.25rem;
+  height: 0.55rem;
+  flex: 0 0 auto;
+}
+
+.traceroute-admin .tr-route-arrow::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 0.15rem;
+  right: 0.55rem;
+  height: 2px;
+  margin-top: -1px;
+  background: var(--green);
+  opacity: 0.75;
+  border-radius: 1px;
+}
+
+.traceroute-admin .tr-route-arrow::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  right: 0.1rem;
+  width: 0;
+  height: 0;
+  margin-top: -4px;
+  border-style: solid;
+  border-width: 4px 0 4px 7px;
+  border-color: transparent transparent transparent var(--green);
+  opacity: 0.9;
+}
+
+.traceroute-admin .tr-route-connector--back .tr-route-arrow::before {
+  left: 0.55rem;
+  right: 0.15rem;
+}
+
+.traceroute-admin .tr-route-connector--back .tr-route-arrow::after {
+  left: 0.1rem;
+  right: auto;
+  border-width: 4px 7px 4px 0;
+  border-color: transparent var(--green) transparent transparent;
 }
 
 .traceroute-admin .tr-route-connector .tr-edge-meta {
   position: relative;
-  top: -0.05rem;
-  background: var(--card-bg);
-  padding: 0 0.15rem;
+  z-index: 1;
+  background: transparent;
+  padding: 0;
 }
 
 .traceroute-admin .tr-node-badge {
@@ -3685,4 +3866,18 @@ code,
   white-space: pre-wrap;
   font-family: var(--mono-font, ui-monospace, monospace);
   font-size: 0.75rem;
+}
+
+@media (max-width: 767.98px) {
+  .traceroute-admin .tr-status-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .traceroute-admin .tr-form {
+    max-width: none;
+  }
+
+  .traceroute-admin .tr-channel-select {
+    max-width: none;
+  }
 }
