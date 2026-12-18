@@ -1162,7 +1162,7 @@ def create_app(
 {path_line}
 {hint_html}
 <form method="post">
-  <textarea name="text" rows="22" class="form-control font-monospace mb-3">{{{{ inhalt }}}}</textarea>
+  <textarea name="text" rows="9" class="form-control font-monospace mb-3 admin-text-editor">{{{{ inhalt }}}}</textarea>
   <button type="submit" class="btn btn-success">Speichern</button>
 </form>
 """,
@@ -1533,7 +1533,7 @@ def create_app(
             """
 <form method="post">
   <h2 class="h5 mb-3">News-Text</h2>
-  <textarea name="text" rows="9" class="form-control font-monospace mb-3 admin-news-textarea">{{ inhalt }}</textarea>
+  <textarea name="text" rows="9" class="form-control font-monospace mb-3 admin-text-editor">{{ inhalt }}</textarea>
 """
             + bc_form
             + """
@@ -2936,19 +2936,19 @@ def create_app(
                         )
                     node_rows.append(
                         f"<tr{ops.nodedb_row_search_attr(r)}>"
-                        f"<td><code>{r['num']}</code></td>"
-                        f"<td><code>{r['node_id']}</code></td>"
-                        f"<td>{r['shortName']}</td>"
-                        f"<td>{r['longName']}</td>"
-                        f"<td>{r['location_html']}</td>"
-                        f"<td>{admin_cell}</td>"
+                        f'<td class="cell-num"><code>{r["num"]}</code></td>'
+                        f'<td class="cell-node-id"><code>{r["node_id"]}</code></td>'
+                        f'<td class="cell-short">{r["shortName"]}</td>'
+                        f'<td class="cell-name"><span class="cell-value">{r["longName"]}</span></td>'
+                        f'<td class="cell-location"><span class="cell-value">{r["location_html"]}</span></td>'
+                        f'<td class="cell-actions">{admin_cell}</td>'
                         "</tr>"
                     )
                 nodedb_block = f"""
 <p class="small text-muted mb-2">Aus NodeDB (Schnittstelle): {tabs}</p>
 <div class="nodedb-search-block">
 {ops.nodedb_search_toolbar_html()}
-<div class="table-scroll"><table class="nodes-table table-dark table-bordered">
+<div class="table-scroll"><table class="nodes-table table-dark table-bordered" data-nodedb-table="admin-meshadmin-nodes">
 <thead><tr><th>Nr.</th><th>Node ID</th><th>Kurz</th><th>Lang</th><th>Standort</th><th>Admin</th></tr></thead>
 <tbody>{"".join(node_rows) if node_rows else '<tr><td colspan="6">Keine Knoten in der NodeDB.</td></tr>'}
 <tr class="nodedb-search-empty" hidden><td colspan="6" class="text-muted small">Keine Treffer für die Suche.</td></tr>
@@ -3250,10 +3250,10 @@ def create_app(
                 )
             rows_html.append(
                 "<tr>"
-                f"<td><code>{html_escape(nid)}</code></td>"
-                f"<td><code>{hex_h}</code></td>"
-                f"<td>{label}</td>"
-                f"<td>{action_cell}</td>"
+                f'<td class="cell-num"><code>{html_escape(nid)}</code></td>'
+                f'<td class="cell-node-id"><code>{hex_h}</code></td>'
+                f'<td class="cell-name"><span class="cell-value">{label}</span></td>'
+                f'<td class="cell-actions">{action_cell}</td>'
                 "</tr>"
             )
         table = (
@@ -3325,7 +3325,8 @@ def create_app(
             f"Config: <code>[bbs] bbs_ban_list</code> · "
             f"{len(banned)} Eintrag/Einträge</p>"
             f"{write_forms}"
-            '<div class="table-scroll"><table class="nodes-table table-dark table-bordered">'
+            '<div class="table-scroll"><table class="nodes-table table-dark table-bordered" '
+            'data-nodedb-table="admin-banlist">'
             "<thead><tr><th>Node-ID</th><th>Hex</th><th>Anzeige</th><th></th></tr></thead>"
             f"<tbody>{table}</tbody></table></div>"
             f"{edit_block}"
