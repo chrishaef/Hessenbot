@@ -26,9 +26,9 @@ trap_list_trace = ("trace",)
 
 _UNK_SNR = -128
 _TRACE_HOP_LIMIT = 7
-# Firmware TraceRouteModule.h: cooldownMs = 30000. Exceeding it → silent local drop (no mesh TX).
-# Chris: ≥30s between sends. Match firmware exactly (not the old ~65s heuristic).
-_TRACE_INTERFACE_COOLDOWN_S = 30.0
+# Firmware TraceRouteModule.h: cooldownMs = 30000 (silent local drop if faster).
+# Bot hard limit: at most one traceroute send every 60s (airtime; ≥ firmware minimum).
+_TRACE_INTERFACE_COOLDOWN_S = 60.0
 _TRACE_RESULT_MIN_GAP_S = 5.0  # min seconds after job start before result DM (after ack)
 # meshtastic waitForTraceRoute ≈ expireTimeout(20s) * waitFactor(≤hop_limit); hard cap above that.
 _TRACE_HARD_TIMEOUT_S = float(20 * _TRACE_HOP_LIMIT + 40)  # 180s
@@ -465,7 +465,7 @@ def _record_job_outcome(job: _TraceJob, result: str, *, timed_out: bool = False)
 
 
 def _wait_interface_cooldown(node_int: int) -> None:
-    """Block until ≥30s since last traceroute send on this interface (firmware cooldownMs)."""
+    """Block until ≥60s since last traceroute send on this interface (bot hard limit)."""
     while True:
         with _STATE_LOCK:
             last = _INTERFACE_LAST_TRACE_START.get(node_int, 0.0)
@@ -634,6 +634,24 @@ def _notify_jobs_aborted(jobs: List[_TraceJob], reason: str) -> None:
         _record_job_outcome(job, msg, timed_out=True)
 
 
+def _schedule_abort_dms(jobs: List[_TraceJob], reason: str) -> None:
+    """Send abort DMs off the mesh command path (M3) — never block handle_trace."""
+    if not jobs:
+        return
+
+    def _runner() -> None:
+        try:
+            _notify_jobs_aborted(jobs, reason)
+        except Exception as e:
+            logger.error(f"Trace: abort DM thread failed: {e}")
+
+    threading.Thread(
+        target=_runner,
+        daemon=True,
+        name="trace-abort-dm",
+    ).start()
+
+
 def _retire_dispatcher_unlocked() -> None:
     """Mark dispatcher bookkeeping dead and bump gen so orphans exit (caller holds lock)."""
     global _DISPATCHER_STARTED, _DISPATCHER_THREAD, _DISPATCHER_GEN
@@ -731,7 +749,8 @@ def _recover_stuck_queue(*, force: bool = False) -> bool:
                 )
             )
         seen.add(rid)
-    _notify_jobs_aborted(unique_jobs, reason)
+    # Off-thread so command-path recover never blocks on send_message (M3).
+    _schedule_abort_dms(unique_jobs, reason)
 
     _ensure_trace_dispatcher()
     return True
@@ -757,18 +776,22 @@ def _trace_dispatcher_loop(my_gen: int) -> None:
             with _STATE_LOCK:
                 if my_gen != _DISPATCHER_GEN:
                     # Superseded: put job back for the active dispatcher; keep depth.
+                    # put under lock with depth (M1) — depth unchanged here.
+                    _TRACE_QUEUE.put(job)
                     requeue = True
                 else:
                     _QUEUE_DEPTH = max(0, _QUEUE_DEPTH - 1)
                     epoch = _JOB_EPOCH
                     took_ownership = True
             if requeue:
-                _TRACE_QUEUE.put(job)
                 return
 
             _wait_interface_cooldown(job.node_int)
             with _STATE_LOCK:
                 if my_gen != _DISPATCHER_GEN:
+                    # Depth was decremented; restore + put atomically (M1).
+                    _QUEUE_DEPTH += 1
+                    _TRACE_QUEUE.put(job)
                     requeue = True
                 elif epoch != _JOB_EPOCH:
                     # Watchdog aborted this epoch — drop (requester already notified).
@@ -780,10 +803,6 @@ def _trace_dispatcher_loop(my_gen: int) -> None:
                     _CURRENT_JOB = job
                     epoch = _JOB_EPOCH
             if requeue:
-                # Depth was decremented; restore before handing off.
-                with _STATE_LOCK:
-                    _QUEUE_DEPTH += 1
-                _TRACE_QUEUE.put(job)
                 return
             if drop_aborted:
                 continue
@@ -907,6 +926,7 @@ def start_traceroute_to_requester(
     global _QUEUE_DEPTH
 
     _ensure_trace_watchdog()
+    # Recover may schedule abort DMs off-thread (M3); never blocks on send_message.
     _recover_stuck_queue()
 
     throttled = api_throttle(requester_id, node_int, channel, apiName="trace")
@@ -924,17 +944,22 @@ def start_traceroute_to_requester(
     )
 
     with _STATE_LOCK:
+        # Per user: at most one pending/queued/running request (reject, do not replace).
         if requester_id in _PENDING_REQUESTERS:
-            return "⏳ Dein Trace steht bereits in der Warteschlange — bitte warten."
+            return (
+                "⏳ Dein Trace steht bereits in der Warteschlange — "
+                "bitte auf die Antwort warten."
+            )
         # Honest busy: another job running or already waiting (not Queue.empty()).
         busy = _TRACE_RUNNING or _QUEUE_DEPTH > 0
         _PENDING_REQUESTERS.add(requester_id)
         _QUEUE_DEPTH += 1
+        # M1: depth/pending/put atomic under the same lock (unbounded queue → put never blocks).
+        _TRACE_QUEUE.put(job)
         depth_now = _QUEUE_DEPTH
         _STATS["queued_total"] = int(_STATS.get("queued_total") or 0) + 1
         queued_total = _STATS["queued_total"]
 
-    _TRACE_QUEUE.put(job)
     _ensure_trace_dispatcher()
     logger.info(
         f"Trace: queued dest={dest_label} requester={requester_id} "
@@ -944,9 +969,9 @@ def start_traceroute_to_requester(
     if busy:
         return (
             f"⏳ Trace zu {dest_label} in Warteschlange — "
-            "bitte ~30s Pause nach dem laufenden Trace warten."
+            "bitte ~60s Pause nach dem laufenden Trace warten."
         )
-    return f"🔍 Trace zu {dest_label} gestartet — Bitte ~30s warten."
+    return f"🔍 Trace zu {dest_label} gestartet — Bitte ~60s warten."
 
 
 def trace_help_text() -> str:

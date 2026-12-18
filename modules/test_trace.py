@@ -261,7 +261,7 @@ class TestTraceQueueAndTimeout(unittest.TestCase):
             )
             self.assertIn("gestartet", ack1)
             self.assertIn("Warteschlange", ack2)
-            self.assertIn("~30s", ack2)
+            self.assertIn("~60s", ack2)
             release.set()
             self.assertTrue(
                 self._wait_for(
@@ -314,8 +314,130 @@ class TestTraceQueueAndTimeout(unittest.TestCase):
                 )
             )
 
-    def test_cooldown_matches_firmware_30s(self):
-        self.assertEqual(self.trace._TRACE_INTERFACE_COOLDOWN_S, 30.0)
+    def test_cooldown_is_60s_bot_hard_limit(self):
+        self.assertEqual(self.trace._TRACE_INTERFACE_COOLDOWN_S, 60.0)
+        self.assertGreaterEqual(
+            self.trace._TRACE_INTERFACE_COOLDOWN_S, 30.0
+        )  # ≥ firmware cooldownMs
+
+    def test_cooldown_wait_enforces_gap_between_sends(self):
+        """Measured pause between two marks ≥ cooldown (uses short patched value)."""
+        with patch.object(self.trace, "_TRACE_INTERFACE_COOLDOWN_S", 0.2):
+            # Real mark/sleep/cooldown for this measurement (setUp mocks them).
+            self._cooldown.stop()
+            self._sleep.stop()
+            self._mark.stop()
+            try:
+                self.trace._mark_interface_trace_started(1)
+                t0 = time.monotonic()
+                self.trace._wait_interface_cooldown(1)
+                elapsed = time.monotonic() - t0
+                self.assertGreaterEqual(elapsed, 0.15)
+            finally:
+                self._mark.start()
+                self._sleep.start()
+                self._cooldown.start()
+
+    def test_per_user_single_queue_slot_rejects_second(self):
+        release = threading.Event()
+
+        def blocking_trace(*_a, **_k):
+            release.wait(timeout=2.0)
+            return "🔍 Trace → N00000002\nDirektverbindung (0 Hops)"
+
+        with patch.object(self.trace, "run_traceroute", side_effect=blocking_trace):
+            ack1 = self.trace.start_traceroute_to_requester(
+                dest_id=0x2, requester_id=0xA, node_int=1, channel=0
+            )
+            self.assertTrue(
+                self._wait_for(lambda: self.trace.get_trace_runtime_stats()["running"])
+            )
+            ack2 = self.trace.start_traceroute_to_requester(
+                dest_id=0x9, requester_id=0xA, node_int=1, channel=0
+            )
+            self.assertIn("gestartet", ack1)
+            self.assertIn("bereits in der Warteschlange", ack2)
+            # Other user can still queue.
+            ack3 = self.trace.start_traceroute_to_requester(
+                dest_id=0x3, requester_id=0xB, node_int=1, channel=0
+            )
+            self.assertIn("Warteschlange", ack3)
+            release.set()
+            self.assertTrue(
+                self._wait_for(
+                    lambda: self.trace.get_trace_runtime_stats()["pending_requesters"]
+                    == 0
+                )
+            )
+
+    def test_enqueue_put_holds_state_lock_m1(self):
+        """M1: Queue.put runs while _STATE_LOCK is held (atomic with depth/pending)."""
+        put_held_lock = []
+
+        real_put = self.trace._TRACE_QUEUE.put
+
+        def tracking_put(item):
+            put_held_lock.append(self.trace._STATE_LOCK.locked())
+            return real_put(item)
+
+        with patch.object(
+            self.trace,
+            "run_traceroute",
+            return_value="🔍 Trace → N00000002\nDirektverbindung (0 Hops)",
+        ), patch.object(self.trace._TRACE_QUEUE, "put", side_effect=tracking_put):
+            self.trace.start_traceroute_to_requester(
+                dest_id=0x2, requester_id=0xA, node_int=1, channel=0
+            )
+            self.assertTrue(
+                self._wait_for(
+                    lambda: any("Direktverbindung" in str(x) for x in self._dms)
+                )
+            )
+        self.assertTrue(put_held_lock)
+        self.assertTrue(all(put_held_lock), f"put lock held? {put_held_lock}")
+
+    def test_recover_abort_dms_are_off_command_thread_m3(self):
+        """M3: _recover_stuck_queue must not call send_message on the caller thread."""
+        caller = threading.current_thread().ident
+        send_threads: list[int] = []
+
+        def tracking_send(*_a, **_k):
+            send_threads.append(threading.current_thread().ident)
+            self._dms.append((_a, _k))
+
+        self._send.stop()
+        send_patch = patch.object(self.trace, "send_message", side_effect=tracking_send)
+        send_patch.start()
+        self.addCleanup(send_patch.stop)
+
+        dead = threading.Thread(target=lambda: None)
+        with self.trace._STATE_LOCK:
+            self.trace._TRACE_RUNNING = True
+            self.trace._JOB_STARTED_MONO = time.monotonic() - (
+                self.trace._TRACE_STUCK_AFTER_S + 5.0
+            )
+            self.trace._CURRENT_JOB = self.trace._TraceJob(
+                dest_id=0x2, requester_id=0xA, node_int=1, channel=0
+            )
+            self.trace._PENDING_REQUESTERS.add(0xA)
+            self.trace._DISPATCHER_STARTED = True
+            self.trace._DISPATCHER_THREAD = dead
+            self.trace._DISPATCHER_GEN += 1
+
+        # recover returns without waiting for DMs
+        t0 = time.monotonic()
+        recovered = self.trace._recover_stuck_queue()
+        elapsed = time.monotonic() - t0
+        self.assertTrue(recovered)
+        self.assertLess(elapsed, 0.5)
+        self.assertTrue(
+            self._wait_for(lambda: any("Queue zurückgesetzt" in str(x) for x in self._dms))
+        )
+        self.assertTrue(send_threads)
+        self.assertTrue(
+            all(tid != caller for tid in send_threads),
+            f"abort DM ran on caller thread: {send_threads}",
+        )
 
     def test_traces_run_serially_never_concurrent(self):
         active = 0
