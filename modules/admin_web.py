@@ -4274,7 +4274,6 @@ def create_app(
         from modules import admin_web_ops as ops
 
         iface = chat.default_mesh_interface()
-        ifaces = ops.iter_radio_interfaces() or [iface]
         channel = chat.default_mesh_channel()
         try:
             radio_channels = ops.list_radio_channels(iface, refresh=False)
@@ -4292,7 +4291,6 @@ def create_app(
             "canWrite": can_write,
             "defaultIface": iface,
             "defaultChannel": channel,
-            "ifaces": [{"id": int(i), "label": f"Interface {int(i)}"} for i in ifaces],
             "channels": [
                 {
                     "number": int(c.get("number") or 0),
@@ -4308,16 +4306,15 @@ def create_app(
   <section class="mb-4">
     <h2 class="h5 mb-2">Auslösen</h2>
     <form id="tr-form" class="row g-2 align-items-end">
+      <div class="col-md-6">
+        <label class="form-label" for="tr-dest-search">Ziel</label>
+        <input type="search" id="tr-dest-search" class="form-control form-control-sm"
+          placeholder="Name, ID oder Node suchen …" autocomplete="off" spellcheck="false">
+        <input type="hidden" id="tr-dest" value="">
+        <ul id="tr-dest-list" class="mesh-dm-user-list tr-dest-list" role="listbox"></ul>
+        <div id="tr-dest-selected" class="small text-muted mt-1" hidden></div>
+      </div>
       <div class="col-md-4">
-        <label class="form-label" for="tr-dest">Ziel</label>
-        <input type="text" id="tr-dest" class="form-control form-control-sm"
-          placeholder="Kurzname, ID oder !hex" required autocomplete="off">
-      </div>
-      <div class="col-md-3">
-        <label class="form-label" for="tr-iface">Interface</label>
-        <select id="tr-iface" class="form-select form-select-sm"></select>
-      </div>
-      <div class="col-md-3">
         <label class="form-label" for="tr-channel">Kanal</label>
         <select id="tr-channel" class="form-select form-select-sm"></select>
       </div>
@@ -4360,7 +4357,7 @@ def create_app(
   </section>
 </div>
 <script type="application/json" id="traceroute-config">{cfg_json}</script>
-<script src="/static/portal/traceroute.js?v=1"></script>
+<script src="/static/portal/traceroute.js?v=2"></script>
 """
         return _render_admin_template(
             "{{ body|safe }}",
@@ -4422,10 +4419,8 @@ def create_app(
             return jsonify({"ok": False, "message": "CSRF ungültig."}), 400
 
         dest_raw = (request.form.get("dest") or "").strip()
-        try:
-            node_int = int(request.form.get("iface") or chat.default_mesh_interface())
-        except (TypeError, ValueError):
-            node_int = chat.default_mesh_interface()
+        # Single radio interface per Hessenbot process — ignore any client iface.
+        node_int = chat.default_mesh_interface()
         try:
             channel = int(request.form.get("channel") or chat.default_mesh_channel())
         except (TypeError, ValueError):

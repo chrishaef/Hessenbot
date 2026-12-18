@@ -3510,3 +3510,13 @@ code,
   background: var(--card-bg);
   border-color: var(--card-border);
 }
+
+/* Traceroute ACP: compact NodeDB picker (reuse mesh-dm item styles). */
+.traceroute-admin .tr-dest-list {
+  max-height: 14rem;
+  margin-top: 0.35rem;
+  padding: 0.25rem;
+  border: 1px solid var(--card-border);
+  border-radius: 8px;
+  background: var(--card-bg);
+}

@@ -11,9 +11,24 @@
   const detailEl = document.getElementById("tr-detail");
   const form = document.getElementById("tr-form");
   const destEl = document.getElementById("tr-dest");
-  const ifaceEl = document.getElementById("tr-iface");
+  const destSearchEl = document.getElementById("tr-dest-search");
+  const destListEl = document.getElementById("tr-dest-list");
+  const destSelectedEl = document.getElementById("tr-dest-selected");
   const channelEl = document.getElementById("tr-channel");
   const ackEl = document.getElementById("tr-ack");
+
+  let nodes = [];
+  let nodesLoaded = false;
+  let selectedNum = "";
+  let selectedLabel = "";
+
+  function escapeHtml(s) {
+    return String(s || "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
 
   function fmtTs(ts) {
     if (ts == null) return "—";
@@ -35,27 +50,118 @@
     ackEl.classList.toggle("text-success", !isErr);
   }
 
-  function fillSelects() {
-    if (ifaceEl) {
-      ifaceEl.innerHTML = "";
-      (cfg.ifaces || []).forEach(function (i) {
-        const opt = document.createElement("option");
-        opt.value = String(i.id);
-        opt.textContent = i.label || ("Interface " + i.id);
-        if (Number(i.id) === Number(cfg.defaultIface)) opt.selected = true;
-        ifaceEl.appendChild(opt);
-      });
+  function fillChannels() {
+    if (!channelEl) return;
+    channelEl.innerHTML = "";
+    (cfg.channels || []).forEach(function (c) {
+      const opt = document.createElement("option");
+      opt.value = String(c.number);
+      opt.textContent = (c.label || ("Kanal " + c.number)) + " (#" + c.number + ")";
+      if (Number(c.number) === Number(cfg.defaultChannel)) opt.selected = true;
+      channelEl.appendChild(opt);
+    });
+  }
+
+  function updateSelectedLabel() {
+    if (!destSelectedEl) return;
+    if (!selectedNum) {
+      destSelectedEl.hidden = true;
+      destSelectedEl.textContent = "";
+      return;
     }
-    if (channelEl) {
-      channelEl.innerHTML = "";
-      (cfg.channels || []).forEach(function (c) {
-        const opt = document.createElement("option");
-        opt.value = String(c.number);
-        opt.textContent = (c.label || ("Kanal " + c.number)) + " (#" + c.number + ")";
-        if (Number(c.number) === Number(cfg.defaultChannel)) opt.selected = true;
-        channelEl.appendChild(opt);
-      });
+    destSelectedEl.hidden = false;
+    destSelectedEl.textContent = "Gewählt: " + (selectedLabel || selectedNum);
+  }
+
+  function selectNode(num, label) {
+    selectedNum = String(num || "");
+    selectedLabel = label || selectedNum;
+    if (destEl) destEl.value = selectedNum;
+    updateSelectedLabel();
+    renderNodeList();
+  }
+
+  function renderNodeList() {
+    if (!destListEl) return;
+    const q = ((destSearchEl && destSearchEl.value) || "").trim().toLowerCase();
+    destListEl.innerHTML = "";
+
+    if (!nodesLoaded) {
+      const li = document.createElement("li");
+      li.className = "mesh-dm-user-empty";
+      li.textContent = "NodeDB wird geladen …";
+      destListEl.appendChild(li);
+      return;
     }
+
+    let shown = 0;
+    nodes.forEach(function (n) {
+      if (q && (n.search || "").indexOf(q) === -1) return;
+      const li = document.createElement("li");
+      li.className =
+        "mesh-dm-user-item mesh-dm-user-item--nodedb" +
+        (String(n.num) === selectedNum ? " is-active" : "");
+      li.setAttribute("role", "option");
+      li.innerHTML =
+        '<span class="mesh-dm-user-name">' +
+        escapeHtml(n.label || n.num) +
+        '<span class="mesh-dm-user-badge">NodeDB</span></span>' +
+        '<span class="mesh-dm-user-preview">' +
+        escapeHtml(n.node_id || n.num) +
+        "</span>";
+      li.addEventListener("click", function () {
+        selectNode(n.num, n.label || n.num);
+        if (destSearchEl) destSearchEl.value = n.label || n.num;
+        setAck("");
+      });
+      destListEl.appendChild(li);
+      shown += 1;
+    });
+
+    if (!shown) {
+      const li = document.createElement("li");
+      li.className = "mesh-dm-user-empty";
+      li.textContent = q ? "Kein Treffer in NodeDB" : "Keine Nodes in NodeDB";
+      destListEl.appendChild(li);
+    }
+  }
+
+  function loadNodes() {
+    if (!cfg.apiNodes) {
+      nodesLoaded = true;
+      renderNodeList();
+      return;
+    }
+    const iface = String(cfg.defaultIface || 1);
+    const sep = cfg.apiNodes.indexOf("?") >= 0 ? "&" : "?";
+    fetch(cfg.apiNodes + sep + "iface=" + encodeURIComponent(iface), {
+      credentials: "same-origin",
+      headers: { Accept: "application/json" },
+    })
+      .then(function (r) {
+        if (!r.ok) throw new Error("HTTP " + r.status);
+        return r.json();
+      })
+      .then(function (data) {
+        nodes = (data.nodes || []).map(function (n) {
+          return {
+            num: String(n.num || ""),
+            node_id: n.node_id || "",
+            label: n.label || n.short || String(n.num || ""),
+            search: String(
+              n.search ||
+                [n.short, n.long, n.num, n.node_id, n.label].join(" ")
+            ).toLowerCase(),
+          };
+        });
+        nodesLoaded = true;
+        renderNodeList();
+      })
+      .catch(function () {
+        nodes = [];
+        nodesLoaded = true;
+        renderNodeList();
+      });
   }
 
   function renderStatus(stats) {
@@ -175,14 +281,35 @@
       .catch(function () {});
   }
 
+  if (destSearchEl) {
+    destSearchEl.addEventListener("input", function () {
+      // Typing clears a prior pick unless the query still matches the label.
+      if (
+        selectedNum &&
+        destSearchEl.value.trim().toLowerCase() !== String(selectedLabel || "").toLowerCase()
+      ) {
+        selectedNum = "";
+        selectedLabel = "";
+        if (destEl) destEl.value = "";
+        updateSelectedLabel();
+      }
+      renderNodeList();
+    });
+  }
+
   if (form) {
     form.addEventListener("submit", function (ev) {
       ev.preventDefault();
       if (!cfg.canWrite) return;
+      const dest = (destEl && destEl.value) || selectedNum || "";
+      if (!dest) {
+        setAck("Bitte Ziel aus der NodeDB wählen.", true);
+        if (destSearchEl) destSearchEl.focus();
+        return;
+      }
       const body = new URLSearchParams();
       body.set("csrf_token", cfg.csrfToken || "");
-      body.set("dest", (destEl && destEl.value) || "");
-      body.set("iface", (ifaceEl && ifaceEl.value) || String(cfg.defaultIface || 1));
+      body.set("dest", dest);
       body.set("channel", (channelEl && channelEl.value) || String(cfg.defaultChannel || 0));
       fetch(cfg.apiStart, {
         method: "POST",
@@ -211,7 +338,8 @@
     });
   }
 
-  fillSelects();
+  fillChannels();
+  loadNodes();
   loadStatus();
   loadHistory();
   setInterval(function () {
