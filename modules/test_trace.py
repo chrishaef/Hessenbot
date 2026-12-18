@@ -739,6 +739,155 @@ class TestTraceAdminStatus(unittest.TestCase):
         self.assertIsNone(out[0]["hop_count"])
         self.assertIsNone(out[0]["transport"])
 
+    def test_hop_count_from_result_text(self):
+        self.assertEqual(
+            self.trace._hop_count_from_result_text(
+                "🔍 Trace → N1\nHin: a → b\n3 Hops"
+            ),
+            3,
+        )
+        self.assertEqual(
+            self.trace._hop_count_from_result_text(
+                "🔍 Trace → N1\nDirektverbindung (0 Hops)"
+            ),
+            0,
+        )
+        self.assertEqual(
+            self.trace._hop_count_from_result_text("🔍 Trace → N1\n1 Hop"),
+            1,
+        )
+        self.assertIsNone(self.trace._hop_count_from_result_text("no hops here"))
+
+    def test_requester_label_mesh_and_acp(self):
+        with patch.object(
+            self.trace,
+            "get_name_from_number",
+            return_value="ABC",
+        ), patch.object(self.trace, "decimal_to_hex", return_value="!deadbeef"):
+            self.assertEqual(
+                self.trace.requester_label_for_job(
+                    requester_id=0xDEADBEEF,
+                    source="mesh",
+                    node_int=1,
+                ),
+                "ABC !deadbeef",
+            )
+        rid = self.trace.acp_requester_id_for_user(db_id=7, username="ops")
+        self.assertEqual(
+            self.trace.requester_label_for_job(
+                requester_id=rid,
+                source="acp",
+                acp_username="ops",
+            ),
+            "ACP · ops",
+        )
+        self.assertEqual(self.trace.acp_db_id_from_requester(rid), 7)
+
+    def test_lookup_path_prefers_reply_over_empty_tx(self):
+        """TX request (bot→dest, empty route) must lose to hop-rich reply."""
+        import json
+        import sqlite3
+        import tempfile
+
+        bot, dest = 0x11111111, 0x22222222
+        hop = 0x33333333
+        now = time.time()
+        tmp = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
+        tmp.close()
+        self.addCleanup(lambda: os.unlink(tmp.name))
+        conn = sqlite3.connect(tmp.name)
+        conn.row_factory = sqlite3.Row
+        conn.execute(
+            """
+            CREATE TABLE traceroute_paths (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              ts REAL NOT NULL,
+              from_id INTEGER NOT NULL,
+              to_id INTEGER NOT NULL,
+              route_json TEXT,
+              route_back_json TEXT,
+              snr_towards_json TEXT,
+              snr_back_json TEXT
+            )
+            """
+        )
+        # Empty TX request (old buggy link target): from=bot to=dest
+        conn.execute(
+            "INSERT INTO traceroute_paths(ts, from_id, to_id, route_json, route_back_json, "
+            "snr_towards_json, snr_back_json) VALUES (?,?,?,?,?,?,?)",
+            (now - 2, bot, dest, "[]", None, None, None),
+        )
+        # Hop-rich reply: from=dest to=bot
+        conn.execute(
+            "INSERT INTO traceroute_paths(ts, from_id, to_id, route_json, route_back_json, "
+            "snr_towards_json, snr_back_json) VALUES (?,?,?,?,?,?,?)",
+            (
+                now - 1,
+                dest,
+                bot,
+                json.dumps([hop]),
+                "[]",
+                json.dumps([-40, -32]),
+                None,
+            ),
+        )
+        conn.commit()
+        conn.close()
+
+        class _Store:
+            def connect_readonly(self_inner):
+                c = sqlite3.connect(tmp.name)
+                c.row_factory = sqlite3.Row
+                return c
+
+            def get_traceroute_paths_by_ids(self_inner, path_ids):
+                c = sqlite3.connect(tmp.name)
+                c.row_factory = sqlite3.Row
+                try:
+                    out = {}
+                    for pid in path_ids:
+                        r = c.execute(
+                            "SELECT id, ts, from_id, to_id, route_json, route_back_json, "
+                            "snr_towards_json, snr_back_json FROM traceroute_paths WHERE id=?",
+                            (int(pid),),
+                        ).fetchone()
+                        if r:
+                            out[int(r["id"])] = dict(r)
+                    return out
+                finally:
+                    c.close()
+
+        store = _Store()
+        with patch.object(self.trace, "_mesh_store_for_jobs", return_value=store):
+            pid = self.trace._lookup_recent_path_id(dest, bot, around_ts=now)
+        self.assertEqual(pid, 2)
+
+        # Enrichment must re-resolve legacy empty path_id=1 → reply path_id=2
+        with patch.object(self.trace, "_mesh_store_for_jobs", return_value=store), patch.object(
+            self.trace, "_local_node_num", return_value=bot
+        ), patch.object(
+            self.trace,
+            "get_name_from_number",
+            side_effect=lambda n, *_a, **_k: "N",
+        ):
+            out = self.trace.enrich_trace_jobs_for_acp(
+                [
+                    {
+                        "id": 9,
+                        "path_id": 1,
+                        "dest_id": dest,
+                        "node_int": 1,
+                        "ts_finished": now,
+                        "result_text": "🔍 Trace → N\nHin: x → y\n1 Hop",
+                    }
+                ]
+            )
+        self.assertEqual(out[0]["path_id"], 2)
+        self.assertEqual(out[0]["hop_count"], 1)
+        self.assertEqual(out[0]["transport"], "lora")
+        self.assertIsNotNone(out[0]["route"])
+        self.assertEqual(out[0]["route"]["forward"]["edges"][0]["transport"], "lora")
+
 
 if __name__ == "__main__":
     unittest.main()

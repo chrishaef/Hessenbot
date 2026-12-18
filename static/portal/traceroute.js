@@ -21,6 +21,8 @@
   let nodesLoaded = false;
   let selectedNum = "";
   let selectedLabel = "";
+  let listOpen = false;
+  let blurTimer = null;
 
   function escapeHtml(s) {
     return String(s || "")
@@ -73,12 +75,22 @@
     destSelectedEl.textContent = "Gewählt: " + (selectedLabel || selectedNum);
   }
 
+  function setListOpen(open) {
+    listOpen = !!open;
+    if (!destListEl) return;
+    destListEl.hidden = !listOpen;
+    destListEl.classList.toggle("is-open", listOpen);
+    if (destSearchEl) {
+      destSearchEl.setAttribute("aria-expanded", listOpen ? "true" : "false");
+    }
+  }
+
   function selectNode(num, label) {
     selectedNum = String(num || "");
     selectedLabel = label || selectedNum;
     if (destEl) destEl.value = selectedNum;
     updateSelectedLabel();
-    renderNodeList();
+    setListOpen(false);
   }
 
   function renderNodeList() {
@@ -109,6 +121,10 @@
         '<span class="mesh-dm-user-preview">' +
         escapeHtml(n.node_id || n.num) +
         "</span>";
+      li.addEventListener("mousedown", function (ev) {
+        // Keep focus handling from closing before click registers.
+        ev.preventDefault();
+      });
       li.addEventListener("click", function () {
         selectNode(n.num, n.label || n.num);
         if (destSearchEl) destSearchEl.value = n.label || n.num;
@@ -316,6 +332,11 @@
       el.appendChild(transportLogoBadge("lora", "LoRa"));
     } else if (kind === "mqtt") {
       el.appendChild(transportLogoBadge("mqtt", "MQTT"));
+    } else {
+      const unk = document.createElement("span");
+      unk.className = "tr-edge-unk";
+      unk.textContent = "·";
+      el.appendChild(unk);
     }
     const snr = document.createElement("span");
     snr.className = "tr-edge-snr";
@@ -331,20 +352,23 @@
     head.className = "tr-route-leg__title";
     head.textContent = title;
     block.appendChild(head);
-    const row = document.createElement("div");
-    row.className = "tr-route-hops";
+    const flow = document.createElement("div");
+    flow.className = "tr-route-flow";
     const nodes = (leg && leg.nodes) || [];
     const edges = (leg && leg.edges) || [];
     nodes.forEach(function (n, idx) {
-      row.appendChild(renderNodeBadge(n));
+      const step = document.createElement("div");
+      step.className = "tr-route-step";
+      step.appendChild(renderNodeBadge(n));
+      flow.appendChild(step);
       if (idx < edges.length) {
-        const arrow = document.createElement("span");
-        arrow.className = "tr-route-arrow";
-        arrow.appendChild(renderEdgeMeta(edges[idx]));
-        row.appendChild(arrow);
+        const conn = document.createElement("div");
+        conn.className = "tr-route-connector";
+        conn.appendChild(renderEdgeMeta(edges[idx]));
+        flow.appendChild(conn);
       }
     });
-    block.appendChild(row);
+    block.appendChild(flow);
     return block;
   }
 
@@ -364,21 +388,21 @@
         route.hop_count != null ? route.hop_count : job.hop_count
       );
       head.appendChild(hops);
+      if (job.requester_label) {
+        const who = document.createElement("span");
+        who.className = "tr-detail-who text-muted";
+        who.textContent = "Von " + job.requester_label;
+        head.appendChild(who);
+      }
       detailEl.appendChild(head);
       detailEl.appendChild(renderRouteLeg("Hin", route.forward));
       if (route.back && (route.back.nodes || []).length) {
         detailEl.appendChild(renderRouteLeg("Zurück", route.back));
       }
-      if (job.result_text) {
-        const pre = document.createElement("pre");
-        pre.className = "tr-detail-raw small text-muted mb-0";
-        pre.textContent = job.result_text;
-        detailEl.appendChild(pre);
-      }
       return;
     }
     const pre = document.createElement("pre");
-    pre.className = "mb-0";
+    pre.className = "tr-detail-raw mb-0";
     pre.textContent = (job && job.result_text) || "(kein Ergebnistext)";
     detailEl.appendChild(pre);
   }
@@ -406,7 +430,7 @@
       tr.appendChild(renderPathCell(j));
 
       const tdSrc = document.createElement("td");
-      tdSrc.textContent = j.source || "";
+      tdSrc.textContent = j.requester_label || j.source || "";
       tr.appendChild(tdSrc);
 
       const tdReason = document.createElement("td");
@@ -451,6 +475,14 @@
   }
 
   if (destSearchEl) {
+    destSearchEl.addEventListener("focus", function () {
+      if (blurTimer) {
+        clearTimeout(blurTimer);
+        blurTimer = null;
+      }
+      renderNodeList();
+      setListOpen(true);
+    });
     destSearchEl.addEventListener("input", function () {
       // Typing clears a prior pick unless the query still matches the label.
       if (
@@ -463,6 +495,18 @@
         updateSelectedLabel();
       }
       renderNodeList();
+      setListOpen(true);
+    });
+    destSearchEl.addEventListener("blur", function () {
+      blurTimer = setTimeout(function () {
+        setListOpen(false);
+      }, 150);
+    });
+    destSearchEl.addEventListener("keydown", function (ev) {
+      if (ev.key === "Escape") {
+        setListOpen(false);
+        destSearchEl.blur();
+      }
     });
   }
 

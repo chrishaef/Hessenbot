@@ -8,6 +8,10 @@ Notable changes for Hessenbot (Meshhessen). Format inspired by [Keep a Changelog
 
 - **!trace / ACP Traceroute (#134 Phase B):** Job-Historie `traceroute_jobs` (Mesh-Store Schema v7, Retention wie `packet_retain_days`); Lifecycle an der seriellen Queue; Mesh-Admin `!trace status` (Queue/Cooldown, 24 h + Top-3); ACP-Tab `/traceroute` (Status, Auslösen, wartend/laufend, 30‑d-Historie); Rechte Admin+Manager RW / User RO; keine Failures im Lagebild
 
+### Fixed
+
+- **ACP Traceroute UI**: NodeDB-Dropdown nur bei Fokus/Suche (Overlay, Kanal+Start bleiben horizontal); Historie zeigt Anforderer (Mesh-Node / ACP-User) statt nur `mesh`; Hop-Zahl und LoRa/MQTT-Logos aus Reply-Pfad (nicht leerem TX); Detail als vertikaler Stations-Flow mit Shortname+Hex, SNR und Transport-Icons (Cache-Bust `traceroute.js?v=4`, `style.css?v=35`)
+
 ### Changed
 
 - **ACP Traceroute**: Zielwahl per NodeDB-Suche/Autocomplete (wie Mesh-DM); Interface-Auswahl entfernt (ein Interface pro Bot); Historie mit LoRa/MQTT-Badges + Hop-Zahl; Detail mit Node-Badges, SNR und Transport-Icons je Hop

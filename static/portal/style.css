@@ -3512,13 +3512,29 @@ code,
 }
 
 /* Traceroute ACP: compact NodeDB picker (reuse mesh-dm item styles). */
+.traceroute-admin .tr-dest-picker {
+  position: relative;
+}
+
 .traceroute-admin .tr-dest-list {
+  display: none;
+  position: absolute;
+  z-index: 30;
+  left: 0;
+  right: 0;
+  top: calc(100% + 0.2rem);
   max-height: 14rem;
-  margin-top: 0.35rem;
+  margin: 0;
   padding: 0.25rem;
   border: 1px solid var(--card-border);
   border-radius: 8px;
   background: var(--card-bg);
+  box-shadow: 0 0.35rem 0.85rem rgba(0, 0, 0, 0.18);
+  overflow-y: auto;
+}
+
+.traceroute-admin .tr-dest-list.is-open {
+  display: flex;
 }
 
 .traceroute-admin .tr-path-cell {
@@ -3528,6 +3544,7 @@ code,
 .traceroute-admin .tr-path-cell .mesh-via-logos,
 .traceroute-admin .tr-detail-head .mesh-via-logos {
   margin-right: 0.45rem;
+  vertical-align: middle;
 }
 
 .traceroute-admin .tr-hop-badge {
@@ -3539,31 +3556,60 @@ code,
 
 .traceroute-admin .tr-detail {
   white-space: normal;
+  padding: 0.75rem 0.85rem;
+  border: 1px solid var(--card-border);
+  border-radius: 8px;
+  background: var(--card-bg);
 }
 
 .traceroute-admin .tr-detail-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 0.35rem;
-  margin-bottom: 0.65rem;
+  gap: 0.35rem 0.55rem;
+  margin-bottom: 0.75rem;
+}
+
+.traceroute-admin .tr-detail-who {
+  font-size: 0.72rem;
+  margin-left: auto;
 }
 
 .traceroute-admin .tr-route-leg {
-  margin-bottom: 0.75rem;
+  margin-bottom: 0.85rem;
+}
+
+.traceroute-admin .tr-route-leg:last-child {
+  margin-bottom: 0;
 }
 
 .traceroute-admin .tr-route-leg__title {
   font-size: 0.75rem;
   font-weight: 600;
   color: var(--text-muted, #6c757d);
-  margin-bottom: 0.35rem;
+  margin-bottom: 0.4rem;
 }
 
-.traceroute-admin .tr-route-hops {
+.traceroute-admin .tr-route-flow {
   display: flex;
-  flex-wrap: wrap;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+  max-width: 22rem;
+}
+
+.traceroute-admin .tr-route-step {
+  display: flex;
   align-items: center;
-  gap: 0.35rem 0.25rem;
+}
+
+.traceroute-admin .tr-route-connector {
+  display: flex;
+  align-items: center;
+  min-height: 1.85rem;
+  margin: 0.05rem 0 0.05rem 0.95rem;
+  padding-left: 0.7rem;
+  border-left: 2px solid var(--card-border);
 }
 
 .traceroute-admin .tr-node-badge {
@@ -3571,15 +3617,15 @@ code,
   flex-direction: column;
   align-items: flex-start;
   gap: 0.05rem;
-  padding: 0.2rem 0.45rem;
+  padding: 0.28rem 0.55rem;
   border: 1px solid var(--card-border);
   border-radius: 6px;
-  background: var(--card-bg);
+  background: var(--bs-body-bg, var(--card-bg));
   line-height: 1.2;
 }
 
 .traceroute-admin .tr-node-badge__short {
-  font-size: 0.78rem;
+  font-size: 0.8rem;
   font-weight: 600;
   color: var(--text-primary, #f0f2f4);
 }
@@ -3590,31 +3636,32 @@ code,
   color: var(--text-muted, #6c757d);
 }
 
-.traceroute-admin .tr-route-arrow {
-  display: inline-flex;
-  align-items: center;
-  padding: 0 0.15rem;
-}
-
 .traceroute-admin .tr-edge-meta {
   display: inline-flex;
-  flex-direction: column;
+  flex-direction: row;
   align-items: center;
-  gap: 0.1rem;
+  gap: 0.35rem;
   min-width: 2.4rem;
 }
 
 .traceroute-admin .tr-edge-meta .mesh-via-logo {
-  height: 0.85rem;
+  height: 0.9rem;
+}
+
+.traceroute-admin .tr-edge-unk {
+  font-size: 0.7rem;
+  color: var(--text-muted, #6c757d);
 }
 
 .traceroute-admin .tr-edge-snr {
-  font-size: 0.62rem;
+  font-size: 0.68rem;
   color: var(--text-muted, #6c757d);
   white-space: nowrap;
 }
 
 .traceroute-admin .tr-detail-raw {
-  margin-top: 0.75rem;
+  margin: 0;
   white-space: pre-wrap;
+  font-family: var(--mono-font, ui-monospace, monospace);
+  font-size: 0.75rem;
 }
