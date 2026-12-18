@@ -12,7 +12,7 @@ from typing import Any, Optional
 from modules.log import logger
 from modules.paths import ensure_parent_dir, path_in_repo
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 _REQUIRED_V1_TABLES = (
     "schema_meta",
     "nodes",
@@ -196,6 +196,37 @@ class AckRecord:
     ts: float
 
 
+@dataclass(frozen=True)
+class TracerouteJobRecord:
+    """Admin/mesh traceroute job history (ACP + !trace status)."""
+
+    ts_enqueued: float
+    status: str  # queued | running | ok | fail | aborted
+    dest_id: int
+    requester_id: int
+    node_int: int
+    channel: int
+    source: str = "mesh"  # mesh | acp
+    ts_started: Optional[float] = None
+    ts_finished: Optional[float] = None
+    fail_reason: Optional[str] = None
+    result_text: Optional[str] = None
+    path_id: Optional[int] = None
+
+
+@dataclass(frozen=True)
+class TracerouteJobUpdate:
+    """Partial update for an existing traceroute_jobs row (writer queue)."""
+
+    job_id: int
+    status: Optional[str] = None
+    ts_started: Optional[float] = None
+    ts_finished: Optional[float] = None
+    fail_reason: Optional[str] = None
+    result_text: Optional[str] = None
+    path_id: Optional[int] = None
+
+
 def config_from_module_settings(settings: Any) -> MeshStoreConfig:
     """Build MeshStoreConfig from modules.settings attributes (fallbacks safe)."""
     return MeshStoreConfig(
@@ -331,6 +362,11 @@ def migrate(conn: sqlite3.Connection) -> int:
         _set_schema_version(conn, 6)
         version = 6
         logger.info("System: mesh_store migrated to schema_version=%s", version)
+    if version < 7:
+        _migrate_to_v7(conn)
+        _set_schema_version(conn, 7)
+        version = 7
+        logger.info("System: mesh_store migrated to schema_version=%s", version)
     return version
 
 
@@ -391,7 +427,7 @@ def _migrate_to_v5(conn: sqlite3.Connection) -> None:
 
 
 def _migrate_to_v6(conn: sqlite3.Connection) -> None:
-    """ack_state/ack_ts: mesh delivery outcome for own sends with wantAck.
+    """ack_state/ack_ts: mesh delivery outcome for an own send with wantAck.
 
     NULL = no ACK requested/observed, 'delivered', 'failed', 'pki'.
     """
@@ -399,6 +435,34 @@ def _migrate_to_v6(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE packet_observations ADD COLUMN ack_state TEXT")
     if not _obs_has_column(conn, "ack_ts"):
         conn.execute("ALTER TABLE packet_observations ADD COLUMN ack_ts REAL")
+    conn.commit()
+
+
+def _migrate_to_v7(conn: sqlite3.Connection) -> None:
+    """traceroute_jobs: ACP/mesh job history (queued→running→ok/fail/aborted)."""
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS traceroute_jobs (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          ts_enqueued REAL NOT NULL,
+          ts_started REAL,
+          ts_finished REAL,
+          status TEXT NOT NULL,
+          dest_id INTEGER NOT NULL,
+          requester_id INTEGER NOT NULL,
+          node_int INTEGER NOT NULL,
+          channel INTEGER NOT NULL,
+          source TEXT NOT NULL DEFAULT 'mesh',
+          fail_reason TEXT,
+          result_text TEXT,
+          path_id INTEGER REFERENCES traceroute_paths(id) ON DELETE SET NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_tr_jobs_enqueued ON traceroute_jobs(ts_enqueued);
+        CREATE INDEX IF NOT EXISTS idx_tr_jobs_status_ts ON traceroute_jobs(status, ts_enqueued);
+        CREATE INDEX IF NOT EXISTS idx_tr_jobs_requester_ts
+          ON traceroute_jobs(requester_id, ts_enqueued);
+        """
+    )
     conn.commit()
 
 
@@ -642,6 +706,186 @@ class MeshStore:
     def enqueue_ack(self, record: AckRecord) -> bool:
         return self._enqueue("ack", record)
 
+    def enqueue_traceroute_job_update(self, record: TracerouteJobUpdate) -> bool:
+        return self._enqueue("traceroute_job_update", record)
+
+    def create_traceroute_job(self, record: TracerouteJobRecord) -> Optional[int]:
+        """Insert a job row synchronously (enqueue path; returns new id)."""
+        if not self.cfg.enabled:
+            return None
+        conn = connect_db(self.db_path, busy_timeout_ms=self.cfg.busy_timeout_ms)
+        try:
+            migrate(conn)
+            cur = conn.execute(
+                """
+                INSERT INTO traceroute_jobs(
+                  ts_enqueued, ts_started, ts_finished, status,
+                  dest_id, requester_id, node_int, channel, source,
+                  fail_reason, result_text, path_id
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+                """,
+                (
+                    float(record.ts_enqueued),
+                    record.ts_started,
+                    record.ts_finished,
+                    str(record.status or "queued"),
+                    int(record.dest_id),
+                    int(record.requester_id),
+                    int(record.node_int),
+                    int(record.channel),
+                    str(record.source or "mesh"),
+                    record.fail_reason,
+                    record.result_text,
+                    record.path_id,
+                ),
+            )
+            conn.commit()
+            try:
+                return int(cur.lastrowid) if cur.lastrowid else None
+            except (TypeError, ValueError):
+                return None
+        except sqlite3.Error:
+            logger.exception("System: mesh_store create traceroute_job failed")
+            return None
+        finally:
+            conn.close()
+            _chmod_store_files(self.db_path)
+
+    def list_traceroute_jobs(
+        self,
+        *,
+        since_ts: Optional[float] = None,
+        statuses: Optional[list[str]] = None,
+        limit: int = 200,
+    ) -> list[dict[str, Any]]:
+        """Read job history newest-first (ACP)."""
+        if not self.cfg.enabled and not os.path.isfile(self.db_path):
+            return []
+        try:
+            conn = self.connect_readonly()
+        except FileNotFoundError:
+            return []
+        try:
+            clauses: list[str] = []
+            params: list[Any] = []
+            if since_ts is not None:
+                clauses.append("ts_enqueued >= ?")
+                params.append(float(since_ts))
+            if statuses:
+                placeholders = ",".join("?" * len(statuses))
+                clauses.append(f"status IN ({placeholders})")
+                params.extend(str(s) for s in statuses)
+            where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+            lim = max(1, min(1000, int(limit)))
+            rows = conn.execute(
+                f"""
+                SELECT id, ts_enqueued, ts_started, ts_finished, status,
+                       dest_id, requester_id, node_int, channel, source,
+                       fail_reason, result_text, path_id
+                FROM traceroute_jobs
+                {where}
+                ORDER BY ts_enqueued DESC, id DESC
+                LIMIT ?
+                """,
+                (*params, lim),
+            ).fetchall()
+            out: list[dict[str, Any]] = []
+            for r in rows:
+                out.append(
+                    {
+                        "id": int(r["id"]),
+                        "ts_enqueued": float(r["ts_enqueued"]),
+                        "ts_started": (
+                            float(r["ts_started"]) if r["ts_started"] is not None else None
+                        ),
+                        "ts_finished": (
+                            float(r["ts_finished"])
+                            if r["ts_finished"] is not None
+                            else None
+                        ),
+                        "status": str(r["status"] or ""),
+                        "dest_id": int(r["dest_id"]),
+                        "requester_id": int(r["requester_id"]),
+                        "node_int": int(r["node_int"]),
+                        "channel": int(r["channel"]),
+                        "source": str(r["source"] or "mesh"),
+                        "fail_reason": r["fail_reason"],
+                        "result_text": r["result_text"],
+                        "path_id": (
+                            int(r["path_id"]) if r["path_id"] is not None else None
+                        ),
+                    }
+                )
+            return out
+        except sqlite3.Error:
+            logger.exception("System: mesh_store list traceroute_jobs failed")
+            return []
+        finally:
+            conn.close()
+
+    def count_traceroute_jobs_since(self, since_ts: float) -> dict[str, int]:
+        """Counts for !trace status (total + by status) since ``since_ts``."""
+        empty = {"total": 0, "ok": 0, "fail": 0, "aborted": 0, "queued": 0, "running": 0}
+        if not self.cfg.enabled and not os.path.isfile(self.db_path):
+            return empty
+        try:
+            conn = self.connect_readonly()
+        except FileNotFoundError:
+            return empty
+        try:
+            rows = conn.execute(
+                """
+                SELECT status, COUNT(*) AS c
+                FROM traceroute_jobs
+                WHERE ts_enqueued >= ?
+                GROUP BY status
+                """,
+                (float(since_ts),),
+            ).fetchall()
+            out = dict(empty)
+            for r in rows:
+                st = str(r["status"] or "")
+                n = int(r["c"] or 0)
+                out["total"] += n
+                if st in out:
+                    out[st] = n
+            return out
+        except sqlite3.Error:
+            logger.exception("System: mesh_store count traceroute_jobs failed")
+            return empty
+        finally:
+            conn.close()
+
+    def top_traceroute_requesters_since(
+        self, since_ts: float, *, limit: int = 3
+    ) -> list[tuple[int, int]]:
+        """Top requesting node ids (requester_id, count) since ``since_ts``."""
+        if not self.cfg.enabled and not os.path.isfile(self.db_path):
+            return []
+        try:
+            conn = self.connect_readonly()
+        except FileNotFoundError:
+            return []
+        try:
+            lim = max(1, min(20, int(limit)))
+            rows = conn.execute(
+                """
+                SELECT requester_id, COUNT(*) AS c
+                FROM traceroute_jobs
+                WHERE ts_enqueued >= ?
+                GROUP BY requester_id
+                ORDER BY c DESC, requester_id ASC
+                LIMIT ?
+                """,
+                (float(since_ts), lim),
+            ).fetchall()
+            return [(int(r["requester_id"]), int(r["c"])) for r in rows]
+        except sqlite3.Error:
+            logger.exception("System: mesh_store top traceroute requesters failed")
+            return []
+        finally:
+            conn.close()
+
     def enqueue_retention(self) -> bool:
         """Mark retention pending outside the RX queue so floods cannot starve it."""
         if not self.cfg.enabled or not self._started:
@@ -865,6 +1109,8 @@ class MeshStore:
                     self._write_telemetry(conn, payload)
                 elif kind == "ack":
                     self._write_ack(conn, payload)
+                elif kind == "traceroute_job_update":
+                    self._write_traceroute_job_update(conn, payload)
             conn.commit()
         except sqlite3.Error:
             try:
@@ -1050,6 +1296,37 @@ class MeshStore:
             (str(r.state), float(r.ts), int(r.packet_id)),
         )
 
+    def _write_traceroute_job_update(
+        self, conn: sqlite3.Connection, r: TracerouteJobUpdate
+    ) -> None:
+        sets: list[str] = []
+        params: list[Any] = []
+        if r.status is not None:
+            sets.append("status=?")
+            params.append(str(r.status))
+        if r.ts_started is not None:
+            sets.append("ts_started=?")
+            params.append(float(r.ts_started))
+        if r.ts_finished is not None:
+            sets.append("ts_finished=?")
+            params.append(float(r.ts_finished))
+        if r.fail_reason is not None:
+            sets.append("fail_reason=?")
+            params.append(str(r.fail_reason)[:160])
+        if r.result_text is not None:
+            sets.append("result_text=?")
+            params.append(str(r.result_text)[:4000])
+        if r.path_id is not None:
+            sets.append("path_id=?")
+            params.append(int(r.path_id))
+        if not sets:
+            return
+        params.append(int(r.job_id))
+        conn.execute(
+            f"UPDATE traceroute_jobs SET {', '.join(sets)} WHERE id=?",
+            params,
+        )
+
     def _apply_retention(self, conn: sqlite3.Connection) -> dict[str, int]:
         now = time.time()
         packet_cut = now - (self.cfg.packet_retain_days * 86400.0)
@@ -1061,6 +1338,10 @@ class MeshStore:
         deleted_obs = int(cur.rowcount or 0)
         cur = conn.execute("DELETE FROM traceroute_paths WHERE ts < ?", (packet_cut,))
         deleted_tr = int(cur.rowcount or 0)
+        cur = conn.execute(
+            "DELETE FROM traceroute_jobs WHERE ts_enqueued < ?", (packet_cut,)
+        )
+        deleted_tr_jobs = int(cur.rowcount or 0)
         cur = conn.execute("DELETE FROM telemetry_samples WHERE ts < ?", (tel_cut,))
         deleted_tel = int(cur.rowcount or 0)
         node_cut = now - (self.cfg.node_retain_days * 86400.0)
@@ -1073,15 +1354,18 @@ class MeshStore:
         stats = {
             "deleted_observations": deleted_obs,
             "deleted_traceroutes": deleted_tr,
+            "deleted_traceroute_jobs": deleted_tr_jobs,
             "deleted_telemetry": deleted_tel,
             "deleted_nodes": deleted_nodes,
             "trimmed_rows": trimmed,
         }
         if any(stats[k] for k in stats):
             logger.info(
-                "System: mesh_store retention obs=%s tr=%s tel=%s nodes=%s trimmed=%s size_mb=%.2f",
+                "System: mesh_store retention obs=%s tr=%s tr_jobs=%s tel=%s "
+                "nodes=%s trimmed=%s size_mb=%.2f",
                 deleted_obs,
                 deleted_tr,
+                deleted_tr_jobs,
                 deleted_tel,
                 deleted_nodes,
                 trimmed,

@@ -4,6 +4,10 @@ Notable changes for Hessenbot (Meshhessen). Format inspired by [Keep a Changelog
 
 ## [Unreleased]
 
+### Added
+
+- **!trace / ACP Traceroute (#134 Phase B):** Job-Historie `traceroute_jobs` (Mesh-Store Schema v7, Retention wie `packet_retain_days`); Lifecycle an der seriellen Queue; Mesh-Admin `!trace status` (Queue/Cooldown, 24 h + Top-3); ACP-Tab `/traceroute` (Status, Auslösen, wartend/laufend, 30‑d-Historie); Rechte Admin+Manager RW / User RO; keine Failures im Lagebild
+
 ### Changed
 
 - **Lagebild Tile User-Agent**: Default `tileUserAgent` / Runtime-Fallback jetzt `hessenbot-v1.0` (ACL-Präfix `hessenbot-v` + Version); leere Config bleibt Fallback. Live-`config.ini` ggf. per ACP anpassen

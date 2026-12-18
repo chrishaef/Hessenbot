@@ -1094,10 +1094,23 @@ def handle_howtall(message, message_from_id, deviceID, isDM):
 
 def handle_trace(message, message_from_id, deviceID, channel_number):
     """!trace — traceroute to sender or named node; result via DM."""
-    from modules.trace import start_traceroute_to_requester, trace_help_text
+    from modules.trace import (
+        format_trace_admin_status,
+        is_bbs_trace_admin,
+        start_traceroute_to_requester,
+        trace_help_text,
+    )
 
     if "?" in (message or ""):
         return trace_help_text()
+
+    words = (message or "").strip().split()
+    if words and words[0].lstrip("!").lower().startswith("trace"):
+        words = words[1:]
+    if words and words[0].lower().rstrip("?") == "status":
+        if not is_bbs_trace_admin(message_from_id):
+            return "Trace-Status nur für Mesh-Admins."
+        return format_trace_admin_status(deviceID)
 
     dest_id, err = resolve_mesh_node_target(message, deviceID, default_id=message_from_id)
     if err:

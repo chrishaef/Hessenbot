@@ -4265,6 +4265,188 @@ def create_app(
             active_tab="channeltest",
         )
 
+    @app.route("/traceroute")
+    @login_required
+    def traceroute_index():
+        import json
+        from modules import admin_mesh_chat as chat
+        from modules import admin_web_auth as awa
+        from modules import admin_web_ops as ops
+
+        iface = chat.default_mesh_interface()
+        ifaces = ops.iter_radio_interfaces() or [iface]
+        channel = chat.default_mesh_channel()
+        try:
+            radio_channels = ops.list_radio_channels(iface, refresh=False)
+        except Exception:
+            radio_channels = [{"number": channel, "label": f"Kanal {channel}"}]
+        can_write = bool(current_user.can_write("traceroute"))
+        csrf = awa.ensure_csrf_token(session)
+        cfg = {
+            "apiStatus": url_for("api_traceroute_status"),
+            "apiHistory": url_for("api_traceroute_history"),
+            "apiStart": url_for("api_traceroute_start"),
+            "apiNodes": url_for("api_mesh_nodes"),
+            "apiChannels": url_for("api_mesh_channels"),
+            "csrfToken": csrf,
+            "canWrite": can_write,
+            "defaultIface": iface,
+            "defaultChannel": channel,
+            "ifaces": [{"id": int(i), "label": f"Interface {int(i)}"} for i in ifaces],
+            "channels": [
+                {
+                    "number": int(c.get("number") or 0),
+                    "label": str(c.get("label") or f"Kanal {c.get('number')}"),
+                }
+                for c in radio_channels
+            ],
+        }
+        cfg_json = json.dumps(cfg, ensure_ascii=False).replace("<", "\\u003c")
+        write_block = ""
+        if can_write:
+            write_block = """
+  <section class="mb-4">
+    <h2 class="h5 mb-2">Auslösen</h2>
+    <form id="tr-form" class="row g-2 align-items-end">
+      <div class="col-md-4">
+        <label class="form-label" for="tr-dest">Ziel</label>
+        <input type="text" id="tr-dest" class="form-control form-control-sm"
+          placeholder="Kurzname, ID oder !hex" required autocomplete="off">
+      </div>
+      <div class="col-md-3">
+        <label class="form-label" for="tr-iface">Interface</label>
+        <select id="tr-iface" class="form-select form-select-sm"></select>
+      </div>
+      <div class="col-md-3">
+        <label class="form-label" for="tr-channel">Kanal</label>
+        <select id="tr-channel" class="form-select form-select-sm"></select>
+      </div>
+      <div class="col-md-2">
+        <button type="submit" id="tr-start" class="btn btn-success btn-sm w-100">Start</button>
+      </div>
+    </form>
+    <p id="tr-ack" class="small mt-2 mb-0" hidden></p>
+  </section>
+"""
+        inner = f"""
+<div id="traceroute-root" class="traceroute-admin">
+  <section class="mb-4">
+    <h2 class="h5 mb-2">Status</h2>
+    <div id="tr-status" class="small text-muted">…</div>
+  </section>
+{write_block}
+  <section class="mb-4">
+    <h2 class="h5 mb-2">Wartend / Laufend</h2>
+    <div id="tr-live" class="small">—</div>
+  </section>
+  <section class="mb-2">
+    <h2 class="h5 mb-2">Historie</h2>
+    <div class="table-responsive">
+      <table class="table table-sm table-striped align-middle mb-0">
+        <thead>
+          <tr>
+            <th>Zeit</th>
+            <th>Status</th>
+            <th>Ziel</th>
+            <th>Quelle</th>
+            <th>Reason</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody id="tr-history"></tbody>
+      </table>
+    </div>
+    <pre id="tr-detail" class="admin-pre mt-2 small" hidden></pre>
+  </section>
+</div>
+<script type="application/json" id="traceroute-config">{cfg_json}</script>
+<script src="/static/portal/traceroute.js?v=1"></script>
+"""
+        return _render_admin_template(
+            "{{ body|safe }}",
+            title="Traceroute",
+            active_tab="traceroute",
+            body=Markup(inner),
+        )
+
+    @app.route("/api/admin/traceroute/status")
+    @login_required
+    def api_traceroute_status():
+        from modules import trace as tr
+
+        return jsonify({"ok": True, "stats": tr.get_trace_runtime_stats()})
+
+    @app.route("/api/admin/traceroute/history")
+    @login_required
+    def api_traceroute_history():
+        from modules import trace as tr
+        from modules.system import decimal_to_hex, get_name_from_number
+
+        rows = tr.list_trace_job_history(days=30, limit=200)
+        items = []
+        for r in rows:
+            dest = int(r.get("dest_id") or 0)
+            node_int = int(r.get("node_int") or 1)
+            short = get_name_from_number(dest, "short", node_int) or "?"
+            items.append(
+                {
+                    "id": r.get("id"),
+                    "ts_enqueued": r.get("ts_enqueued"),
+                    "ts_started": r.get("ts_started"),
+                    "ts_finished": r.get("ts_finished"),
+                    "status": r.get("status"),
+                    "dest_id": dest,
+                    "dest_label": f"{short} {decimal_to_hex(dest)}",
+                    "requester_id": r.get("requester_id"),
+                    "node_int": node_int,
+                    "channel": r.get("channel"),
+                    "source": r.get("source"),
+                    "fail_reason": r.get("fail_reason"),
+                    "result_text": r.get("result_text"),
+                    "path_id": r.get("path_id"),
+                }
+            )
+        return jsonify({"ok": True, "jobs": items})
+
+    @app.route("/api/admin/traceroute/start", methods=["POST"])
+    @login_required
+    @limiter.limit("10 per minute")
+    def api_traceroute_start():
+        from modules import admin_mesh_chat as chat
+        from modules import admin_web_auth as awa
+        from modules import trace as tr
+
+        if not current_user.can_write("traceroute"):
+            return jsonify({"ok": False, "message": "Keine Schreibrechte."}), 403
+        if not awa.csrf_ok_request(session, request):
+            return jsonify({"ok": False, "message": "CSRF ungültig."}), 400
+
+        dest_raw = (request.form.get("dest") or "").strip()
+        try:
+            node_int = int(request.form.get("iface") or chat.default_mesh_interface())
+        except (TypeError, ValueError):
+            node_int = chat.default_mesh_interface()
+        try:
+            channel = int(request.form.get("channel") or chat.default_mesh_channel())
+        except (TypeError, ValueError):
+            channel = chat.default_mesh_channel()
+
+        dest_id, err = chat.resolve_dest_node(dest_raw, node_int)
+        if err or not dest_id:
+            return jsonify({"ok": False, "message": err or "Ziel ungültig."}), 400
+
+        requester = tr.acp_requester_id_for_user(
+            db_id=getattr(current_user, "db_id", None),
+            username=str(getattr(current_user, "username", "") or "admin"),
+        )
+        ack = tr.start_traceroute_from_acp(
+            int(dest_id),
+            requester_id=requester,
+            node_int=node_int,
+            channel=channel,
+        )
+        return jsonify({"ok": True, "message": ack})
+
     @app.route("/blitzwatch", methods=["GET", "POST"])
     @login_required
     @limiter.limit("40 per minute", methods=["POST"])

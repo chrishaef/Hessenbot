@@ -25,6 +25,7 @@ class CapabilityMatrixTests(unittest.TestCase):
         self.assertEqual(awa.tab_access_for(awa.ROLE_MANAGER, "banlist"), awa.ACCESS_RO)
         self.assertEqual(awa.tab_access_for(awa.ROLE_MANAGER, "limits"), awa.ACCESS_RO)
         self.assertEqual(awa.tab_access_for(awa.ROLE_MANAGER, "nodes"), awa.ACCESS_RO)
+        self.assertEqual(awa.tab_access_for(awa.ROLE_MANAGER, "traceroute"), awa.ACCESS_RW)
         self.assertIsNone(awa.tab_access_for(awa.ROLE_MANAGER, "users"))
         self.assertIsNone(awa.tab_access_for(awa.ROLE_MANAGER, "settings"))
         self.assertIsNone(awa.tab_access_for(awa.ROLE_MANAGER, "host_update"))
@@ -32,12 +33,14 @@ class CapabilityMatrixTests(unittest.TestCase):
         self.assertIsNone(awa.tab_access_for(awa.ROLE_MANAGER, "host_poweroff"))
         self.assertIsNone(awa.tab_access_for(awa.ROLE_MANAGER, "link_control"))
         self.assertTrue(awa.can_write_tab(awa.ROLE_MANAGER, "bbs"))
+        self.assertTrue(awa.can_write_tab(awa.ROLE_MANAGER, "traceroute"))
         self.assertFalse(awa.can_write_tab(awa.ROLE_MANAGER, "banlist"))
 
     def test_user_matrix(self):
         self.assertEqual(awa.tab_access_for(awa.ROLE_USER, "dm"), awa.ACCESS_RW)
         self.assertEqual(awa.tab_access_for(awa.ROLE_USER, "messages"), awa.ACCESS_RW)
         self.assertEqual(awa.tab_access_for(awa.ROLE_USER, "nodes"), awa.ACCESS_RO)
+        self.assertEqual(awa.tab_access_for(awa.ROLE_USER, "traceroute"), awa.ACCESS_RO)
         self.assertIsNone(awa.tab_access_for(awa.ROLE_USER, "news"))
         self.assertIsNone(awa.tab_access_for(awa.ROLE_USER, "banlist"))
         self.assertIsNone(awa.tab_access_for(awa.ROLE_USER, "host_update"))
@@ -45,6 +48,7 @@ class CapabilityMatrixTests(unittest.TestCase):
         self.assertIsNone(awa.tab_access_for(awa.ROLE_USER, "host_poweroff"))
         self.assertIsNone(awa.tab_access_for(awa.ROLE_USER, "link_control"))
         self.assertFalse(awa.can_write_tab(awa.ROLE_USER, "nodes"))
+        self.assertFalse(awa.can_write_tab(awa.ROLE_USER, "traceroute"))
 
     def test_host_action_tabs_in_matrix(self):
         for tab_id, label in (

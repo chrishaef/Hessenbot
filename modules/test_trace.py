@@ -560,5 +560,127 @@ class TestTraceQueueAndTimeout(unittest.TestCase):
             )
 
 
+class TestTraceAdminStatus(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cfg = os.path.join(parent_path, "config.ini")
+        tpl = os.path.join(parent_path, "config.template")
+        cls._had_cfg = None
+        if os.path.isfile(cfg):
+            with open(cfg, "rb") as f:
+                cls._had_cfg = f.read()
+        if os.path.isfile(tpl):
+            with open(tpl, "rb") as src, open(cfg, "wb") as dst:
+                dst.write(src.read())
+        import modules.trace as trace
+
+        cls.trace = trace
+
+    @classmethod
+    def tearDownClass(cls):
+        cfg = os.path.join(parent_path, "config.ini")
+        if cls._had_cfg is None:
+            try:
+                os.remove(cfg)
+            except OSError:
+                pass
+        else:
+            with open(cfg, "wb") as f:
+                f.write(cls._had_cfg)
+
+    def setUp(self):
+        self.trace._reset_trace_runtime_for_tests()
+        self._label = patch.object(
+            self.trace,
+            "_node_label",
+            side_effect=lambda n, _i: f"N{int(n):08x}",
+        )
+        self._label.start()
+        self.addCleanup(self._label.stop)
+        self.addCleanup(self.trace._reset_trace_runtime_for_tests)
+
+    def test_status_text_idle(self):
+        with patch.object(self.trace, "_mesh_store_for_jobs", return_value=None):
+            text = self.trace.format_trace_admin_status(1)
+        self.assertIn("Trace:", text)
+        self.assertIn("idle", text)
+        self.assertIn("Q=0", text)
+        self.assertIn("24h:", text)
+        self.assertLessEqual(len(text), 200)
+
+    def test_bbs_admin_check(self):
+        with patch("modules.settings.bbs_admin_list", ["111", "222"], create=True):
+            self.assertTrue(self.trace.is_bbs_trace_admin(111))
+            self.assertFalse(self.trace.is_bbs_trace_admin(999))
+
+    def test_acp_enqueue_skips_dm(self):
+        # Patch send_message (not _send_trace_result_dm) so notify_dm=False is exercised.
+        dms = []
+
+        def capture_send(text, *_a, **_k):
+            dms.append(text)
+
+        with patch.object(self.trace, "api_throttle", return_value=None), patch.object(
+            self.trace,
+            "run_traceroute",
+            return_value="🔍 Trace → N00000002\nDirektverbindung (0 Hops)",
+        ), patch.object(
+            self.trace, "send_message", side_effect=capture_send
+        ), patch.object(
+            self.trace, "_wait_interface_cooldown"
+        ), patch.object(
+            self.trace, "_ensure_trace_watchdog"
+        ), patch.object(
+            self.trace, "_persist_job_create", return_value=None
+        ), patch.object(
+            self.trace, "_persist_job_update"
+        ), patch.object(
+            self.trace, "_lookup_recent_path_id", return_value=None
+        ), patch.object(
+            self.trace, "_drain_radio_worker"
+        ), patch(
+            "modules.trace.time.sleep", return_value=None
+        ):
+            ack = self.trace.start_traceroute_from_acp(
+                0x2,
+                requester_id=self.trace.acp_requester_id_for_user(
+                    db_id=1, username="u"
+                ),
+                node_int=1,
+                channel=0,
+            )
+            self.assertIn("gestartet", ack)
+            deadline = time.monotonic() + 2.0
+            while time.monotonic() < deadline:
+                stats = self.trace.get_trace_runtime_stats()
+                if not stats["running"] and int(stats.get("completed_ok") or 0) >= 1:
+                    break
+                time.sleep(0.02)
+            time.sleep(0.05)
+            self.assertGreaterEqual(
+                int(self.trace.get_trace_runtime_stats().get("completed_ok") or 0), 1
+            )
+            self.assertEqual(dms, [])
+
+    def test_fail_reason_whitelist(self):
+        self.assertEqual(
+            self.trace._fail_reason_code("x", timed_out=True), "timeout"
+        )
+        self.assertEqual(
+            self.trace._fail_reason_code("x", aborted=True), "aborted"
+        )
+        self.assertEqual(
+            self.trace._fail_reason_code(
+                "Trace zu N1: Routing-Fehler (keine Route)."
+            ),
+            "routing",
+        )
+        self.assertIsNone(
+            self.trace._fail_reason_code(
+                "🔍 Trace → N1\nDirektverbindung (0 Hops)"
+            )
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
