@@ -10,6 +10,7 @@ Notable changes for Hessenbot (Meshhessen). Format inspired by [Keep a Changelog
 
 ### Fixed
 
+- **Highfly (#128):** OpenSky-Zuordnung über horizontalen Abstand + Höhe (engere Box, max. ~20 km, `icao24`-Stabilität); kein Blind-Match bei nur einem Flugzeug mehr; Alert mit ShortName + Hex, Vel in km/h, `Land:` = Registrierungsland; typische Route `From:… To:…` per adsbdb (Callsign, nur Anzeige, nicht in DB); fehlende Callsigns/404 still; GPS-Spike-/Absurd-Filter; 30‑Min-Throttle ohne Early-Return
 - **ACP Traceroute Layout**: Ziel-Auswahl ohne Layout-Sprung (kein zweites Stations-Label unter dem Input); Auslösen links gestapelt (nicht volle Breite), Status rechts als Metric-Karten; Detail-Connectoren mit Richtungspfeilen statt Strichen; Cache-Bust `traceroute.js?v=6`, `style.css?v=37`
 - **ACP Traceroute Detail**: Hin horizontal links→rechts, Zurück darunter rechts→links (Endpunkte ausgerichtet); Cache-Bust `traceroute.js?v=5`, `style.css?v=36`
 - **ACP Traceroute UI**: NodeDB-Dropdown nur bei Fokus/Suche (Overlay, Kanal+Start bleiben horizontal); Historie zeigt Anforderer (Mesh-Node / ACP-User) statt nur `mesh`; Hop-Zahl und LoRa/MQTT-Logos aus Reply-Pfad (nicht leerem TX); Detail mit Shortname+Hex, SNR und Transport-Icons (Cache-Bust `traceroute.js?v=4`, `style.css?v=35`)

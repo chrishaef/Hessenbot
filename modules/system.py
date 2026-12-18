@@ -3641,6 +3641,8 @@ def consumeMetadata(packet, rxNode=0, channel=-1):
             position_data = packet['decoded']['position']
             if nodeID not in positionMetadata:
                 positionMetadata[nodeID] = {}
+            # Capture prior altitude before overwrite — used to filter GPS spikes for highfly.
+            _prev_hf_alt = positionMetadata[nodeID].get('altitude')
             for key in position_stats_keys:
                 positionMetadata[nodeID][key] = position_data.get(key, 0)
  
@@ -3696,42 +3698,96 @@ def consumeMetadata(packet, rxNode=0, channel=-1):
                             )
             # if altitude is over highfly_altitude send a log and message for high-flying nodes and not in highfly_ignoreList
             if position_data.get('altitude', 0) > highfly_altitude and highfly_enabled and str(nodeID) not in highfly_ignoreList and not isNodeBanned(nodeID):
-                logger.info(f"System: High Altitude {position_data['altitude']}m on Device: {rxNode} Channel: {channel} NodeID:{nodeID} Lat:{position_data.get('latitude', 0)} Lon:{position_data.get('longitude', 0)}")
-                altFeet = round(position_data['altitude'] * 3.28084, 2)
-                msg = f"🚀 High Altitude Detected! NodeID:{nodeID} Alt:{altFeet:,.0f}ft/{position_data['altitude']:,.0f}m"
-                
-                # throttle sending alerts for the same node more than once every 30 minutes
-                last_alert_time = positionMetadata[nodeID].get('lastHighFlyAlert', 0)
-                current_time = time.time()
-                if current_time - last_alert_time < 1800:
-                    return False # less than 30 minutes since last alert
-                positionMetadata[nodeID]['lastHighFlyAlert'] = current_time
-                # OpenSky lookup is a blocking HTTP call; run the lookup and the
-                # alert send on a background thread so the packet handler returns
-                # immediately (the 30-min throttle above prevents thread spam).
+                hf_alt_now = position_data.get('altitude', 0)
                 hf_lat = position_data.get('latitude')
                 hf_lon = position_data.get('longitude')
-                hf_alt = position_data.get('altitude')
+                # Skip absurd GPS altitudes and single-packet spikes from near-ground.
+                _hf_skip = False
+                try:
+                    if float(hf_alt_now) > 25000:
+                        logger.debug(
+                            f"System: Highfly skip absurd altitude {hf_alt_now}m NodeID:{nodeID}"
+                        )
+                        _hf_skip = True
+                    elif (
+                        _prev_hf_alt is not None
+                        and float(_prev_hf_alt) < (highfly_altitude - 200)
+                        and (float(hf_alt_now) - float(_prev_hf_alt)) > 2000
+                    ):
+                        logger.debug(
+                            f"System: Highfly skip altitude spike "
+                            f"{_prev_hf_alt}m→{hf_alt_now}m NodeID:{nodeID}"
+                        )
+                        _hf_skip = True
+                except (TypeError, ValueError):
+                    pass
+                if not _hf_skip and (hf_lat is None or hf_lon is None):
+                    logger.debug(f"System: Highfly skip missing lat/lon NodeID:{nodeID}")
+                    _hf_skip = True
 
-                def _highfly_alert(base_msg=msg, lat=hf_lat, lon=hf_lon, alt=hf_alt):
-                    try:
-                        out_msg = base_msg
-                        if highfly_check_openskynetwork and lat is not None and lon is not None and alt is not None:
-                            flight_info = get_openskynetwork(lat, lon, node_altitude=alt)
-                            if flight_info and isinstance(flight_info, dict):
-                                out_msg += (
-                                    f"\n✈️Detected near:\n"
-                                    f"{flight_info.get('callsign', 'N/A')} "
-                                    f"Alt:{int(flight_info.get('geo_altitude', 0)) if flight_info.get('geo_altitude') else 'N/A'}m "
-                                    f"Vel:{int(flight_info.get('velocity', 0)) if flight_info.get('velocity') else 'N/A'}m/s "
-                                    f"Heading:{int(flight_info.get('true_track', 0)) if flight_info.get('true_track') else 'N/A'}°\n"
-                                    f"From:{flight_info.get('origin_country', 'N/A')}"
+                last_alert_time = positionMetadata[nodeID].get('lastHighFlyAlert', 0)
+                current_time = time.time()
+                # Throttle same-node alerts (30 min); do not return early — still update packetCount.
+                if not _hf_skip and current_time - last_alert_time < 1800:
+                    _hf_skip = True
+
+                if not _hf_skip:
+                    logger.info(
+                        f"System: High Altitude {hf_alt_now}m on Device: {rxNode} "
+                        f"Channel: {channel} NodeID:{nodeID} Lat:{hf_lat} Lon:{hf_lon}"
+                    )
+                    positionMetadata[nodeID]['lastHighFlyAlert'] = current_time
+                    prefer_icao = positionMetadata[nodeID].get('lastHighFlyIcao24')
+                    short_n = get_name_from_number(nodeID, 'short', rxNode)
+                    hex_n = decimal_to_hex(nodeID)
+
+                    # OpenSky lookup is a blocking HTTP call; run on a background thread.
+                    def _highfly_alert(
+                        lat=hf_lat,
+                        lon=hf_lon,
+                        alt=hf_alt_now,
+                        short_name=short_n,
+                        hex_id=hex_n,
+                        prefer=prefer_icao,
+                        meta_node=nodeID,
+                    ):
+                        try:
+                            from modules.locationdata import (
+                                enrich_highfly_flight_info,
+                                format_highfly_alert,
+                                get_openskynetwork,
+                            )
+
+                            flight_info = None
+                            if (
+                                highfly_check_openskynetwork
+                                and lat is not None
+                                and lon is not None
+                                and alt is not None
+                            ):
+                                flight_info = get_openskynetwork(
+                                    lat, lon, node_altitude=alt, prefer_icao24=prefer
                                 )
-                        send_message(out_msg, highfly_channel, 0, highfly_interface)
-                    except Exception as e:
-                        logger.debug(f"System: Highfly: error: {e}")
+                                if flight_info and isinstance(flight_info, dict):
+                                    icao = (flight_info.get("icao24") or "").strip().lower()
+                                    if icao and icao != "n/a":
+                                        try:
+                                            positionMetadata[meta_node]['lastHighFlyIcao24'] = icao
+                                        except Exception:
+                                            pass
+                                    # adsbdb typical route for alert text only (not stored).
+                                    flight_info = enrich_highfly_flight_info(flight_info)
+                            out_msg = format_highfly_alert(
+                                short_name,
+                                hex_id,
+                                alt,
+                                flight_info if isinstance(flight_info, dict) else None,
+                            )
+                            send_message(out_msg, highfly_channel, 0, highfly_interface)
+                        except Exception as e:
+                            logger.debug(f"System: Highfly: error: {e}")
 
-                threading.Thread(target=_highfly_alert, daemon=True).start()
+                    threading.Thread(target=_highfly_alert, daemon=True).start()
             # Keep the positionMetadata dictionary at a maximum size
             if len(positionMetadata) > MAX_SEEN_NODES:
                 # Remove the oldest entry

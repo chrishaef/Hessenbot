@@ -590,42 +590,332 @@ def distance(lat=0,lon=0,nodeID=0, reset=False):
 
         return msg
 
-def get_openskynetwork(lat=0, lon=0, altitude=0, node_altitude=0, altitude_window=900):
-    """
-    Returns the aircraft dict from OpenSky Network closest in altitude (within altitude_window meters)
-    to the given node_altitude. If no aircraft found, returns my_settings.NO_ALERTS.
-    """
-    def _to_float(v):
-        try:
-            # handle numeric and numeric-strings, treat empty/'N/A' as None
-            if v is None:
-                return None
-            if isinstance(v, (int, float)):
-                return float(v)
-            s = str(v).strip()
-            if s == "" or s.upper() == "N/A":
-                return None
-            return float(s)
-        except Exception:
-            return None
+# Highfly / OpenSky matching: horizontal + altitude (not altitude-only).
+# ~0.2° box ≈ 22 km; reject beyond max_horizontal_km even if in the box.
+_OPENSKY_BOX_DEG = 0.20
+_OPENSKY_MAX_HORIZONTAL_KM = 20.0
+_OPENSKY_ALTITUDE_WINDOW_M = 900.0
+# Prefer same icao24 within this extra score budget (stability across alerts).
+_OPENSKY_ICAO_PREF_SCORE = 5.0
+# Score: km + (alt_diff_m / 100) so 100 m alt ≈ 1 km horizontal.
+_OPENSKY_ALT_SCORE_PER_100M = 1.0
 
+
+def _opensky_to_float(v):
+    """Coerce OpenSky numeric fields; empty / N/A → None."""
     try:
-        # basic input validation/coercion
+        if v is None:
+            return None
+        if isinstance(v, (int, float)):
+            return float(v)
+        s = str(v).strip()
+        if s == "" or s.upper() == "N/A":
+            return None
+        return float(s)
+    except Exception:
+        return None
+
+
+def _opensky_haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    r = 6371.0
+    p = math.pi / 180.0
+    a = (
+        0.5
+        - math.cos((lat2 - lat1) * p) / 2
+        + math.cos(lat1 * p) * math.cos(lat2 * p) * (1 - math.cos((lon2 - lon1) * p)) / 2
+    )
+    return 2 * r * math.asin(math.sqrt(max(0.0, min(1.0, a))))
+
+
+def _normalize_opensky_state(aircraft) -> dict | None:
+    """Parse one OpenSky state vector into a candidate dict, or None if unusable."""
+    try:
+        if not aircraft or len(aircraft) < 14:
+            return None
+        icao24 = (aircraft[0] or "").strip().lower() if aircraft[0] else ""
+        callsign = aircraft[1].strip() if aircraft[1] else "N/A"
+        origin_country = aircraft[2] if aircraft[2] is not None else "N/A"
+        lon = _opensky_to_float(aircraft[5])
+        lat = _opensky_to_float(aircraft[6])
+        baro_altitude = _opensky_to_float(aircraft[7])
+        on_ground = bool(aircraft[8]) if aircraft[8] is not None else False
+        velocity = aircraft[9] if aircraft[9] is not None else "N/A"
+        true_track = aircraft[10] if aircraft[10] is not None else "N/A"
+        vertical_rate = aircraft[11] if aircraft[11] is not None else "N/A"
+        sensors = aircraft[12] if aircraft[12] is not None else "N/A"
+        geo_altitude = _opensky_to_float(aircraft[13])
+        squawk = aircraft[14] if len(aircraft) > 14 and aircraft[14] is not None else "N/A"
+    except Exception:
+        return None
+    if on_ground or lat is None or lon is None:
+        return None
+    plane_alt = geo_altitude if geo_altitude is not None else baro_altitude
+    if plane_alt is None:
+        return None
+    return {
+        "icao24": icao24 or "N/A",
+        "callsign": callsign,
+        "origin_country": origin_country,
+        "latitude": lat,
+        "longitude": lon,
+        "velocity": velocity,
+        "true_track": true_track,
+        "vertical_rate": vertical_rate,
+        "sensors": sensors,
+        "altitude": baro_altitude,
+        "geo_altitude": geo_altitude,
+        "plane_altitude": plane_alt,
+        "squawk": squawk,
+    }
+
+
+def select_nearest_opensky_aircraft(
+    states,
+    node_lat: float,
+    node_lon: float,
+    node_altitude: float,
+    *,
+    altitude_window: float = _OPENSKY_ALTITUDE_WINDOW_M,
+    max_horizontal_km: float = _OPENSKY_MAX_HORIZONTAL_KM,
+    prefer_icao24: str | None = None,
+):
+    """
+    Pick the best OpenSky state near a high-flying node.
+
+    Ranking uses horizontal distance (km) plus altitude delta (100 m ≈ 1 km).
+    Candidates beyond max_horizontal_km or altitude_window are rejected.
+    When prefer_icao24 is set and still in range, it wins within a small score budget.
+    """
+    if not states or node_altitude is None or float(node_altitude) == 0:
+        return False
+    prefer = (prefer_icao24 or "").strip().lower() or None
+    best = None
+    best_score = float("inf")
+    preferred = None
+    preferred_score = float("inf")
+
+    for raw in states:
+        cand = _normalize_opensky_state(raw)
+        if cand is None:
+            continue
+        try:
+            alt_diff = abs(float(cand["plane_altitude"]) - float(node_altitude))
+        except Exception:
+            continue
+        if alt_diff > float(altitude_window):
+            continue
+        dist_km = _opensky_haversine_km(
+            node_lat, node_lon, float(cand["latitude"]), float(cand["longitude"])
+        )
+        if dist_km > float(max_horizontal_km):
+            continue
+        score = dist_km + (alt_diff / 100.0) * _OPENSKY_ALT_SCORE_PER_100M
+        out = dict(cand)
+        out["distance_km"] = round(dist_km, 2)
+        out["altitude_diff_m"] = round(alt_diff, 1)
+        out["match_score"] = round(score, 3)
+        if score < best_score:
+            best_score = score
+            best = out
+        if prefer and cand.get("icao24") == prefer and score < preferred_score:
+            preferred_score = score
+            preferred = out
+
+    if preferred is not None and best is not None:
+        if preferred_score <= best_score + _OPENSKY_ICAO_PREF_SCORE:
+            return preferred
+        # Outside preference budget → stick with the better geometric match.
+        return best
+    return preferred if preferred is not None else (best if best is not None else False)
+
+
+_ADSDB_CALLSIGN_URL = "https://api.adsbdb.com/v0/callsign/{callsign}"
+
+
+def _normalize_flight_callsign(callsign) -> str | None:
+    """Strip OpenSky padding; return None when missing/unknown."""
+    if callsign is None:
+        return None
+    s = str(callsign).strip().upper()
+    if not s or s == "N/A":
+        return None
+    return s
+
+
+def _airport_code(airport: dict | None) -> str | None:
+    """Prefer IATA (FRA) for mesh brevity; fall back to ICAO (EDDF)."""
+    if not isinstance(airport, dict):
+        return None
+    for key in ("iata_code", "icao_code"):
+        raw = airport.get(key)
+        if raw is None:
+            continue
+        code = str(raw).strip().upper()
+        if code:
+            return code
+    return None
+
+
+def parse_adsbdb_flightroute(payload) -> dict | None:
+    """
+    Extract display-only From/To codes from an adsbdb callsign response.
+    Does not persist — route data must only appear in the alert text (adsbdb ToS).
+    """
+    if not isinstance(payload, dict):
+        return None
+    response = payload.get("response")
+    if not isinstance(response, dict):
+        return None
+    route = response.get("flightroute")
+    if not isinstance(route, dict):
+        return None
+    from_code = _airport_code(route.get("origin"))
+    to_code = _airport_code(route.get("destination"))
+    if not from_code or not to_code:
+        return None
+    return {"from": from_code, "to": to_code}
+
+
+def get_adsbdb_route(callsign) -> dict | None:
+    """
+    Typical route for a callsign via adsbdb (GET /v0/callsign/…).
+    Returns {"from": "FRA", "to": "TXL"} or None. Display-only — never store in DB.
+    """
+    cs = _normalize_flight_callsign(callsign)
+    if not cs:
+        return None
+    url = _ADSDB_CALLSIGN_URL.format(callsign=requests.utils.quote(cs, safe=""))
+    try:
+        resp = requests.get(url, timeout=my_settings.urlTimeoutSeconds)
+    except requests.exceptions.RequestException as e:
+        logger.debug(f"Location: adsbdb route lookup failed for {cs}: {e}")
+        return None
+    if resp.status_code == 404:
+        return None
+    if not resp.ok:
+        logger.debug(f"Location: adsbdb HTTP {resp.status_code} for {cs}")
+        return None
+    try:
+        return parse_adsbdb_flightroute(resp.json())
+    except Exception as e:
+        logger.debug(f"Location: adsbdb parse error for {cs}: {e}")
+        return None
+
+
+def enrich_highfly_flight_info(flight_info: dict) -> dict:
+    """
+    After OpenSky match, optionally attach adsbdb From/To for the alert only.
+    Mutates a shallow copy; never writes route data to disk/DB.
+    """
+    if not isinstance(flight_info, dict):
+        return flight_info
+    out = dict(flight_info)
+    if out.get("route_from") and out.get("route_to"):
+        return out
+    route = get_adsbdb_route(out.get("callsign"))
+    if route:
+        out["route_from"] = route["from"]
+        out["route_to"] = route["to"]
+    return out
+
+
+def format_highfly_alert(
+    short_name: str,
+    hex_id: str,
+    altitude_m: float,
+    flight_info: dict | None = None,
+) -> str:
+    """
+    Mesh-friendly highfly alert. Velocity in km/h; Land = registration country;
+    From/To when adsbdb provided airport codes (display-only).
+    """
+    try:
+        alt_m = float(altitude_m)
+    except (TypeError, ValueError):
+        alt_m = 0.0
+    alt_ft = round(alt_m * 3.28084)
+    short = (short_name or "").strip()
+    hex_s = (hex_id or "").strip()
+    if short and hex_s and short != hex_s and not short.startswith("!"):
+        node_label = f"{short} {hex_s}"
+    else:
+        node_label = hex_s or short or "?"
+    lines = [
+        "🚀 High Altitude Detected!",
+        f"{node_label} Alt:{alt_ft:,.0f}ft/{alt_m:,.0f}m",
+    ]
+    if not flight_info or not isinstance(flight_info, dict):
+        return "\n".join(lines)
+
+    callsign = (str(flight_info.get("callsign") or "N/A")).strip() or "N/A"
+    plane_alt = flight_info.get("geo_altitude")
+    if plane_alt is None:
+        plane_alt = flight_info.get("altitude")
+    try:
+        plane_alt_s = f"{int(float(plane_alt))}m" if plane_alt is not None else "N/A"
+    except (TypeError, ValueError):
+        plane_alt_s = "N/A"
+
+    vel_kmh_s = "N/A"
+    vel_raw = flight_info.get("velocity")
+    try:
+        if vel_raw is not None and str(vel_raw).strip().upper() != "N/A":
+            vel_kmh_s = f"{int(round(float(vel_raw) * 3.6))}km/h"
+    except (TypeError, ValueError):
+        pass
+
+    heading_s = "N/A"
+    track = flight_info.get("true_track")
+    try:
+        if track is not None and str(track).strip().upper() != "N/A":
+            heading_s = f"{int(float(track))}°"
+    except (TypeError, ValueError):
+        pass
+
+    lines.append("✈️Detected near:")
+    lines.append(f"{callsign} Alt:{plane_alt_s} Vel:{vel_kmh_s} Heading:{heading_s}")
+
+    origin = flight_info.get("origin_country")
+    if origin is not None:
+        origin_s = str(origin).strip()
+        if origin_s and origin_s.upper() != "N/A":
+            # OpenSky origin_country = registration / country of the aircraft.
+            lines.append(f"Land:{origin_s}")
+
+    route_from = str(flight_info.get("route_from") or "").strip().upper()
+    route_to = str(flight_info.get("route_to") or "").strip().upper()
+    if route_from and route_to:
+        lines.append(f"From:{route_from} To:{route_to}")
+    return "\n".join(lines)
+
+
+def get_openskynetwork(
+    lat=0,
+    lon=0,
+    node_altitude=0,
+    altitude_window=_OPENSKY_ALTITUDE_WINDOW_M,
+    prefer_icao24: str | None = None,
+    max_horizontal_km: float = _OPENSKY_MAX_HORIZONTAL_KM,
+):
+    """
+    Returns the nearest suitable aircraft from OpenSky Network near lat/lon/node_altitude,
+    or False if none match. Matching uses horizontal distance + altitude (and optional
+    icao24 preference), not altitude-only.
+    """
+    try:
         try:
             lat = float(lat)
             lon = float(lon)
         except Exception:
             return False
 
-        try:
-            node_altitude = _to_float(node_altitude) or 0.0
-        except Exception:
-            node_altitude = 0.0
-
+        node_altitude = _opensky_to_float(node_altitude) or 0.0
         if lat == 0 and lon == 0:
             return False
+        if node_altitude == 0:
+            return False
 
-        box_size = 0.45  # approx 50km
+        box_size = _OPENSKY_BOX_DEG
         lamin = lat - box_size
         lamax = lat + box_size
         lomin = lon - box_size
@@ -640,80 +930,27 @@ def get_openskynetwork(lat=0, lon=0, altitude=0, node_altitude=0, altitude_windo
             if not aircraft_data.ok:
                 logger.warning("Location:Error fetching aircraft data from OpenSky Network")
                 return False
-        except (requests.exceptions.RequestException):
+        except requests.exceptions.RequestException:
             logger.warning("Location:Error fetching aircraft data from OpenSky Network")
             return False
 
         aircraft_json = aircraft_data.json()
-        if 'states' not in aircraft_json or not aircraft_json['states']:
+        if "states" not in aircraft_json or not aircraft_json["states"]:
             return False
 
-        aircraft_list = aircraft_json['states']
-        logger.debug(f"Location: OpenSky Network: Found {len(aircraft_list)} possible aircraft in area")
-        closest = None
-        min_diff = float('inf')
-
-        if len(aircraft_list) == 1:
-            # Only one aircraft found; return normalized values (altitudes coerced to numbers or None)
-            aircraft = aircraft_list[0]
-            baro_alt = _to_float(aircraft[7])  # barometric altitude
-            geo_alt = _to_float(aircraft[13])  # geometric altitude
-            return {
-                "callsign": aircraft[1].strip() if aircraft[1] else "N/A",
-                "origin_country": aircraft[2] if aircraft[2] is not None else "N/A",
-                "velocity": aircraft[9] if aircraft[9] is not None else "N/A",
-                "true_track": aircraft[10] if aircraft[10] is not None else "N/A",
-                "vertical_rate": aircraft[11] if aircraft[11] is not None else "N/A",
-                "sensors": aircraft[12] if aircraft[12] is not None else "N/A",
-                "altitude": baro_alt,
-                "geo_altitude": geo_alt,
-                "squawk": aircraft[14] if len(aircraft) > 14 and aircraft[14] is not None else "N/A",
-            }
-
-        for aircraft in aircraft_list:
-            try:
-                callsign = aircraft[1].strip() if aircraft[1] else "N/A"
-                origin_country = aircraft[2] if aircraft[2] is not None else "N/A"
-                velocity = aircraft[9] if aircraft[9] is not None else "N/A"
-                true_track = aircraft[10] if aircraft[10] is not None else "N/A"
-                vertical_rate = aircraft[11] if aircraft[11] is not None else "N/A"
-                sensors = aircraft[12] if aircraft[12] is not None else "N/A"
-                baro_altitude = _to_float(aircraft[7])
-                geo_altitude = _to_float(aircraft[13])
-                squawk = aircraft[14] if len(aircraft) > 14 and aircraft[14] is not None else "N/A"
-            except Exception:
-                logger.debug("Location:Error extracting aircraft data from OpenSky Network")
-                continue
-
-            # Prefer geo_altitude, fallback to baro_altitude
-            plane_alt = geo_altitude if geo_altitude is not None else baro_altitude
-            # skip if we can't get a numeric plane altitude or node_altitude is zero/unset
-            if plane_alt is None or (node_altitude == 0 or node_altitude is None):
-                continue
-
-            # safe numeric diff
-            try:
-                diff = abs(float(plane_alt) - float(node_altitude))
-            except Exception:
-                continue
-
-            if diff <= altitude_window and diff < min_diff:
-                min_diff = diff
-                closest = {
-                    "callsign": callsign,
-                    "origin_country": origin_country,
-                    "velocity": velocity,
-                    "true_track": true_track,
-                    "vertical_rate": vertical_rate,
-                    "sensors": sensors,
-                    "altitude": baro_altitude,
-                    "geo_altitude": geo_altitude,
-                    "squawk": squawk,
-                }
-        if closest:
-            return closest
-        else:
-            return False
+        aircraft_list = aircraft_json["states"]
+        logger.debug(
+            f"Location: OpenSky Network: Found {len(aircraft_list)} possible aircraft in area"
+        )
+        return select_nearest_opensky_aircraft(
+            aircraft_list,
+            lat,
+            lon,
+            node_altitude,
+            altitude_window=altitude_window,
+            max_horizontal_km=max_horizontal_km,
+            prefer_icao24=prefer_icao24,
+        )
     except Exception as e:
         logger.debug(f"SYSTEM: Location HighFly: Error processing OpenSky Network data: {e}")
         return False
