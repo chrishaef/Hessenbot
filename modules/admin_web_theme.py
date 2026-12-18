@@ -40,7 +40,7 @@ PORTAL_ASSETS = """
 <link rel="icon" href="/static/portal/lora-favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.css">
-<link rel="stylesheet" href="/static/portal/style.css?v=35">
+<link rel="stylesheet" href="/static/portal/style.css?v=36">
 """
 
 ADMIN_TABS: List[Tuple[str, str, str]] = [
