@@ -4361,7 +4361,7 @@ def create_app(
   </section>
 </div>
 <script type="application/json" id="traceroute-config">{cfg_json}</script>
-<script src="/static/portal/traceroute.js?v=4"></script>
+<script src="/static/portal/traceroute.js?v=5"></script>
 """
         return _render_admin_template(
             "{{ body|safe }}",

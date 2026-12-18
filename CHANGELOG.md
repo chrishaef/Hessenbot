@@ -10,7 +10,8 @@ Notable changes for Hessenbot (Meshhessen). Format inspired by [Keep a Changelog
 
 ### Fixed
 
-- **ACP Traceroute UI**: NodeDB-Dropdown nur bei Fokus/Suche (Overlay, Kanal+Start bleiben horizontal); Historie zeigt Anforderer (Mesh-Node / ACP-User) statt nur `mesh`; Hop-Zahl und LoRa/MQTT-Logos aus Reply-Pfad (nicht leerem TX); Detail als vertikaler Stations-Flow mit Shortname+Hex, SNR und Transport-Icons (Cache-Bust `traceroute.js?v=4`, `style.css?v=35`)
+- **ACP Traceroute Detail**: Hin horizontal links→rechts, Zurück darunter rechts→links (Endpunkte ausgerichtet); Cache-Bust `traceroute.js?v=5`, `style.css?v=36`
+- **ACP Traceroute UI**: NodeDB-Dropdown nur bei Fokus/Suche (Overlay, Kanal+Start bleiben horizontal); Historie zeigt Anforderer (Mesh-Node / ACP-User) statt nur `mesh`; Hop-Zahl und LoRa/MQTT-Logos aus Reply-Pfad (nicht leerem TX); Detail mit Shortname+Hex, SNR und Transport-Icons (Cache-Bust `traceroute.js?v=4`, `style.css?v=35`)
 
 ### Changed
 

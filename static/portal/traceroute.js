@@ -345,15 +345,20 @@
     return el;
   }
 
-  function renderRouteLeg(title, leg) {
+  function renderRouteLeg(title, leg, direction) {
+    const dir = direction === "back" ? "back" : "forward";
     const block = document.createElement("div");
-    block.className = "tr-route-leg";
+    block.className = "tr-route-leg tr-route-leg--" + dir;
     const head = document.createElement("div");
     head.className = "tr-route-leg__title";
     head.textContent = title;
     block.appendChild(head);
     const flow = document.createElement("div");
-    flow.className = "tr-route-flow";
+    flow.className = "tr-route-flow tr-route-flow--" + dir;
+    flow.setAttribute(
+      "aria-label",
+      dir === "back" ? "Zurück, rechts nach links" : "Hin, links nach rechts"
+    );
     const nodes = (leg && leg.nodes) || [];
     const edges = (leg && leg.edges) || [];
     nodes.forEach(function (n, idx) {
@@ -395,9 +400,9 @@
         head.appendChild(who);
       }
       detailEl.appendChild(head);
-      detailEl.appendChild(renderRouteLeg("Hin", route.forward));
+      detailEl.appendChild(renderRouteLeg("Hin", route.forward, "forward"));
       if (route.back && (route.back.nodes || []).length) {
-        detailEl.appendChild(renderRouteLeg("Zurück", route.back));
+        detailEl.appendChild(renderRouteLeg("Zurück", route.back, "back"));
       }
       return;
     }
