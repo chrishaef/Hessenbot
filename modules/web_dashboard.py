@@ -3277,14 +3277,14 @@ def render_dashboard_page(data: Dict[str, Any], view: str = "stats") -> str:
 <div class="section-card mb-4" data-live-section="bbs_dm">{bbs["bbs_dm"]}</div>
 <div class="section-card mb-4" data-live-section="bbs_group_dm">{bbs["bbs_group_dm"]}</div>
 """
-        scripts = '<script src="/static/portal/dashboard-live.js?v=6"></script>'
+        scripts = '<script src="/static/portal/dashboard-live.js?v=7"></script>'
     elif view == "nodedb":
         nodedb = _nodedb_sections(data)["nodedb"]
         panel = f'<div class="section-card mb-4" data-live-section="nodedb">{nodedb}</div>'
         scripts = """
 <script src="/static/portal/nodedb-search.js"></script>
 <script src="/static/portal/nodedb-sort.js"></script>
-<script src="/static/portal/dashboard-live.js?v=6"></script>
+<script src="/static/portal/dashboard-live.js?v=7"></script>
 """
     else:
         rt = data["runtime"]
@@ -3324,7 +3324,7 @@ def render_dashboard_page(data: Dict[str, Any], view: str = "stats") -> str:
 <script type="application/json" id="dash-chart-data">{chart_data_json}</script>
 <script src="/static/portal/chart.umd.min.js"></script>
 <script src="/static/portal/dashboard-charts.js?v=6"></script>
-<script src="/static/portal/dashboard-live.js?v=6"></script>
+<script src="/static/portal/dashboard-live.js?v=7"></script>
 """
 
     return f"""

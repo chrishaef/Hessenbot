@@ -46,7 +46,7 @@ PORTAL_ASSETS = """
 <link rel="icon" href="/static/portal/lora-favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.css">
-<link rel="stylesheet" href="/static/portal/style.css?v=39">
+<link rel="stylesheet" href="/static/portal/style.css?v=40">
 """
 
 ADMIN_TABS: List[Tuple[str, str, str]] = [
@@ -94,11 +94,9 @@ def portal_navbar(
     admin_href: str | None = None,
     commands_href: str = "/befehle",
     faq_href: str = "/faq",
-    dash_view_tabs: bool = False,
     show_lagebild: bool = False,
     show_antenna: bool = False,
 ) -> str:
-    del dash_view_tabs  # kept for call-site compatibility; tabs are real routes now
     admin_btn = ""
     if admin_href:
         admin_btn = (
@@ -186,12 +184,10 @@ def portal_shell_start(
     active_nav: str = "stats",
     admin_href: str | None = None,
     particles: bool = True,
-    dash_view_tabs: bool = False,
     csrf_token: str | None = None,
     show_lagebild: bool | None = None,
     hash_redirect: bool = False,
 ) -> str:
-    del dash_view_tabs  # kept for call-site compatibility
     extra = " particles-page" if particles else ""
     bg = portal_particles_html() if particles else ""
     if show_lagebild is None:

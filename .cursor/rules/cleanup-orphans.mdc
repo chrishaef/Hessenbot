@@ -1,0 +1,13 @@
+---
+description: Remove orphaned files and stale refs when replacing routes or features
+alwaysApply: true
+---
+
+# Cleanup Orphans
+
+When a feature, route, or UI path is replaced or removed in the same PR:
+
+- Delete obsolete source files (unused JS/CSS/templates under `static/portal/` or elsewhere).
+- Remove dead parameters, call-site kwargs, and CSS selectors that no longer match the DOM.
+- Update or drop stale CHANGELOG/docs/nav labels that still describe the old design.
+- Do not leave dual old+new references or orphaned assets alongside the replacement.

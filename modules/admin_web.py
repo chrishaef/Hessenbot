@@ -3980,7 +3980,8 @@ def create_app(
         body = (
             hint
             + f'<p><a class="btn btn-success mb-3" href="{url_for("bbs_dm_new")}">Neue DM</a> '
-            + f'<a class="btn btn-outline-secondary mb-3" href="{url_for("bbs_index")}">Öffentliches BBS</a> '
+            + f'<a class="btn btn-outline-secondary mb-3" href="{url_for("bbs_index")}">BBS-Beiträge</a> '
+            + f'<a class="btn btn-outline-secondary mb-3" href="/bbs">Öffentliches BBS</a> '
             + f'<a class="btn btn-outline-secondary mb-3" href="{url_for("edit_dm")}">Mesh-DM-Tab</a></p>'
             + '<p class="small text-muted">Im Mesh-DM-Tab kannst du beim Senden „als BBS-DM“ '
             "(optional mit Ack) wählen — gleiche Warteschlange.</p>"
