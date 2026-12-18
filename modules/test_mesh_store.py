@@ -78,6 +78,7 @@ class MeshStoreSchemaTests(unittest.TestCase):
                     "nodes",
                     "packet_observations",
                     "traceroute_paths",
+                    "traceroute_jobs",
                     "telemetry_samples",
                 ):
                     self.assertIn(name, tables)
@@ -700,6 +701,8 @@ class MeshStoreQueueTests(unittest.TestCase):
 
 class MeshStoreRetentionTests(unittest.TestCase):
     def test_retention_deletes_old_rows(self) -> None:
+        from modules.mesh_store.store import TracerouteJobRecord
+
         with tempfile.TemporaryDirectory() as td:
             path = os.path.join(td, "mesh_store.db")
             store = MeshStore(
@@ -733,12 +736,40 @@ class MeshStoreRetentionTests(unittest.TestCase):
             store.enqueue_upsert_node(
                 NodeRecord(node_id=10, last_heard=recent, short_name="NEW")
             )
+            old_job = store.create_traceroute_job(
+                TracerouteJobRecord(
+                    ts_enqueued=old,
+                    status="ok",
+                    dest_id=1,
+                    requester_id=2,
+                    node_int=1,
+                    channel=0,
+                    source="mesh",
+                    ts_finished=old,
+                )
+            )
+            recent_job = store.create_traceroute_job(
+                TracerouteJobRecord(
+                    ts_enqueued=recent,
+                    status="fail",
+                    dest_id=3,
+                    requester_id=4,
+                    node_int=1,
+                    channel=0,
+                    source="acp",
+                    ts_finished=recent,
+                    fail_reason="timeout",
+                )
+            )
+            self.assertIsNotNone(old_job)
+            self.assertIsNotNone(recent_job)
             time.sleep(0.3)
             store.stop()
             stats = store.run_retention_now()
             self.assertGreaterEqual(stats["deleted_observations"], 1)
             self.assertGreaterEqual(stats["deleted_telemetry"], 1)
             self.assertGreaterEqual(stats["deleted_nodes"], 1)
+            self.assertGreaterEqual(stats.get("deleted_traceroute_jobs", 0), 1)
             conn = connect_db(path)
             try:
                 obs = conn.execute(
@@ -750,11 +781,16 @@ class MeshStoreRetentionTests(unittest.TestCase):
                 nodes = conn.execute(
                     "SELECT node_id FROM nodes ORDER BY node_id"
                 ).fetchall()
+                jobs = conn.execute(
+                    "SELECT id, status FROM traceroute_jobs ORDER BY id"
+                ).fetchall()
             finally:
                 conn.close()
             self.assertEqual([int(r["from_id"]) for r in obs], [2])
             self.assertEqual([float(r["value"]) for r in tel], [3.7])
             self.assertEqual([int(r["node_id"]) for r in nodes], [10])
+            self.assertEqual([int(r["id"]) for r in jobs], [int(recent_job)])
+            self.assertEqual(str(jobs[0]["status"]), "fail")
 
     def test_max_mb_trim_reclaims_file_space(self) -> None:
         """Real size shrink: no mock of _db_size_bytes (review W2)."""

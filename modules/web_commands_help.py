@@ -98,6 +98,11 @@ def _sections() -> List[CommandSection]:
                     enabled=lambda: getattr(st, "ping_enabled", True),
                 ),
                 _cmd(
+                    f"{p}trace status",
+                    "Queue/Runtime und Traces der letzten 24 h (nur Mesh-Admin).",
+                    enabled=lambda: getattr(st, "ping_enabled", True),
+                ),
+                _cmd(
                     f"{p}echo",
                     "Echo-Test: Text nach dem Befehl wird zurückgesendet.",
                     enabled=lambda: getattr(st, "enableEcho", False),

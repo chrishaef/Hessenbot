@@ -62,11 +62,18 @@ class _TraceJob:
     node_int: int
     channel: int
     enqueued_mono: float = 0.0
+    db_job_id: Optional[int] = None
+    source: str = "mesh"  # mesh | acp
+    notify_dm: bool = True
 
+
+# ACP requester ids live in a high private range so they never collide with mesh nodes.
+_ACP_REQUESTER_BASE = 0x7F000000
 
 _STATE_LOCK = threading.Lock()
 _TRACE_QUEUE: queue.Queue[_TraceJob] = queue.Queue()
 _PENDING_REQUESTERS: set[int] = set()
+_QUEUED_JOBS: List[_TraceJob] = []  # FIFO snapshot for ACP live list
 _QUEUE_DEPTH = 0  # reliable depth (Queue.empty() is approximate)
 _TRACE_RUNNING = False
 _JOB_STARTED_MONO: Optional[float] = None
@@ -80,7 +87,7 @@ _INTERFACE_LAST_TRACE_START: Dict[int, float] = {}
 # Mutual exclusion for radio traceroute I/O (queue is serial; this guards hard-timeout workers).
 _RADIO_LOCK = threading.Lock()
 
-# Counters / last outcomes (for logs; Phase B may surface these in ACP).
+# Counters / last outcomes (ACP + !trace status).
 _STATS: Dict[str, Any] = {
     "queued_total": 0,
     "completed_ok": 0,
@@ -93,6 +100,159 @@ _STATS: Dict[str, Any] = {
     "last_fail_dest": None,
     "last_fail_reason": None,
 }
+
+
+def acp_requester_id_for_user(*, db_id: Optional[int], username: str) -> int:
+    """Stable synthetic requester id per ACP user (per-user queue slot)."""
+    if db_id is not None:
+        try:
+            return _ACP_REQUESTER_BASE + (int(db_id) & 0x00FFFFFF)
+        except (TypeError, ValueError):
+            pass
+    h = 0
+    for ch in (username or "admin").encode("utf-8"):
+        h = (h * 33 + ch) & 0x00FFFFFF
+    return _ACP_REQUESTER_BASE + h
+
+
+def _fail_reason_code(
+    result: str, *, timed_out: bool = False, aborted: bool = False
+) -> Optional[str]:
+    """Whitelist short fail reason for DB/ACP (no secrets)."""
+    if aborted:
+        return "aborted"
+    if timed_out:
+        return "timeout"
+    text = result or ""
+    if "Zeitüberschreitung" in text:
+        return "timeout"
+    if "Routing-Fehler" in text:
+        return "routing"
+    if "nicht erreicht" in text:
+        return "unreachable"
+    if "unlesbar" in text:
+        return "decode"
+    if "leere Antwort" in text or "keine Antwort" in text:
+        return "empty"
+    if "nicht verbunden" in text:
+        return "no_interface"
+    if "fehlgeschlagen" in text:
+        return "error"
+    if _result_is_failure(text):
+        return "fail"
+    return None
+
+
+def _mesh_store_for_jobs():
+    """Return started mesh store when enabled, else None."""
+    try:
+        import modules.settings as st
+        from modules.mesh_store import config_from_module_settings, get_or_create_store
+
+        store = get_or_create_store(config_from_module_settings(st))
+        if not store.cfg.enabled:
+            return None
+        if not store.is_started:
+            store.start()
+        return store if store.is_started else None
+    except Exception:
+        return None
+
+
+def _persist_job_create(job: _TraceJob) -> Optional[int]:
+    store = _mesh_store_for_jobs()
+    if store is None:
+        return None
+    try:
+        from modules.mesh_store import TracerouteJobRecord
+
+        return store.create_traceroute_job(
+            TracerouteJobRecord(
+                ts_enqueued=time.time(),
+                status="queued",
+                dest_id=job.dest_id,
+                requester_id=job.requester_id,
+                node_int=job.node_int,
+                channel=job.channel,
+                source=job.source or "mesh",
+            )
+        )
+    except Exception as e:
+        logger.debug(f"Trace: job persist create failed: {e}")
+        return None
+
+
+def _persist_job_update(
+    job_id: Optional[int],
+    *,
+    status: Optional[str] = None,
+    ts_started: Optional[float] = None,
+    ts_finished: Optional[float] = None,
+    fail_reason: Optional[str] = None,
+    result_text: Optional[str] = None,
+    path_id: Optional[int] = None,
+) -> None:
+    if job_id is None:
+        return
+    store = _mesh_store_for_jobs()
+    if store is None:
+        return
+    try:
+        from modules.mesh_store import TracerouteJobUpdate
+
+        store.enqueue_traceroute_job_update(
+            TracerouteJobUpdate(
+                job_id=int(job_id),
+                status=status,
+                ts_started=ts_started,
+                ts_finished=ts_finished,
+                fail_reason=fail_reason,
+                result_text=result_text,
+                path_id=path_id,
+            )
+        )
+    except Exception as e:
+        logger.debug(f"Trace: job persist update failed id={job_id}: {e}")
+
+
+def _lookup_recent_path_id(dest_id: int, from_id: Optional[int]) -> Optional[int]:
+    """Best-effort link to traceroute_paths after a successful run."""
+    store = _mesh_store_for_jobs()
+    if store is None:
+        return None
+    try:
+        conn = store.connect_readonly()
+    except Exception:
+        return None
+    try:
+        if from_id is not None:
+            row = conn.execute(
+                """
+                SELECT id FROM traceroute_paths
+                WHERE to_id=? AND from_id=? AND ts >= ?
+                ORDER BY ts DESC LIMIT 1
+                """,
+                (int(dest_id), int(from_id), time.time() - 600.0),
+            ).fetchone()
+        else:
+            row = conn.execute(
+                """
+                SELECT id FROM traceroute_paths
+                WHERE to_id=? AND ts >= ?
+                ORDER BY ts DESC LIMIT 1
+                """,
+                (int(dest_id), time.time() - 600.0),
+            ).fetchone()
+        if row is None:
+            return None
+        return int(row["id"])
+    except Exception:
+        return None
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
 
 
 def _node_label(node_num, node_int: int) -> str:
@@ -440,14 +600,20 @@ def _result_is_failure(result: str) -> bool:
     return any(m in result for m in markers)
 
 
-def _record_job_outcome(job: _TraceJob, result: str, *, timed_out: bool = False) -> None:
+def _record_job_outcome(
+    job: _TraceJob,
+    result: str,
+    *,
+    timed_out: bool = False,
+    aborted: bool = False,
+) -> None:
     now = time.monotonic()
     dest_label = _node_label(job.dest_id, job.node_int)
-    failed = timed_out or _result_is_failure(result)
+    failed = aborted or timed_out or _result_is_failure(result)
     with _STATE_LOCK:
         if failed:
             _STATS["completed_fail"] = int(_STATS.get("completed_fail") or 0) + 1
-            if timed_out:
+            if timed_out or aborted:
                 _STATS["timeouts"] = int(_STATS.get("timeouts") or 0) + 1
             _STATS["last_fail_mono"] = now
             _STATS["last_fail_dest"] = dest_label
@@ -456,10 +622,26 @@ def _record_job_outcome(job: _TraceJob, result: str, *, timed_out: bool = False)
             _STATS["completed_ok"] = int(_STATS.get("completed_ok") or 0) + 1
             _STATS["last_success_mono"] = now
             _STATS["last_success_dest"] = dest_label
+    status = "aborted" if aborted else ("fail" if failed else "ok")
+    reason = _fail_reason_code(result, timed_out=timed_out, aborted=aborted)
+    path_id = None
+    if not failed:
+        path_id = _lookup_recent_path_id(
+            job.dest_id, _local_node_num(job.node_int)
+        )
+    _persist_job_update(
+        job.db_job_id,
+        status=status,
+        ts_finished=time.time(),
+        fail_reason=reason,
+        result_text=(result or "")[:4000],
+        path_id=path_id,
+    )
     level = logger.info if failed else logger.debug
     level(
-        f"Trace: done ok={not failed} timeout={timed_out} dest={dest_label} "
-        f"requester={job.requester_id} queued_total={_STATS.get('queued_total')} "
+        f"Trace: done ok={not failed} timeout={timed_out} aborted={aborted} "
+        f"dest={dest_label} requester={job.requester_id} "
+        f"queued_total={_STATS.get('queued_total')} "
         f"ok={_STATS.get('completed_ok')} fail={_STATS.get('completed_fail')}"
     )
 
@@ -483,6 +665,8 @@ def _mark_interface_trace_started(node_int: int) -> None:
 
 def _send_trace_result_dm(job: _TraceJob, result: str) -> None:
     """Send trace result via DM; split Hin/Zurück to avoid RATE_LIMIT on back-to-back DMs."""
+    if not job.notify_dm:
+        return
     import modules.settings as st
 
     split_delay = max(float(getattr(st, "splitDelay", 0) or 0), 2.0)
@@ -620,6 +804,7 @@ def _drain_queue_unlocked() -> List[_TraceJob]:
         except ValueError:
             pass
     _QUEUE_DEPTH = 0
+    _QUEUED_JOBS.clear()
     return drained
 
 
@@ -631,7 +816,7 @@ def _notify_jobs_aborted(jobs: List[_TraceJob], reason: str) -> None:
             _send_trace_result_dm(job, msg)
         except Exception as e:
             logger.error(f"Trace: abort DM failed requester={job.requester_id}: {e}")
-        _record_job_outcome(job, msg, timed_out=True)
+        _record_job_outcome(job, msg, timed_out=True, aborted=True)
 
 
 def _schedule_abort_dms(jobs: List[_TraceJob], reason: str) -> None:
@@ -781,6 +966,10 @@ def _trace_dispatcher_loop(my_gen: int) -> None:
                     requeue = True
                 else:
                     _QUEUE_DEPTH = max(0, _QUEUE_DEPTH - 1)
+                    if _QUEUED_JOBS and _QUEUED_JOBS[0] is job:
+                        _QUEUED_JOBS.pop(0)
+                    elif job in _QUEUED_JOBS:
+                        _QUEUED_JOBS.remove(job)
                     epoch = _JOB_EPOCH
                     took_ownership = True
             if requeue:
@@ -791,6 +980,7 @@ def _trace_dispatcher_loop(my_gen: int) -> None:
                 if my_gen != _DISPATCHER_GEN:
                     # Depth was decremented; restore + put atomically (M1).
                     _QUEUE_DEPTH += 1
+                    _QUEUED_JOBS.insert(0, job)
                     _TRACE_QUEUE.put(job)
                     requeue = True
                 elif epoch != _JOB_EPOCH:
@@ -807,6 +997,7 @@ def _trace_dispatcher_loop(my_gen: int) -> None:
             if drop_aborted:
                 continue
 
+            _persist_job_update(job.db_job_id, status="running", ts_started=time.time())
             # Send timestamp is marked inside run_traceroute (at sendData).
             logger.info(
                 f"Trace: running dest={job.dest_id} requester={job.requester_id} "
@@ -872,10 +1063,28 @@ def _ensure_trace_watchdog() -> None:
         ).start()
 
 
-def get_trace_runtime_stats() -> Dict[str, Any]:
-    """Snapshot of queue/running counters (for logs/tests; ACP is Phase B)."""
+def _cooldown_remaining_s(node_int: Optional[int] = None) -> float:
+    """Seconds until the next traceroute send is allowed (0 if ready)."""
+    now = time.monotonic()
     with _STATE_LOCK:
-        return {
+        if node_int is not None:
+            last = _INTERFACE_LAST_TRACE_START.get(int(node_int), 0.0)
+            return max(0.0, _TRACE_INTERFACE_COOLDOWN_S - (now - last))
+        if not _INTERFACE_LAST_TRACE_START:
+            return 0.0
+        rem = 0.0
+        for last in _INTERFACE_LAST_TRACE_START.values():
+            rem = max(rem, _TRACE_INTERFACE_COOLDOWN_S - (now - last))
+        return max(0.0, rem)
+
+
+def get_trace_runtime_stats() -> Dict[str, Any]:
+    """Snapshot of queue/running counters for ACP and !trace status."""
+    with _STATE_LOCK:
+        current = _CURRENT_JOB
+        queued = list(_QUEUED_JOBS)
+        last_starts = dict(_INTERFACE_LAST_TRACE_START)
+        stats = {
             "running": _TRACE_RUNNING,
             "queue_depth": _QUEUE_DEPTH,
             "pending_requesters": len(_PENDING_REQUESTERS),
@@ -891,7 +1100,99 @@ def get_trace_runtime_stats() -> Dict[str, Any]:
             "last_success_dest": _STATS.get("last_success_dest"),
             "last_fail_dest": _STATS.get("last_fail_dest"),
             "last_fail_reason": _STATS.get("last_fail_reason"),
+            "current": None,
+            "queued": [],
         }
+    now = time.monotonic()
+    if current is not None:
+        stats["current"] = {
+            "dest_id": current.dest_id,
+            "dest_label": _node_label(current.dest_id, current.node_int),
+            "requester_id": current.requester_id,
+            "node_int": current.node_int,
+            "channel": current.channel,
+            "source": current.source,
+            "db_job_id": current.db_job_id,
+            "started_mono": stats["job_started_mono"],
+        }
+    stats["queued"] = [
+        {
+            "dest_id": j.dest_id,
+            "dest_label": _node_label(j.dest_id, j.node_int),
+            "requester_id": j.requester_id,
+            "node_int": j.node_int,
+            "channel": j.channel,
+            "source": j.source,
+            "db_job_id": j.db_job_id,
+        }
+        for j in queued
+    ]
+    cooldown = 0.0
+    for last in last_starts.values():
+        cooldown = max(cooldown, _TRACE_INTERFACE_COOLDOWN_S - (now - last))
+    if current is not None:
+        last = last_starts.get(current.node_int, 0.0)
+        cooldown = max(0.0, _TRACE_INTERFACE_COOLDOWN_S - (now - last))
+    stats["cooldown_remaining_s"] = max(0.0, cooldown)
+    return stats
+
+
+def is_bbs_trace_admin(node_id: int) -> bool:
+    """True when node_id is listed in [bbs] bbs_admin_list."""
+    import modules.settings as st
+
+    admin_list = getattr(st, "bbs_admin_list", None) or []
+    sid = str(node_id)
+    for admin in admin_list:
+        a = str(admin).strip()
+        if not a or a in ("0",):
+            continue
+        if a == sid:
+            return True
+    return False
+
+
+def format_trace_admin_status(node_int: int = 1) -> str:
+    """Compact DE status for mesh admins (!trace status)."""
+    stats = get_trace_runtime_stats()
+    if stats.get("running") and stats.get("current"):
+        dest = (stats["current"] or {}).get("dest_label") or "?"
+        state = f"run→{dest}"
+    else:
+        state = "idle"
+    q = int(stats.get("queue_depth") or 0)
+    cd = int(round(float(stats.get("cooldown_remaining_s") or 0)))
+    parts = [f"Trace: {state} Q={q}"]
+    if cd > 0:
+        parts[0] += f" cd={cd}s"
+
+    since = time.time() - 86400.0
+    counts = {"total": 0, "ok": 0, "fail": 0}
+    top: List[tuple[int, int]] = []
+    store = _mesh_store_for_jobs()
+    if store is not None:
+        try:
+            counts = store.count_traceroute_jobs_since(since)
+            top = store.top_traceroute_requesters_since(since, limit=3)
+        except Exception:
+            pass
+    total = int(counts.get("total") or 0)
+    ok_n = int(counts.get("ok") or 0)
+    fail_n = int(counts.get("fail") or 0) + int(counts.get("aborted") or 0)
+    parts.append(f"24h:{total} ok{ok_n}/fail{fail_n}")
+    if top:
+        labels = []
+        for rid, n in top:
+            if rid >= _ACP_REQUESTER_BASE:
+                labels.append(f"ACP({n})")
+            else:
+                short = (_node_label(rid, node_int).split() or ["?"])[0]
+                labels.append(f"{short}({n})")
+        parts.append("Top:" + ",".join(labels))
+    text = " | ".join(parts)
+    if len(text) > 200:
+        text = text[:199] + "…"
+    return text
 
 
 def _reset_trace_runtime_for_tests() -> None:
@@ -901,6 +1202,7 @@ def _reset_trace_runtime_for_tests() -> None:
     with _STATE_LOCK:
         _drain_queue_unlocked()
         _PENDING_REQUESTERS.clear()
+        _QUEUED_JOBS.clear()
         _TRACE_RUNNING = False
         _JOB_STARTED_MONO = None
         _CURRENT_JOB = None
@@ -921,8 +1223,11 @@ def start_traceroute_to_requester(
     requester_id: int,
     node_int: int,
     channel: int,
+    *,
+    source: str = "mesh",
+    notify_dm: bool = True,
 ) -> str:
-    """Queue a traceroute; result is sent via DM. Returns immediate ack text."""
+    """Queue a traceroute; result is sent via DM (unless notify_dm=False). Returns ack."""
     global _QUEUE_DEPTH
 
     _ensure_trace_watchdog()
@@ -935,17 +1240,40 @@ def start_traceroute_to_requester(
 
     dest_label = _node_label(dest_id, node_int)
     now = time.monotonic()
+    src = "acp" if str(source).lower() == "acp" else "mesh"
     job = _TraceJob(
         dest_id=dest_id,
         requester_id=requester_id,
         node_int=node_int,
         channel=channel,
         enqueued_mono=now,
+        source=src,
+        notify_dm=bool(notify_dm),
     )
+    db_id = _persist_job_create(job)
+    if db_id is not None:
+        job = _TraceJob(
+            dest_id=job.dest_id,
+            requester_id=job.requester_id,
+            node_int=job.node_int,
+            channel=job.channel,
+            enqueued_mono=job.enqueued_mono,
+            db_job_id=db_id,
+            source=job.source,
+            notify_dm=job.notify_dm,
+        )
 
     with _STATE_LOCK:
         # Per user: at most one pending/queued/running request (reject, do not replace).
         if requester_id in _PENDING_REQUESTERS:
+            if db_id is not None:
+                _persist_job_update(
+                    db_id,
+                    status="aborted",
+                    ts_finished=time.time(),
+                    fail_reason="duplicate",
+                    result_text="bereits in der Warteschlange",
+                )
             return (
                 "⏳ Dein Trace steht bereits in der Warteschlange — "
                 "bitte auf die Antwort warten."
@@ -954,6 +1282,7 @@ def start_traceroute_to_requester(
         busy = _TRACE_RUNNING or _QUEUE_DEPTH > 0
         _PENDING_REQUESTERS.add(requester_id)
         _QUEUE_DEPTH += 1
+        _QUEUED_JOBS.append(job)
         # M1: depth/pending/put atomic under the same lock (unbounded queue → put never blocks).
         _TRACE_QUEUE.put(job)
         depth_now = _QUEUE_DEPTH
@@ -962,8 +1291,8 @@ def start_traceroute_to_requester(
 
     _ensure_trace_dispatcher()
     logger.info(
-        f"Trace: queued dest={dest_label} requester={requester_id} "
-        f"busy={busy} depth={depth_now} total={queued_total}"
+        f"Trace: queued dest={dest_label} requester={requester_id} source={src} "
+        f"busy={busy} depth={depth_now} total={queued_total} job_id={db_id}"
     )
 
     if busy:
@@ -974,9 +1303,44 @@ def start_traceroute_to_requester(
     return f"🔍 Trace zu {dest_label} gestartet — Bitte ~60s warten."
 
 
+def start_traceroute_from_acp(
+    dest_id: int,
+    *,
+    requester_id: int,
+    node_int: int,
+    channel: int,
+) -> str:
+    """Enqueue via the same serial queue; results stay in job history (no mesh DM)."""
+    return start_traceroute_to_requester(
+        dest_id,
+        requester_id,
+        node_int,
+        channel,
+        source="acp",
+        notify_dm=False,
+    )
+
+
+def list_trace_job_history(*, days: int = 30, limit: int = 200) -> List[Dict[str, Any]]:
+    """ACP history (ok/fail/aborted) for the retention window."""
+    store = _mesh_store_for_jobs()
+    if store is None:
+        return []
+    since = time.time() - (max(1, int(days)) * 86400.0)
+    try:
+        return store.list_traceroute_jobs(
+            since_ts=since,
+            statuses=["ok", "fail", "aborted", "queued", "running"],
+            limit=limit,
+        )
+    except Exception:
+        return []
+
+
 def trace_help_text() -> str:
     return (
         "🔍 !trace — Traceroute zu dir (Ergebnis per DM).\n"
         "!trace MHH — Traceroute zu Kurzname MHH\n"
-        "!trace !604f8594 — Traceroute per Hex-Node-ID"
+        "!trace !604f8594 — Traceroute per Hex-Node-ID\n"
+        "!trace status — Queue/24h (nur Mesh-Admin)"
     )
