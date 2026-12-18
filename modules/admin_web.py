@@ -4303,44 +4303,47 @@ def create_app(
         write_block = ""
         if can_write:
             write_block = """
-  <section class="mb-4">
-    <h2 class="h5 mb-2">Auslösen</h2>
-    <form id="tr-form" class="row g-2 align-items-end">
-      <div class="col-md-6">
-        <label class="form-label" for="tr-dest-search">Ziel</label>
-        <div class="tr-dest-picker">
-          <input type="search" id="tr-dest-search" class="form-control form-control-sm"
-            placeholder="Name, ID oder Node suchen …" autocomplete="off" spellcheck="false"
-            aria-autocomplete="list" aria-controls="tr-dest-list" aria-expanded="false">
-          <input type="hidden" id="tr-dest" value="">
-          <ul id="tr-dest-list" class="mesh-dm-user-list tr-dest-list" role="listbox" hidden></ul>
-        </div>
-        <div id="tr-dest-selected" class="small text-muted mt-1" hidden></div>
-      </div>
-      <div class="col-md-4">
-        <label class="form-label" for="tr-channel">Kanal</label>
-        <select id="tr-channel" class="form-select form-select-sm"></select>
-      </div>
-      <div class="col-md-2">
-        <button type="submit" id="tr-start" class="btn btn-success btn-sm w-100">Start</button>
-      </div>
-    </form>
-    <p id="tr-ack" class="small mt-2 mb-0" hidden></p>
-  </section>
+    <div class="col-lg-5 col-xl-4">
+      <section class="section-card tr-launch h-100">
+        <h2 class="h6 mb-3">Auslösen</h2>
+        <form id="tr-form" class="tr-form">
+          <div class="tr-form-field">
+            <label class="form-label" for="tr-dest-search">Ziel</label>
+            <div class="tr-dest-picker">
+              <input type="search" id="tr-dest-search" class="form-control form-control-sm"
+                placeholder="Name, ID oder Node suchen …" autocomplete="off" spellcheck="false"
+                aria-autocomplete="list" aria-controls="tr-dest-list" aria-expanded="false">
+              <input type="hidden" id="tr-dest" value="">
+              <ul id="tr-dest-list" class="mesh-dm-user-list tr-dest-list" role="listbox" hidden></ul>
+            </div>
+          </div>
+          <div class="tr-form-field">
+            <label class="form-label" for="tr-channel">Kanal</label>
+            <select id="tr-channel" class="form-select form-select-sm tr-channel-select"></select>
+          </div>
+          <div class="tr-form-actions">
+            <button type="submit" id="tr-start" class="btn btn-success btn-sm">Start</button>
+          </div>
+        </form>
+        <p id="tr-ack" class="small mt-2 mb-0" hidden></p>
+      </section>
+    </div>
 """
+        status_col = "col-12" if not can_write else "col-lg-7 col-xl-8"
         inner = f"""
 <div id="traceroute-root" class="traceroute-admin">
-  <section class="mb-4">
-    <h2 class="h5 mb-2">Status</h2>
-    <div id="tr-status" class="small text-muted">…</div>
-  </section>
+  <div class="row g-3 align-items-stretch tr-top mb-3">
 {write_block}
-  <section class="mb-4">
-    <h2 class="h5 mb-2">Wartend / Laufend</h2>
-    <div id="tr-live" class="small">—</div>
-  </section>
-  <section class="mb-2">
-    <h2 class="h5 mb-2">Historie</h2>
+    <div class="{status_col}">
+      <section class="section-card tr-status-panel h-100">
+        <h2 class="h6 mb-3">Status</h2>
+        <div id="tr-status" class="tr-status-grid" aria-live="polite">…</div>
+        <div id="tr-live" class="tr-live mt-3" aria-live="polite">—</div>
+      </section>
+    </div>
+  </div>
+  <section class="section-card tr-history-panel mb-2">
+    <h2 class="h6 mb-3">Historie</h2>
     <div class="table-responsive">
       <table class="table table-sm table-striped align-middle mb-0">
         <thead>
@@ -4357,11 +4360,11 @@ def create_app(
         <tbody id="tr-history"></tbody>
       </table>
     </div>
-    <div id="tr-detail" class="tr-detail mt-2 small" hidden></div>
+    <div id="tr-detail" class="tr-detail mt-3 small" hidden></div>
   </section>
 </div>
 <script type="application/json" id="traceroute-config">{cfg_json}</script>
-<script src="/static/portal/traceroute.js?v=5"></script>
+<script src="/static/portal/traceroute.js?v=6"></script>
 """
         return _render_admin_template(
             "{{ body|safe }}",

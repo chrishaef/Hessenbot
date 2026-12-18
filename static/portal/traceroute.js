@@ -13,7 +13,6 @@
   const destEl = document.getElementById("tr-dest");
   const destSearchEl = document.getElementById("tr-dest-search");
   const destListEl = document.getElementById("tr-dest-list");
-  const destSelectedEl = document.getElementById("tr-dest-selected");
   const channelEl = document.getElementById("tr-channel");
   const ackEl = document.getElementById("tr-ack");
 
@@ -64,17 +63,6 @@
     });
   }
 
-  function updateSelectedLabel() {
-    if (!destSelectedEl) return;
-    if (!selectedNum) {
-      destSelectedEl.hidden = true;
-      destSelectedEl.textContent = "";
-      return;
-    }
-    destSelectedEl.hidden = false;
-    destSelectedEl.textContent = "Gewählt: " + (selectedLabel || selectedNum);
-  }
-
   function setListOpen(open) {
     listOpen = !!open;
     if (!destListEl) return;
@@ -89,7 +77,6 @@
     selectedNum = String(num || "");
     selectedLabel = label || selectedNum;
     if (destEl) destEl.value = selectedNum;
-    updateSelectedLabel();
     setListOpen(false);
   }
 
@@ -180,67 +167,158 @@
       });
   }
 
+  function metricCard(label, valueHtml, subHtml, extraClass) {
+    const card = document.createElement("div");
+    card.className =
+      "metric-card metric-card-sm tr-metric" + (extraClass ? " " + extraClass : "");
+    const lab = document.createElement("div");
+    lab.className = "metric-label";
+    lab.textContent = label;
+    card.appendChild(lab);
+    const val = document.createElement("div");
+    val.className = "metric-value metric-value-sm tr-metric-value";
+    if (typeof valueHtml === "string") {
+      val.textContent = valueHtml;
+    } else if (valueHtml) {
+      val.appendChild(valueHtml);
+    } else {
+      val.textContent = "—";
+    }
+    card.appendChild(val);
+    if (subHtml) {
+      const sub = document.createElement("div");
+      sub.className = "metric-label metric-sub tr-metric-sub";
+      if (typeof subHtml === "string") {
+        sub.textContent = subHtml;
+      } else {
+        sub.appendChild(subHtml);
+      }
+      card.appendChild(sub);
+    }
+    return card;
+  }
+
+  function statusDot(running) {
+    const wrap = document.createElement("span");
+    wrap.className = "metric-value--status tr-metric-running";
+    const dot = document.createElement("span");
+    dot.className = "status-dot " + (running ? "status-up" : "status-down");
+    dot.setAttribute("aria-hidden", "true");
+    const text = document.createElement("span");
+    text.className = "metric-status-text";
+    text.textContent = running ? "ja" : "nein";
+    wrap.appendChild(dot);
+    wrap.appendChild(text);
+    return wrap;
+  }
+
   function renderStatus(stats) {
     if (!statusEl) return;
     const s = stats || {};
-    const lines = [];
-    lines.push(
-      "Laufend: " +
-        (s.running ? "ja" : "nein") +
-        " · Queue: " +
-        (s.queue_depth || 0) +
-        " · Cooldown: " +
-        Math.round(Number(s.cooldown_remaining_s || 0)) +
-        "s"
+    const running = !!s.running;
+    const cooldown = Math.round(Number(s.cooldown_remaining_s || 0));
+    const currentLabel =
+      s.current && (s.current.dest_label || s.current.dest_id)
+        ? String(s.current.dest_label || s.current.dest_id)
+        : "";
+
+    statusEl.innerHTML = "";
+    statusEl.appendChild(
+      metricCard(
+        "Laufend",
+        statusDot(running),
+        currentLabel || null,
+        "tr-metric--status"
+      )
     );
-    if (s.current && s.current.dest_label) {
-      lines.push("Aktuell: " + s.current.dest_label + " (" + (s.current.source || "?") + ")");
-    }
-    if (s.last_success_dest) {
-      lines.push("Letzter OK: " + s.last_success_dest);
-    }
-    if (s.last_fail_dest) {
-      lines.push(
-        "Letzter Fail: " +
-          s.last_fail_dest +
-          (s.last_fail_reason ? " — " + String(s.last_fail_reason).slice(0, 120) : "")
-      );
-    }
-    lines.push(
-      "OK/Fail/Timeouts/Watchdog: " +
-        (s.completed_ok || 0) +
-        "/" +
-        (s.completed_fail || 0) +
-        "/" +
-        (s.timeouts || 0) +
-        "/" +
-        (s.watchdog_recoveries || 0)
+    statusEl.appendChild(
+      metricCard("Queue", String(s.queue_depth || 0), null, "tr-metric--queue")
     );
-    statusEl.textContent = lines.join("\n");
-    statusEl.style.whiteSpace = "pre-wrap";
+    statusEl.appendChild(
+      metricCard(
+        "Cooldown",
+        String(cooldown) + "s",
+        null,
+        "tr-metric--cooldown"
+      )
+    );
+    statusEl.appendChild(
+      metricCard(
+        "OK",
+        String(s.completed_ok || 0),
+        s.last_success_dest ? "zuletzt " + s.last_success_dest : null,
+        "tr-metric--ok"
+      )
+    );
+    statusEl.appendChild(
+      metricCard(
+        "Fail",
+        String(s.completed_fail || 0),
+        s.last_fail_dest
+          ? "zuletzt " +
+              s.last_fail_dest +
+              (s.last_fail_reason
+                ? " — " + String(s.last_fail_reason).slice(0, 48)
+                : "")
+          : null,
+        "tr-metric--fail"
+      )
+    );
+    statusEl.appendChild(
+      metricCard(
+        "Timeouts",
+        String(s.timeouts || 0),
+        (s.watchdog_recoveries || 0) > 0
+          ? "Watchdog " + String(s.watchdog_recoveries || 0)
+          : null,
+        "tr-metric--timeouts"
+      )
+    );
 
     if (liveEl) {
-      const parts = [];
+      liveEl.innerHTML = "";
+      const items = [];
       if (s.current) {
-        parts.push(
-          "Laufend: " +
-            (s.current.dest_label || s.current.dest_id) +
-            " · src=" +
-            (s.current.source || "?")
-        );
+        items.push({
+          kind: "running",
+          label: s.current.dest_label || s.current.dest_id || "?",
+          source: s.current.source || "?",
+        });
       }
       (s.queued || []).forEach(function (j, idx) {
-        parts.push(
-          "Wartend #" +
-            (idx + 1) +
-            ": " +
-            (j.dest_label || j.dest_id) +
-            " · src=" +
-            (j.source || "?")
-        );
+        items.push({
+          kind: "queued",
+          label: j.dest_label || j.dest_id || "?",
+          source: j.source || "?",
+          idx: idx + 1,
+        });
       });
-      liveEl.textContent = parts.length ? parts.join("\n") : "—";
-      liveEl.style.whiteSpace = "pre-wrap";
+      if (!items.length) {
+        liveEl.textContent = "—";
+        liveEl.classList.add("text-muted");
+        return;
+      }
+      liveEl.classList.remove("text-muted");
+      const list = document.createElement("ul");
+      list.className = "tr-live-list";
+      items.forEach(function (it) {
+        const li = document.createElement("li");
+        li.className = "tr-live-item tr-live-item--" + it.kind;
+        const badge = document.createElement("span");
+        badge.className = "tr-live-badge";
+        badge.textContent = it.kind === "running" ? "Laufend" : "Wartend #" + it.idx;
+        const name = document.createElement("span");
+        name.className = "tr-live-name";
+        name.textContent = it.label;
+        const src = document.createElement("span");
+        src.className = "tr-live-src text-muted";
+        src.textContent = it.source;
+        li.appendChild(badge);
+        li.appendChild(name);
+        li.appendChild(src);
+        list.appendChild(li);
+      });
+      liveEl.appendChild(list);
     }
   }
 
@@ -368,7 +446,11 @@
       flow.appendChild(step);
       if (idx < edges.length) {
         const conn = document.createElement("div");
-        conn.className = "tr-route-connector";
+        conn.className = "tr-route-connector tr-route-connector--" + dir;
+        const arrow = document.createElement("span");
+        arrow.className = "tr-route-arrow";
+        arrow.setAttribute("aria-hidden", "true");
+        conn.appendChild(arrow);
         conn.appendChild(renderEdgeMeta(edges[idx]));
         flow.appendChild(conn);
       }
@@ -497,7 +579,6 @@
         selectedNum = "";
         selectedLabel = "";
         if (destEl) destEl.value = "";
-        updateSelectedLabel();
       }
       renderNodeList();
       setListOpen(true);
