@@ -234,6 +234,7 @@ class TestTraceQueueAndTimeout(unittest.TestCase):
                 dest_id=0x2, requester_id=0xA, node_int=1, channel=0
             )
             self.assertIn("gestartet", ack)
+            self.assertIn("~45s", ack)
             self.assertNotIn("Warteschlange", ack)
             self.assertTrue(
                 self._wait_for(
@@ -314,8 +315,14 @@ class TestTraceQueueAndTimeout(unittest.TestCase):
                 )
             )
 
-    def test_cooldown_is_60s_bot_hard_limit(self):
+    def test_timeout_45s_and_cooldown_60s_covers_wait(self):
+        """Cooldown outlasts the wait so a second send cannot start before timeout."""
+        self.assertEqual(self.trace._TRACE_HARD_TIMEOUT_S, 45.0)
         self.assertEqual(self.trace._TRACE_INTERFACE_COOLDOWN_S, 60.0)
+        self.assertGreater(
+            self.trace._TRACE_INTERFACE_COOLDOWN_S,
+            self.trace._TRACE_HARD_TIMEOUT_S,
+        )
         self.assertGreaterEqual(
             self.trace._TRACE_INTERFACE_COOLDOWN_S, 30.0
         )  # ≥ firmware cooldownMs
@@ -356,12 +363,20 @@ class TestTraceQueueAndTimeout(unittest.TestCase):
                 dest_id=0x9, requester_id=0xA, node_int=1, channel=0
             )
             self.assertIn("gestartet", ack1)
-            self.assertIn("bereits in der Warteschlange", ack2)
+            self.assertIn("läuft noch", ack2)
+            self.assertNotIn("Warteschlange", ack2)
             # Other user can still queue.
             ack3 = self.trace.start_traceroute_to_requester(
                 dest_id=0x3, requester_id=0xB, node_int=1, channel=0
             )
             self.assertIn("Warteschlange", ack3)
+            self.assertNotIn("läuft noch", ack3)
+            # That queued request is not running — say queue, not "läuft".
+            ack4 = self.trace.start_traceroute_to_requester(
+                dest_id=0x4, requester_id=0xB, node_int=1, channel=0
+            )
+            self.assertIn("bereits in der Warteschlange", ack4)
+            self.assertNotIn("läuft noch", ack4)
             release.set()
             self.assertTrue(
                 self._wait_for(
@@ -440,6 +455,11 @@ class TestTraceQueueAndTimeout(unittest.TestCase):
         )
 
     def test_traces_run_serially_never_concurrent(self):
+        """Next radio traceroute starts only after the previous one returns.
+
+        Cooldown is patched away in setUp (already elapsed). A second station
+        may queue, but run_traceroute must not overlap.
+        """
         active = 0
         max_active = 0
         lock = threading.Lock()

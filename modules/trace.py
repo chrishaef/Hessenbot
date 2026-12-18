@@ -27,15 +27,27 @@ trap_list_trace = ("trace",)
 _UNK_SNR = -128
 _TRACE_HOP_LIMIT = 7
 # Firmware TraceRouteModule.h: cooldownMs = 30000 (silent local drop if faster).
-# Bot hard limit: at most one traceroute send every 60s (airtime; ≥ firmware minimum).
+# Bot: at most one traceroute send every 60s (airtime; ≥ firmware minimum).
+# Wall-clock wait is 45s, so cooldown always outlasts an in-flight trace.
+# The next queued job starts only after the previous one succeeded or timed out.
 _TRACE_INTERFACE_COOLDOWN_S = 60.0
+_TRACE_HARD_TIMEOUT_S = 45.0
 _TRACE_RESULT_MIN_GAP_S = 5.0  # min seconds after job start before result DM (after ack)
-# meshtastic waitForTraceRoute ≈ expireTimeout(20s) * waitFactor(≤hop_limit); hard cap above that.
-_TRACE_HARD_TIMEOUT_S = float(20 * _TRACE_HOP_LIMIT + 40)  # 180s
-_TRACE_STUCK_AFTER_S = _TRACE_HARD_TIMEOUT_S + 30.0  # watchdog slack
+# meshtastic waitForTraceRoute ≈ expireTimeout(20s) * waitFactor(≤hop_limit+).
+# The 45s cap returns earlier; drain must still join that worker before the next send.
+_TRACE_LIB_WAIT_MAX_S = float(20 * (_TRACE_HOP_LIMIT + 1))
+_TRACE_STUCK_AFTER_S = _TRACE_LIB_WAIT_MAX_S + 30.0  # watchdog slack past a hung library wait
 _TRACE_WATCHDOG_INTERVAL_S = 15.0
-# Extra join after hard-timeout unblock so the next queue job cannot overlap radio I/O.
-_TRACE_RADIO_DRAIN_S = _TRACE_INTERFACE_COOLDOWN_S + 10.0
+# Join after hard-timeout unblock. Must cover the library wait so two traces never overlap.
+_TRACE_RADIO_DRAIN_S = _TRACE_LIB_WAIT_MAX_S
+
+_DM_TRACE_STILL_RUNNING = (
+    "⏳ Dein Trace läuft noch — bitte auf die Antwort warten."
+)
+_DM_TRACE_ALREADY_QUEUED = (
+    "⏳ Dein Trace steht bereits in der Warteschlange — "
+    "bitte auf die Antwort warten."
+)
 
 # ROUTING_APP NAK reasons we map to short DE hints (unknown → raw reason).
 _ROUTING_ERROR_HINTS: Dict[str, str] = {
@@ -76,6 +88,8 @@ _PENDING_REQUESTERS: set[int] = set()
 _QUEUED_JOBS: List[_TraceJob] = []  # FIFO snapshot for ACP live list
 _QUEUE_DEPTH = 0  # reliable depth (Queue.empty() is approximate)
 _TRACE_RUNNING = False
+# Dequeued job owns the radio path (cooldown gap or run) but has not timed the wait yet.
+_TRACE_BUSY_HOLD = False
 _JOB_STARTED_MONO: Optional[float] = None
 _CURRENT_JOB: Optional[_TraceJob] = None
 _JOB_EPOCH = 0  # bumped on watchdog recovery to drop late DMs from aborted runs
@@ -827,14 +841,19 @@ def _run_traceroute_with_hard_timeout(
 
 
 def _drain_radio_worker(worker: Optional[threading.Thread], dest_label: str) -> None:
-    """Join a timed-out radio worker so the next queued traceroute cannot overlap."""
+    """Join a timed-out radio worker before any later traceroute may send."""
     if worker is None:
         return
-    worker.join(timeout=_TRACE_RADIO_DRAIN_S)
+    # Library waitForTraceRoute can outlive the 45s cap. Do not return — and
+    # therefore do not start the next queued send — while this wait is in flight.
+    deadline = time.monotonic() + _TRACE_RADIO_DRAIN_S
+    while worker.is_alive() and time.monotonic() < deadline:
+        worker.join(timeout=min(0.05, _TRACE_RADIO_DRAIN_S))
     if worker.is_alive():
         logger.error(
             f"Trace: radio worker still alive after drain dest={dest_label}"
         )
+        worker.join()
 
 
 def _run_trace_job(job: _TraceJob, epoch: int) -> None:
@@ -939,7 +958,7 @@ def _recover_stuck_queue(*, force: bool = False) -> bool:
 
     Returns True if recovery actions were taken.
     """
-    global _TRACE_RUNNING, _JOB_STARTED_MONO, _CURRENT_JOB, _JOB_EPOCH
+    global _TRACE_RUNNING, _TRACE_BUSY_HOLD, _JOB_STARTED_MONO, _CURRENT_JOB, _JOB_EPOCH
     global _DISPATCHER_STARTED, _DISPATCHER_THREAD, _QUEUE_DEPTH
 
     now = time.monotonic()
@@ -988,6 +1007,7 @@ def _recover_stuck_queue(*, force: bool = False) -> bool:
         job_by_requester = {j.requester_id: j for j in aborted}
         _PENDING_REQUESTERS.clear()
         _TRACE_RUNNING = False
+        _TRACE_BUSY_HOLD = False
         _JOB_STARTED_MONO = None
         _CURRENT_JOB = None
         _QUEUE_DEPTH = 0
@@ -1031,7 +1051,7 @@ def _recover_stuck_queue(*, force: bool = False) -> bool:
 
 def _trace_dispatcher_loop(my_gen: int) -> None:
     """Single consumer for `_TRACE_QUEUE`. Exits when superseded by a newer gen."""
-    global _TRACE_RUNNING, _JOB_STARTED_MONO, _CURRENT_JOB, _QUEUE_DEPTH
+    global _TRACE_RUNNING, _TRACE_BUSY_HOLD, _JOB_STARTED_MONO, _CURRENT_JOB, _QUEUE_DEPTH
     while True:
         try:
             job = _TRACE_QUEUE.get(timeout=1.0)
@@ -1059,6 +1079,10 @@ def _trace_dispatcher_loop(my_gen: int) -> None:
                     elif job in _QUEUED_JOBS:
                         _QUEUED_JOBS.remove(job)
                     epoch = _JOB_EPOCH
+                    # Hold the slot through the pre-send cooldown so a second
+                    # request cannot look idle and start another radio wait.
+                    _TRACE_BUSY_HOLD = True
+                    _CURRENT_JOB = job
                     took_ownership = True
             if requeue:
                 return
@@ -1069,11 +1093,18 @@ def _trace_dispatcher_loop(my_gen: int) -> None:
                     # Depth was decremented; restore + put atomically (M1).
                     _QUEUE_DEPTH += 1
                     _QUEUED_JOBS.insert(0, job)
+                    if _CURRENT_JOB is job:
+                        _CURRENT_JOB = None
+                    _TRACE_BUSY_HOLD = False
                     _TRACE_QUEUE.put(job)
                     requeue = True
                 elif epoch != _JOB_EPOCH:
                     # Watchdog aborted this epoch — drop (requester already notified).
                     _PENDING_REQUESTERS.discard(job.requester_id)
+                    if _CURRENT_JOB is job:
+                        _CURRENT_JOB = None
+                    _TRACE_BUSY_HOLD = False
+                    _TRACE_RUNNING = False
                     drop_aborted = True
                 else:
                     _TRACE_RUNNING = True
@@ -1097,8 +1128,11 @@ def _trace_dispatcher_loop(my_gen: int) -> None:
                 with _STATE_LOCK:
                     if _CURRENT_JOB is job:
                         _TRACE_RUNNING = False
+                        _TRACE_BUSY_HOLD = False
                         _JOB_STARTED_MONO = None
                         _CURRENT_JOB = None
+                    elif not _TRACE_RUNNING:
+                        _TRACE_BUSY_HOLD = False
                     _PENDING_REQUESTERS.discard(job.requester_id)
             try:
                 _TRACE_QUEUE.task_done()
@@ -1173,7 +1207,7 @@ def get_trace_runtime_stats() -> Dict[str, Any]:
         queued = list(_QUEUED_JOBS)
         last_starts = dict(_INTERFACE_LAST_TRACE_START)
         stats = {
-            "running": _TRACE_RUNNING,
+            "running": bool(_TRACE_RUNNING or _TRACE_BUSY_HOLD),
             "queue_depth": _QUEUE_DEPTH,
             "pending_requesters": len(_PENDING_REQUESTERS),
             "dispatcher_alive": _dispatcher_alive_unlocked(),
@@ -1285,13 +1319,14 @@ def format_trace_admin_status(node_int: int = 1) -> str:
 
 def _reset_trace_runtime_for_tests() -> None:
     """Clear queue/flags/stats between unit tests (does not stop live threads)."""
-    global _TRACE_RUNNING, _JOB_STARTED_MONO, _CURRENT_JOB, _QUEUE_DEPTH, _JOB_EPOCH
+    global _TRACE_RUNNING, _TRACE_BUSY_HOLD, _JOB_STARTED_MONO, _CURRENT_JOB, _QUEUE_DEPTH, _JOB_EPOCH
     global _DISPATCHER_STARTED, _DISPATCHER_THREAD, _WATCHDOG_STARTED
     with _STATE_LOCK:
         _drain_queue_unlocked()
         _PENDING_REQUESTERS.clear()
         _QUEUED_JOBS.clear()
         _TRACE_RUNNING = False
+        _TRACE_BUSY_HOLD = False
         _JOB_STARTED_MONO = None
         _CURRENT_JOB = None
         _QUEUE_DEPTH = 0
@@ -1304,6 +1339,17 @@ def _reset_trace_runtime_for_tests() -> None:
                 _STATS[key] = None
             else:
                 _STATS[key] = 0
+
+
+def _duplicate_trace_dm_unlocked(requester_id: int) -> Tuple[str, str]:
+    """DM plus short DB note when this requester already has a trace. Caller holds the lock."""
+    current = _CURRENT_JOB
+    if current is not None and int(current.requester_id) == int(requester_id):
+        return _DM_TRACE_STILL_RUNNING, "läuft noch"
+    if any(int(j.requester_id) == int(requester_id) for j in _QUEUED_JOBS):
+        return _DM_TRACE_ALREADY_QUEUED, "bereits in der Warteschlange"
+    # Pending, already taken by the dispatcher (pre-send cooldown or in flight).
+    return _DM_TRACE_STILL_RUNNING, "läuft noch"
 
 
 def start_traceroute_to_requester(
@@ -1354,20 +1400,18 @@ def start_traceroute_to_requester(
     with _STATE_LOCK:
         # Per user: at most one pending/queued/running request (reject, do not replace).
         if requester_id in _PENDING_REQUESTERS:
+            dup_dm, dup_note = _duplicate_trace_dm_unlocked(requester_id)
             if db_id is not None:
                 _persist_job_update(
                     db_id,
                     status="aborted",
                     ts_finished=time.time(),
                     fail_reason="duplicate",
-                    result_text="bereits in der Warteschlange",
+                    result_text=dup_note,
                 )
-            return (
-                "⏳ Dein Trace steht bereits in der Warteschlange — "
-                "bitte auf die Antwort warten."
-            )
-        # Honest busy: another job running or already waiting (not Queue.empty()).
-        busy = _TRACE_RUNNING or _QUEUE_DEPTH > 0
+            return dup_dm
+        # Honest busy: radio wait, pre-send hold, or another job already waiting.
+        busy = _TRACE_RUNNING or _TRACE_BUSY_HOLD or _QUEUE_DEPTH > 0
         _PENDING_REQUESTERS.add(requester_id)
         _QUEUE_DEPTH += 1
         _QUEUED_JOBS.append(job)
@@ -1386,9 +1430,12 @@ def start_traceroute_to_requester(
     if busy:
         return (
             f"⏳ Trace zu {dest_label} in Warteschlange — "
-            "bitte ~60s Pause nach dem laufenden Trace warten."
+            f"bitte ~{int(_TRACE_INTERFACE_COOLDOWN_S)}s Pause nach dem laufenden Trace warten."
         )
-    return f"🔍 Trace zu {dest_label} gestartet — Bitte ~60s warten."
+    return (
+        f"🔍 Trace zu {dest_label} gestartet — "
+        f"Bitte ~{int(_TRACE_HARD_TIMEOUT_S)}s warten."
+    )
 
 
 def start_traceroute_from_acp(
