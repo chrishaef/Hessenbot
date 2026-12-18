@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import os
 import sys
+import threading
+import time
 import unittest
 from unittest.mock import patch
 
@@ -140,6 +142,201 @@ class TestTraceFormat(unittest.TestCase):
         with self.assertRaises(DecodeError) as ctx:
             mesh_pb2.RouteDiscovery().ParseFromString(payload)
         self.assertIn("RouteDiscovery", str(ctx.exception))
+
+
+class TestTraceQueueAndTimeout(unittest.TestCase):
+    """Hard timeout, honest queue ack, stuck-queue recovery (#134 Phase A)."""
+
+    @classmethod
+    def setUpClass(cls):
+        import modules.trace as trace
+
+        cls.trace = trace
+
+    def setUp(self):
+        self.trace._reset_trace_runtime_for_tests()
+        self._dms: list = []
+        self._label = patch.object(
+            self.trace,
+            "_node_label",
+            side_effect=lambda n, _i: f"N{int(n):08x}",
+        )
+        self._throttle = patch.object(self.trace, "api_throttle", return_value=False)
+        self._send = patch.object(
+            self.trace,
+            "send_message",
+            side_effect=lambda *a, **k: self._dms.append((a, k)),
+        )
+        self._cooldown = patch.object(self.trace, "_wait_interface_cooldown")
+        self._mark = patch.object(self.trace, "_mark_interface_trace_started")
+        self._gap = patch.object(self.trace, "_TRACE_RESULT_MIN_GAP_S", 0.0)
+        # Skip short result-gap sleeps; keep long sleeps (hang simulations) real.
+        # Patching time.sleep affects the shared time module — be selective.
+        _real_sleep = time.sleep
+
+        def _selective_sleep(seconds=0):
+            try:
+                sec = float(seconds or 0)
+            except (TypeError, ValueError):
+                sec = 0.0
+            # Skip ~3s result-gap; keep hang_forever(30) real for timeout tests.
+            if sec >= 10.0:
+                _real_sleep(sec)
+            return None
+
+        self._sleep = patch("modules.trace.time.sleep", side_effect=_selective_sleep)
+        # Avoid starting the background watchdog during unit tests.
+        self._watchdog = patch.object(self.trace, "_ensure_trace_watchdog")
+        self._label.start()
+        self._throttle.start()
+        self._send.start()
+        self._cooldown.start()
+        self._mark.start()
+        self._gap.start()
+        self._sleep.start()
+        self._watchdog.start()
+        self.addCleanup(self._label.stop)
+        self.addCleanup(self._throttle.stop)
+        self.addCleanup(self._send.stop)
+        self.addCleanup(self._cooldown.stop)
+        self.addCleanup(self._mark.stop)
+        self.addCleanup(self._gap.stop)
+        self.addCleanup(self._sleep.stop)
+        self.addCleanup(self._watchdog.stop)
+        self.addCleanup(self.trace._reset_trace_runtime_for_tests)
+
+    def _wait_for(self, pred, timeout=2.0):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if pred():
+                return True
+            time.sleep(0.02)
+        return False
+
+    def test_idle_ack_is_gestartet_not_warteschlange(self):
+        with patch.object(
+            self.trace,
+            "run_traceroute",
+            return_value="🔍 Trace → N00000002\nDirektverbindung (0 Hops)",
+        ):
+            ack = self.trace.start_traceroute_to_requester(
+                dest_id=0x2, requester_id=0xA, node_int=1, channel=0
+            )
+            self.assertIn("gestartet", ack)
+            self.assertNotIn("Warteschlange", ack)
+            self.assertTrue(
+                self._wait_for(
+                    lambda: any("Direktverbindung" in str(x) for x in self._dms)
+                ),
+                f"DMs={self._dms!r}",
+            )
+
+    def test_busy_ack_uses_warteschlange_wording(self):
+        release = threading.Event()
+
+        def blocking_trace(*_a, **_k):
+            release.wait(timeout=2.0)
+            return "🔍 Trace → N00000002\nDirektverbindung (0 Hops)"
+
+        with patch.object(self.trace, "run_traceroute", side_effect=blocking_trace):
+            ack1 = self.trace.start_traceroute_to_requester(
+                dest_id=0x2, requester_id=0xA, node_int=1, channel=0
+            )
+            self.assertTrue(
+                self._wait_for(lambda: self.trace.get_trace_runtime_stats()["running"])
+            )
+            ack2 = self.trace.start_traceroute_to_requester(
+                dest_id=0x3, requester_id=0xB, node_int=1, channel=0
+            )
+            self.assertIn("gestartet", ack1)
+            self.assertIn("Warteschlange", ack2)
+            self.assertIn("~65s", ack2)
+            release.set()
+            self.assertTrue(
+                self._wait_for(
+                    lambda: (
+                        not self.trace.get_trace_runtime_stats()["running"]
+                        and self.trace.get_trace_runtime_stats()["queue_depth"] == 0
+                        and self.trace.get_trace_runtime_stats()["pending_requesters"]
+                        == 0
+                    )
+                ),
+                f"stats={self.trace.get_trace_runtime_stats()!r}",
+            )
+
+    def test_hard_timeout_sends_error_dm(self):
+        started = threading.Event()
+
+        def hang_forever(*_a, **_k):
+            started.set()
+            # Real sleep (not modules.trace.time.sleep) so hard-timeout can fire.
+            time.sleep(30)
+            return "should-not-appear"
+
+        with patch.object(self.trace, "_TRACE_HARD_TIMEOUT_S", 0.15), patch.object(
+            self.trace, "run_traceroute", side_effect=hang_forever
+        ), patch.object(self.trace, "_try_unblock_wait_for_traceroute"):
+            ack = self.trace.start_traceroute_to_requester(
+                dest_id=0x2, requester_id=0xA, node_int=1, channel=0
+            )
+            self.assertIn("gestartet", ack)
+            self.assertTrue(self._wait_for(started.is_set, timeout=2.0))
+            self.assertTrue(
+                self._wait_for(
+                    lambda: any("Zeitüberschreitung" in str(x) for x in self._dms),
+                    timeout=3.0,
+                ),
+                f"DMs={self._dms!r}",
+            )
+            stats = self.trace.get_trace_runtime_stats()
+            self.assertGreaterEqual(int(stats["timeouts"] or 0), 1)
+            self.assertTrue(
+                self._wait_for(lambda: not self.trace.get_trace_runtime_stats()["running"])
+            )
+
+    def test_stuck_queue_watchdog_recovers_and_replies(self):
+        # Simulate orphaned running state with dead dispatcher bookkeeping.
+        with self.trace._STATE_LOCK:
+            self.trace._TRACE_RUNNING = True
+            self.trace._JOB_STARTED_MONO = time.monotonic() - (
+                self.trace._TRACE_STUCK_AFTER_S + 5.0
+            )
+            self.trace._CURRENT_JOB = self.trace._TraceJob(
+                dest_id=0x2, requester_id=0xA, node_int=1, channel=0
+            )
+            self.trace._PENDING_REQUESTERS.add(0xA)
+            self.trace._DISPATCHER_STARTED = False
+            self.trace._DISPATCHER_THREAD = None
+
+        recovered = self.trace._recover_stuck_queue()
+        self.assertTrue(recovered)
+        self.assertTrue(
+            self._wait_for(
+                lambda: any("Queue zurückgesetzt" in str(x) for x in self._dms)
+            ),
+            f"DMs={self._dms!r}",
+        )
+        stats = self.trace.get_trace_runtime_stats()
+        self.assertFalse(stats["running"])
+        self.assertEqual(stats["pending_requesters"], 0)
+        self.assertGreaterEqual(int(stats["watchdog_recoveries"] or 0), 1)
+        # Fresh request after recovery must not claim Warteschlange falsely.
+        with patch.object(
+            self.trace,
+            "run_traceroute",
+            return_value="🔍 Trace → N00000009\nDirektverbindung (0 Hops)",
+        ):
+            ack = self.trace.start_traceroute_to_requester(
+                dest_id=0x9, requester_id=0xC, node_int=1, channel=0
+            )
+            self.assertIn("gestartet", ack)
+            self.assertNotIn("Warteschlange", ack)
+            self.assertTrue(
+                self._wait_for(
+                    lambda: any("Direktverbindung" in str(x) for x in self._dms)
+                ),
+                f"DMs={self._dms!r}",
+            )
 
 
 if __name__ == "__main__":
