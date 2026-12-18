@@ -6,8 +6,11 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 from modules.locationdata import (
+    enrich_highfly_flight_info,
     format_highfly_alert,
+    get_adsbdb_route,
     get_openskynetwork,
+    parse_adsbdb_flightroute,
     select_nearest_opensky_aircraft,
 )
 
@@ -137,8 +140,27 @@ class TestFormatHighflyAlert(unittest.TestCase):
         self.assertIn("Heading:132°", msg)
         self.assertIn("Land:Qatar", msg)
         self.assertNotIn("m/s", msg)
+        # No adsbdb route attached → no From/To
         self.assertNotIn("From:", msg)
         self.assertNotIn("To:", msg)
+
+    def test_format_with_adsbdb_route(self):
+        msg = format_highfly_alert(
+            "NODE",
+            "!4ef0abcd",
+            1778,
+            {
+                "callsign": "DLH400",
+                "geo_altitude": 10000,
+                "velocity": 220,
+                "true_track": 280,
+                "origin_country": "Germany",
+                "route_from": "FRA",
+                "route_to": "JFK",
+            },
+        )
+        self.assertIn("Land:Germany", msg)
+        self.assertIn("From:FRA To:JFK", msg)
 
     def test_format_without_flight(self):
         msg = format_highfly_alert("AB12", "!12345678", 2100, None)
@@ -150,6 +172,89 @@ class TestFormatHighflyAlert(unittest.TestCase):
         self.assertIn("!12345678 Alt:", msg)
         # Avoid duplicating the same hex as short + id
         self.assertEqual(msg.count("!12345678"), 1)
+
+
+class TestAdsbdbRoute(unittest.TestCase):
+    def test_parse_prefers_iata(self):
+        payload = {
+            "response": {
+                "flightroute": {
+                    "origin": {
+                        "iata_code": "FRA",
+                        "icao_code": "EDDF",
+                    },
+                    "destination": {
+                        "iata_code": "TXL",
+                        "icao_code": "EDDT",
+                    },
+                }
+            }
+        }
+        self.assertEqual(
+            parse_adsbdb_flightroute(payload), {"from": "FRA", "to": "TXL"}
+        )
+
+    def test_parse_falls_back_to_icao(self):
+        payload = {
+            "response": {
+                "flightroute": {
+                    "origin": {"icao_code": "EDDF"},
+                    "destination": {"icao_code": "EDDT"},
+                }
+            }
+        }
+        self.assertEqual(
+            parse_adsbdb_flightroute(payload), {"from": "EDDF", "to": "EDDT"}
+        )
+
+    def test_parse_incomplete_returns_none(self):
+        self.assertIsNone(
+            parse_adsbdb_flightroute(
+                {"response": {"flightroute": {"origin": {"iata_code": "FRA"}}}}
+            )
+        )
+        self.assertIsNone(parse_adsbdb_flightroute({"response": "unknown callsign"}))
+
+    @patch("modules.locationdata.requests.get")
+    def test_get_adsbdb_route_ok(self, mock_get):
+        resp = MagicMock()
+        resp.status_code = 200
+        resp.ok = True
+        resp.json.return_value = {
+            "response": {
+                "flightroute": {
+                    "origin": {"iata_code": "FRA", "icao_code": "EDDF"},
+                    "destination": {"iata_code": "TXL", "icao_code": "EDDT"},
+                }
+            }
+        }
+        mock_get.return_value = resp
+        self.assertEqual(get_adsbdb_route(" dlh1a "), {"from": "FRA", "to": "TXL"})
+        url = mock_get.call_args[0][0]
+        self.assertIn("/v0/callsign/DLH1A", url)
+
+    @patch("modules.locationdata.requests.get")
+    def test_get_adsbdb_route_unknown_or_bad_callsign(self, mock_get):
+        self.assertIsNone(get_adsbdb_route(None))
+        self.assertIsNone(get_adsbdb_route("N/A"))
+        self.assertIsNone(get_adsbdb_route("  "))
+        mock_get.assert_not_called()
+
+        resp = MagicMock()
+        resp.status_code = 404
+        resp.ok = False
+        mock_get.return_value = resp
+        self.assertIsNone(get_adsbdb_route("ZZZZ999"))
+
+    @patch("modules.locationdata.get_adsbdb_route")
+    def test_enrich_adds_route_without_persisting_side_effects(self, mock_route):
+        mock_route.return_value = {"from": "FRA", "to": "TXL"}
+        info = {"callsign": "DLH400", "origin_country": "Germany"}
+        enriched = enrich_highfly_flight_info(info)
+        self.assertEqual(enriched["route_from"], "FRA")
+        self.assertEqual(enriched["route_to"], "TXL")
+        # Original dict not mutated (shallow copy)
+        self.assertNotIn("route_from", info)
 
 
 class TestGetOpenskyNetworkHttp(unittest.TestCase):

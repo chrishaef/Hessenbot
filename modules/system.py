@@ -3753,6 +3753,7 @@ def consumeMetadata(packet, rxNode=0, channel=-1):
                     ):
                         try:
                             from modules.locationdata import (
+                                enrich_highfly_flight_info,
                                 format_highfly_alert,
                                 get_openskynetwork,
                             )
@@ -3774,6 +3775,8 @@ def consumeMetadata(packet, rxNode=0, channel=-1):
                                             positionMetadata[meta_node]['lastHighFlyIcao24'] = icao
                                         except Exception:
                                             pass
+                                    # adsbdb typical route for alert text only (not stored).
+                                    flight_info = enrich_highfly_flight_info(flight_info)
                             out_msg = format_highfly_alert(
                                 short_name,
                                 hex_id,

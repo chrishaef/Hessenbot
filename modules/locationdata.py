@@ -727,6 +727,96 @@ def select_nearest_opensky_aircraft(
     return preferred if preferred is not None else (best if best is not None else False)
 
 
+_ADSDB_CALLSIGN_URL = "https://api.adsbdb.com/v0/callsign/{callsign}"
+
+
+def _normalize_flight_callsign(callsign) -> str | None:
+    """Strip OpenSky padding; return None when missing/unknown."""
+    if callsign is None:
+        return None
+    s = str(callsign).strip().upper()
+    if not s or s == "N/A":
+        return None
+    return s
+
+
+def _airport_code(airport: dict | None) -> str | None:
+    """Prefer IATA (FRA) for mesh brevity; fall back to ICAO (EDDF)."""
+    if not isinstance(airport, dict):
+        return None
+    for key in ("iata_code", "icao_code"):
+        raw = airport.get(key)
+        if raw is None:
+            continue
+        code = str(raw).strip().upper()
+        if code:
+            return code
+    return None
+
+
+def parse_adsbdb_flightroute(payload) -> dict | None:
+    """
+    Extract display-only From/To codes from an adsbdb callsign response.
+    Does not persist — route data must only appear in the alert text (adsbdb ToS).
+    """
+    if not isinstance(payload, dict):
+        return None
+    response = payload.get("response")
+    if not isinstance(response, dict):
+        return None
+    route = response.get("flightroute")
+    if not isinstance(route, dict):
+        return None
+    from_code = _airport_code(route.get("origin"))
+    to_code = _airport_code(route.get("destination"))
+    if not from_code or not to_code:
+        return None
+    return {"from": from_code, "to": to_code}
+
+
+def get_adsbdb_route(callsign) -> dict | None:
+    """
+    Typical route for a callsign via adsbdb (GET /v0/callsign/…).
+    Returns {"from": "FRA", "to": "TXL"} or None. Display-only — never store in DB.
+    """
+    cs = _normalize_flight_callsign(callsign)
+    if not cs:
+        return None
+    url = _ADSDB_CALLSIGN_URL.format(callsign=requests.utils.quote(cs, safe=""))
+    try:
+        resp = requests.get(url, timeout=my_settings.urlTimeoutSeconds)
+    except requests.exceptions.RequestException as e:
+        logger.debug(f"Location: adsbdb route lookup failed for {cs}: {e}")
+        return None
+    if resp.status_code == 404:
+        return None
+    if not resp.ok:
+        logger.debug(f"Location: adsbdb HTTP {resp.status_code} for {cs}")
+        return None
+    try:
+        return parse_adsbdb_flightroute(resp.json())
+    except Exception as e:
+        logger.debug(f"Location: adsbdb parse error for {cs}: {e}")
+        return None
+
+
+def enrich_highfly_flight_info(flight_info: dict) -> dict:
+    """
+    After OpenSky match, optionally attach adsbdb From/To for the alert only.
+    Mutates a shallow copy; never writes route data to disk/DB.
+    """
+    if not isinstance(flight_info, dict):
+        return flight_info
+    out = dict(flight_info)
+    if out.get("route_from") and out.get("route_to"):
+        return out
+    route = get_adsbdb_route(out.get("callsign"))
+    if route:
+        out["route_from"] = route["from"]
+        out["route_to"] = route["to"]
+    return out
+
+
 def format_highfly_alert(
     short_name: str,
     hex_id: str,
@@ -734,8 +824,8 @@ def format_highfly_alert(
     flight_info: dict | None = None,
 ) -> str:
     """
-    Mesh-friendly highfly alert. Velocity in km/h; From/To omitted beyond origin country
-    (OpenSky states have no route/destination).
+    Mesh-friendly highfly alert. Velocity in km/h; Land = registration country;
+    From/To when adsbdb provided airport codes (display-only).
     """
     try:
         alt_m = float(altitude_m)
@@ -787,8 +877,13 @@ def format_highfly_alert(
     if origin is not None:
         origin_s = str(origin).strip()
         if origin_s and origin_s.upper() != "N/A":
-            # OpenSky states: origin_country only — no From/To route.
+            # OpenSky origin_country = registration / country of the aircraft.
             lines.append(f"Land:{origin_s}")
+
+    route_from = str(flight_info.get("route_from") or "").strip().upper()
+    route_to = str(flight_info.get("route_to") or "").strip().upper()
+    if route_from and route_to:
+        lines.append(f"From:{route_from} To:{route_to}")
     return "\n".join(lines)
 
 
