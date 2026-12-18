@@ -126,7 +126,7 @@ class AdminBbsReadTemplateTests(unittest.TestCase):
         html = r.get_data(as_text=True)
         self.assertNotIn("url_for(", html)
         self.assertNotIn("%7B%20url_for", html)
-        self.assertIn('href="/bbs"', html)
+        self.assertIn('href="/bbs/posts"', html)
         self.assertIn("Zurück", html)
         self.assertIn("Hessenbot", html)
         self.assertNotIn("Meshhessen Web-Admin", html)

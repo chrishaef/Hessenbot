@@ -15,6 +15,8 @@
   var messagesChannel = null;
 
   function activeView() {
+    var fromRoot = root.getAttribute("data-dash-view");
+    if (fromRoot) return fromRoot;
     var view = "stats";
     root.querySelectorAll("[data-dash-panel]").forEach(function (panel) {
       if (!panel.hidden) view = panel.getAttribute("data-dash-panel") || "stats";

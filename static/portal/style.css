@@ -1391,19 +1391,6 @@ body.page-login {
   display: none !important;
 }
 
-/* Deep-link boot (#bbs/#nodedb): same rules as inline head CSS in DASH_VIEW_BOOT. */
-html[data-dash-view="bbs"] [data-dash-panel="stats"],
-html[data-dash-view="bbs"] [data-dash-panel="nodedb"],
-html[data-dash-view="nodedb"] [data-dash-panel="stats"],
-html[data-dash-view="nodedb"] [data-dash-panel="bbs"] {
-  display: none !important;
-}
-
-html[data-dash-view="bbs"] [data-dash-panel="bbs"],
-html[data-dash-view="nodedb"] [data-dash-panel="nodedb"] {
-  display: block !important;
-}
-
 .dash-list--dm {
   display: flex;
   flex-direction: column;

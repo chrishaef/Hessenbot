@@ -540,28 +540,29 @@ def create_app(
         )
         return _render_public_antenna(body)
 
-    @app.route("/")
-    def index_dashboard():
-        from modules.web_dashboard import collect_dashboard, render_dashboard_page
+    def _public_dashboard_response(view: str, *, title: str, active_nav: str):
+        from modules.web_dashboard import LIVE_VIEWS, collect_dashboard, render_dashboard_page
 
+        if view not in LIVE_VIEWS:
+            view = "stats"
         try:
-            data = collect_dashboard(log_dir)
-            body = render_dashboard_page(data)
+            data = collect_dashboard(log_dir, view=view)
+            body = render_dashboard_page(data, view=view)
         except Exception as e:
             # Prefer Type: msg so KeyError(0) is not shown as bare "Dashboard: 0".
             from modules.log import logger
 
-            logger.exception("System: Public dashboard render failed")
+            logger.exception("System: Public dashboard render failed (%s)", view)
             detail = f"{type(e).__name__}: {e}"
             body = (
                 f'<p class="alert alert-danger">Dashboard: {html_escape(detail)}</p>'
             )
         return (
             portal_shell_start(
-                title="Statistik – Hessenbot",
-                active_nav="stats",
+                title=title,
+                active_nav=active_nav,
                 particles=True,
-                dash_view_tabs=True,
+                hash_redirect=(view == "stats"),
                 admin_href=url_for(
                     "choose" if current_user.is_authenticated else "admin_login"
                 ),
@@ -571,6 +572,24 @@ def create_app(
             + body
             + "</div></main></div>"
             + portal_shell_end()
+        )
+
+    @app.route("/")
+    def index_dashboard():
+        return _public_dashboard_response(
+            "stats", title="Statistik – Hessenbot", active_nav="stats"
+        )
+
+    @app.route("/bbs")
+    def public_bbs():
+        return _public_dashboard_response(
+            "bbs", title="BBS – Hessenbot", active_nav="bbs"
+        )
+
+    @app.route("/nodedb")
+    def public_nodedb():
+        return _public_dashboard_response(
+            "nodedb", title="NodeDB – Hessenbot", active_nav="nodedb"
         )
 
     @app.route("/lagebild")
@@ -3548,7 +3567,7 @@ def create_app(
             msg = f"Zähler für {node_id} zurückgesetzt." if n else f"Keine Daten für {node_id}."
         return jsonify({"ok": True, "cleared": n, "message": msg})
 
-    @app.route("/bbs")
+    @app.route("/bbs/posts")
     @login_required
     def bbs_index():
         import modules.bbstools as bbs

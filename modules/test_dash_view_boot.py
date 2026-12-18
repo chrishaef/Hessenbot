@@ -1,33 +1,34 @@
-# Deep-link boot for public dashboard (#bbs / #nodedb) — hash before paint.
+# Legacy /#bbs /#nodedb bookmarks redirect to real routes.
 from __future__ import annotations
 
 import unittest
 
-from modules.admin_web_theme import DASH_VIEW_BOOT, portal_shell_start
+from modules.admin_web_theme import DASH_HASH_REDIRECT, portal_shell_start
 
 
-class TestDashViewBoot(unittest.TestCase):
-    def test_boot_snippet_sets_data_dash_view(self):
-        self.assertIn('setAttribute("data-dash-view"', DASH_VIEW_BOOT)
-        self.assertIn('h==="bbs"', DASH_VIEW_BOOT)
-        self.assertIn('h==="nodedb"', DASH_VIEW_BOOT)
-        self.assertIn('html[data-dash-view="bbs"]', DASH_VIEW_BOOT)
-        self.assertIn('html[data-dash-view="nodedb"]', DASH_VIEW_BOOT)
+class TestDashHashRedirect(unittest.TestCase):
+    def test_redirect_snippet_targets_bbs_and_nodedb(self):
+        self.assertIn('h==="bbs"', DASH_HASH_REDIRECT)
+        self.assertIn('h==="nodedb"', DASH_HASH_REDIRECT)
+        self.assertIn("location.replace", DASH_HASH_REDIRECT)
+        self.assertIn('"/"+h', DASH_HASH_REDIRECT)
 
-    def test_shell_includes_boot_only_with_dash_tabs(self):
-        with_tabs = portal_shell_start(
+    def test_shell_includes_redirect_only_when_requested(self):
+        with_redir = portal_shell_start(
             title="Statistik",
-            dash_view_tabs=True,
+            hash_redirect=True,
             show_lagebild=False,
         )
-        without_tabs = portal_shell_start(
+        without = portal_shell_start(
             title="FAQ",
             active_nav="faq",
-            dash_view_tabs=False,
+            hash_redirect=False,
             show_lagebild=False,
         )
-        self.assertIn(DASH_VIEW_BOOT, with_tabs)
-        self.assertNotIn(DASH_VIEW_BOOT, without_tabs)
+        self.assertIn(DASH_HASH_REDIRECT, with_redir)
+        self.assertNotIn(DASH_HASH_REDIRECT, without)
+        self.assertIn('href="/bbs"', with_redir)
+        self.assertIn('href="/nodedb"', with_redir)
 
 
 if __name__ == "__main__":

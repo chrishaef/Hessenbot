@@ -8,6 +8,10 @@ Notable changes for Hessenbot (Meshhessen). Format inspired by [Keep a Changelog
 
 - **!trace / ACP Traceroute (#134 Phase B):** Job-Historie `traceroute_jobs` (Mesh-Store Schema v7, Retention wie `packet_retain_days`); Lifecycle an der seriellen Queue; Mesh-Admin `!trace status` (Queue/Cooldown, 24 h + Top-3); ACP-Tab `/traceroute` (Status, Auslösen, wartend/laufend, 30‑d-Historie); Rechte Admin+Manager RW / User RO; keine Failures im Lagebild
 
+### Changed
+
+- **Portal Dashboard-Routen:** Statistik `/`, BBS `/bbs`, NodeDB `/nodedb` als eigene Seiten (nur jeweiliger Content); Admin-BBS-Liste unter `/bbs/posts`; alte `/#bbs`/`/#nodedb` redirecten; Cache-Bust `dashboard-live.js?v=6`, `style.css?v=39`
+
 ### Fixed
 
 - **Portal Deep-Links (#138):** `/#bbs` und `/#nodedb` ohne Statistik-Flash (Hash im `<head>` vor Paint; Cache-Bust `dashboard-views.js?v=6`, `style.css?v=38`)
