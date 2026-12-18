@@ -24,6 +24,11 @@
 
   function setView(view) {
     var target = normalizeView(view);
+    if (target === "stats") {
+      document.documentElement.removeAttribute("data-dash-view");
+    } else {
+      document.documentElement.setAttribute("data-dash-view", target);
+    }
     panels().forEach(function (panel) {
       var show = panel.getAttribute("data-dash-panel") === target;
       panel.hidden = !show;
