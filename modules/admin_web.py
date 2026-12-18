@@ -1533,7 +1533,7 @@ def create_app(
             """
 <form method="post">
   <h2 class="h5 mb-3">News-Text</h2>
-  <textarea name="text" rows="22" class="form-control font-monospace mb-3">{{ inhalt }}</textarea>
+  <textarea name="text" rows="9" class="form-control font-monospace mb-3 admin-news-textarea">{{ inhalt }}</textarea>
 """
             + bc_form
             + """
@@ -2621,18 +2621,18 @@ def create_app(
                         fav_btn = '<span class="text-muted" title="Eigene Node">—</span>'
                     rows_html.append(
                         f'<tr id="node-{r["num"]}"{ops.nodedb_row_attrs(r)}>'
-                        f"<td class=\"text-center\">{fav_btn}</td>"
-                        f"<td><code>{r['num']}</code></td>"
-                        f"<td><code>{r['node_id']}</code></td>"
-                        f"<td>{r['shortName']}</td>"
-                        f"<td>{r['longName']}</td>"
-                        f"<td>{r['location_html']}</td>"
-                        f"<td>{r.get('blitzwatch_html', '—')}</td>"
-                        f"<td>{r['lastHeard']}</td>"
-                        f"<td>{r['hops_html']}</td>"
-                        f"<td>{r['transport_html']}</td>"
-                        f"<td>{html_escape(str(r['snr']))}</td>"
-                        f"<td>{del_btn}</td>"
+                        f'<td class="cell-fav text-center">{fav_btn}</td>'
+                        f'<td class="cell-num"><code>{r["num"]}</code></td>'
+                        f'<td class="cell-node-id"><code>{r["node_id"]}</code></td>'
+                        f'<td class="cell-short">{r["shortName"]}</td>'
+                        f'<td class="cell-name"><span class="cell-value">{r["longName"]}</span></td>'
+                        f'<td class="cell-location"><span class="cell-value">{r["location_html"]}</span></td>'
+                        f'<td class="cell-bw"><span class="cell-value">{r.get("blitzwatch_html", "—")}</span></td>'
+                        f'<td class="cell-heard">{r["lastHeard"]}</td>'
+                        f'<td class="cell-hops">{r["hops_html"]}</td>'
+                        f'<td class="cell-transport">{r["transport_html"]}</td>'
+                        f'<td class="cell-snr">{html_escape(str(r["snr"]))}</td>'
+                        f'<td class="cell-actions">{del_btn}</td>'
                         "</tr>"
                     )
                 fav_hint = (
