@@ -20,7 +20,8 @@ DEFAULT_CACHE_MB = 100
 # Empty tile URLs = radar-only (no silent default upstream).
 DEFAULT_UPSTREAM = ""
 # Neutral fallback; production UA belongs in ACP/config.ini (not a repo secret).
-DEFAULT_USER_AGENT = "hessenbot"
+# Upstream ACL expects prefix "hessenbot-v" + version (case-insensitive).
+DEFAULT_USER_AGENT = "hessenbot-v1.0"
 STYLE_LIGHT = "light"
 STYLE_DARK = "dark"
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"

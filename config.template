@@ -592,8 +592,9 @@ tileUrlDark =
 # Env: HESSENBOT_VECTOR_STYLE_OSM / HESSENBOT_VECTOR_STYLE_DARK
 vectorStyleOsm =
 vectorStyleDark =
-# User-Agent for upstream fetches (raster + vector). Empty → "hessenbot". Set the real UA only in config.ini/ACP.
-# Env: HESSENBOT_TILE_USER_AGENT
+# User-Agent for upstream fetches (raster + vector). Empty → "hessenbot-v1.0".
+# Upstream ACL: must start with "hessenbot-v" + version (e.g. hessenbot-v1.0); case-insensitive.
+# Set a custom UA only in config.ini/ACP. Env: HESSENBOT_TILE_USER_AGENT
 tileUserAgent =
 # Optional attribution override (default © OpenStreetMap contributors when tiles enabled).
 tileAttribution =

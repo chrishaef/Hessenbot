@@ -291,7 +291,7 @@ BEHAVIOR: Dict[TooltipKey, str] = {
     ("lagebild", "tileUrlDark"): "Upstream-URL dunkles Portal-Theme mit {z}/{x}/{y}. Leer = für Dunkel keine Basiskarte (Fallback Hell falls gesetzt). Env HESSENBOT_TILE_URL_DARK.",
     ("lagebild", "vectorStyleOsm"): "MapLibre-Style-URL (osm/bright) des Vektordienstes. Leer = kein Vektor; Raster-Fallback wenn tileUrl* gesetzt. Nur config.ini/ACP. Env HESSENBOT_VECTOR_STYLE_OSM.",
     ("lagebild", "vectorStyleDark"): "MapLibre-Style-URL (dark) des Vektordienstes. Leer = Hell-Style auch für Dunkel. Env HESSENBOT_VECTOR_STYLE_DARK.",
-    ("lagebild", "tileUserAgent"): "User-Agent für Raster- und Vektor-Upstream. Leer = hessenbot (Vektor-Hosts mit Client-ACL oft 401). Wirksamer Wert nur in config.ini/ACP. Env HESSENBOT_TILE_USER_AGENT.",
+    ("lagebild", "tileUserAgent"): "User-Agent für Raster- und Vektor-Upstream. Leer = hessenbot-v1.0. ACL erwartet Präfix hessenbot-v + Version (z. B. hessenbot-v1.0; Groß-/Kleinschreibung egal). Wirksamer Wert nur in config.ini/ACP. Env HESSENBOT_TILE_USER_AGENT.",
     ("lagebild", "tileAttribution"): "Attribution-Text unter der Karte. Leer = © OpenStreetMap contributors (wenn Tiles an).",
     ("lagebild", "tileCacheMb"): "Max. Größe des lokalen Kachel-Caches in MiB (16–512). Bei Überschreitung älteste Kacheln löschen.",
     ("lagebild", "tileCacheDir"): "Verzeichnis für gecachte Kacheln (z. B. data/maptiles). Nicht committen.",

@@ -65,11 +65,11 @@ class TileValidationTests(unittest.TestCase):
             self.assertTrue(path.endswith(os.path.join("dark", "9", "1", "2.png")))
             self.assertIsNone(tiles.validate_tile_xyz("9", "../x", "1"))
 
-    def test_default_user_agent_is_hessenbot(self) -> None:
-        self.assertEqual(tiles.DEFAULT_USER_AGENT, "hessenbot")
+    def test_default_user_agent_is_hessenbot_v1_0(self) -> None:
+        self.assertEqual(tiles.DEFAULT_USER_AGENT, "hessenbot-v1.0")
         self.assertEqual(
             tiles.tile_user_agent(_settings("/tmp", lagebild_tile_user_agent="")),
-            "hessenbot",
+            "hessenbot-v1.0",
         )
 
     def test_user_agent_strips_crlf_and_caps_length(self) -> None:
@@ -79,7 +79,7 @@ class TileValidationTests(unittest.TestCase):
         self.assertNotIn("\n", tiles.sanitize_user_agent(evil))
         long_ua = "A" * 500
         self.assertEqual(len(tiles.sanitize_user_agent(long_ua)), 200)
-        self.assertEqual(tiles.sanitize_user_agent("   "), "hessenbot")
+        self.assertEqual(tiles.sanitize_user_agent("   "), "hessenbot-v1.0")
 
     def test_tiles_configured_requires_http_scheme(self) -> None:
         root = "/tmp"

@@ -823,7 +823,7 @@ try:
         os.environ.get('HESSENBOT_TILE_URL_DARK', '').strip()
         or (config.get('lagebild', 'tileUrlDark', fallback='') or '').strip()
     )
-    # Empty → runtime default "hessenbot". Env HESSENBOT_TILE_USER_AGENT overrides.
+    # Empty → runtime default "hessenbot-v1.0". Env HESSENBOT_TILE_USER_AGENT overrides.
     lagebild_tile_user_agent = (
         os.environ.get('HESSENBOT_TILE_USER_AGENT', '').strip()
         or (config.get('lagebild', 'tileUserAgent', fallback='') or '').strip()
