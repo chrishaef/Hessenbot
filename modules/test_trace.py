@@ -614,9 +614,10 @@ class TestTraceAdminStatus(unittest.TestCase):
             self.assertFalse(self.trace.is_bbs_trace_admin(999))
 
     def test_acp_enqueue_skips_dm(self):
+        # Patch send_message (not _send_trace_result_dm) so notify_dm=False is exercised.
         dms = []
 
-        def capture_dm(text, *_a, **_k):
+        def capture_send(text, *_a, **_k):
             dms.append(text)
 
         with patch.object(self.trace, "api_throttle", return_value=None), patch.object(
@@ -624,7 +625,7 @@ class TestTraceAdminStatus(unittest.TestCase):
             "run_traceroute",
             return_value="🔍 Trace → N00000002\nDirektverbindung (0 Hops)",
         ), patch.object(
-            self.trace, "_send_trace_result_dm", side_effect=capture_dm
+            self.trace, "send_message", side_effect=capture_send
         ), patch.object(
             self.trace, "_wait_interface_cooldown"
         ), patch.object(
@@ -650,13 +651,16 @@ class TestTraceAdminStatus(unittest.TestCase):
             )
             self.assertIn("gestartet", ack)
             deadline = time.monotonic() + 2.0
-            while (
-                time.monotonic() < deadline
-                and self.trace.get_trace_runtime_stats()["running"]
-            ):
+            while time.monotonic() < deadline:
+                stats = self.trace.get_trace_runtime_stats()
+                if not stats["running"] and int(stats.get("completed_ok") or 0) >= 1:
+                    break
                 time.sleep(0.02)
             time.sleep(0.05)
-        self.assertEqual(dms, [])
+            self.assertGreaterEqual(
+                int(self.trace.get_trace_runtime_stats().get("completed_ok") or 0), 1
+            )
+            self.assertEqual(dms, [])
 
     def test_fail_reason_whitelist(self):
         self.assertEqual(
