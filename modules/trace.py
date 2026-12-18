@@ -74,6 +74,7 @@ _CURRENT_JOB: Optional[_TraceJob] = None
 _JOB_EPOCH = 0  # bumped on watchdog recovery to drop late DMs from aborted runs
 _DISPATCHER_STARTED = False
 _DISPATCHER_THREAD: Optional[threading.Thread] = None
+_DISPATCHER_GEN = 0  # bumped to retire orphaned dispatcher threads
 _WATCHDOG_STARTED = False
 _INTERFACE_LAST_TRACE_START: Dict[int, float] = {}
 # Mutual exclusion for radio traceroute I/O (queue is serial; this guards hard-timeout workers).
@@ -633,6 +634,14 @@ def _notify_jobs_aborted(jobs: List[_TraceJob], reason: str) -> None:
         _record_job_outcome(job, msg, timed_out=True)
 
 
+def _retire_dispatcher_unlocked() -> None:
+    """Mark dispatcher bookkeeping dead and bump gen so orphans exit (caller holds lock)."""
+    global _DISPATCHER_STARTED, _DISPATCHER_THREAD, _DISPATCHER_GEN
+    _DISPATCHER_GEN += 1
+    _DISPATCHER_STARTED = False
+    _DISPATCHER_THREAD = None
+
+
 def _recover_stuck_queue(*, force: bool = False) -> bool:
     """
     Clear stuck running/queue state and restart dispatcher if needed.
@@ -691,9 +700,9 @@ def _recover_stuck_queue(*, force: bool = False) -> bool:
         _JOB_STARTED_MONO = None
         _CURRENT_JOB = None
         _QUEUE_DEPTH = 0
-        if not dispatcher_ok:
-            _DISPATCHER_STARTED = False
-            _DISPATCHER_THREAD = None
+        # Retire bookkeeping / orphan threads when dispatcher looked dead or force-reset.
+        if not dispatcher_ok or force:
+            _retire_dispatcher_unlocked()
 
     if node_int_unblock is not None:
         _try_unblock_wait_for_traceroute(node_int_unblock)
@@ -728,57 +737,98 @@ def _recover_stuck_queue(*, force: bool = False) -> bool:
     return True
 
 
-def _trace_dispatcher_loop() -> None:
+def _trace_dispatcher_loop(my_gen: int) -> None:
+    """Single consumer for `_TRACE_QUEUE`. Exits when superseded by a newer gen."""
     global _TRACE_RUNNING, _JOB_STARTED_MONO, _CURRENT_JOB, _QUEUE_DEPTH
     while True:
-        job = _TRACE_QUEUE.get()
+        try:
+            job = _TRACE_QUEUE.get(timeout=1.0)
+        except queue.Empty:
+            with _STATE_LOCK:
+                if my_gen != _DISPATCHER_GEN:
+                    logger.debug(f"Trace: dispatcher gen={my_gen} retiring (idle)")
+                    return
+            continue
+
+        took_ownership = False
+        requeue = False
+        drop_aborted = False
         try:
             with _STATE_LOCK:
-                _QUEUE_DEPTH = max(0, _QUEUE_DEPTH - 1)
-                epoch = _JOB_EPOCH
+                if my_gen != _DISPATCHER_GEN:
+                    # Superseded: put job back for the active dispatcher; keep depth.
+                    requeue = True
+                else:
+                    _QUEUE_DEPTH = max(0, _QUEUE_DEPTH - 1)
+                    epoch = _JOB_EPOCH
+                    took_ownership = True
+            if requeue:
+                _TRACE_QUEUE.put(job)
+                return
+
             _wait_interface_cooldown(job.node_int)
             with _STATE_LOCK:
-                if epoch != _JOB_EPOCH:
-                    # Job was aborted by watchdog while waiting for cooldown.
+                if my_gen != _DISPATCHER_GEN:
+                    requeue = True
+                elif epoch != _JOB_EPOCH:
+                    # Watchdog aborted this epoch — drop (requester already notified).
                     _PENDING_REQUESTERS.discard(job.requester_id)
-                    continue
-                _TRACE_RUNNING = True
-                _JOB_STARTED_MONO = time.monotonic()
-                _CURRENT_JOB = job
-                epoch = _JOB_EPOCH
+                    drop_aborted = True
+                else:
+                    _TRACE_RUNNING = True
+                    _JOB_STARTED_MONO = time.monotonic()
+                    _CURRENT_JOB = job
+                    epoch = _JOB_EPOCH
+            if requeue:
+                # Depth was decremented; restore before handing off.
+                with _STATE_LOCK:
+                    _QUEUE_DEPTH += 1
+                _TRACE_QUEUE.put(job)
+                return
+            if drop_aborted:
+                continue
+
             # Send timestamp is marked inside run_traceroute (at sendData).
             logger.info(
                 f"Trace: running dest={job.dest_id} requester={job.requester_id} "
-                f"queue_depth={_QUEUE_DEPTH}"
+                f"queue_depth={_QUEUE_DEPTH} gen={my_gen}"
             )
             _run_trace_job(job, epoch)
         finally:
-            with _STATE_LOCK:
-                if _CURRENT_JOB is job:
-                    _TRACE_RUNNING = False
-                    _JOB_STARTED_MONO = None
-                    _CURRENT_JOB = None
-                _PENDING_REQUESTERS.discard(job.requester_id)
+            if took_ownership and not requeue:
+                with _STATE_LOCK:
+                    if _CURRENT_JOB is job:
+                        _TRACE_RUNNING = False
+                        _JOB_STARTED_MONO = None
+                        _CURRENT_JOB = None
+                    _PENDING_REQUESTERS.discard(job.requester_id)
             try:
                 _TRACE_QUEUE.task_done()
             except ValueError:
                 pass
+            if requeue:
+                logger.debug(f"Trace: dispatcher gen={my_gen} retiring (requeued)")
+                return
 
 
 def _ensure_trace_dispatcher() -> None:
-    global _DISPATCHER_STARTED, _DISPATCHER_THREAD
+    global _DISPATCHER_STARTED, _DISPATCHER_THREAD, _DISPATCHER_GEN
     with _STATE_LOCK:
         if _dispatcher_alive_unlocked():
             return
+        # New generation so any orphaned loop (lost thread ref) exits on timeout/get.
+        _DISPATCHER_GEN += 1
+        my_gen = _DISPATCHER_GEN
         _DISPATCHER_STARTED = True
         t = threading.Thread(
             target=_trace_dispatcher_loop,
+            args=(my_gen,),
             daemon=True,
-            name="trace-dispatcher",
+            name=f"trace-dispatcher-{my_gen}",
         )
         _DISPATCHER_THREAD = t
         t.start()
-        logger.debug("Trace: dispatcher started")
+        logger.debug(f"Trace: dispatcher started gen={my_gen}")
 
 
 def _trace_watchdog_loop() -> None:
@@ -837,16 +887,14 @@ def _reset_trace_runtime_for_tests() -> None:
         _CURRENT_JOB = None
         _QUEUE_DEPTH = 0
         _JOB_EPOCH += 1  # drop late DMs from prior test jobs still in flight
+        # Retire any orphaned dispatcher refs so the next ensure starts a single loop.
+        _retire_dispatcher_unlocked()
         _INTERFACE_LAST_TRACE_START.clear()
         for key in list(_STATS.keys()):
             if key.startswith("last_"):
                 _STATS[key] = None
             else:
                 _STATS[key] = 0
-        # Leave dispatcher/watchdog threads; mark so tests can force-restart paths.
-        if _DISPATCHER_THREAD is not None and not _DISPATCHER_THREAD.is_alive():
-            _DISPATCHER_STARTED = False
-            _DISPATCHER_THREAD = None
 
 
 def start_traceroute_to_requester(

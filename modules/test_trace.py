@@ -391,7 +391,8 @@ class TestTraceQueueAndTimeout(unittest.TestCase):
             t.join(timeout=2.0)
 
     def test_stuck_queue_watchdog_recovers_and_replies(self):
-        # Simulate orphaned running state with dead dispatcher bookkeeping.
+        # Simulate stuck running + dead dispatcher bookkeeping (never-started thread).
+        dead = threading.Thread(target=lambda: None, name="trace-dispatcher-dead")
         with self.trace._STATE_LOCK:
             self.trace._TRACE_RUNNING = True
             self.trace._JOB_STARTED_MONO = time.monotonic() - (
@@ -401,8 +402,10 @@ class TestTraceQueueAndTimeout(unittest.TestCase):
                 dest_id=0x2, requester_id=0xA, node_int=1, channel=0
             )
             self.trace._PENDING_REQUESTERS.add(0xA)
-            self.trace._DISPATCHER_STARTED = False
-            self.trace._DISPATCHER_THREAD = None
+            # Bookkeeping points at a non-alive thread; bump gen so real orphans exit.
+            self.trace._DISPATCHER_STARTED = True
+            self.trace._DISPATCHER_THREAD = dead
+            self.trace._DISPATCHER_GEN += 1
 
         recovered = self.trace._recover_stuck_queue()
         self.assertTrue(recovered)
