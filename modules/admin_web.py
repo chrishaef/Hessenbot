@@ -1277,7 +1277,7 @@ def create_app(
   </div>
 </div>
 <script type="application/json" id="group-dm-config">{cfg_json}</script>
-<script src="/static/portal/group-dm.js?v=3"></script>
+<script src="/static/portal/group-dm.js?v=4"></script>
 """
         return _render_admin_template(
             "{{ body|safe }}",
@@ -1809,7 +1809,7 @@ def create_app(
 </div>
 <script type="application/json" id="mesh-chat-config">{json.dumps(cfg_json)}</script>
 <script>window.__MESH_CHAT__ = JSON.parse(document.getElementById('mesh-chat-config').textContent);</script>
-<script src="/static/portal/mesh-chat.js?v=24"></script>
+<script src="/static/portal/mesh-chat.js?v=25"></script>
 """
         else:
             inner = f"""
@@ -1825,7 +1825,7 @@ def create_app(
 </div>
 <script type="application/json" id="mesh-chat-config">{json.dumps(cfg_json)}</script>
 <script>window.__MESH_CHAT__ = JSON.parse(document.getElementById('mesh-chat-config').textContent);</script>
-<script src="/static/portal/mesh-chat.js?v=24"></script>
+<script src="/static/portal/mesh-chat.js?v=25"></script>
 """
         return _render_admin_template(
             inner,

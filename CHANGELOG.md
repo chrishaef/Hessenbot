@@ -14,6 +14,7 @@ Notable changes for Hessenbot (Meshhessen). Format inspired by [Keep a Changelog
 
 ### Fixed
 
+- **ACP Node-Suche (Mesh-DM / Group-DM):** Keine volle NodeDB-Liste unter leerem Suchfeld; Nodes nur per Suche/Filter (Group-DM: Gruppen bleiben sichtbar; Mesh-DM: NodeDB-Treffer gedeckelt); toter Mesh-DM `dest-picker`-CSS-Rest entfernt; Cache-Bust `mesh-chat.js?v=25`, `group-dm.js?v=4`, `style.css?v=43`
 - **ACP UI (#131/#129/#130 + Audit-M):** Admin-NodeDB / Mesh-Admin-NodeDB / Banliste ohne Mittenumbrüche (`cell-*` + nowrap + horizontal scroll); Mesh-DM- und Group-DM-Sidebar-Listen füllen die Box-Höhe per Flex; News- und Alert-Text-Editor `rows=9` mit Resize-Grenze (`admin-text-editor`); Cache-Bust `style.css?v=42`
 - **Highfly (#128):** OpenSky-Zuordnung über horizontalen Abstand + Höhe (engere Box, max. ~20 km, `icao24`-Stabilität); kein Blind-Match bei nur einem Flugzeug mehr; Alert mit ShortName + Hex, Vel in km/h, `Land:` = Registrierungsland; typische Route `From:… To:…` per adsbdb (Callsign, nur Anzeige, nicht in DB); fehlende Callsigns/404 still; GPS-Spike-/Absurd-Filter; 30‑Min-Throttle ohne Early-Return
 - **ACP Traceroute Layout**: Ziel-Auswahl ohne Layout-Sprung (kein zweites Stations-Label unter dem Input); Auslösen links gestapelt (nicht volle Breite), Status rechts als Metric-Karten; Detail-Connectoren mit Richtungspfeilen statt Strichen; Cache-Bust `traceroute.js?v=6`, `style.css?v=37`

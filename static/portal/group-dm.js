@@ -106,9 +106,17 @@
     if (!listEl) return;
     const q = ((searchEl && searchEl.value) || "").trim().toLowerCase();
     listEl.innerHTML = "";
+    // Like Mesh-DM: never dump the full NodeDB under the search field — only matches.
+    if (!q) {
+      const li = document.createElement("li");
+      li.className = "mesh-dm-user-empty";
+      li.textContent = "Node über Suche wählen";
+      listEl.appendChild(li);
+      return;
+    }
     let shown = 0;
     targets.forEach(function (t) {
-      if (q && !(t.search || "").includes(q) && !(t.label || "").toLowerCase().includes(q)) {
+      if (!(t.search || "").includes(q) && !(t.label || "").toLowerCase().includes(q)) {
         return;
       }
       const li = document.createElement("li");
@@ -127,8 +135,8 @@
     });
     if (!shown) {
       const li = document.createElement("li");
-      li.className = "mesh-dm-user-item text-muted";
-      li.textContent = "Keine Nodes";
+      li.className = "mesh-dm-user-empty";
+      li.textContent = "Kein Treffer in der NodeDB";
       listEl.appendChild(li);
     }
   }

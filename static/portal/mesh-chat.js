@@ -673,6 +673,7 @@
 
     let list;
     if (!q) {
+      // Existing DM threads only — never the full NodeDB under an empty search.
       list = chats.slice();
     } else {
       list = chats.filter(function (u) {
@@ -680,9 +681,13 @@
           .toLowerCase()
           .indexOf(q) !== -1;
       });
+      let nodedbHits = 0;
+      const NODEDB_HIT_CAP = 40;
       nodedbPeers.forEach(function (n) {
+        if (nodedbHits >= NODEDB_HIT_CAP) return;
         if (chatNums[n.nodeNum]) return;
         if (n.search.indexOf(q) === -1) return;
+        nodedbHits += 1;
         list.push({
           id: n.id,
           nodeNum: n.nodeNum,
