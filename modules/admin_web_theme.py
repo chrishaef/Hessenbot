@@ -8,6 +8,18 @@ from typing import List, Tuple
 
 THEME_SCRIPT = """<script>(function(){var t=localStorage.getItem('theme');var dark=t==='dark'||(t!=='light'&&window.matchMedia('(prefers-color-scheme:dark)').matches);document.documentElement.setAttribute('data-bs-theme',dark?'dark':'light');}());</script>"""
 
+# Deep-link boot (#bbs / #nodedb): evaluate hash before paint so stats does not flash.
+# Sets html[data-dash-view]; critical CSS hides the wrong panels while the body parses.
+DASH_VIEW_BOOT = """<script>(function(){var h=(location.hash||"").replace(/^#/,"");if(h==="bbs"||h==="nodedb"){document.documentElement.setAttribute("data-dash-view",h);}})();</script>
+<style>
+html[data-dash-view="bbs"] [data-dash-panel="stats"],
+html[data-dash-view="bbs"] [data-dash-panel="nodedb"],
+html[data-dash-view="nodedb"] [data-dash-panel="stats"],
+html[data-dash-view="nodedb"] [data-dash-panel="bbs"]{display:none!important}
+html[data-dash-view="bbs"] [data-dash-panel="bbs"],
+html[data-dash-view="nodedb"] [data-dash-panel="nodedb"]{display:block!important}
+</style>"""
+
 THEME_TOGGLE_SCRIPT = """
 <script>
 (function () {
@@ -40,7 +52,7 @@ PORTAL_ASSETS = """
 <link rel="icon" href="/static/portal/lora-favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.css">
-<link rel="stylesheet" href="/static/portal/style.css?v=37">
+<link rel="stylesheet" href="/static/portal/style.css?v=38">
 """
 
 ADMIN_TABS: List[Tuple[str, str, str]] = [
@@ -238,12 +250,14 @@ def portal_shell_start(
             f'<meta name="csrf-token" content="{html_escape(csrf_token, quote=True)}">'
             '<script src="/static/portal/csrf.js?v=1"></script>'
         )
+    dash_boot = DASH_VIEW_BOOT if dash_view_tabs else ""
     return f"""<!DOCTYPE html>
 <html lang="de">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   {csrf_bits}
+  {dash_boot}
   {portal_head(title)}
 </head>
 <body class="{html_escape(body_class)}{extra}">

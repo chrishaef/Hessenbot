@@ -3277,6 +3277,6 @@ def render_dashboard_page(data: Dict[str, Any]) -> str:
 <script src="/static/portal/chart.umd.min.js"></script>
 <script src="/static/portal/dashboard-charts.js?v=6"></script>
 <script src="/static/portal/dashboard-live.js?v=5"></script>
-<script src="/static/portal/dashboard-views.js?v=5"></script>
+<script src="/static/portal/dashboard-views.js?v=6"></script>
 """
 
