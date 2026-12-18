@@ -11,9 +11,24 @@
   const detailEl = document.getElementById("tr-detail");
   const form = document.getElementById("tr-form");
   const destEl = document.getElementById("tr-dest");
-  const ifaceEl = document.getElementById("tr-iface");
+  const destSearchEl = document.getElementById("tr-dest-search");
+  const destListEl = document.getElementById("tr-dest-list");
+  const destSelectedEl = document.getElementById("tr-dest-selected");
   const channelEl = document.getElementById("tr-channel");
   const ackEl = document.getElementById("tr-ack");
+
+  let nodes = [];
+  let nodesLoaded = false;
+  let selectedNum = "";
+  let selectedLabel = "";
+
+  function escapeHtml(s) {
+    return String(s || "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
 
   function fmtTs(ts) {
     if (ts == null) return "—";
@@ -35,27 +50,118 @@
     ackEl.classList.toggle("text-success", !isErr);
   }
 
-  function fillSelects() {
-    if (ifaceEl) {
-      ifaceEl.innerHTML = "";
-      (cfg.ifaces || []).forEach(function (i) {
-        const opt = document.createElement("option");
-        opt.value = String(i.id);
-        opt.textContent = i.label || ("Interface " + i.id);
-        if (Number(i.id) === Number(cfg.defaultIface)) opt.selected = true;
-        ifaceEl.appendChild(opt);
-      });
+  function fillChannels() {
+    if (!channelEl) return;
+    channelEl.innerHTML = "";
+    (cfg.channels || []).forEach(function (c) {
+      const opt = document.createElement("option");
+      opt.value = String(c.number);
+      opt.textContent = (c.label || ("Kanal " + c.number)) + " (#" + c.number + ")";
+      if (Number(c.number) === Number(cfg.defaultChannel)) opt.selected = true;
+      channelEl.appendChild(opt);
+    });
+  }
+
+  function updateSelectedLabel() {
+    if (!destSelectedEl) return;
+    if (!selectedNum) {
+      destSelectedEl.hidden = true;
+      destSelectedEl.textContent = "";
+      return;
     }
-    if (channelEl) {
-      channelEl.innerHTML = "";
-      (cfg.channels || []).forEach(function (c) {
-        const opt = document.createElement("option");
-        opt.value = String(c.number);
-        opt.textContent = (c.label || ("Kanal " + c.number)) + " (#" + c.number + ")";
-        if (Number(c.number) === Number(cfg.defaultChannel)) opt.selected = true;
-        channelEl.appendChild(opt);
-      });
+    destSelectedEl.hidden = false;
+    destSelectedEl.textContent = "Gewählt: " + (selectedLabel || selectedNum);
+  }
+
+  function selectNode(num, label) {
+    selectedNum = String(num || "");
+    selectedLabel = label || selectedNum;
+    if (destEl) destEl.value = selectedNum;
+    updateSelectedLabel();
+    renderNodeList();
+  }
+
+  function renderNodeList() {
+    if (!destListEl) return;
+    const q = ((destSearchEl && destSearchEl.value) || "").trim().toLowerCase();
+    destListEl.innerHTML = "";
+
+    if (!nodesLoaded) {
+      const li = document.createElement("li");
+      li.className = "mesh-dm-user-empty";
+      li.textContent = "NodeDB wird geladen …";
+      destListEl.appendChild(li);
+      return;
     }
+
+    let shown = 0;
+    nodes.forEach(function (n) {
+      if (q && (n.search || "").indexOf(q) === -1) return;
+      const li = document.createElement("li");
+      li.className =
+        "mesh-dm-user-item mesh-dm-user-item--nodedb" +
+        (String(n.num) === selectedNum ? " is-active" : "");
+      li.setAttribute("role", "option");
+      li.innerHTML =
+        '<span class="mesh-dm-user-name">' +
+        escapeHtml(n.label || n.num) +
+        '<span class="mesh-dm-user-badge">NodeDB</span></span>' +
+        '<span class="mesh-dm-user-preview">' +
+        escapeHtml(n.node_id || n.num) +
+        "</span>";
+      li.addEventListener("click", function () {
+        selectNode(n.num, n.label || n.num);
+        if (destSearchEl) destSearchEl.value = n.label || n.num;
+        setAck("");
+      });
+      destListEl.appendChild(li);
+      shown += 1;
+    });
+
+    if (!shown) {
+      const li = document.createElement("li");
+      li.className = "mesh-dm-user-empty";
+      li.textContent = q ? "Kein Treffer in NodeDB" : "Keine Nodes in NodeDB";
+      destListEl.appendChild(li);
+    }
+  }
+
+  function loadNodes() {
+    if (!cfg.apiNodes) {
+      nodesLoaded = true;
+      renderNodeList();
+      return;
+    }
+    const iface = String(cfg.defaultIface || 1);
+    const sep = cfg.apiNodes.indexOf("?") >= 0 ? "&" : "?";
+    fetch(cfg.apiNodes + sep + "iface=" + encodeURIComponent(iface), {
+      credentials: "same-origin",
+      headers: { Accept: "application/json" },
+    })
+      .then(function (r) {
+        if (!r.ok) throw new Error("HTTP " + r.status);
+        return r.json();
+      })
+      .then(function (data) {
+        nodes = (data.nodes || []).map(function (n) {
+          return {
+            num: String(n.num || ""),
+            node_id: n.node_id || "",
+            label: n.label || n.short || String(n.num || ""),
+            search: String(
+              n.search ||
+                [n.short, n.long, n.num, n.node_id, n.label].join(" ")
+            ).toLowerCase(),
+          };
+        });
+        nodesLoaded = true;
+        renderNodeList();
+      })
+      .catch(function () {
+        nodes = [];
+        nodesLoaded = true;
+        renderNodeList();
+      });
   }
 
   function renderStatus(stats) {
@@ -122,6 +228,161 @@
     }
   }
 
+  /** Inline LoRa/MQTT logos (same assets as Mesh-DM / KPI). */
+  function transportLogoBadge(kind, title) {
+    const el = document.createElement("span");
+    el.className = "mesh-via-logo mesh-via-logo--" + kind;
+    el.title = title || "";
+    ["", "-dark"].forEach(function (suffix) {
+      const img = document.createElement("img");
+      img.className =
+        "mesh-via-logo-img mesh-via-logo-img--" + (suffix ? "dark" : "light");
+      img.src =
+        "/static/portal/" +
+        kind +
+        "-logo" +
+        suffix +
+        ".png?v=" +
+        (kind === "lora" ? "2" : "1");
+      img.alt = "";
+      img.decoding = "async";
+      el.appendChild(img);
+    });
+    return el;
+  }
+
+  function transportLogoBadges(transport) {
+    const wrap = document.createElement("span");
+    wrap.className = "mesh-via-logos";
+    if (transport === "mqtt") {
+      wrap.appendChild(transportLogoBadge("mqtt", "Pfad über MQTT"));
+      return wrap;
+    }
+    if (transport === "lora") {
+      wrap.appendChild(transportLogoBadge("lora", "Pfad über Funk (LoRa)"));
+      return wrap;
+    }
+    if (transport === "both") {
+      wrap.title = "Gemischt: LoRa und MQTT";
+      wrap.appendChild(transportLogoBadge("lora", "Funk (LoRa)"));
+      wrap.appendChild(transportLogoBadge("mqtt", "MQTT"));
+      return wrap;
+    }
+    wrap.textContent = "—";
+    wrap.className = "text-muted";
+    return wrap;
+  }
+
+  function hopCountLabel(n) {
+    if (n == null || n === "") return "—";
+    const v = Number(n);
+    if (Number.isNaN(v)) return "—";
+    if (v === 0) return "0 Hops";
+    return v + (v === 1 ? " Hop" : " Hops");
+  }
+
+  function renderPathCell(job) {
+    const cell = document.createElement("td");
+    cell.className = "tr-path-cell";
+    const logos = transportLogoBadges(job.transport);
+    cell.appendChild(logos);
+    const hops = document.createElement("span");
+    hops.className = "tr-hop-badge";
+    hops.textContent = hopCountLabel(job.hop_count);
+    cell.appendChild(hops);
+    return cell;
+  }
+
+  function renderNodeBadge(node) {
+    const el = document.createElement("span");
+    el.className = "tr-node-badge";
+    el.title = (node && node.label) || "";
+    const short = document.createElement("span");
+    short.className = "tr-node-badge__short";
+    short.textContent = (node && node.short) || "?";
+    const hex = document.createElement("span");
+    hex.className = "tr-node-badge__hex";
+    hex.textContent = (node && node.hex) || "";
+    el.appendChild(short);
+    el.appendChild(hex);
+    return el;
+  }
+
+  function renderEdgeMeta(edge) {
+    const el = document.createElement("span");
+    el.className = "tr-edge-meta";
+    const kind = (edge && edge.transport) || "unknown";
+    if (kind === "lora") {
+      el.appendChild(transportLogoBadge("lora", "LoRa"));
+    } else if (kind === "mqtt") {
+      el.appendChild(transportLogoBadge("mqtt", "MQTT"));
+    }
+    const snr = document.createElement("span");
+    snr.className = "tr-edge-snr";
+    snr.textContent = ((edge && edge.snr_db) || "?") + " dB";
+    el.appendChild(snr);
+    return el;
+  }
+
+  function renderRouteLeg(title, leg) {
+    const block = document.createElement("div");
+    block.className = "tr-route-leg";
+    const head = document.createElement("div");
+    head.className = "tr-route-leg__title";
+    head.textContent = title;
+    block.appendChild(head);
+    const row = document.createElement("div");
+    row.className = "tr-route-hops";
+    const nodes = (leg && leg.nodes) || [];
+    const edges = (leg && leg.edges) || [];
+    nodes.forEach(function (n, idx) {
+      row.appendChild(renderNodeBadge(n));
+      if (idx < edges.length) {
+        const arrow = document.createElement("span");
+        arrow.className = "tr-route-arrow";
+        arrow.appendChild(renderEdgeMeta(edges[idx]));
+        row.appendChild(arrow);
+      }
+    });
+    block.appendChild(row);
+    return block;
+  }
+
+  function renderDetail(job) {
+    if (!detailEl) return;
+    detailEl.hidden = false;
+    detailEl.innerHTML = "";
+    const route = job && job.route;
+    if (route && route.forward && (route.forward.nodes || []).length) {
+      const head = document.createElement("div");
+      head.className = "tr-detail-head";
+      const logos = transportLogoBadges(route.transport || job.transport);
+      head.appendChild(logos);
+      const hops = document.createElement("span");
+      hops.className = "tr-hop-badge";
+      hops.textContent = hopCountLabel(
+        route.hop_count != null ? route.hop_count : job.hop_count
+      );
+      head.appendChild(hops);
+      detailEl.appendChild(head);
+      detailEl.appendChild(renderRouteLeg("Hin", route.forward));
+      if (route.back && (route.back.nodes || []).length) {
+        detailEl.appendChild(renderRouteLeg("Zurück", route.back));
+      }
+      if (job.result_text) {
+        const pre = document.createElement("pre");
+        pre.className = "tr-detail-raw small text-muted mb-0";
+        pre.textContent = job.result_text;
+        detailEl.appendChild(pre);
+      }
+      return;
+    }
+    const pre = document.createElement("pre");
+    pre.className = "mb-0";
+    pre.textContent = (job && job.result_text) || "(kein Ergebnistext)";
+    detailEl.appendChild(pre);
+  }
+
   function renderHistory(jobs) {
     if (!historyEl) return;
     historyEl.innerHTML = "";
@@ -129,26 +390,40 @@
       if (j.status === "queued" || j.status === "running") return;
       const tr = document.createElement("tr");
       const ts = j.ts_finished || j.ts_enqueued;
-      tr.innerHTML =
-        "<td>" +
-        fmtTs(ts) +
-        "</td><td>" +
-        (j.status || "") +
-        "</td><td>" +
-        (j.dest_label || j.dest_id || "") +
-        "</td><td>" +
-        (j.source || "") +
-        "</td><td>" +
-        (j.fail_reason || "—") +
-        '</td><td><button type="button" class="btn btn-link btn-sm p-0 tr-detail-btn">Detail</button></td>';
-      const btn = tr.querySelector(".tr-detail-btn");
-      if (btn) {
-        btn.addEventListener("click", function () {
-          if (!detailEl) return;
-          detailEl.hidden = false;
-          detailEl.textContent = j.result_text || "(kein Ergebnistext)";
-        });
-      }
+
+      const tdTime = document.createElement("td");
+      tdTime.textContent = fmtTs(ts);
+      tr.appendChild(tdTime);
+
+      const tdStatus = document.createElement("td");
+      tdStatus.textContent = j.status || "";
+      tr.appendChild(tdStatus);
+
+      const tdDest = document.createElement("td");
+      tdDest.textContent = j.dest_label || j.dest_id || "";
+      tr.appendChild(tdDest);
+
+      tr.appendChild(renderPathCell(j));
+
+      const tdSrc = document.createElement("td");
+      tdSrc.textContent = j.source || "";
+      tr.appendChild(tdSrc);
+
+      const tdReason = document.createElement("td");
+      tdReason.textContent = j.fail_reason || "—";
+      tr.appendChild(tdReason);
+
+      const tdBtn = document.createElement("td");
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "btn btn-link btn-sm p-0 tr-detail-btn";
+      btn.textContent = "Detail";
+      btn.addEventListener("click", function () {
+        renderDetail(j);
+      });
+      tdBtn.appendChild(btn);
+      tr.appendChild(tdBtn);
+
       historyEl.appendChild(tr);
     });
   }
@@ -175,14 +450,35 @@
       .catch(function () {});
   }
 
+  if (destSearchEl) {
+    destSearchEl.addEventListener("input", function () {
+      // Typing clears a prior pick unless the query still matches the label.
+      if (
+        selectedNum &&
+        destSearchEl.value.trim().toLowerCase() !== String(selectedLabel || "").toLowerCase()
+      ) {
+        selectedNum = "";
+        selectedLabel = "";
+        if (destEl) destEl.value = "";
+        updateSelectedLabel();
+      }
+      renderNodeList();
+    });
+  }
+
   if (form) {
     form.addEventListener("submit", function (ev) {
       ev.preventDefault();
       if (!cfg.canWrite) return;
+      const dest = (destEl && destEl.value) || selectedNum || "";
+      if (!dest) {
+        setAck("Bitte Ziel aus der NodeDB wählen.", true);
+        if (destSearchEl) destSearchEl.focus();
+        return;
+      }
       const body = new URLSearchParams();
       body.set("csrf_token", cfg.csrfToken || "");
-      body.set("dest", (destEl && destEl.value) || "");
-      body.set("iface", (ifaceEl && ifaceEl.value) || String(cfg.defaultIface || 1));
+      body.set("dest", dest);
       body.set("channel", (channelEl && channelEl.value) || String(cfg.defaultChannel || 0));
       fetch(cfg.apiStart, {
         method: "POST",
@@ -211,7 +507,8 @@
     });
   }
 
-  fillSelects();
+  fillChannels();
+  loadNodes();
   loadStatus();
   loadHistory();
   setInterval(function () {

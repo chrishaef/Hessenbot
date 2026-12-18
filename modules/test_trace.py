@@ -681,6 +681,64 @@ class TestTraceAdminStatus(unittest.TestCase):
             )
         )
 
+    def test_acp_route_summary_mixed_transport(self):
+        import json
+
+        bot, dest = 0x066DB290, 0xC24C2BA4
+        hop_a, hop_b = 0xE1DC4EC9, 0xA24ADDBE
+        back_x, back_y = 0x33C55370, 0x958DD8A6
+        path = {
+            "from_id": dest,
+            "to_id": bot,
+            "route_json": json.dumps([hop_a, hop_b]),
+            "route_back_json": json.dumps([back_x, back_y]),
+            "snr_towards_json": json.dumps([0, -32, 40]),
+            "snr_back_json": json.dumps([48, -48, 0]),
+        }
+        with patch.object(self.trace, "_local_node_num", return_value=bot), patch.object(
+            self.trace,
+            "get_name_from_number",
+            side_effect=lambda n, *_a, **_k: f"N{int(n) & 0xFFFFFFFF:08X}"[:4],
+        ):
+            summary = self.trace.build_acp_route_summary(path, node_int=1)
+        self.assertEqual(summary["hop_count"], 2)
+        self.assertEqual(summary["transport"], "both")
+        self.assertEqual(len(summary["forward"]["nodes"]), 4)
+        self.assertEqual(len(summary["forward"]["edges"]), 3)
+        self.assertEqual(summary["forward"]["edges"][0]["transport"], "mqtt")
+        self.assertEqual(summary["forward"]["edges"][1]["transport"], "lora")
+        self.assertIsNotNone(summary["back"])
+        self.assertEqual(summary["back"]["edges"][-1]["transport"], "mqtt")
+
+    def test_acp_route_summary_lora_only_direct(self):
+        import json
+
+        bot, dest = 0x11111111, 0x22222222
+        path = {
+            "from_id": dest,
+            "to_id": bot,
+            "route_json": json.dumps([]),
+            "route_back_json": None,
+            "snr_towards_json": json.dumps([-40]),
+            "snr_back_json": None,
+        }
+        with patch.object(self.trace, "_local_node_num", return_value=bot):
+            summary = self.trace.build_acp_route_summary(path, node_int=1)
+        self.assertEqual(summary["hop_count"], 0)
+        self.assertEqual(summary["transport"], "lora")
+        self.assertEqual(len(summary["forward"]["nodes"]), 2)
+        self.assertEqual(summary["forward"]["edges"][0]["transport"], "lora")
+        self.assertIsNone(summary["back"])
+
+    def test_enrich_jobs_without_store(self):
+        with patch.object(self.trace, "_mesh_store_for_jobs", return_value=None):
+            out = self.trace.enrich_trace_jobs_for_acp(
+                [{"id": 1, "path_id": None, "node_int": 1}]
+            )
+        self.assertIsNone(out[0]["route"])
+        self.assertIsNone(out[0]["hop_count"])
+        self.assertIsNone(out[0]["transport"])
+
 
 if __name__ == "__main__":
     unittest.main()

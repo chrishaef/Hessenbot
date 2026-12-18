@@ -1337,6 +1337,160 @@ def list_trace_job_history(*, days: int = 30, limit: int = 200) -> List[Dict[str
         return []
 
 
+def _transport_ui_label(kind: str) -> str:
+    """Map lagebild classify label to ACP logo key (rf → lora)."""
+    if kind == "rf":
+        return "lora"
+    if kind == "mqtt":
+        return "mqtt"
+    return "unknown"
+
+
+def _transport_summary(edge_kinds: List[str]) -> Optional[str]:
+    """Collapsed history badge: lora | mqtt | both | unknown."""
+    has_lora = any(k == "rf" for k in edge_kinds)
+    has_mqtt = any(k == "mqtt" for k in edge_kinds)
+    if has_lora and has_mqtt:
+        return "both"
+    if has_mqtt:
+        return "mqtt"
+    if has_lora:
+        return "lora"
+    if edge_kinds:
+        return "unknown"
+    return None
+
+
+def _acp_node_badge(node_id: int, node_int: int) -> Dict[str, Any]:
+    short = get_name_from_number(int(node_id), "short", node_int) or "?"
+    hex_id = decimal_to_hex(int(node_id))
+    return {
+        "id": int(node_id),
+        "short": short,
+        "hex": hex_id,
+        "label": f"{short} {hex_id}",
+    }
+
+
+def _acp_leg_from_hops(
+    hop_ids: List[int],
+    *,
+    route_ids: List[int],
+    snr_raw: List[int],
+    node_int: int,
+) -> Dict[str, Any]:
+    from modules.lagebild_lines import edge_transports_for_path
+
+    transports = edge_transports_for_path(
+        hop_ids, route_ids=route_ids, snr_raw=snr_raw
+    )
+    nodes: List[Dict[str, Any]] = [_acp_node_badge(n, node_int) for n in hop_ids]
+    edges: List[Dict[str, Any]] = []
+    for i, kind in enumerate(transports):
+        raw = snr_raw[i] if i < len(snr_raw) else None
+        edges.append(
+            {
+                "snr_raw": raw,
+                "snr_db": _snr_db(raw) if raw is not None else "?",
+                "transport": _transport_ui_label(kind),
+            }
+        )
+    return {"nodes": nodes, "edges": edges, "transports": transports}
+
+
+def build_acp_route_summary(
+    path: Dict[str, Any],
+    *,
+    node_int: int,
+) -> Dict[str, Any]:
+    """Structured Hin/Zurück for ACP history/detail (badges, SNR, LoRa/MQTT)."""
+    from modules.lagebild_lines import (
+        parse_id_list,
+        parse_snr_list,
+        traceroute_hop_ids,
+    )
+
+    route = parse_id_list(path.get("route_json"))
+    route_back = parse_id_list(path.get("route_back_json"))
+    snr_t = parse_snr_list(path.get("snr_towards_json"))
+    snr_b = parse_snr_list(path.get("snr_back_json"))
+    from_id = path.get("from_id")
+    to_id = path.get("to_id")
+    my = _local_node_num(node_int)
+    bots = {int(my)} if my is not None else set()
+
+    fwd_ids, back_ids = traceroute_hop_ids(
+        from_id=from_id,
+        to_id=to_id,
+        route=route,
+        route_back=route_back,
+        bot_ids=bots,
+    )
+    forward = _acp_leg_from_hops(
+        fwd_ids, route_ids=route, snr_raw=snr_t, node_int=node_int
+    )
+    back = None
+    all_transports: List[str] = list(forward.get("transports") or [])
+    if back_ids:
+        back = _acp_leg_from_hops(
+            back_ids, route_ids=route_back, snr_raw=snr_b, node_int=node_int
+        )
+        all_transports.extend(back.get("transports") or [])
+
+    # Match DM text: hop count is intermediate route length, not edge count.
+    hop_count = max(len(route), len(route_back))
+    return {
+        "hop_count": hop_count,
+        "transport": _transport_summary(all_transports),
+        "forward": {
+            "nodes": forward["nodes"],
+            "edges": forward["edges"],
+        },
+        "back": (
+            {"nodes": back["nodes"], "edges": back["edges"]} if back else None
+        ),
+    }
+
+
+def enrich_trace_jobs_for_acp(jobs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Attach route summary from traceroute_paths when path_id is set."""
+    store = _mesh_store_for_jobs()
+    if store is None or not jobs:
+        for j in jobs:
+            j.setdefault("route", None)
+            j.setdefault("hop_count", None)
+            j.setdefault("transport", None)
+        return jobs
+    path_ids = [
+        int(j["path_id"])
+        for j in jobs
+        if j.get("path_id") is not None
+    ]
+    try:
+        paths = store.get_traceroute_paths_by_ids(path_ids)
+    except Exception:
+        paths = {}
+    for j in jobs:
+        route = None
+        hop_count = None
+        transport = None
+        pid = j.get("path_id")
+        if pid is not None and int(pid) in paths:
+            try:
+                route = build_acp_route_summary(
+                    paths[int(pid)],
+                    node_int=int(j.get("node_int") or 1),
+                )
+                hop_count = route.get("hop_count")
+                transport = route.get("transport")
+            except Exception:
+                route = None
+        j["route"] = route
+        j["hop_count"] = hop_count
+        j["transport"] = transport
+    return jobs
+
+
 def trace_help_text() -> str:
     return (
         "🔍 !trace — Traceroute zu dir (Ergebnis per DM).\n"

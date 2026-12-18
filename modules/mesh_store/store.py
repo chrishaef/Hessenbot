@@ -823,6 +823,50 @@ class MeshStore:
         finally:
             conn.close()
 
+    def get_traceroute_paths_by_ids(
+        self, path_ids: list[int]
+    ) -> dict[int, dict[str, Any]]:
+        """Batch-load traceroute_paths rows for ACP history enrichment."""
+        ids = sorted({int(i) for i in path_ids if i is not None})
+        if not ids:
+            return {}
+        if not self.cfg.enabled and not os.path.isfile(self.db_path):
+            return {}
+        try:
+            conn = self.connect_readonly()
+        except FileNotFoundError:
+            return {}
+        try:
+            placeholders = ",".join("?" * len(ids))
+            rows = conn.execute(
+                f"""
+                SELECT id, ts, from_id, to_id, route_json, route_back_json,
+                       snr_towards_json, snr_back_json
+                FROM traceroute_paths
+                WHERE id IN ({placeholders})
+                """,
+                ids,
+            ).fetchall()
+            out: dict[int, dict[str, Any]] = {}
+            for r in rows:
+                pid = int(r["id"])
+                out[pid] = {
+                    "id": pid,
+                    "ts": float(r["ts"]),
+                    "from_id": int(r["from_id"]),
+                    "to_id": int(r["to_id"]),
+                    "route_json": r["route_json"],
+                    "route_back_json": r["route_back_json"],
+                    "snr_towards_json": r["snr_towards_json"],
+                    "snr_back_json": r["snr_back_json"],
+                }
+            return out
+        except sqlite3.Error:
+            logger.exception("System: mesh_store get traceroute_paths by ids failed")
+            return {}
+        finally:
+            conn.close()
+
     def count_traceroute_jobs_since(self, since_ts: float) -> dict[str, int]:
         """Counts for !trace status (total + by status) since ``since_ts``."""
         empty = {"total": 0, "ok": 0, "fail": 0, "aborted": 0, "queued": 0, "running": 0}
