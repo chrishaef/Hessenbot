@@ -1586,6 +1586,84 @@ body.page-login {
   margin-top: 0;
 }
 
+/* Admin ID tables: same nowrap/horizontal-scroll behaviour as public NodeDB */
+.portal-admin-content table.nodes-table[data-nodedb-table="admin-nodes"] {
+  min-width: 1100px;
+  table-layout: auto;
+}
+
+.portal-admin-content table.nodes-table[data-nodedb-table="admin-meshadmin-nodes"],
+.portal-admin-content table.nodes-table[data-nodedb-table="admin-banlist"] {
+  min-width: 720px;
+  table-layout: auto;
+}
+
+.portal-admin-content table.nodes-table[data-nodedb-table^="admin-"] td.cell-fav,
+.portal-admin-content table.nodes-table[data-nodedb-table^="admin-"] td.cell-num,
+.portal-admin-content table.nodes-table[data-nodedb-table^="admin-"] td.cell-node-id,
+.portal-admin-content table.nodes-table[data-nodedb-table^="admin-"] td.cell-short,
+.portal-admin-content table.nodes-table[data-nodedb-table^="admin-"] td.cell-location,
+.portal-admin-content table.nodes-table[data-nodedb-table^="admin-"] td.cell-bw,
+.portal-admin-content table.nodes-table[data-nodedb-table^="admin-"] td.cell-heard,
+.portal-admin-content table.nodes-table[data-nodedb-table^="admin-"] td.cell-hops,
+.portal-admin-content table.nodes-table[data-nodedb-table^="admin-"] td.cell-transport,
+.portal-admin-content table.nodes-table[data-nodedb-table^="admin-"] td.cell-snr,
+.portal-admin-content table.nodes-table[data-nodedb-table^="admin-"] td.cell-actions {
+  width: 1%;
+  white-space: nowrap;
+  word-break: normal;
+  overflow-wrap: normal;
+}
+
+.portal-admin-content table.nodes-table[data-nodedb-table^="admin-"] td.cell-num,
+.portal-admin-content table.nodes-table[data-nodedb-table^="admin-"] td.cell-node-id,
+.portal-admin-content table.nodes-table[data-nodedb-table^="admin-"] td.cell-heard,
+.portal-admin-content table.nodes-table[data-nodedb-table^="admin-"] td.cell-snr {
+  font-variant-numeric: tabular-nums;
+}
+
+.portal-admin-content table.nodes-table[data-nodedb-table^="admin-"] td.cell-node-id code,
+.portal-admin-content table.nodes-table[data-nodedb-table^="admin-"] td.cell-num code,
+.portal-admin-content table.nodes-table[data-nodedb-table^="admin-"] td.cell-location code {
+  white-space: nowrap !important;
+  word-break: keep-all;
+  overflow-wrap: normal;
+  word-wrap: normal;
+}
+
+.portal-admin-content table.nodes-table[data-nodedb-table^="admin-"] td.cell-location .cell-value {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  flex-wrap: nowrap;
+}
+
+.portal-admin-content table.nodes-table[data-nodedb-table^="admin-"] td.cell-name {
+  max-width: 18rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.portal-admin-content table.nodes-table[data-nodedb-table^="admin-"] td.cell-name .cell-value {
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: bottom;
+}
+
+.portal-admin-content table.nodes-table[data-nodedb-table^="admin-"] td.cell-heard {
+  font-family: var(--mono-font);
+  font-size: 0.86em;
+}
+
+.admin-text-editor {
+  resize: vertical;
+  min-height: 8rem;
+  max-height: min(40vh, 22rem);
+}
+
 tbody tr[data-search][hidden] {
   display: none;
 }
@@ -1811,6 +1889,7 @@ pre.admin-pre {
   display: grid;
   grid-template-columns: minmax(13rem, 17rem) minmax(0, 1fr);
   gap: 0.85rem;
+  align-items: stretch;
   min-height: 28rem;
 }
 
@@ -1819,6 +1898,7 @@ pre.admin-pre {
   flex-direction: column;
   gap: 0.5rem;
   min-height: 0;
+  height: 100%;
   border: 1px solid var(--card-border);
   border-radius: 10px;
   background: var(--card-bg-muted, rgba(0, 0, 0, 0.12));
@@ -1829,6 +1909,7 @@ pre.admin-pre {
   display: flex;
   flex-direction: column;
   gap: 0.35rem;
+  flex: 0 0 auto;
 }
 
 .mesh-dm-user-list {
@@ -1836,7 +1917,9 @@ pre.admin-pre {
   margin: 0;
   padding: 0;
   overflow-y: auto;
-  max-height: min(60vh, 32rem);
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
   display: flex;
   flex-direction: column;
   gap: 0.35rem;
@@ -1920,6 +2003,7 @@ pre.admin-pre {
   gap: 0.65rem;
   min-width: 0;
   min-height: 0;
+  height: 100%;
 }
 
 .mesh-dm-panel-head {
@@ -2004,9 +2088,15 @@ pre.admin-pre {
 @media (max-width: 900px) {
   .mesh-dm-layout {
     grid-template-columns: 1fr;
+    min-height: 0;
+  }
+
+  .mesh-dm-sidebar {
+    height: auto;
   }
 
   .mesh-dm-user-list {
+    flex: 0 0 auto;
     max-height: 12rem;
   }
 }
@@ -2115,12 +2205,7 @@ pre.admin-pre {
   grid-template-columns: minmax(14rem, 18rem) minmax(0, 1fr);
   gap: 1rem;
   align-items: stretch;
-}
-
-@media (max-width: 900px) {
-  .group-dm-layout {
-    grid-template-columns: 1fr;
-  }
+  min-height: 28rem;
 }
 
 .group-dm-sidebar {
@@ -2128,11 +2213,40 @@ pre.admin-pre {
   flex-direction: column;
   gap: 0.55rem;
   min-height: 0;
+  height: 100%;
+}
+
+.group-dm-presets,
+.group-dm-preset-form {
+  flex: 0 0 auto;
 }
 
 .group-dm-node-list {
-  max-height: 22rem;
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
   overflow: auto;
+}
+
+.group-dm-panel {
+  min-height: 0;
+  height: 100%;
+}
+
+@media (max-width: 900px) {
+  .group-dm-layout {
+    grid-template-columns: 1fr;
+    min-height: 0;
+  }
+
+  .group-dm-sidebar {
+    height: auto;
+  }
+
+  .group-dm-node-list {
+    flex: 0 0 auto;
+    max-height: 12rem;
+  }
 }
 
 .group-dm-node-item.is-selected {
