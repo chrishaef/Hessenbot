@@ -2,7 +2,7 @@
 
 .lagebild {
   --lb-hf: var(--green, #20c997);
-  /* Farben der Traceroutes (Index wie im Radar-Skript) */
+  /* Farben der Traceroutes (Index und Werte wie TR_COLORS im Radar-Skript) */
   --lb-tr-0: #20c997;
   --lb-tr-1: #ffc107;
   --lb-tr-2: #0dcaf0;
@@ -11,6 +11,22 @@
   --lb-tr-5: #4c6ef5;
   --lb-tr-6: #f8f9fa;
   --lb-tr-7: #b08968;
+  --lb-tr-8: #d6f2a6;
+  --lb-tr-9: #1ff97e;
+  --lb-tr-10: #397fc6;
+  --lb-tr-11: #27f91f;
+  --lb-tr-12: #f3c068;
+  --lb-tr-13: #a6c2f2;
+  --lb-tr-14: #7cc0b0;
+  --lb-tr-15: #f9f21f;
+  --lb-tr-16: #1ff9f2;
+  --lb-tr-17: #c1c639;
+  --lb-tr-18: #f2d1a6;
+  --lb-tr-19: #c68039;
+  --lb-tr-20: #51c639;
+  --lb-tr-21: #83c07c;
+  --lb-tr-22: #adb5bd;
+  --lb-tr-23: #68f39b;
   --lb-mqtt: rgb(var(--via-logo-glow, 160, 60, 170));
   --lb-scope-bg: #0a0f0c;
   --lb-ring: rgba(32, 201, 151, 0.28);

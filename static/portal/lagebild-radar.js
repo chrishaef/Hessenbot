@@ -398,9 +398,15 @@
     return cssColor("--lb-mqtt", "#a03cb0");
   }
 
-  // Je Traceroute eine Farbe (Index kommt vom Server). Violett bleibt MQTT vorbehalten,
-  // Rot den fehlgeschlagenen Zustellungen.
-  var TR_COLORS = ["#20c997", "#ffc107", "#0dcaf0", "#fd7e14", "#a3e635", "#4c6ef5", "#f8f9fa", "#b08968"];
+  // Je Traceroute eine Farbe (Index kommt vom Server, Anzahl = TR_COLOR_COUNT in
+  // modules/lagebild_lines.py, Werte wie --lb-tr-N in lagebild.css). Violett und Magenta
+  // bleiben MQTT vorbehalten, Rot den Fehlern. Die Reihenfolge ist die Rangfolge: Die ersten
+  // Farben liegen am weitesten auseinander und werden zuerst vergeben.
+  var TR_COLORS = [
+    "#20c997", "#ffc107", "#0dcaf0", "#fd7e14", "#a3e635", "#4c6ef5", "#f8f9fa", "#b08968",
+    "#d6f2a6", "#1ff97e", "#397fc6", "#27f91f", "#f3c068", "#a6c2f2", "#7cc0b0", "#f9f21f",
+    "#1ff9f2", "#c1c639", "#f2d1a6", "#c68039", "#51c639", "#83c07c", "#adb5bd", "#68f39b",
+  ];
 
   function trColor(idx) {
     var n = TR_COLORS.length;

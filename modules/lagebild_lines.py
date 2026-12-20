@@ -494,7 +494,8 @@ def event_station_ids(ev: Dict[str, Any], bot_ids: Set[int]) -> Iterable[int]:
 TR_SESSION_LIMIT_BOT = 48
 TR_SESSION_LIMIT_OVERHEARD = 48
 TR_ROW_LIMIT = 900
-TR_COLOR_COUNT = 8
+# Anzahl der Traceroute-Farben; muss zu TR_COLORS (lagebild-radar.js) und --lb-tr-N (lagebild.css) passen.
+TR_COLOR_COUNT = 24
 
 # Reihenfolge = Vertrauen, wenn mehrere Beobachtungen dieselbe Kante melden.
 _VIA_RANK = {"rf": 5, "mqtt": 4, "heard": 3, "unknown": 2, "gap": 1}
@@ -857,7 +858,8 @@ def assign_tr_colors(
     """Jeder Traceroute einen Farbindex geben (``color``).
 
     Reihenfolge der Wünsche: nicht dieselbe Farbe wie eine Traceroute auf derselben Strecke,
-    dann die am wenigsten benutzte Farbe, dann der feste Wunschindex der Traceroute. Bis zu
+    dann die am wenigsten benutzte Farbe, dann der kleinste Index — die Palette ist nach
+    Unterscheidbarkeit sortiert, wenige Traceroutes bekommen also die klarsten Farben. Bis zu
     ``count`` Traceroutes sind damit alle verschieden; darüber wiederholen sich Farben
     gleichmäßig, aber nie nebeneinander auf einer Strecke, solange es sich vermeiden lässt.
     ``edges_by_key``: je Traceroute (``key``) die ungerichteten Kanten, die sie zeichnet.
@@ -884,13 +886,11 @@ def assign_tr_colors(
         else:
             fresh.append(session)
     for session in fresh:
-        requester, target = _pair(session)
-        preferred = (requester * 31 + target) % count
         edges = edges_by_key.get(str(session.get("key")), set())
 
         def _rank(idx: int) -> tuple:
             clashes = sum(1 for other_edges, color in assigned if color == idx and edges & other_edges)
-            return (clashes, usage[idx], (idx - preferred) % count)
+            return (clashes, usage[idx], idx)
 
         _take(session, min(range(count), key=_rank))
     while len(_TR_COLOR_MEMORY) > _TR_COLOR_MEMORY_MAX:

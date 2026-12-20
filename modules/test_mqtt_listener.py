@@ -672,8 +672,9 @@ class ColorTests(unittest.TestCase):
         self.assertEqual(again["color"], one["color"])
 
     def test_more_than_palette_never_same_color_on_shared_route(self) -> None:
-        # 20 Traceroutes; je fünf teilen sich dieselbe Strecke
-        sessions = [self.session(i) for i in range(20)]
+        # Mehr Traceroutes als Farben; je ein Viertel teilt sich dieselbe Strecke
+        total = TR_COLOR_COUNT * 2 + 4
+        sessions = [self.session(i) for i in range(total)]
         edges = {s["key"]: {(1000 + i % 4, 2000 + i % 4)} for i, s in enumerate(sessions)}
         assign_tr_colors(sessions, edges_by_key=edges)
         for group in range(4):
@@ -681,6 +682,27 @@ class ColorTests(unittest.TestCase):
             self.assertEqual(len(set(colors)), len(colors), f"Strecke {group}: {colors}")
         usage = [sum(1 for s in sessions if s["color"] == c) for c in range(TR_COLOR_COUNT)]
         self.assertLessEqual(max(usage) - min(usage), 1, f"gleichmäßig verteilt: {usage}")
+
+    def test_few_traceroutes_get_the_clearest_colors_first(self) -> None:
+        sessions = [self.session(i) for i in range(5)]
+        assign_tr_colors(sessions)
+        self.assertEqual([s["color"] for s in sessions], [0, 1, 2, 3, 4])
+
+    def test_palette_matches_script_and_stylesheet(self) -> None:
+        import re
+
+        repo = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+        with open(os.path.join(repo, "static", "portal", "lagebild-radar.js"), encoding="utf-8") as fh:
+            js = fh.read()
+        with open(os.path.join(repo, "static", "portal", "lagebild.css"), encoding="utf-8") as fh:
+            css = fh.read()
+        block = re.search(r"var TR_COLORS = \[(.*?)\];", js, re.S)
+        self.assertIsNotNone(block)
+        js_colors = re.findall(r'"(#[0-9a-f]{6})"', block.group(1))
+        css_colors = dict(re.findall(r"--lb-tr-(\d+): (#[0-9a-f]{6});", css))
+        self.assertEqual(len(js_colors), TR_COLOR_COUNT)
+        self.assertEqual(len(set(js_colors)), TR_COLOR_COUNT, "keine Farbe doppelt")
+        self.assertEqual([css_colors.get(str(i)) for i in range(TR_COLOR_COUNT)], js_colors)
 
     def test_more_on_one_route_than_colors_spreads_evenly(self) -> None:
         sessions = [self.session(i) for i in range(TR_COLOR_COUNT * 2)]
