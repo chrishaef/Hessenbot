@@ -12,7 +12,7 @@ from typing import Any, Optional
 from modules.log import logger
 from modules.paths import ensure_parent_dir, path_in_repo
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 _REQUIRED_V1_TABLES = (
     "schema_meta",
     "nodes",
@@ -176,6 +176,13 @@ class TracerouteRecord:
     snr_back_json: Optional[str] = None
     positions_json: Optional[str] = None
     obs_id: Optional[int] = None
+    # v8: Zuordnung zu einer Traceroute (Anfrage-Paket-ID) und Herkunft der Beobachtung.
+    # packet_id = ID dieses Pakets, request_id = ID der Anfrage (nur bei Antworten),
+    # gateway_id = Node, die das Paket auf MQTT hochgeladen hat (source 'mqtt').
+    packet_id: Optional[int] = None
+    request_id: Optional[int] = None
+    gateway_id: Optional[int] = None
+    source: str = "radio"  # radio | mqtt
 
 
 @dataclass(frozen=True)
@@ -367,6 +374,11 @@ def migrate(conn: sqlite3.Connection) -> int:
         _set_schema_version(conn, 7)
         version = 7
         logger.info("System: mesh_store migrated to schema_version=%s", version)
+    if version < 8:
+        _migrate_to_v8(conn)
+        _set_schema_version(conn, 8)
+        version = 8
+        logger.info("System: mesh_store migrated to schema_version=%s", version)
     return version
 
 
@@ -462,6 +474,34 @@ def _migrate_to_v7(conn: sqlite3.Connection) -> None:
         CREATE INDEX IF NOT EXISTS idx_tr_jobs_requester_ts
           ON traceroute_jobs(requester_id, ts_enqueued);
         """
+    )
+    conn.commit()
+
+
+def _table_has_column(conn: sqlite3.Connection, table: str, name: str) -> bool:
+    cols = {str(r[1]) for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+    return name in cols
+
+
+def _migrate_to_v8(conn: sqlite3.Connection) -> None:
+    """traceroute_paths: Paket-/Anfrage-ID, hochladendes Gateway und Quelle.
+
+    Eine Traceroute besteht aus mehreren Beobachtungen (Anfrage und Antwort, auf MQTT
+    zusätzlich je weiterleitendem Gateway ein Zwischenstand). ``packet_id``/``request_id``
+    fassen sie zu einer Traceroute zusammen; ``source='mqtt'`` kennzeichnet Zwischenstände
+    aus dem bot-eigenen MQTT-Mithörer. Idempotent (ADD COLUMN nur wenn nötig).
+    """
+    for name, ddl in (
+        ("packet_id", "INTEGER"),
+        ("request_id", "INTEGER"),
+        ("gateway_id", "INTEGER"),
+        ("source", "TEXT NOT NULL DEFAULT 'radio'"),
+    ):
+        if not _table_has_column(conn, "traceroute_paths", name):
+            conn.execute(f"ALTER TABLE traceroute_paths ADD COLUMN {name} {ddl}")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_tr_packet ON traceroute_paths(packet_id) "
+        "WHERE packet_id IS NOT NULL"
     )
     conn.commit()
 
@@ -1137,6 +1177,7 @@ class MeshStore:
                     if (
                         isinstance(tr, TracerouteRecord)
                         and tr.obs_id is None
+                        and str(tr.source or "radio") != "mqtt"
                         and last_obs_id is not None
                         and last_obs_port == "TRACEROUTE"
                         and last_obs_from is not None
@@ -1304,12 +1345,31 @@ class MeshStore:
             ).fetchone()
             if dup is not None:
                 return
+        source = "mqtt" if str(r.source or "") == "mqtt" else "radio"
+        if source == "mqtt" and r.packet_id is not None:
+            # Dasselbe Gateway lädt ein Paket bei Wiederholungen mehrfach hoch: ein
+            # Zwischenstand je (Paket, Gateway, Route) reicht.
+            dup = conn.execute(
+                "SELECT id FROM traceroute_paths WHERE source='mqtt' AND packet_id=? "
+                "AND from_id=? AND COALESCE(gateway_id, 0)=? "
+                "AND COALESCE(route_json, '')=? AND COALESCE(route_back_json, '')=? LIMIT 1",
+                (
+                    int(r.packet_id),
+                    int(r.from_id),
+                    int(r.gateway_id or 0),
+                    r.route_json or "",
+                    r.route_back_json or "",
+                ),
+            ).fetchone()
+            if dup is not None:
+                return
         conn.execute(
             """
             INSERT INTO traceroute_paths(
               obs_id, ts, from_id, to_id, route_json, route_back_json,
-              snr_towards_json, snr_back_json, positions_json
-            ) VALUES (?,?,?,?,?,?,?,?,?)
+              snr_towards_json, snr_back_json, positions_json,
+              packet_id, request_id, gateway_id, source
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
             """,
             (
                 r.obs_id,
@@ -1321,6 +1381,10 @@ class MeshStore:
                 r.snr_towards_json,
                 r.snr_back_json,
                 r.positions_json,
+                r.packet_id,
+                r.request_id,
+                r.gateway_id,
+                source,
             ),
         )
 

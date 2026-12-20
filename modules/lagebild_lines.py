@@ -477,3 +477,351 @@ def event_station_ids(ev: Dict[str, Any], bot_ids: Set[int]) -> Iterable[int]:
         if nid not in seen:
             seen.add(nid)
             yield nid
+
+
+# ---------------------------------------------------------------------------
+# Traceroute-Sitzungen
+#
+# Eine Traceroute besteht aus mehreren Beobachtungen: die eigene Anfrage, die Antwort am
+# Funk-Node und — mit MQTT-Mithörer — je weiterleitendem Gateway ein Zwischenstand von
+# Anfrage und Antwort. Jede Beobachtung trägt die Route bis zu der Node, die das Paket
+# zuletzt gesendet hat. Zusammen ergeben sie die Abschnitte, die wirklich gesehen wurden;
+# was dazwischen fehlt, bleibt eine Lücke.
+# ---------------------------------------------------------------------------
+
+TR_SESSION_LIMIT_BOT = 48
+TR_SESSION_LIMIT_OVERHEARD = 48
+TR_ROW_LIMIT = 900
+TR_COLOR_COUNT = 8
+
+# Reihenfolge = Vertrauen, wenn mehrere Beobachtungen dieselbe Kante melden.
+_VIA_RANK = {"rf": 4, "mqtt": 3, "unknown": 2, "gap": 1}
+
+
+def parse_hop_list(raw: Any) -> List[Optional[int]]:
+    """Route wie im Paket: unbekannte Hops (0xFFFFFFFF) bleiben als None stehen.
+
+    ``parse_id_list`` wirft sie weg und verschiebt damit die Zuordnung der SNR-Werte.
+    """
+    if raw is None:
+        return []
+    if isinstance(raw, (list, tuple)):
+        seq = raw
+    elif isinstance(raw, str):
+        s = raw.strip()
+        if not s:
+            return []
+        try:
+            seq = json.loads(s)
+        except (TypeError, ValueError, json.JSONDecodeError):
+            return []
+    else:
+        return []
+    out: List[Optional[int]] = []
+    if not isinstance(seq, list):
+        return out
+    for item in seq:
+        nid = _as_int(item)
+        if nid is None:
+            continue
+        out.append(None if nid in BROADCAST_IDS else nid)
+    return out
+
+
+def _row_get(row: Any, key: str, default: Any = None) -> Any:
+    try:
+        value = row[key]
+    except (KeyError, IndexError, TypeError):
+        return default
+    return default if value is None else value
+
+
+def tr_row_is_reply(row: Any) -> bool:
+    """Antwort (request_id gesetzt). Altbestand ohne IDs: Rückweg-Daten vorhanden."""
+    rid = _row_get(row, "request_id")
+    if rid is not None:
+        return bool(_as_int(rid))
+    return bool(
+        parse_hop_list(_row_get(row, "route_back_json"))
+        or parse_snr_list(_row_get(row, "snr_back_json"))
+    )
+
+
+def tr_session_key(row: Any) -> Optional[tuple]:
+    """(Anfragender, Ziel, Paket-ID der Anfrage) oder None für Altbestand ohne IDs."""
+    fid = _as_int(_row_get(row, "from_id"))
+    tid = _as_int(_row_get(row, "to_id")) or 0
+    if fid is None:
+        return None
+    rid = _as_int(_row_get(row, "request_id"))
+    pid = _as_int(_row_get(row, "packet_id"))
+    if rid:
+        return (tid, fid, rid)
+    if pid and _row_get(row, "request_id") is not None:
+        return (fid, tid, pid)
+    return None
+
+
+def _leg(
+    *,
+    direction: str,
+    start: Optional[int],
+    hops: Sequence[Optional[int]],
+    snr: Sequence[int],
+    end: Optional[int],
+    always_complete: bool,
+    delivered_to_bot: bool,
+    rf_only: bool,
+    last_hop_mqtt: bool,
+) -> Dict[str, Any]:
+    """Eine Teilstrecke: Knotenliste und je Kante der Übertragungsweg."""
+    n = len(hops)
+    aligned = len(snr) in (n, n + 1)
+    if always_complete or len(snr) == n + 1:
+        complete = True
+    elif len(snr) == n:
+        complete = False
+    else:
+        complete = delivered_to_bot
+    nodes: List[Optional[int]] = [start, *hops]
+    if complete:
+        nodes.append(end)
+    vias: List[str] = []
+    for i in range(len(nodes) - 1):
+        raw = snr[i] if aligned and i < len(snr) else None
+        via = classify_snr_raw(raw)
+        if via == "mqtt" and rf_only:
+            via = "rf"
+        vias.append(via)
+    if last_hop_mqtt and complete and vias:
+        # Das Paket kam nachweislich über MQTT beim Bot an; das wiegt schwerer als der SNR-Wert.
+        vias[-1] = "mqtt"
+    return {"dir": direction, "nodes": nodes, "vias": vias, "complete": complete}
+
+
+def tr_row_legs(row: Any, bot_ids: Optional[Set[int]] = None) -> List[Dict[str, Any]]:
+    """Teilstrecken einer Beobachtung (Hinweg, bei Antworten zusätzlich Rückweg).
+
+    Ein MQTT-Zwischenstand endet an der Node, die das Paket hochgeladen hat; ob und wie es
+    danach weiterging, zeigt er nicht. Was vor dem Hochladen lag, lief sicher über Funk —
+    die Firmware lädt Pakete aus MQTT nicht erneut hoch (SNR 0 heißt dort also 0 dB).
+    """
+    bots = bot_ids or set()
+    fid = _as_int(_row_get(row, "from_id"))
+    tid = _as_int(_row_get(row, "to_id")) or 0
+    if fid is None:
+        return []
+    route = parse_hop_list(_row_get(row, "route_json"))
+    back = parse_hop_list(_row_get(row, "route_back_json"))
+    snr_t = parse_snr_list(_row_get(row, "snr_towards_json"))
+    snr_b = parse_snr_list(_row_get(row, "snr_back_json"))
+    from_mqtt = str(_row_get(row, "source", "radio")) == "mqtt"
+    last_hop = bool(_as_int(_row_get(row, "last_hop_mqtt", 0)))
+    dest_is_bot = (not from_mqtt) and tid in bots
+    legs: List[Dict[str, Any]] = []
+    reply = tr_row_is_reply(row)
+    if not reply and not from_mqtt and fid in bots:
+        # Eigene Anfrage beim Absenden: noch keine Beobachtung, auch wenn eine Route dransteht.
+        return []
+    if reply:
+        requester, target = tid, fid
+        legs.append(
+            _leg(
+                direction="fwd", start=requester, hops=route, snr=snr_t, end=target,
+                always_complete=True, delivered_to_bot=False, rf_only=False, last_hop_mqtt=False,
+            )
+        )
+        legs.append(
+            _leg(
+                direction="back", start=target, hops=back, snr=snr_b, end=requester,
+                always_complete=False, delivered_to_bot=dest_is_bot, rf_only=from_mqtt,
+                last_hop_mqtt=last_hop and dest_is_bot,
+            )
+        )
+    else:
+        legs.append(
+            _leg(
+                direction="fwd", start=fid, hops=route, snr=snr_t, end=tid,
+                always_complete=False, delivered_to_bot=dest_is_bot, rf_only=from_mqtt,
+                last_hop_mqtt=last_hop and dest_is_bot,
+            )
+        )
+    return [leg for leg in legs if len(leg["nodes"]) >= 2]
+
+
+def _better_via(new: str, old: Optional[str]) -> bool:
+    return old is None or _VIA_RANK.get(new, 0) > _VIA_RANK.get(old, 0)
+
+
+def build_tr_sessions(rows: Sequence[Any], bot_ids: Optional[Set[int]] = None) -> List[Dict[str, Any]]:
+    """Beobachtungen zu Traceroutes zusammenfassen, neueste zuerst.
+
+    Altbestand ohne Paket-IDs: wie bisher eine Traceroute je Node-Paar (hop-reichste Zeile).
+    """
+    bots = bot_ids or set()
+    grouped: Dict[tuple, List[Any]] = {}
+    order: List[tuple] = []
+    legacy: List[Any] = []
+    for row in rows:
+        key = tr_session_key(row)
+        if key is None:
+            legacy.append(row)
+            continue
+        if key not in grouped:
+            grouped[key] = []
+            order.append(key)
+        grouped[key].append(row)
+    for row in merge_traceroute_rows(legacy, bot_ids=bots):
+        fid = int(row["from_id"])
+        tid = int(row["to_id"] or 0)
+        requester, target = (tid, fid) if tr_row_is_reply(row) else (fid, tid)
+        key = (requester, target, 0, id(row))
+        grouped[key] = [row]
+        order.append(key)
+
+    sessions: List[Dict[str, Any]] = []
+    for key in order:
+        group = grouped[key]
+        requester, target, sid = int(key[0]), int(key[1]), int(key[2])
+        legs: List[Dict[str, Any]] = []
+        seen_legs: Set[tuple] = set()
+        has_reply = False
+        back_complete = False
+        fwd_complete = False
+        sources: Set[str] = set()
+        gateways: Set[int] = set()
+        involved: Set[int] = {requester, target}
+        ts_values: List[float] = []
+        for row in group:
+            ts_values.append(float(_row_get(row, "ts", 0.0)))
+            source = str(_row_get(row, "source", "radio"))
+            sources.add("mqtt" if source == "mqtt" else "radio")
+            gw = _as_int(_row_get(row, "gateway_id"))
+            if gw:
+                gateways.add(gw)
+            if tr_row_is_reply(row):
+                has_reply = True
+            for leg in tr_row_legs(row, bots):
+                for nid in leg["nodes"]:
+                    if nid is not None:
+                        involved.add(int(nid))
+                if leg["dir"] == "fwd" and leg["complete"]:
+                    fwd_complete = True
+                if leg["dir"] == "back" and leg["complete"]:
+                    back_complete = True
+                sig = (leg["dir"], tuple(leg["nodes"]), tuple(leg["vias"]))
+                if sig in seen_legs:
+                    continue
+                seen_legs.add(sig)
+                legs.append(leg)
+        sessions.append(
+            {
+                "requester": requester,
+                "target": target,
+                "sid": sid,
+                "key": f"{requester:x}-{target:x}-{sid:x}" if sid else f"{requester:x}-{target:x}",
+                "ts_first": min(ts_values) if ts_values else 0.0,
+                "ts_last": max(ts_values) if ts_values else 0.0,
+                "observations": len(group),
+                "legs": legs,
+                "has_reply": has_reply,
+                "fwd_complete": fwd_complete,
+                "back_complete": back_complete,
+                "sources": sorted(sources),
+                "gateways": sorted(gateways),
+                "scope": "bot" if (involved & bots) else "overheard",
+            }
+        )
+    sessions.sort(key=lambda s: s["ts_last"], reverse=True)
+    return sessions
+
+
+def tr_session_segments(
+    session: Dict[str, Any],
+    *,
+    pos_by_id: Dict[int, tuple],
+    bot_ids: Set[int],
+    bot_center: Dict[str, float],
+    include_mqtt: bool,
+) -> List[Dict[str, Any]]:
+    """Zeichenbare Kanten einer Traceroute.
+
+    - ``via`` je Kante: ``rf``, ``mqtt``, ``unknown`` (kein SNR-Wert) oder ``gap``
+      (dazwischen lag mindestens ein Hop, der unbekannt ist oder keine Position hat).
+    - Ohne ``include_mqtt`` entfallen die MQTT-Kanten; die Funk-Abschnitte davor und
+      danach bleiben als getrennte Teilstrecken stehen.
+    - Jede gerichtete Kante einmal; ein Rückweg auf denselben Kanten wie der Hinweg
+      wird nicht doppelt gezeichnet.
+    """
+    clat = float(bot_center.get("lat") or 0)
+    clon = float(bot_center.get("lon") or 0)
+
+    def _pos(nid: Optional[int]) -> Optional[tuple]:
+        if nid is None:
+            return None
+        if nid in bot_ids:
+            return (clat, clon)
+        pos = pos_by_id.get(nid)
+        if not pos or pos[0] is None or pos[1] is None:
+            return None
+        return (float(pos[0]), float(pos[1]))
+
+    best: Dict[tuple, Dict[str, Any]] = {}
+    order: List[tuple] = []
+    for leg in session.get("legs") or []:
+        nodes = leg["nodes"]
+        vias = leg["vias"]
+        prev: Optional[int] = None
+        prev_pos: Optional[tuple] = None
+        gap = False
+        for i, nid in enumerate(nodes):
+            pos = _pos(nid)
+            if pos is None:
+                if i > 0:
+                    gap = True
+                continue
+            if prev is not None and prev != nid:
+                via = "gap" if gap else (vias[i - 1] if i - 1 < len(vias) else "unknown")
+                key = (leg["dir"], prev, nid)
+                cur = best.get(key)
+                if cur is None:
+                    order.append(key)
+                if _better_via(via, cur["via"] if cur else None):
+                    best[key] = {
+                        "dir": leg["dir"],
+                        "via": via,
+                        "a": {"id": prev, "lat": prev_pos[0], "lon": prev_pos[1]},
+                        "b": {"id": nid, "lat": pos[0], "lon": pos[1]},
+                    }
+            prev, prev_pos, gap = nid, pos, False
+    fwd_pairs = {
+        (min(k[1], k[2]), max(k[1], k[2])) for k in order if k[0] == "fwd"
+    }
+    out: List[Dict[str, Any]] = []
+    for key in order:
+        seg = best[key]
+        if seg["via"] == "mqtt" and not include_mqtt:
+            continue
+        if key[0] == "back" and (min(key[1], key[2]), max(key[1], key[2])) in fwd_pairs:
+            continue
+        out.append(seg)
+    return out
+
+
+def assign_tr_colors(sessions: Sequence[Dict[str, Any]], count: int = TR_COLOR_COUNT) -> None:
+    """Jeder Traceroute einen Farbindex geben (``color``), möglichst ohne Doppelte.
+
+    Der Wunschindex hängt nur an der Traceroute selbst und bleibt damit über die Abfragen
+    hinweg gleich; ältere Traceroutes behalten ihre Farbe, wenn neue dazukommen.
+    """
+    used: Set[int] = set()
+    for session in sorted(sessions, key=lambda s: (s.get("ts_first", 0.0), s.get("key", ""))):
+        seed = int(session.get("sid") or 0) or (
+            int(session.get("requester") or 0) * 31 + int(session.get("target") or 0)
+        )
+        idx = seed % count
+        if len(used) < count:
+            while idx in used:
+                idx = (idx + 1) % count
+        used.add(idx)
+        session["color"] = idx

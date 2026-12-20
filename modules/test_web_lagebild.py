@@ -1424,19 +1424,38 @@ class LagebildDualPathDisplayTests(unittest.TestCase):
         back_vias = [h.get("edge_via") for h in tr[0]["route_back"][1:]]
         self.assertEqual(back_vias, ["rf", "rf", "rf", "mqtt"])
 
-    def test_vm01_mixed_snr_checkbox_off_hides_mqtt_bot_edges(self) -> None:
-        """Checkbox aus: Chris-Beispiel mit MQTT-Bot-Rändern nicht darstellen."""
-        bot, *_rest = self._seed_vm01_chris_trace(
+    def test_vm01_mixed_snr_checkbox_off_shows_rf_parts_only(self) -> None:
+        """Checkbox aus: MQTT-Abschnitte fehlen, die Funk-Teilstrecken bleiben stehen."""
+        bot, vm, fsh1, ot06, mn01, vm02, mhr7, n3060 = self._seed_vm01_chris_trace(
             last_hop_mqtt=0,
             snr_t="[0,-32,0,40]",
             snr_b="[48,-48,32,0]",
         )
         payload = self._payload_at_bot(bot, include_mqtt=False, radius_km=100)
         tr = [e for e in payload["events"] if e["port"] == "TRACEROUTE"]
-        self.assertEqual(tr, [])
+        self.assertEqual(len(tr), 1)
+        edges = [(s["dir"], s["a"]["id"], s["b"]["id"], s["via"]) for s in tr[0]["segments"]]
+        self.assertEqual(
+            edges,
+            [
+                ("fwd", fsh1, ot06, "rf"),
+                ("fwd", mn01, vm, "rf"),
+                ("back", vm, vm02, "rf"),
+                ("back", vm02, mhr7, "rf"),
+                ("back", mhr7, n3060, "rf"),
+            ],
+        )
+        self.assertTrue(tr[0]["tr_mqtt"], "die Traceroute lief über MQTT")
+        self.assertFalse(tr[0]["tr_mqtt_shown"], "gezeichnet wird davon nichts")
+        # Mit Checkbox kommen die MQTT-Abschnitte dazu
+        payload_on = self._payload_at_bot(bot, include_mqtt=True, radius_km=100)
+        tr_on = [e for e in payload_on["events"] if e["port"] == "TRACEROUTE"]
+        vias_on = [s["via"] for s in tr_on[0]["segments"]]
+        self.assertEqual(vias_on.count("mqtt"), 3)
+        self.assertTrue(tr_on[0]["tr_mqtt_shown"])
 
     def test_vm01_rf_bot_edges_visible_mqtt_checkbox_off(self) -> None:
-        """Checkbox aus + RF Bot-Ränder: volle Kette (kein Sticky-via Collapse)."""
+        """Checkbox aus + RF Bot-Ränder: Funk-Kette, nur der MQTT-Abschnitt in der Mitte fehlt."""
         bot, vm, fsh1, ot06, mn01, vm02, mhr7, n3060 = self._seed_vm01_chris_trace(
             last_hop_mqtt=0,
             snr_t="[40,-32,0,40]",
@@ -1452,7 +1471,10 @@ class LagebildDualPathDisplayTests(unittest.TestCase):
             [h["id"] for h in tr[0]["route_back"]], [vm, vm02, mhr7, n3060, bot]
         )
         vias = [h.get("edge_via") for h in tr[0]["route"][1:]]
-        self.assertEqual(vias, ["rf", "rf", "mqtt", "rf"])
+        # ot06 → mn01 lief über MQTT: ohne Checkbox keine Kante dorthin (Lücke in der Kette)
+        self.assertEqual(vias, ["rf", "rf", None, "rf"])
+        fwd = [(s["a"]["id"], s["b"]["id"]) for s in tr[0]["segments"] if s["dir"] == "fwd"]
+        self.assertEqual(fwd, [(bot, fsh1), (fsh1, ot06), (mn01, vm)])
 
     def test_bot_tx_request_alone_draws_no_line_or_dest_marker(self) -> None:
         """Unanswered !trace TX must not paint Bot→Ziel chord or invent dest marker."""
@@ -1702,7 +1724,7 @@ class LagebildDualPathDisplayTests(unittest.TestCase):
         self.assertEqual([h["id"] for h in tr[0]["route"]], [bot, hop, dest])
         self.assertEqual(tr[0].get("route_back") or [], [])
 
-    def test_traceroute_hidden_when_last_hop_mqtt(self) -> None:
+    def test_traceroute_last_hop_mqtt_hides_only_that_edge(self) -> None:
         now = time.time()
         bot, peer, hop = 99, 8, 5
         for nid, lat, lon in ((peer, 50.14, 8.70), (hop, 50.13, 8.69)):
@@ -1742,12 +1764,18 @@ class LagebildDualPathDisplayTests(unittest.TestCase):
         for nid in (peer, hop):
             self._wait_node(nid)
         self._wait_rows("SELECT COUNT(*) FROM traceroute_paths", min_count=1)
-        # Checkbox aus: MQTT-Last-Hop hide.
+        # Checkbox aus: Der Hinweg lief laut SNR über Funk und bleibt sichtbar. Die Antwort
+        # kam über MQTT beim Bot an — dieser letzte Abschnitt wird nicht gezeichnet.
         payload_off = self._payload_at_bot(bot, include_mqtt=False)
+        tr_off = [e for e in payload_off["events"] if e["port"] == "TRACEROUTE"]
+        self.assertEqual(len(tr_off), 1)
         self.assertEqual(
-            [e for e in payload_off["events"] if e["port"] == "TRACEROUTE"], []
+            [(s["dir"], s["a"]["id"], s["b"]["id"], s["via"]) for s in tr_off[0]["segments"]],
+            [("fwd", bot, hop, "rf"), ("fwd", hop, peer, "rf")],
         )
-        # Checkbox an: trotzdem sichtbar (W1).
+        self.assertTrue(tr_off[0]["tr_mqtt"])
+        # Checkbox an: gleiche Strecke; der MQTT-Rückweg liegt auf einer Hinweg-Kante
+        # und wird deshalb nicht doppelt gezeichnet.
         payload_on = self._payload_at_bot(bot, include_mqtt=True)
         tr_on = [e for e in payload_on["events"] if e["port"] == "TRACEROUTE"]
         self.assertEqual(len(tr_on), 1)

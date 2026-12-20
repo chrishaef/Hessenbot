@@ -317,6 +317,33 @@ if interface2_enabled or interface3_enabled or interface4_enabled or interface5_
     multiple_interface = True
 
 
+def read_mqtt_listener_settings(cfg) -> dict:
+    """[mqttListener] aus der Config lesen (Attributname → Wert).
+
+    Bot-eigener, rein lesender MQTT-Zugang für Traceroutes im Lagebild. Leere Felder
+    übernimmt der Mithörer vom Funk-Node (fromNode). Env überschreibt das Passwort.
+    """
+    port_raw = (cfg.get('mqttListener', 'port', fallback='') or '').strip()
+    try:
+        port = max(0, min(65535, int(port_raw))) if port_raw else 0
+    except ValueError:
+        port = 0
+    return {
+        'mqtt_listener_enabled': cfg.getboolean('mqttListener', 'enabled', fallback=False),
+        'mqtt_listener_from_node': cfg.getboolean('mqttListener', 'fromNode', fallback=True),
+        'mqtt_listener_host': (cfg.get('mqttListener', 'host', fallback='') or '').strip(),
+        'mqtt_listener_port': port,
+        'mqtt_listener_username': (cfg.get('mqttListener', 'username', fallback='') or '').strip(),
+        'mqtt_listener_password': (
+            os.environ.get('HESSENBOT_MQTT_LISTENER_PASSWORD', '')
+            or (cfg.get('mqttListener', 'password', fallback='') or '')
+        ),
+        'mqtt_listener_tls': cfg.getboolean('mqttListener', 'tls', fallback=False),
+        'mqtt_listener_root': (cfg.get('mqttListener', 'rootTopic', fallback='') or '').strip(),
+        'mqtt_listener_client_id': (cfg.get('mqttListener', 'clientId', fallback='') or '').strip(),
+    }
+
+
 def read_antenna_settings(cfg) -> dict:
     """[antenna] aus der Config lesen (Attributname → Wert).
 
@@ -862,6 +889,18 @@ try:
     antenna_api_url = _antenna_cfg['antenna_api_url']
     antenna_api_token = _antenna_cfg['antenna_api_token']
     antenna_sync_interval_sec = _antenna_cfg['antenna_sync_interval_sec']
+
+    # MQTT-Mithörer fürs Lagebild (eigener lesender Broker-Zugang des Bots, nur Traceroutes).
+    _mqtt_listener_cfg = read_mqtt_listener_settings(config)
+    mqtt_listener_enabled = _mqtt_listener_cfg['mqtt_listener_enabled']
+    mqtt_listener_from_node = _mqtt_listener_cfg['mqtt_listener_from_node']
+    mqtt_listener_host = _mqtt_listener_cfg['mqtt_listener_host']
+    mqtt_listener_port = _mqtt_listener_cfg['mqtt_listener_port']
+    mqtt_listener_username = _mqtt_listener_cfg['mqtt_listener_username']
+    mqtt_listener_password = _mqtt_listener_cfg['mqtt_listener_password']
+    mqtt_listener_tls = _mqtt_listener_cfg['mqtt_listener_tls']
+    mqtt_listener_root = _mqtt_listener_cfg['mqtt_listener_root']
+    mqtt_listener_client_id = _mqtt_listener_cfg['mqtt_listener_client_id']
 except Exception as e:
     print(f"System: Error reading config file: {e}")
     print("System: Check the config.ini against config.template file for missing sections or values.")

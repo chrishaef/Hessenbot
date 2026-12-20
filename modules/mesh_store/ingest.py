@@ -555,6 +555,8 @@ def ingest_own_tx(
                     to_id=int(dest or 0),
                     route_json=route_json,
                     route_back_json=route_back_json,
+                    packet_id=_as_int(packet_id),
+                    request_id=0,
                 )
             )
         _ = node_int
@@ -1052,6 +1054,7 @@ def ingest_traceroute(packet: dict) -> bool:
     # Observation first so the writer can link traceroute.obs_id → lastrowid
     # (production order; enqueueing traceroute before observation left obs_id NULL).
     ok = _enqueue_observation(store, packet, port="TRACEROUTE")
+    decoded = packet.get("decoded") if isinstance(packet.get("decoded"), dict) else {}
     store.enqueue_traceroute(
         TracerouteRecord(
             ts=ts,
@@ -1061,6 +1064,9 @@ def ingest_traceroute(packet: dict) -> bool:
             route_back_json=route_back_json,
             snr_towards_json=snr_t_json,
             snr_back_json=snr_b_json,
+            packet_id=_as_int(packet.get("id")),
+            # 0 = Anfrage; gesetzt = Antwort auf die Anfrage mit dieser Paket-ID
+            request_id=_as_int(decoded.get("requestId", decoded.get("request_id"))) or 0,
         )
     )
     return ok

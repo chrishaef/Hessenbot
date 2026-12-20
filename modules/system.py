@@ -4757,6 +4757,12 @@ def exit_handler() -> None:
 
     saveAllData()
     try:
+        from modules import mqtt_listener
+
+        mqtt_listener.stop()
+    except Exception as e:
+        logger.debug(f"System: mqtt_listener stop failed: {e}")
+    try:
         from modules.mesh_store.ingest import stop_bound_store
 
         stop_bound_store(timeout=10.0)

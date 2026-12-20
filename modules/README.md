@@ -23,6 +23,7 @@ Python-Module für `mesh_bot.py` und das Flask-Web-Portal. Konfiguration über `
 | `wx_extra.py` | `!uv`, `!regen`, `!blitz` |
 | `blitzwatch.py` | Nähe-Warnung — Home + Zusatzorte, Mesh + Web-PIN |
 | `antenna.py` | Antennenpflege — `ant …` per DM, Web-Code, lokale DB, Übertragung an den MQTT-Webadmin |
+| `mqtt_listener.py` | Eigener lesender MQTT-Zugang des Bots: Traceroutes fremder Nodes fürs Lagebild (`[mqttListener]`) |
 | `metar.py` | METAR-Flughafenwetter |
 | `locationdata.py` | Standort-Args, Map-Orte, Geocoding-Helfer |
 | `location_request.py` | Positionsanfrage per Mesh wenn Node-GPS fehlt; Pending/Timeout |

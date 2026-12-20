@@ -1748,20 +1748,21 @@ def _patch_settings_from_config(st) -> None:
 
 
 def _patch_antenna_settings(st) -> None:
-    """[antenna] sektionsbezogen spiegeln.
+    """[antenna] und [mqttListener] sektionsbezogen spiegeln.
 
     Die Alias-Tabelle oben kennt nur Schlüsselnamen. ``enabled`` steht in vielen Sektionen,
     ``syncIntervalMin`` muss in Sekunden umgerechnet werden — deshalb liest settings das selbst.
     """
-    reader = getattr(st, "read_antenna_settings", None)
-    if reader is None:
-        return
-    try:
-        values = reader(st.config)
-    except (ValueError, AttributeError):
-        return
-    for attr, value in values.items():
-        setattr(st, attr, value)
+    for reader_name in ("read_antenna_settings", "read_mqtt_listener_settings"):
+        reader = getattr(st, reader_name, None)
+        if reader is None:
+            continue
+        try:
+            values = reader(st.config)
+        except (ValueError, AttributeError):
+            continue
+        for attr, value in values.items():
+            setattr(st, attr, value)
 
 
 def _sync_wx_extra_trap_list() -> None:
@@ -1872,6 +1873,12 @@ def reload_runtime_settings() -> bool:
     _sync_metar_trap_list()
     _sync_wx_extra_trap_list()
     _sync_antenna_trap_list()
+    try:
+        from modules import mqtt_listener
+
+        mqtt_listener.apply_settings(st)
+    except Exception:
+        pass
 
     try:
         rebuild_scheduler_jobs()

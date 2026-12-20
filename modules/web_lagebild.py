@@ -215,6 +215,21 @@ def _active_mesh_store():
         return None
 
 
+def _mqtt_listener_status() -> Dict[str, Any]:
+    """Zustand des MQTT-Mithörers für die Statuszeile (ohne Zugangsdaten)."""
+    try:
+        from modules.mqtt_listener import status
+
+        info = status()
+        return {
+            "enabled": bool(info.get("enabled")),
+            "connected": bool(info.get("connected")),
+            "last_traceroute_ts": info.get("last_traceroute_ts"),
+        }
+    except Exception:
+        return {"enabled": False, "connected": False, "last_traceroute_ts": None}
+
+
 def collect_lagebild_payload(
     *,
     window_s: int = 3600,
@@ -319,20 +334,14 @@ def collect_lagebild_payload(
 
         from modules.lagebild_lines import (
             OVERHEARD_DETAIL_MIN,
-            TR_LIMIT_BOT,
-            TR_LIMIT_OVERHEARD,
-            edge_transports_for_path,
+            TR_ROW_LIMIT,
+            TR_SESSION_LIMIT_BOT,
+            TR_SESSION_LIMIT_OVERHEARD,
+            assign_tr_colors,
+            build_tr_sessions,
             event_station_ids,
-            hop_marker_via_mqtt,
-            hop_vertices,
             line_class,
-            merge_traceroute_rows,
-            parse_id_list,
-            parse_snr_list,
-            path_edge_payload,
-            traceroute_hop_ids,
-            traceroute_should_display,
-            tr_scope,
+            tr_session_segments,
         )
         from modules.mesh_store.ingest import local_bot_node_ids
 
@@ -376,49 +385,40 @@ def collect_lagebild_payload(
             (cut, lat_min, lat_max, lon_min, lon_max, event_limit),
         ).fetchall()
 
-        # Do not filter TR by sticky obs.via_mqtt — that dropped hop-rich replies and
-        # left empty TX requests as Bot–Ziel chords when "MQTT einbeziehen" was off.
-        # MQTT-arrival / bot-edge mqtt hide runs in traceroute_should_display(include_mqtt=…).
-        tr_select = (
-            "SELECT t.obs_id, t.ts, t.from_id, t.to_id, t.route_json, t.route_back_json, "
-            "t.snr_towards_json, t.snr_back_json, t.positions_json, "
-            "o.via_mqtt, o.last_hop_mqtt, o.hops, o.direct_rf, o.packet_id, "
-            "COALESCE(o.from_lat, fn.lat) AS eff_from_lat, "
-            "COALESCE(o.from_lon, fn.lon) AS eff_from_lon, "
-            "COALESCE(o.to_lat, tn.lat) AS eff_to_lat, "
-            "COALESCE(o.to_lon, tn.lon) AS eff_to_lon "
+        # Traceroutes: alle Beobachtungen im Fenster, vom Funk-Node und vom MQTT-Mithörer.
+        # Nicht nach obs.via_mqtt filtern — welche Abschnitte gezeichnet werden,
+        # entscheidet tr_session_segments(include_mqtt=…) je Kante.
+        tr_cols = {
+            str(r[1]) for r in conn.execute("PRAGMA table_info(traceroute_paths)").fetchall()
+        }
+
+        def _tr_col(name: str, fallback: str) -> str:
+            return f"t.{name}" if name in tr_cols else f"{fallback} AS {name}"
+
+        tr_raw_rows = conn.execute(
+            "SELECT t.id, t.obs_id, t.ts, t.from_id, t.to_id, t.route_json, t.route_back_json, "
+            "t.snr_towards_json, t.snr_back_json, "
+            f"{_tr_col('packet_id', 'NULL')}, {_tr_col('request_id', 'NULL')}, "
+            f"{_tr_col('gateway_id', 'NULL')}, {_tr_col('source', chr(39) + 'radio' + chr(39))}, "
+            "o.via_mqtt, o.last_hop_mqtt, o.hops, o.direct_rf "
             "FROM traceroute_paths t "
             "LEFT JOIN packet_observations o ON o.id = t.obs_id "
-            "LEFT JOIN nodes fn ON fn.node_id = t.from_id "
-            "LEFT JOIN nodes tn ON tn.node_id = t.to_id "
-        )
-        bot_list = [int(x) for x in bot_ids if x]
-        if bot_list:
-            ph = ",".join("?" * len(bot_list))
-            bot_pred = f"(t.from_id IN ({ph}) OR t.to_id IN ({ph}))"
-            oh_pred = f"(t.from_id NOT IN ({ph}) AND t.to_id NOT IN ({ph}))"
-            id_twice = tuple(bot_list + bot_list)
-        else:
-            bot_pred = "0"
-            oh_pred = "1"
-            id_twice = ()
-        bot_tr_rows = conn.execute(
-            f"{tr_select} WHERE t.ts >= ? AND {bot_pred} "
-            "ORDER BY t.ts DESC LIMIT ?",
-            (cut, *id_twice, TR_LIMIT_BOT),
+            "WHERE t.ts >= ? ORDER BY t.ts DESC LIMIT ?",
+            (cut, TR_ROW_LIMIT),
         ).fetchall()
-        oh_limit = 0 if detail < OVERHEARD_DETAIL_MIN else TR_LIMIT_OVERHEARD
-        if oh_limit:
-            oh_tr_rows = conn.execute(
-                f"{tr_select} WHERE t.ts >= ? AND {oh_pred} "
-                "ORDER BY t.ts DESC LIMIT ?",
-                (cut, *id_twice, oh_limit),
-            ).fetchall()
-        else:
-            oh_tr_rows = []
-        tr_rows = merge_traceroute_rows(
-            list(bot_tr_rows) + list(oh_tr_rows), bot_ids=bot_ids
-        )
+        tr_all = build_tr_sessions(tr_raw_rows, bot_ids=bot_ids)
+        oh_limit = 0 if detail < OVERHEARD_DETAIL_MIN else TR_SESSION_LIMIT_OVERHEARD
+        tr_sessions = [s for s in tr_all if s["scope"] == "bot"][:TR_SESSION_LIMIT_BOT]
+        tr_sessions += [s for s in tr_all if s["scope"] != "bot"][:oh_limit]
+        tr_row_by_session: Dict[str, Any] = {}
+        for raw in tr_raw_rows:
+            # Hop-Zahl und Direktfunk-Flag stammen von der Funk-Beobachtung (falls vorhanden)
+            if raw["obs_id"] is None:
+                continue
+            for sess in tr_sessions:
+                fid, tid = int(raw["from_id"]), int(raw["to_id"] or 0)
+                if {fid, tid} == {sess["requester"], sess["target"]}:
+                    tr_row_by_session.setdefault(sess["key"], raw)
 
         # Dual-path: RF in window → green; else MQTT in window → purple.
         # MQTT-off still shows Dual-Nodes that were heard on Funk in the window.
@@ -547,11 +547,12 @@ def collect_lagebild_payload(
 
         pos_by_id: Dict[int, tuple] = {}
         hop_ids: set[int] = set()
-        for tr in tr_rows:
-            hop_ids.add(int(tr["from_id"]))
-            hop_ids.add(int(tr["to_id"]))
-            hop_ids.update(parse_id_list(tr["route_json"]))
-            hop_ids.update(parse_id_list(tr["route_back_json"]))
+        for sess in tr_sessions:
+            hop_ids.add(int(sess["requester"]))
+            hop_ids.add(int(sess["target"]))
+            for leg in sess["legs"]:
+                hop_ids.update(int(n) for n in leg["nodes"] if n is not None)
+        hop_ids.discard(0)
         if hop_ids:
             placeholders = ",".join("?" * len(hop_ids))
             for nr in conn.execute(
@@ -570,149 +571,123 @@ def collect_lagebild_payload(
                 if nlat is not None and nlon is not None:
                     pos_by_id[nid] = (float(nlat), float(nlon))
 
+        def _vertex(v: Dict[str, Any]) -> Dict[str, Any]:
+            return {
+                "id": v["id"],
+                "lat": _round_coord(float(v["lat"])),
+                "lon": _round_coord(float(v["lon"])),
+            }
+
+        def _chain(segments: List[Dict[str, Any]], direction: str) -> List[Dict[str, Any]]:
+            # Eckpunkte einer Richtung in Zeichenreihenfolge (für Marker und Tooltips).
+            out_v: List[Dict[str, Any]] = []
+            seen_v: set[int] = set()
+            for seg in segments:
+                if seg["dir"] != direction:
+                    continue
+                for end, via in ((seg["a"], None), (seg["b"], seg["via"])):
+                    if end["id"] in seen_v:
+                        continue
+                    seen_v.add(end["id"])
+                    row_v = _vertex(end)
+                    if via and out_v:
+                        row_v["edge_via"] = via
+                    out_v.append(row_v)
+            return out_v
+
+        shown: List[tuple] = []
+        for sess in tr_sessions:
+            segs = tr_session_segments(
+                sess,
+                pos_by_id=pos_by_id,
+                bot_ids=bot_ids,
+                bot_center=bot_center,
+                include_mqtt=include_mqtt,
+            )
+            if segs:
+                shown.append((sess, segs))
+        assign_tr_colors([sess for sess, _segs in shown])
+
         tr_events: List[Dict[str, Any]] = []
         hop_via_override: Dict[int, int] = {}
-        for tr in tr_rows:
-            fid = int(tr["from_id"])
-            tid = int(tr["to_id"]) if tr["to_id"] is not None else 0
-            route_ids = parse_id_list(tr["route_json"])
-            back_ids = parse_id_list(tr["route_back_json"])
-            snr_t = parse_snr_list(tr["snr_towards_json"])
-            snr_b = parse_snr_list(tr["snr_back_json"])
-            last_hop = 0
-            try:
-                last_hop = int(tr["last_hop_mqtt"] or 0)
-            except (TypeError, ValueError, KeyError):
-                last_hop = 0
-            if not traceroute_should_display(
-                from_id=fid,
-                to_id=tid,
-                route=route_ids,
-                route_back=back_ids,
-                snr_towards=snr_t,
-                snr_back=snr_b,
-                bot_ids=bot_ids,
-                last_hop_mqtt=last_hop,
-                include_mqtt=include_mqtt,
-            ):
-                continue
-            scope = tr_scope(
-                from_id=fid,
-                to_id=tid,
-                route=route_ids,
-                route_back=back_ids,
-                bot_ids=bot_ids,
-            )
-            fwd_ids, back_seq = traceroute_hop_ids(
-                from_id=fid,
-                to_id=tid,
-                route=route_ids,
-                route_back=back_ids,
-                bot_ids=bot_ids,
-            )
-            hops_fwd = hop_vertices(
-                from_id=fid,
-                to_id=tid,
-                route=route_ids,
-                ids=fwd_ids,
-                pos_by_id=pos_by_id,
-                bot_ids=bot_ids,
-                bot_center=bot_center,
-            )
-            hops_back = hop_vertices(
-                from_id=fid,
-                to_id=tid,
-                route=route_ids,
-                ids=back_seq,
-                pos_by_id=pos_by_id,
-                bot_ids=bot_ids,
-                bot_center=bot_center,
-            )
-            if len(hops_fwd) < 2 and len(hops_back) < 2:
-                continue
-            # Align SNR lists to protobuf route (not resolved vertices — gaps ok).
-            fwd_tr = edge_transports_for_path(
-                fwd_ids, route_ids=route_ids, snr_raw=snr_t
-            )
-            back_tr = edge_transports_for_path(
-                back_seq, route_ids=back_ids, snr_raw=snr_b
-            )
-            # Map transports onto resolved vertices (skip missing-pos holes).
-            def _edge_via_for_vertices(
-                full_ids: List[int], transports: List[str], verts: List[Dict[str, Any]]
-            ) -> List[str]:
-                id_to_t: Dict[tuple, str] = {}
-                for i in range(1, len(full_ids)):
-                    a, b = full_ids[i - 1], full_ids[i]
-                    key = (a, b) if a < b else (b, a)
-                    t = transports[i - 1] if i - 1 < len(transports) else "unknown"
-                    id_to_t[key] = t
-                out_t: List[str] = []
-                for i in range(1, len(verts)):
-                    a = int(verts[i - 1]["id"])
-                    b = int(verts[i]["id"])
-                    key = (a, b) if a < b else (b, a)
-                    out_t.append(id_to_t.get(key, "unknown"))
-                return out_t
-
-            fwd_edge = _edge_via_for_vertices(fwd_ids, fwd_tr, hops_fwd)
-            back_edge = _edge_via_for_vertices(back_seq, back_tr, hops_back)
-            route_out = path_edge_payload(
-                [
+        # Teilen sich mehrere Traceroutes eine Strecke, bekommt jede eine eigene Spur.
+        lanes: Dict[tuple, int] = {}
+        for sess, segs in sorted(shown, key=lambda item: (item[0]["ts_first"], item[0]["key"])):
+            taken: Dict[tuple, int] = {}
+            seg_out: List[Dict[str, Any]] = []
+            crosses_mqtt = False
+            has_gap = False
+            for seg in segs:
+                a_id, b_id = int(seg["a"]["id"]), int(seg["b"]["id"])
+                pair = (a_id, b_id) if a_id < b_id else (b_id, a_id)
+                if pair not in taken:
+                    taken[pair] = lanes.get(pair, 0)
+                    lanes[pair] = taken[pair] + 1
+                if seg["via"] == "mqtt":
+                    crosses_mqtt = True
+                    for hid in (a_id, b_id):
+                        if hid not in bot_ids:
+                            hop_via_override[hid] = 1
+                if seg["via"] == "gap":
+                    has_gap = True
+                seg_out.append(
                     {
-                        "id": h["id"],
-                        "lat": _round_coord(h["lat"]),
-                        "lon": _round_coord(h["lon"]),
+                        "dir": seg["dir"],
+                        "via": seg["via"],
+                        "lane": taken[pair],
+                        "a": _vertex(seg["a"]),
+                        "b": _vertex(seg["b"]),
                     }
-                    for h in hops_fwd
-                ],
-                fwd_edge,
-            )
-            back_out = path_edge_payload(
-                [
-                    {
-                        "id": h["id"],
-                        "lat": _round_coord(h["lat"]),
-                        "lon": _round_coord(h["lon"]),
-                    }
-                    for h in hops_back
-                ],
-                back_edge,
-            )
-            for hid in set(fwd_ids) | set(back_seq):
-                if hid in bot_ids:
-                    continue
-                mv = hop_marker_via_mqtt(
-                    hid,
-                    fwd_ids=fwd_ids,
-                    fwd_transport=fwd_tr,
-                    back_ids=back_seq,
-                    back_transport=back_tr,
                 )
-                if mv:
-                    hop_via_override[hid] = 1
-            via = int(tr["via_mqtt"] or 0) if tr["via_mqtt"] is not None else 0
-            a0 = hops_fwd[0] if hops_fwd else hops_back[0]
-            b0 = hops_fwd[-1] if hops_fwd else hops_back[-1]
+            requester, target = int(sess["requester"]), int(sess["target"])
+
+            def _latlon(nid: int) -> tuple:
+                if nid in bot_ids:
+                    return (blat, blon)
+                pos = pos_by_id.get(nid)
+                if not pos or pos[0] is None or pos[1] is None:
+                    return (None, None)
+                return (float(pos[0]), float(pos[1]))
+
+            req_lat, req_lon = _latlon(requester)
+            tgt_lat, tgt_lon = _latlon(target)
+            radio_row = tr_row_by_session.get(sess["key"])
+            hops_val = None
+            direct_val = False
+            if radio_row is not None:
+                hops_val = int(radio_row["hops"]) if radio_row["hops"] is not None else None
+                direct_val = bool(int(radio_row["direct_rf"] or 0))
+            any_mqtt_leg = any("mqtt" in leg["vias"] for leg in sess["legs"])
             tr_events.append(
                 {
-                    "ts": float(tr["ts"]),
-                    "from_id": fid,
-                    "to_id": tid,
+                    "ts": float(sess["ts_last"]),
+                    "from_id": requester,
+                    "to_id": target,
                     "port": "TRACEROUTE",
-                    "via_mqtt": via,
-                    "from_lat": _round_coord(float(a0["lat"])),
-                    "from_lon": _round_coord(float(a0["lon"])),
-                    "to_lat": _round_coord(float(b0["lat"])),
-                    "to_lon": _round_coord(float(b0["lon"])),
-                    "hops": int(tr["hops"]) if tr["hops"] is not None else None,
-                    "direct_rf": bool(int(tr["direct_rf"] or 0)) if tr["direct_rf"] is not None else False,
+                    "via_mqtt": 0,
+                    "from_lat": _round_coord(req_lat),
+                    "from_lon": _round_coord(req_lon),
+                    "to_lat": _round_coord(tgt_lat),
+                    "to_lon": _round_coord(tgt_lon),
+                    "hops": hops_val,
+                    "direct_rf": direct_val,
                     "directed": False,
                     "dir": None,
                     "line_class": "tr",
-                    "tr_scope": scope,
-                    "route": route_out,
-                    "route_back": back_out,
+                    "tr_scope": sess["scope"],
+                    "tr_key": sess["key"],
+                    "tr_color": int(sess.get("color", 0)),
+                    "tr_reply": bool(sess["has_reply"]),
+                    "tr_complete": bool(sess["fwd_complete"] and sess["back_complete"]),
+                    "tr_parts": int(sess["observations"]),
+                    "tr_sources": list(sess["sources"]),
+                    "tr_mqtt": bool(any_mqtt_leg),
+                    "tr_mqtt_shown": bool(crosses_mqtt),
+                    "tr_gap": bool(has_gap),
+                    "tr_ts_first": float(sess["ts_first"]),
+                    "segments": seg_out,
+                    "route": _chain(segs, "fwd"),
+                    "route_back": _chain(segs, "back"),
                 }
             )
         bot_tr = [e for e in tr_events if e.get("tr_scope") == "bot"]
@@ -848,6 +823,8 @@ def collect_lagebild_payload(
                 "last_packet_ts": last_packet_ts,
                 "packets_without_position": int(without_pos),
                 "store_enabled": True,
+                "traceroutes": len(tr_events),
+                "mqtt_listener": _mqtt_listener_status(),
             },
             "map": map_info,
         }
@@ -872,7 +849,7 @@ def render_lagebild_page(*, settings: Any = None) -> str:
     return f"""
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css" crossorigin="">
 <link rel="stylesheet" href="/static/vendor/maplibre/maplibre-gl.css">
-<link rel="stylesheet" href="/static/portal/lagebild.css?v=22">
+<link rel="stylesheet" href="/static/portal/lagebild.css?v=23">
 <div class="lagebild" id="lagebild-root"
      data-api="/api/public/lagebild"
      data-radius="{radius}"
@@ -908,6 +885,20 @@ def render_lagebild_page(*, settings: Any = None) -> str:
     <div class="lagebild-n" aria-hidden="true">N</div>
   </div>
   <div class="lagebild-tooltip" id="lagebild-tooltip" role="tooltip" hidden></div>
+  <section class="lagebild-unpos lagebild-trlist" aria-labelledby="lagebild-tr-title">
+    <h3 class="lagebild-unpos-title" id="lagebild-tr-title">
+      Traceroutes <span class="lagebild-unpos-count" id="lagebild-tr-count">0</span>
+    </h3>
+    <div class="lagebild-unpos-scroll">
+      <table class="lagebild-unpos-table lagebild-tr-table" id="lagebild-tr-table" hidden>
+        <thead>
+          <tr><th>Farbe</th><th>Von → Nach</th><th>Stand</th><th>Weg</th><th>Pakete</th><th>Zuletzt</th></tr>
+        </thead>
+        <tbody id="lagebild-tr-body"></tbody>
+      </table>
+    </div>
+    <p class="lagebild-unpos-empty" id="lagebild-tr-empty">Keine Traceroutes im Fenster.</p>
+  </section>
   <section class="lagebild-unpos" aria-labelledby="lagebild-unpos-title">
     <h3 class="lagebild-unpos-title" id="lagebild-unpos-title">
       Gehört · ohne Position <span class="lagebild-unpos-count" id="lagebild-unpos-count">0</span>
@@ -929,8 +920,10 @@ def render_lagebild_page(*, settings: Any = None) -> str:
     <li><span class="lagebild-leg-router lagebild-leg-router--late" aria-hidden="true"></span> Router Late</li>
     <li><span class="lagebild-leg-mqtt" aria-hidden="true"></span> MQTT</li>
     <li><span class="lagebild-leg-line lagebild-leg-line--msg" aria-hidden="true"></span> Verkehr mit dem Bot</li>
-    <li><span class="lagebild-leg-line lagebild-leg-line--tr" aria-hidden="true"></span> Traceroute Funk (gestrichelt; MQTT-Abschnitte magenta)</li>
-    <li><span class="lagebild-leg-line lagebild-leg-line--tr-oh" aria-hidden="true"></span> Mitgehörte Traceroute</li>
+    <li><span class="lagebild-leg-line lagebild-leg-line--tr-multi" aria-hidden="true"></span> Traceroute über Funk (gestrichelt, je Traceroute eine Farbe)</li>
+    <li><span class="lagebild-leg-line lagebild-leg-line--tr-mqtt" aria-hidden="true"></span> Traceroute-Abschnitt über MQTT</li>
+    <li><span class="lagebild-leg-line lagebild-leg-line--tr-gap" aria-hidden="true"></span> Lücke: Hop unbekannt oder ohne Position</li>
+    <li><span class="lagebild-leg-line lagebild-leg-line--tr-oh" aria-hidden="true"></span> Mitgehörte Traceroute (dünner)</li>
     <li><span class="lagebild-leg-line lagebild-leg-line--direct" aria-hidden="true"></span> Direktverbindung Funk</li>
     <li><span class="lagebild-leg-pulse" aria-hidden="true"></span> Gehört</li>
     <li><span class="lagebild-leg-node lagebild-leg-node--dual" aria-hidden="true"></span> Funk + MQTT</li>
@@ -950,5 +943,5 @@ def render_lagebild_page(*, settings: Any = None) -> str:
 <script src="/static/portal/lagebild-hessen.js?v=1"></script>
 <script src="/static/portal/lagebild-map-life.js?v=14"></script>
 <script src="/static/portal/lagebild-vector-layers.js?v=15"></script>
-<script src="/static/portal/lagebild-radar.js?v=29"></script>
+<script src="/static/portal/lagebild-radar.js?v=30"></script>
 """

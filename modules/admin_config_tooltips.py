@@ -296,6 +296,16 @@ BEHAVIOR: Dict[TooltipKey, str] = {
     ("lagebild", "tileCacheMb"): "Max. Größe des lokalen Kachel-Caches in MiB (16–512). Bei Überschreitung älteste Kacheln löschen.",
     ("lagebild", "tileCacheDir"): "Verzeichnis für gecachte Kacheln (z. B. data/maptiles). Nicht committen.",
     ("lagebild", "mapOpacityDefault"): "Standard-Kartentransparenz in Prozent (0–100).",
+    # ── mqttListener ──
+    ("mqttListener", "enabled"): "True: Der Bot abonniert den MQTT-Broker selbst (nur lesend) und legt jede gesehene Traceroute im Mesh-Store ab. Nötig, weil der Funk-Node dem Bot nur Broadcasts und Pakete an den Bot weiterreicht. Braucht Mesh-Store an.",
+    ("mqttListener", "fromNode"): "True: Broker, Benutzer, Passwort, TLS und Root-Topic aus dem MQTT-Modul des Funk-Nodes übernehmen, soweit hier nichts eingetragen ist.",
+    ("mqttListener", "host"): "Eigener Broker, z. B. mqtt.example.org oder mqtt.example.org:8883. Leer = vom Funk-Node.",
+    ("mqttListener", "port"): "Broker-Port. Leer = 1883, mit TLS 8883 (oder der Port aus dem Host-Feld).",
+    ("mqttListener", "username"): "Benutzername für den Broker. Der Zugang braucht nur Leserechte auf <Root>/2/e/#.",
+    ("mqttListener", "password"): "Passwort für den Broker. Nur config.ini/ACP, nie ins Repo. Env HESSENBOT_MQTT_LISTENER_PASSWORD.",
+    ("mqttListener", "tls"): "True: verschlüsselte Verbindung zum Broker (Systemzertifikate).",
+    ("mqttListener", "rootTopic"): "Topic-Wurzel vor /2/e/…, z. B. msh/EU_868. Leer = Root des Funk-Nodes.",
+    ("mqttListener", "clientId"): "Feste MQTT-Client-ID. Leer = automatisch (hessenbot-lagebild-…). Nur setzen, wenn der Broker es verlangt.",
     # ── antenna ──
     ("antenna", "enabled"): "True: Befehl ant (per DM) und Portalseite /antenne. Node-Besitzer pflegen Höhe, Gewinn, Art und Platzierung ihrer Antenne.",
     ("antenna", "antenna_db"): "Pfad zur lokalen Antennen-Datenbank (relativ zum Repo oder absolut). Nicht committen.",
@@ -355,6 +365,7 @@ _SECTION_ENABLED: Dict[str, str] = {
     "fileMon": "Datei-Überwachung und Shell-Befehle ein- oder ausschalten.",
     "dataPersistence": "Automatisches Speichern von Bot-Daten ein- oder ausschalten.",
     "meshStore": "Gemeinsame Mesh-Beobachtungs-/Telemetrie-Datenbank ein- oder ausschalten.",
+    "mqttListener": "Eigenen lesenden MQTT-Zugang des Bots für Traceroutes im Lagebild ein- oder ausschalten.",
     "antenna": "Antennenpflege (Befehl ant und Portalseite /antenne) ein- oder ausschalten.",
     "webAdmin": "Web-Admin-Oberfläche ein- oder ausschalten.",
 }

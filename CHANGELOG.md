@@ -6,10 +6,12 @@ Notable changes for Hessenbot (Meshhessen). Format inspired by [Keep a Changelog
 
 ### Added
 
+- **MQTT-Mithörer fürs Lagebild:** Der Bot kann den MQTT-Broker selbst abonnieren (nur lesend, `[mqttListener]`, Default aus) und sieht damit auch Traceroutes zwischen fremden Nodes — der Funk-Node reicht dem Bot nur Broadcasts und Pakete an den Bot weiter. Entschlüsselt wird mit den Kanalschlüsseln des Funk-Nodes, ausgewertet nur `TRACEROUTE_APP`. Broker-Zugang auf Wunsch aus dem MQTT-Modul des Funk-Nodes (`fromNode`). Neue Abhängigkeiten `paho-mqtt` und `cryptography`; ohne sie bleibt der Mithörer aus. Mesh-Store Schema v8 (`traceroute_paths`: `packet_id`, `request_id`, `gateway_id`, `source`)
 - **!trace / ACP Traceroute (#134 Phase B):** Job-Historie `traceroute_jobs` (Mesh-Store Schema v7, Retention wie `packet_retain_days`); Lifecycle an der seriellen Queue; Mesh-Admin `!trace status` (Queue/Cooldown, 24 h + Top-3); ACP-Tab `/traceroute` (Status, Auslösen, wartend/laufend, 30‑d-Historie); Rechte Admin+Manager RW / User RO; keine Failures im Lagebild
 
 ### Changed
 
+- **Lagebild Traceroutes:** Anfrage, Antwort und die auf MQTT gesehenen Zwischenstände werden zu einer Traceroute zusammengesetzt (über die Paket-ID der Anfrage). Gezeichnet wird, was gesehen wurde, auch Teilstrecken: Funk gestrichelt, MQTT-Abschnitt violett gepunktet, Lücke (Hop unbekannt oder ohne Position) fein gepunktet. Jede Traceroute hat eine eigene Farbe; teilen sich mehrere eine Strecke, liegen sie nebeneinander. Neue Liste „Traceroutes“ unter dem Radar. „MQTT einbeziehen“ aus blendet nur noch die MQTT-Abschnitte aus, nicht mehr die ganze Traceroute. Unbekannte Hops (`0xFFFFFFFF`) verschieben die SNR-Zuordnung nicht mehr
 - **Portal Dashboard-Routen:** Statistik `/`, BBS `/bbs`, NodeDB `/nodedb` als eigene Seiten (nur jeweiliger Content); Admin-BBS-Liste unter `/bbs/posts`; Legacy `/#bbs`/`/#nodedb` redirecten; Cache-Bust `dashboard-live.js?v=7`, `style.css?v=40`
 
 ### Fixed
