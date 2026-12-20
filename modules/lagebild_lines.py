@@ -483,10 +483,12 @@ def event_station_ids(ev: Dict[str, Any], bot_ids: Set[int]) -> Iterable[int]:
 # Traceroute-Sitzungen
 #
 # Eine Traceroute besteht aus mehreren Beobachtungen: die eigene Anfrage, die Antwort am
-# Funk-Node und — mit MQTT-Mithörer — je weiterleitendem Gateway ein Zwischenstand von
-# Anfrage und Antwort. Jede Beobachtung trägt die Route bis zu der Node, die das Paket
-# zuletzt gesendet hat. Zusammen ergeben sie die Abschnitte, die wirklich gesehen wurden;
-# was dazwischen fehlt, bleibt eine Lücke.
+# Funk-Node und — mit MQTT-Mithörer — je hörendem Gateway ein Zwischenstand von Anfrage
+# und Antwort. Ein Zwischenstand trägt die Route bis zu dem Gateway, das das Paket gehört
+# hat. Ob dieses Gateway es auch weitergeleitet hat, zeigt erst ein späterer Stand, in dem
+# es mitten in der Route steht; bis dahin ist der letzte Abschnitt nur "gehört". Zusammen
+# ergeben die Beobachtungen die Abschnitte, die wirklich gesehen wurden; was dazwischen
+# fehlt, bleibt eine Lücke.
 # ---------------------------------------------------------------------------
 
 TR_SESSION_LIMIT_BOT = 48
@@ -495,7 +497,7 @@ TR_ROW_LIMIT = 900
 TR_COLOR_COUNT = 8
 
 # Reihenfolge = Vertrauen, wenn mehrere Beobachtungen dieselbe Kante melden.
-_VIA_RANK = {"rf": 4, "mqtt": 3, "unknown": 2, "gap": 1}
+_VIA_RANK = {"rf": 5, "mqtt": 4, "heard": 3, "unknown": 2, "gap": 1}
 
 
 def parse_hop_list(raw: Any) -> List[Optional[int]]:
@@ -573,6 +575,7 @@ def _leg(
     delivered_to_bot: bool,
     rf_only: bool,
     last_hop_mqtt: bool,
+    heard_by: Optional[int] = None,
 ) -> Dict[str, Any]:
     """Eine Teilstrecke: Knotenliste und je Kante der Übertragungsweg."""
     n = len(hops)
@@ -596,15 +599,19 @@ def _leg(
     if last_hop_mqtt and complete and vias:
         # Das Paket kam nachweislich über MQTT beim Bot an; das wiegt schwerer als der SNR-Wert.
         vias[-1] = "mqtt"
+    if heard_by and not complete and vias and nodes[-1] == heard_by:
+        # Endet am hochladenden Gateway: Es hat das Paket gehört. Ob es weiterging, ist offen.
+        vias[-1] = "heard"
     return {"dir": direction, "nodes": nodes, "vias": vias, "complete": complete}
 
 
 def tr_row_legs(row: Any, bot_ids: Optional[Set[int]] = None) -> List[Dict[str, Any]]:
     """Teilstrecken einer Beobachtung (Hinweg, bei Antworten zusätzlich Rückweg).
 
-    Ein MQTT-Zwischenstand endet an der Node, die das Paket hochgeladen hat; ob und wie es
-    danach weiterging, zeigt er nicht. Was vor dem Hochladen lag, lief sicher über Funk —
-    die Firmware lädt Pakete aus MQTT nicht erneut hoch (SNR 0 heißt dort also 0 dB).
+    Ein MQTT-Zwischenstand endet an dem Gateway, das das Paket gehört und hochgeladen hat
+    (letzte Kante ``heard``); ob und wie es danach weiterging, zeigt er nicht. Was vor dem
+    Hochladen lag, lief sicher über Funk — die Firmware lädt Pakete aus MQTT nicht erneut
+    hoch (SNR 0 heißt dort also 0 dB).
     """
     bots = bot_ids or set()
     fid = _as_int(_row_get(row, "from_id"))
@@ -616,6 +623,7 @@ def tr_row_legs(row: Any, bot_ids: Optional[Set[int]] = None) -> List[Dict[str, 
     snr_t = parse_snr_list(_row_get(row, "snr_towards_json"))
     snr_b = parse_snr_list(_row_get(row, "snr_back_json"))
     from_mqtt = str(_row_get(row, "source", "radio")) == "mqtt"
+    gateway = _as_int(_row_get(row, "gateway_id")) if from_mqtt else None
     last_hop = bool(_as_int(_row_get(row, "last_hop_mqtt", 0)))
     dest_is_bot = (not from_mqtt) and tid in bots
     legs: List[Dict[str, Any]] = []
@@ -635,7 +643,7 @@ def tr_row_legs(row: Any, bot_ids: Optional[Set[int]] = None) -> List[Dict[str, 
             _leg(
                 direction="back", start=target, hops=back, snr=snr_b, end=requester,
                 always_complete=False, delivered_to_bot=dest_is_bot, rf_only=from_mqtt,
-                last_hop_mqtt=last_hop and dest_is_bot,
+                last_hop_mqtt=last_hop and dest_is_bot, heard_by=gateway,
             )
         )
     else:
@@ -643,7 +651,7 @@ def tr_row_legs(row: Any, bot_ids: Optional[Set[int]] = None) -> List[Dict[str, 
             _leg(
                 direction="fwd", start=fid, hops=route, snr=snr_t, end=tid,
                 always_complete=False, delivered_to_bot=dest_is_bot, rf_only=from_mqtt,
-                last_hop_mqtt=last_hop and dest_is_bot,
+                last_hop_mqtt=last_hop and dest_is_bot, heard_by=gateway,
             )
         )
     return [leg for leg in legs if len(leg["nodes"]) >= 2]
@@ -746,8 +754,9 @@ def tr_session_segments(
 ) -> List[Dict[str, Any]]:
     """Zeichenbare Kanten einer Traceroute.
 
-    - ``via`` je Kante: ``rf``, ``mqtt``, ``unknown`` (kein SNR-Wert) oder ``gap``
-      (dazwischen lag mindestens ein Hop, der unbekannt ist oder keine Position hat).
+    - ``via`` je Kante: ``rf``, ``mqtt``, ``heard`` (ein Gateway hat das Paket über Funk
+      gehört; ob es auf der Route weiterging, ist nicht belegt), ``unknown`` (kein SNR-Wert)
+      oder ``gap`` (dazwischen lag mindestens ein Hop, der unbekannt ist oder keine Position hat).
     - Ohne ``include_mqtt`` entfallen die MQTT-Kanten; die Funk-Abschnitte davor und
       danach bleiben als getrennte Teilstrecken stehen.
     - Jede gerichtete Kante einmal; ein Rückweg auf denselben Kanten wie der Hinweg

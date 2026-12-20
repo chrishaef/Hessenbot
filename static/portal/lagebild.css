@@ -269,6 +269,11 @@
   border-top: 2px dotted var(--lb-mqtt);
 }
 
+.lagebild-leg-line--tr-heard {
+  border-top: 1px dashed var(--lb-tr-1);
+  opacity: 0.6;
+}
+
 .lagebild-leg-line--tr-gap {
   border-top: 1px dotted var(--lb-hf);
   opacity: 0.6;

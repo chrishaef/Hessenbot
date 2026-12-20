@@ -849,7 +849,7 @@ def render_lagebild_page(*, settings: Any = None) -> str:
     return f"""
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css" crossorigin="">
 <link rel="stylesheet" href="/static/vendor/maplibre/maplibre-gl.css">
-<link rel="stylesheet" href="/static/portal/lagebild.css?v=23">
+<link rel="stylesheet" href="/static/portal/lagebild.css?v=24">
 <div class="lagebild" id="lagebild-root"
      data-api="/api/public/lagebild"
      data-radius="{radius}"
@@ -922,6 +922,7 @@ def render_lagebild_page(*, settings: Any = None) -> str:
     <li><span class="lagebild-leg-line lagebild-leg-line--msg" aria-hidden="true"></span> Verkehr mit dem Bot</li>
     <li><span class="lagebild-leg-line lagebild-leg-line--tr-multi" aria-hidden="true"></span> Traceroute über Funk (gestrichelt, je Traceroute eine Farbe)</li>
     <li><span class="lagebild-leg-line lagebild-leg-line--tr-mqtt" aria-hidden="true"></span> Traceroute-Abschnitt über MQTT</li>
+    <li><span class="lagebild-leg-line lagebild-leg-line--tr-heard" aria-hidden="true"></span> Von einem Gateway gehört (Weiterleitung nicht belegt)</li>
     <li><span class="lagebild-leg-line lagebild-leg-line--tr-gap" aria-hidden="true"></span> Lücke: Hop unbekannt oder ohne Position</li>
     <li><span class="lagebild-leg-line lagebild-leg-line--tr-oh" aria-hidden="true"></span> Mitgehörte Traceroute (dünner)</li>
     <li><span class="lagebild-leg-line lagebild-leg-line--direct" aria-hidden="true"></span> Direktverbindung Funk</li>
@@ -943,5 +944,5 @@ def render_lagebild_page(*, settings: Any = None) -> str:
 <script src="/static/portal/lagebild-hessen.js?v=1"></script>
 <script src="/static/portal/lagebild-map-life.js?v=14"></script>
 <script src="/static/portal/lagebild-vector-layers.js?v=15"></script>
-<script src="/static/portal/lagebild-radar.js?v=30"></script>
+<script src="/static/portal/lagebild-radar.js?v=31"></script>
 """

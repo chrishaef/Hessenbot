@@ -6,11 +6,16 @@
 # direkt, entschlüsselt mit den Kanalschlüsseln des Funk-Nodes und legt jede gesehene
 # Traceroute-Beobachtung im Mesh-Store ab.
 #
-# Was auf MQTT sichtbar ist: Jedes Gateway lädt ein Paket hoch, wenn es das Paket selbst auf
-# Funk aussendet (als Absender oder beim Weiterleiten). Pakete, die aus MQTT kamen, lädt die
-# Firmware nicht erneut hoch. Eine Traceroute erscheint also als mehrere Zwischenstände
-# (je Gateway einer), jeweils mit der Route bis zu diesem Gateway — Teilstrecken, die das
-# Lagebild zu einer Traceroute zusammensetzt.
+# Was auf MQTT sichtbar ist: Jedes Gateway lädt jedes Paket hoch, das es über Funk empfängt
+# und entschlüsseln kann (Router::handleReceived), dazu seine eigenen beim Senden. Pakete,
+# die aus MQTT kamen, lädt die Firmware nicht erneut hoch. Der Bot sieht damit alles, was
+# irgendein Gateway hört. Eine Traceroute erscheint als mehrere Zwischenstände (je hörendem
+# Gateway einer) — Teilstrecken, die das Lagebild zu einer Traceroute zusammensetzt.
+#
+# Mit MQTT-Verschlüsselung (der Normalfall) lädt das Gateway das Paket so hoch, wie es über
+# Funk ankam: ohne sich selbst in der Route. Wer es gehört hat, steht nur im Envelope
+# (gateway_id), der Empfangspegel im Paket (rx_snr). apply_gateway_reception() schreibt die
+# Route deshalb so fort, wie es die Firmware des Gateways selbst getan hätte.
 #
 # Der Mithörer sendet nie etwas und wertet nur TRACEROUTE_APP aus; alle anderen Pakete
 # werden nach dem Entschlüsseln verworfen.
@@ -36,6 +41,8 @@ FIRMWARE_DEFAULT_USER = "meshdev"
 FIRMWARE_DEFAULT_PASSWORD = "large4cats"
 FIRMWARE_DEFAULT_ROOT = "msh"
 
+ROUTE_SIZE = 8  # Obergrenze der Firmware für Route und SNR-Liste
+SNR_UNKNOWN_RAW = -128
 _SEEN_MAX = 4096
 _KEY_REFRESH_S = 300.0
 
@@ -204,20 +211,73 @@ def decode_traceroute_envelope(
         route.ParseFromString(bytes(data.payload))
     except Exception:
         return None
-    return {
-        "from": from_id,
-        "to": int(packet.to),
-        "id": int(packet.id),
-        "request_id": int(data.request_id or 0),
-        "route": [int(x) for x in route.route],
-        "snr_towards": [int(x) for x in route.snr_towards],
-        "route_back": [int(x) for x in route.route_back],
-        "snr_back": [int(x) for x in route.snr_back],
-        "gateway_id": _node_num(envelope.gateway_id),
-        "channel_id": str(envelope.channel_id or ""),
-        "hop_start": int(packet.hop_start),
-        "hop_limit": int(packet.hop_limit),
-    }
+    return apply_gateway_reception(
+        {
+            "from": from_id,
+            "to": int(packet.to),
+            "id": int(packet.id),
+            "request_id": int(data.request_id or 0),
+            "route": [int(x) for x in route.route],
+            "snr_towards": [int(x) for x in route.snr_towards],
+            "route_back": [int(x) for x in route.route_back],
+            "snr_back": [int(x) for x in route.snr_back],
+            "gateway_id": _node_num(envelope.gateway_id),
+            "channel_id": str(envelope.channel_id or ""),
+            "hop_start": int(packet.hop_start),
+            "hop_limit": int(packet.hop_limit),
+        },
+        rx_snr=float(packet.rx_snr),
+        rx_rssi=int(packet.rx_rssi),
+    )
+
+
+def apply_gateway_reception(
+    snap: Dict[str, Any], *, rx_snr: float = 0.0, rx_rssi: int = 0
+) -> Dict[str, Any]:
+    """Route um den Empfang am hochladenden Gateway ergänzen.
+
+    Entspricht dem, was die Firmware des Gateways selbst mit dem Paket macht
+    (TraceRouteModule: insertUnknownHops + appendMyIDandSNR): fehlende Hops laut Hop-Zähler
+    als unbekannt einfügen, dann den eigenen Empfangspegel und — wenn das Gateway nicht das
+    Ziel des Pakets ist — sich selbst anhängen. Bei Anfragen betrifft das den Hinweg, bei
+    Antworten den Rückweg.
+
+    Unverändert bleibt der Stand, wenn das Gateway das Paket selbst abgeschickt hat oder
+    (Upload ohne MQTT-Verschlüsselung) bereits in der Route steht.
+    """
+    gateway = snap.get("gateway_id")
+    if not gateway or gateway == snap["from"]:
+        return snap
+    towards = not snap.get("request_id")
+    route_key, snr_key = ("route", "snr_towards") if towards else ("route_back", "snr_back")
+    route = list(snap[route_key])
+    snr = list(snap[snr_key])
+    is_destination = gateway == snap.get("to")
+    if route and route[-1] == gateway:
+        return snap
+    if is_destination and len(snr) == len(route) + 1:
+        return snap
+
+    hop_start = int(snap.get("hop_start") or 0)
+    hop_limit = int(snap.get("hop_limit") or 0)
+    if hop_start and hop_limit <= hop_start:
+        for _ in range(max(0, (hop_start - hop_limit) - len(route))):
+            if len(route) < ROUTE_SIZE:
+                route.append(BROADCAST_NUM)
+        while len(snr) < len(route) and len(snr) < ROUTE_SIZE:
+            snr.append(SNR_UNKNOWN_RAW)
+    if len(snr) < ROUTE_SIZE:
+        if not rx_snr and not rx_rssi:
+            raw = SNR_UNKNOWN_RAW  # Gateway hat keinen Pegel mitgeschickt
+        else:
+            raw = max(-127, min(127, int(float(rx_snr) * 4)))
+        snr.append(raw)
+    if not is_destination and len(route) < ROUTE_SIZE:
+        route.append(int(gateway))
+    out = dict(snap)
+    out[route_key] = route
+    out[snr_key] = snr
+    return out
 
 
 def _json(values: List[int]) -> Optional[str]:

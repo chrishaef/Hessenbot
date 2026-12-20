@@ -886,8 +886,9 @@
       return { x: botDraw.x + dx2 * t, y: botDraw.y + dy2 * t, off: true };
     }
     // Traceroute aus Teilstrecken. Farbe = Traceroute, Strichart = Übertragungsweg:
-    // gestrichelt Funk (Rückweg kürzer gestrichelt), gepunktet violett MQTT,
-    // fein gepunktet eine Lücke (Hop unbekannt oder ohne Position).
+    // gestrichelt Funk (Rückweg kürzer gestrichelt), gepunktet violett MQTT, dünn und blass
+    // ein Abschnitt, den nur ein Gateway gehört hat, fein gepunktet eine Lücke
+    // (Hop unbekannt oder ohne Position).
     function drawTrSegments(ev, vis) {
       var overheard = ev.tr_scope === "overheard";
       var color = trColor(ev.tr_color);
@@ -938,6 +939,11 @@
         } else if (via === "unknown") {
           dash = [4, 6];
           segAlpha = alpha * 0.75;
+        } else if (via === "heard") {
+          // Von einem Gateway gehört; ob es auf der Route weiterging, ist nicht belegt
+          dash = [2, 3];
+          segAlpha = alpha * 0.6;
+          segWidth = Math.max(0.8, width - 0.7);
         }
         ctx.globalAlpha = segAlpha;
         ctx.strokeStyle = segColor;

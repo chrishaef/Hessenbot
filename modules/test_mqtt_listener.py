@@ -55,8 +55,15 @@ def make_envelope(
     channel: str = "LongFast",
     portnum: int = ml.TRACEROUTE_PORTNUM,
     pki: bool = False,
+    hop_start: int = 5,
+    hop_limit: int | None = None,
+    rx_snr: float = 0.0,
+    rx_rssi: int = 0,
 ) -> bytes:
-    """ServiceEnvelope wie von einem Gateway hochgeladen (key=None → unverschlüsselt)."""
+    """ServiceEnvelope wie von einem Gateway hochgeladen (key=None → unverschlüsselt).
+
+    Ohne ``hop_limit`` passt der Hop-Zähler zur Route (keine unbekannten Hops dazwischen).
+    """
     rd = mesh_pb2.RouteDiscovery()
     rd.route.extend(route)
     rd.snr_towards.extend(snr_towards)
@@ -70,8 +77,11 @@ def make_envelope(
     setattr(packet, "from", from_id)
     packet.to = to_id
     packet.id = packet_id
-    packet.hop_start = 5
-    packet.hop_limit = 3
+    hops_done = len(route_back) if request_id else len(route)
+    packet.hop_start = hop_start
+    packet.hop_limit = hop_start - hops_done if hop_limit is None else hop_limit
+    packet.rx_snr = rx_snr
+    packet.rx_rssi = rx_rssi
     if key is None:
         packet.decoded.CopyFrom(data)
     else:
@@ -124,14 +134,14 @@ class DecodeTests(unittest.TestCase):
                 "from": 0x11, "to": 0x99, "id": 4711, "request_id": 0,
                 "route": [0x22, UNKNOWN, 0x33], "snr_towards": [40, -128, 0],
                 "route_back": [], "snr_back": [],
-                "gateway_id": 0x33, "channel_id": "LongFast", "hop_start": 5, "hop_limit": 3,
+                "gateway_id": 0x33, "channel_id": "LongFast", "hop_start": 5, "hop_limit": 2,
             },
         )
 
     def test_reply_carries_request_id_and_back_route(self) -> None:
         payload = make_envelope(
             from_id=0x99, to_id=0x11, packet_id=4712, request_id=4711,
-            route=[0x22], snr_towards=[40, 12], route_back=[0x44], snr_back=[-20],
+            route=[0x22], snr_towards=[40, 12], route_back=[0x44], snr_back=[-20], gateway=0x44,
         )
         snap = ml.decode_traceroute_envelope(payload, self.KEYS)
         self.assertEqual(snap["request_id"], 4711)
@@ -139,7 +149,9 @@ class DecodeTests(unittest.TestCase):
         self.assertEqual(snap["snr_back"], [-20])
 
     def test_private_channel_key_and_wrong_key(self) -> None:
-        payload = make_envelope(from_id=0x11, to_id=0x99, packet_id=5, route=[0x22], key=SECRET_KEY, channel="Hessen")
+        payload = make_envelope(
+            from_id=0x11, to_id=0x99, packet_id=5, route=[0x22], key=SECRET_KEY, channel="Hessen", gateway=0x22
+        )
         self.assertIsNone(ml.decode_traceroute_envelope(payload, self.KEYS), "Standardschlüssel passt nicht")
         keys = [("LongFast", ml.DEFAULT_PSK), ("Hessen", SECRET_KEY)]
         self.assertEqual(ml.decode_traceroute_envelope(payload, keys)["route"], [0x22])
@@ -153,8 +165,68 @@ class DecodeTests(unittest.TestCase):
         self.assertIsNone(ml.decode_traceroute_envelope(b"", self.KEYS))
 
     def test_unencrypted_uplink(self) -> None:
-        payload = make_envelope(from_id=0x11, to_id=0x99, packet_id=8, route=[0x22], key=None)
-        self.assertEqual(ml.decode_traceroute_envelope(payload, [])["route"], [0x22])
+        # Ohne MQTT-Verschlüsselung lädt das Gateway den selbst fortgeschriebenen Stand hoch
+        payload = make_envelope(from_id=0x11, to_id=0x99, packet_id=8, route=[0x22], snr_towards=[40], key=None, gateway=0x22)
+        snap = ml.decode_traceroute_envelope(payload, [])
+        self.assertEqual((snap["route"], snap["snr_towards"]), ([0x22], [40]))
+
+
+@unittest.skipUnless(CRYPTO_OK, "cryptography nicht installiert")
+class GatewayReceptionTests(unittest.TestCase):
+    """Mit MQTT-Verschlüsselung kommt das Paket so an, wie das Gateway es gehört hat."""
+
+    KEYS = [("LongFast", ml.DEFAULT_PSK)]
+    GW = 0x77
+
+    def decode(self, **kw):
+        return ml.decode_traceroute_envelope(make_envelope(gateway=self.GW, **kw), self.KEYS)
+
+    def test_request_heard_directly_from_sender(self) -> None:
+        snap = self.decode(from_id=0x11, to_id=0x99, packet_id=1, rx_snr=7.25, rx_rssi=-80)
+        self.assertEqual((snap["route"], snap["snr_towards"]), ([self.GW], [29]))
+
+    def test_request_heard_from_relay(self) -> None:
+        snap = self.decode(from_id=0x11, to_id=0x99, packet_id=2, route=[0x22], snr_towards=[40], rx_snr=-3.5, rx_rssi=-101)
+        self.assertEqual((snap["route"], snap["snr_towards"]), ([0x22, self.GW], [40, -14]))
+
+    def test_missing_hops_become_unknown(self) -> None:
+        # Zwei Hops verbraucht, aber nur einer steht in der Route (Relais ohne Kanalschlüssel)
+        snap = self.decode(from_id=0x11, to_id=0x99, packet_id=3, route=[0x22], snr_towards=[40],
+                           hop_start=5, hop_limit=3, rx_snr=2.0, rx_rssi=-90)
+        self.assertEqual(snap["route"], [0x22, UNKNOWN, self.GW])
+        self.assertEqual(snap["snr_towards"], [40, -128, 8])
+
+    def test_gateway_is_destination_completes_the_leg(self) -> None:
+        snap = ml.decode_traceroute_envelope(
+            make_envelope(from_id=0x11, to_id=self.GW, packet_id=4, route=[0x22], snr_towards=[40],
+                          gateway=self.GW, rx_snr=5.0, rx_rssi=-70),
+            self.KEYS,
+        )
+        self.assertEqual((snap["route"], snap["snr_towards"]), ([0x22], [40, 20]), "nur der Pegel, kein eigener Hop")
+        row_ = row(from_id=0x11, to_id=self.GW, route_json="[34]", snr_towards_json="[40,20]",
+                   packet_id=4, request_id=0, source="mqtt", gateway_id=self.GW)
+        leg = tr_row_legs(row_, set())[0]
+        self.assertEqual((leg["nodes"], leg["vias"], leg["complete"]), ([0x11, 0x22, self.GW], ["rf", "rf"], True))
+
+    def test_reply_extends_the_back_route(self) -> None:
+        snap = self.decode(from_id=0x99, to_id=0x11, packet_id=6, request_id=5, route=[0x22], snr_towards=[40, 12],
+                           route_back=[0x44], snr_back=[-20], rx_snr=1.0, rx_rssi=-95)
+        self.assertEqual((snap["route"], snap["snr_towards"]), ([0x22], [40, 12]), "Hinweg bleibt")
+        self.assertEqual((snap["route_back"], snap["snr_back"]), ([0x44, self.GW], [-20, 4]))
+
+    def test_own_packet_and_missing_level(self) -> None:
+        own = ml.decode_traceroute_envelope(
+            make_envelope(from_id=self.GW, to_id=0x99, packet_id=7, gateway=self.GW), self.KEYS
+        )
+        self.assertEqual((own["route"], own["snr_towards"]), ([], []), "beim Absenden hochgeladen")
+        no_level = self.decode(from_id=0x11, to_id=0x99, packet_id=8)
+        self.assertEqual((no_level["route"], no_level["snr_towards"]), ([self.GW], [-128]))
+
+    def test_route_is_capped_like_firmware(self) -> None:
+        full = list(range(0x30, 0x38))
+        snap = self.decode(from_id=0x11, to_id=0x99, packet_id=9, route=full, snr_towards=[4] * 8, hop_start=7, hop_limit=0)
+        self.assertEqual(snap["route"], full)
+        self.assertEqual(len(snap["snr_towards"]), 8)
 
 
 class _StoreCase(unittest.TestCase):
@@ -440,7 +512,10 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(len(legs), 1)
         self.assertEqual(legs[0]["nodes"], [0x11, 18, 19], "kein Strich zum Ziel: der Rest ist unbekannt")
         self.assertFalse(legs[0]["complete"])
-        self.assertEqual(legs[0]["vias"], ["rf", "rf"], "vor dem Hochladen lief alles über Funk; SNR 0 = 0 dB")
+        self.assertEqual(
+            legs[0]["vias"], ["rf", "heard"],
+            "davor lief alles über Funk (SNR 0 = 0 dB); das Gateway selbst hat nur gehört",
+        )
 
     def test_request_and_reply_snapshots_form_one_traceroute(self) -> None:
         a, g1, g2, x, b = 0x11, 0x12, 0x13, 0x14, 0x19
@@ -460,15 +535,37 @@ class SessionTests(unittest.TestCase):
         self.assertEqual((s["has_reply"], s["fwd_complete"], s["back_complete"], s["observations"]), (True, True, False, 2))
         self.assertEqual(s["sources"], ["mqtt"])
         self.assertEqual((s["ts_first"], s["ts_last"]), (100, 104))
-        # Ohne MQTT: zwei Funk-Teilstrecken auf dem Hinweg, dazu der halbe Rückweg
+        # Ohne MQTT: zwei Funk-Teilstrecken auf dem Hinweg, dazu der halbe Rückweg.
+        # a → g1 war im ersten Stand nur "gehört"; die Antwort belegt, dass g1 weitergeleitet hat.
         self.assertEqual(
             self.segments(s),
-            [("fwd", a, g1, "rf"), ("fwd", g2, b, "rf"), ("back", b, x, "rf")],
+            [("fwd", a, g1, "rf"), ("fwd", g2, b, "rf"), ("back", b, x, "heard")],
         )
         # Mit MQTT: der Abschnitt über den Broker kommt dazu
         self.assertEqual(
             self.segments(s, include_mqtt=True),
-            [("fwd", a, g1, "rf"), ("fwd", g1, g2, "mqtt"), ("fwd", g2, b, "rf"), ("back", b, x, "rf")],
+            [("fwd", a, g1, "rf"), ("fwd", g1, g2, "mqtt"), ("fwd", g2, b, "rf"), ("back", b, x, "heard")],
+        )
+
+    def test_heard_edge_becomes_route_when_gateway_relays(self) -> None:
+        a, g1, g2, g3, b = 0x11, 0x12, 0x13, 0x14, 0x19
+        first = [
+            row(ts=100, from_id=a, to_id=b, route_json=f"[{g1}]", snr_towards_json="[40]",
+                packet_id=710, request_id=0, source="mqtt", gateway_id=g1),
+            row(ts=100, from_id=a, to_id=b, route_json=f"[{g2}]", snr_towards_json="[12]",
+                packet_id=710, request_id=0, source="mqtt", gateway_id=g2),
+        ]
+        s = build_tr_sessions(first, {self.BOT})[0]
+        self.assertEqual(self.segments(s), [("fwd", a, g1, "heard"), ("fwd", a, g2, "heard")], "zwei Gateways hören a")
+        # g3 hört das Paket von g1: g1 hat also weitergeleitet, g2 bleibt ein Zuhörer
+        later = first + [
+            row(ts=101, from_id=a, to_id=b, route_json=f"[{g1},{g3}]", snr_towards_json="[40,20]",
+                packet_id=710, request_id=0, source="mqtt", gateway_id=g3),
+        ]
+        s = build_tr_sessions(later, {self.BOT})[0]
+        self.assertEqual(
+            self.segments(s),
+            [("fwd", a, g1, "rf"), ("fwd", a, g2, "heard"), ("fwd", g1, g3, "heard")],
         )
 
     def test_gap_for_unknown_hop_and_missing_position(self) -> None:
