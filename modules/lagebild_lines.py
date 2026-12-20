@@ -817,20 +817,81 @@ def tr_session_segments(
     return out
 
 
-def assign_tr_colors(sessions: Sequence[Dict[str, Any]], count: int = TR_COLOR_COUNT) -> None:
-    """Jeder Traceroute einen Farbindex geben (``color``), möglichst ohne Doppelte.
+def latest_tr_sessions(sessions: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Je Richtung (Anfragender → Ziel) nur die neueste Traceroute behalten.
 
-    Der Wunschindex hängt nur an der Traceroute selbst und bleibt damit über die Abfragen
-    hinweg gleich; ältere Traceroutes behalten ihre Farbe, wenn neue dazukommen.
+    Wer dieselbe Strecke mehrfach nacheinander prüft, erzeugt jedes Mal eine neue Traceroute.
+    Gezeigt wird der aktuelle Stand; ``repeats`` nennt, wie viele es im Fenster waren.
+    Erwartet die Reihenfolge von ``build_tr_sessions`` (neueste zuerst).
     """
-    used: Set[int] = set()
-    for session in sorted(sessions, key=lambda s: (s.get("ts_first", 0.0), s.get("key", ""))):
-        seed = int(session.get("sid") or 0) or (
-            int(session.get("requester") or 0) * 31 + int(session.get("target") or 0)
-        )
-        idx = seed % count
-        if len(used) < count:
-            while idx in used:
-                idx = (idx + 1) % count
-        used.add(idx)
+    out: List[Dict[str, Any]] = []
+    by_pair: Dict[tuple, Dict[str, Any]] = {}
+    for session in sessions:
+        pair = (int(session["requester"]), int(session["target"]))
+        kept = by_pair.get(pair)
+        if kept is None:
+            session["repeats"] = 1
+            by_pair[pair] = session
+            out.append(session)
+        else:
+            kept["repeats"] += 1
+    return out
+
+
+# Einmal vergebene Farben je Richtung (Anfragender → Ziel), damit eine Traceroute ihre Farbe
+# über die Abfragen hinweg behält — auch wenn ältere aus dem Fenster fallen oder dieselbe
+# Strecke erneut geprüft wird. Nur im Prozess, begrenzt.
+_TR_COLOR_MEMORY: "Dict[tuple, int]" = {}
+_TR_COLOR_MEMORY_MAX = 512
+
+
+def reset_tr_color_memory_for_tests() -> None:
+    _TR_COLOR_MEMORY.clear()
+
+
+def assign_tr_colors(
+    sessions: Sequence[Dict[str, Any]],
+    count: int = TR_COLOR_COUNT,
+    edges_by_key: Optional[Dict[str, Set[tuple]]] = None,
+) -> None:
+    """Jeder Traceroute einen Farbindex geben (``color``).
+
+    Reihenfolge der Wünsche: nicht dieselbe Farbe wie eine Traceroute auf derselben Strecke,
+    dann die am wenigsten benutzte Farbe, dann der feste Wunschindex der Traceroute. Bis zu
+    ``count`` Traceroutes sind damit alle verschieden; darüber wiederholen sich Farben
+    gleichmäßig, aber nie nebeneinander auf einer Strecke, solange es sich vermeiden lässt.
+    ``edges_by_key``: je Traceroute (``key``) die ungerichteten Kanten, die sie zeichnet.
+    """
+    edges_by_key = edges_by_key or {}
+    usage = [0] * count
+    assigned: List[tuple] = []  # (Kanten, Farbe) der bereits versorgten Traceroutes
+
+    def _pair(session: Dict[str, Any]) -> tuple:
+        return (int(session.get("requester") or 0), int(session.get("target") or 0))
+
+    def _take(session: Dict[str, Any], idx: int) -> None:
         session["color"] = idx
+        usage[idx] += 1
+        assigned.append((edges_by_key.get(str(session.get("key")), set()), idx))
+        _TR_COLOR_MEMORY[_pair(session)] = idx
+
+    ordered = sorted(sessions, key=lambda s: (s.get("ts_first", 0.0), s.get("key", "")))
+    fresh: List[Dict[str, Any]] = []
+    for session in ordered:
+        known = _TR_COLOR_MEMORY.get(_pair(session))
+        if known is not None and 0 <= known < count:
+            _take(session, known)
+        else:
+            fresh.append(session)
+    for session in fresh:
+        requester, target = _pair(session)
+        preferred = (requester * 31 + target) % count
+        edges = edges_by_key.get(str(session.get("key")), set())
+
+        def _rank(idx: int) -> tuple:
+            clashes = sum(1 for other_edges, color in assigned if color == idx and edges & other_edges)
+            return (clashes, usage[idx], (idx - preferred) % count)
+
+        _take(session, min(range(count), key=_rank))
+    while len(_TR_COLOR_MEMORY) > _TR_COLOR_MEMORY_MAX:
+        _TR_COLOR_MEMORY.pop(next(iter(_TR_COLOR_MEMORY)))

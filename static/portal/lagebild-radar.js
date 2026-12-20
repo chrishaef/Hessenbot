@@ -1447,7 +1447,13 @@
       seen += " ×" + (Number(ev.tr_parts) || 1);
       return (
         '<tr><td><span class="lb-tr-swatch" style="border-top-color:' + trColor(ev.tr_color) + '"></span></td>' +
-        "<td>" + label(ev.from_id) + " → " + label(ev.to_id) + "</td>" +
+        "<td>" + label(ev.from_id) + " → " + label(ev.to_id) +
+        // Dieselbe Strecke mehrfach geprüft: gezeigt wird die neueste, die Zahl nennt alle im Fenster
+        (ev.tr_repeats > 1
+          ? ' <span class="lb-unpos-long" title="' + ev.tr_repeats +
+            ' Traceroutes im Fenster, gezeigt wird die neueste">' + ev.tr_repeats + "×</span>"
+          : "") +
+        "</td>" +
         "<td>" + stand + "</td>" +
         "<td>" + weg + "</td>" +
         "<td>" + seen + "</td>" +

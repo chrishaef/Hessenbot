@@ -21,7 +21,9 @@ from modules.lagebild_lines import (
     TR_COLOR_COUNT,
     assign_tr_colors,
     build_tr_sessions,
+    latest_tr_sessions,
     parse_hop_list,
+    reset_tr_color_memory_for_tests,
     tr_row_legs,
     tr_session_segments,
 )
@@ -232,6 +234,7 @@ class GatewayReceptionTests(unittest.TestCase):
 class _StoreCase(unittest.TestCase):
     def setUp(self) -> None:
         ms_ingest.reset_ingest_state_for_tests()
+        reset_tr_color_memory_for_tests()
         self._td = tempfile.TemporaryDirectory()
         self.path = os.path.join(self._td.name, "mesh_store.db")
         self.store = MeshStore(
@@ -623,17 +626,68 @@ class SessionTests(unittest.TestCase):
         sessions = build_tr_sessions(rows, {self.BOT})
         self.assertEqual([s["sid"] for s in sessions], [2, 1], "neueste zuerst")
 
-    def test_colors_are_distinct_and_stable(self) -> None:
-        sessions = [
-            {"sid": 8 * i, "requester": 1, "target": 2, "ts_first": float(i), "key": str(i)} for i in range(TR_COLOR_COUNT)
+    def test_only_newest_traceroute_per_direction(self) -> None:
+        rows = [
+            row(ts=10 + i, from_id=0x11, to_id=0x19, route_json="[18]", snr_towards_json="[40]",
+                packet_id=100 + i, request_id=0, source="mqtt", gateway_id=18)
+            for i in range(3)
+        ] + [
+            row(ts=5, from_id=0x19, to_id=0x11, route_json="[18]", snr_towards_json="[40]",
+                packet_id=90, request_id=0, source="mqtt", gateway_id=18),
         ]
+        latest = latest_tr_sessions(build_tr_sessions(rows, {self.BOT}))
+        self.assertEqual(
+            [(s["requester"], s["target"], s["sid"], s["repeats"]) for s in latest],
+            [(0x11, 0x19, 102, 3), (0x19, 0x11, 90, 1)],
+            "Gegenrichtung ist eine eigene Traceroute",
+        )
+
+
+class ColorTests(unittest.TestCase):
+    def setUp(self) -> None:
+        reset_tr_color_memory_for_tests()
+
+    @staticmethod
+    def session(i: int, ts: float | None = None) -> dict:
+        return {"sid": 1000 + i, "requester": 0x100 + i, "target": 0x200, "ts_first": float(i if ts is None else ts),
+                "key": f"s{i}"}
+
+    def test_up_to_palette_size_all_distinct_and_stable(self) -> None:
+        sessions = [self.session(i) for i in range(TR_COLOR_COUNT)]
         assign_tr_colors(sessions)
-        self.assertEqual(sorted(s["color"] for s in sessions), list(range(TR_COLOR_COUNT)), "alle gleicher Wunschindex")
+        self.assertEqual(sorted(s["color"] for s in sessions), list(range(TR_COLOR_COUNT)))
         first = {s["key"]: s["color"] for s in sessions}
-        # Eine neue Traceroute kommt dazu: die alten behalten ihre Farbe
-        more = sessions + [{"sid": 3, "requester": 1, "target": 2, "ts_first": 99.0, "key": "neu"}]
-        assign_tr_colors(more)
-        self.assertEqual({s["key"]: s["color"] for s in more if s["key"] != "neu"}, first)
+        # Älteste fällt aus dem Fenster, eine neue kommt dazu: die übrigen behalten ihre Farbe
+        later = [self.session(i) for i in range(1, TR_COLOR_COUNT)] + [self.session(99)]
+        assign_tr_colors(later)
+        self.assertEqual({s["key"]: s["color"] for s in later if s["key"] != "s99"},
+                         {k: v for k, v in first.items() if k != "s0"})
+        self.assertEqual(later[-1]["color"], first["s0"], "die frei gewordene Farbe")
+
+    def test_same_direction_keeps_its_color_on_repeat(self) -> None:
+        one = self.session(1)
+        assign_tr_colors([one, self.session(2)])
+        again = dict(self.session(1), sid=5555, key="neu", ts_first=50.0)
+        assign_tr_colors([again, self.session(2), self.session(3)])
+        self.assertEqual(again["color"], one["color"])
+
+    def test_more_than_palette_never_same_color_on_shared_route(self) -> None:
+        # 20 Traceroutes; je fünf teilen sich dieselbe Strecke
+        sessions = [self.session(i) for i in range(20)]
+        edges = {s["key"]: {(1000 + i % 4, 2000 + i % 4)} for i, s in enumerate(sessions)}
+        assign_tr_colors(sessions, edges_by_key=edges)
+        for group in range(4):
+            colors = [s["color"] for i, s in enumerate(sessions) if i % 4 == group]
+            self.assertEqual(len(set(colors)), len(colors), f"Strecke {group}: {colors}")
+        usage = [sum(1 for s in sessions if s["color"] == c) for c in range(TR_COLOR_COUNT)]
+        self.assertLessEqual(max(usage) - min(usage), 1, f"gleichmäßig verteilt: {usage}")
+
+    def test_more_on_one_route_than_colors_spreads_evenly(self) -> None:
+        sessions = [self.session(i) for i in range(TR_COLOR_COUNT * 2)]
+        edges = {s["key"]: {(1, 2)} for s in sessions}
+        assign_tr_colors(sessions, edges_by_key=edges)
+        usage = [sum(1 for s in sessions if s["color"] == c) for c in range(TR_COLOR_COUNT)]
+        self.assertEqual(usage, [2] * TR_COLOR_COUNT)
 
 
 class LagebildPayloadTests(_StoreCase):
@@ -731,6 +785,21 @@ class LagebildPayloadTests(_StoreCase):
         # a–g teilen sich zwei Traceroutes: nebeneinander; c–g hat die dritte allein
         self.assertEqual(sorted([by_pair[(a, b)], by_pair[(a, c)]]), [0, 1])
         self.assertEqual(by_pair[(c, a)], 0)
+
+    def test_repeated_traceroute_shows_newest_and_counts_repeats(self) -> None:
+        bot, a, g, b = 0x1, 0x41, 0x42, 0x43
+        for nid, lat, lon in ((a, 50.20, 8.60), (g, 50.25, 8.70), (b, 50.30, 8.80)):
+            self.node(nid, lat, lon)
+        now = time.time()
+        for i in range(4):
+            self.store.enqueue_traceroute(TracerouteRecord(
+                ts=now - 200 + 50 * i, from_id=a, to_id=b, route_json=f"[{g}]", snr_towards_json="[40]",
+                packet_id=5000 + i, request_id=0, gateway_id=g, source="mqtt"))
+        self.wait_count("SELECT COUNT(*) FROM traceroute_paths", 4)
+        tr = [e for e in self.payload(bot)["events"] if e["port"] == "TRACEROUTE"]
+        self.assertEqual(len(tr), 1, "eine Linie statt vier nebeneinander")
+        self.assertEqual((tr[0]["tr_repeats"], tr[0]["tr_key"]), (4, f"{a:x}-{b:x}-{5003:x}"))
+        self.assertEqual([s["lane"] for s in tr[0]["segments"]], [0])
 
     def test_page_has_traceroute_list_and_legend(self) -> None:
         html = lb.render_lagebild_page()

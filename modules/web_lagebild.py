@@ -340,6 +340,7 @@ def collect_lagebild_payload(
             assign_tr_colors,
             build_tr_sessions,
             event_station_ids,
+            latest_tr_sessions,
             line_class,
             tr_session_segments,
         )
@@ -406,7 +407,8 @@ def collect_lagebild_payload(
             "WHERE t.ts >= ? ORDER BY t.ts DESC LIMIT ?",
             (cut, TR_ROW_LIMIT),
         ).fetchall()
-        tr_all = build_tr_sessions(tr_raw_rows, bot_ids=bot_ids)
+        # Dieselbe Strecke mehrfach geprüft: gezeigt wird je Richtung die neueste Traceroute.
+        tr_all = latest_tr_sessions(build_tr_sessions(tr_raw_rows, bot_ids=bot_ids))
         oh_limit = 0 if detail < OVERHEARD_DETAIL_MIN else TR_SESSION_LIMIT_OVERHEARD
         tr_sessions = [s for s in tr_all if s["scope"] == "bot"][:TR_SESSION_LIMIT_BOT]
         tr_sessions += [s for s in tr_all if s["scope"] != "bot"][:oh_limit]
@@ -606,7 +608,16 @@ def collect_lagebild_payload(
             )
             if segs:
                 shown.append((sess, segs))
-        assign_tr_colors([sess for sess, _segs in shown])
+        assign_tr_colors(
+            [sess for sess, _segs in shown],
+            edges_by_key={
+                sess["key"]: {
+                    (min(int(seg["a"]["id"]), int(seg["b"]["id"])), max(int(seg["a"]["id"]), int(seg["b"]["id"])))
+                    for seg in segs
+                }
+                for sess, segs in shown
+            },
+        )
 
         tr_events: List[Dict[str, Any]] = []
         hop_via_override: Dict[int, int] = {}
@@ -680,6 +691,7 @@ def collect_lagebild_payload(
                     "tr_reply": bool(sess["has_reply"]),
                     "tr_complete": bool(sess["fwd_complete"] and sess["back_complete"]),
                     "tr_parts": int(sess["observations"]),
+                    "tr_repeats": int(sess.get("repeats", 1)),
                     "tr_sources": list(sess["sources"]),
                     "tr_mqtt": bool(any_mqtt_leg),
                     "tr_mqtt_shown": bool(crosses_mqtt),
@@ -944,5 +956,5 @@ def render_lagebild_page(*, settings: Any = None) -> str:
 <script src="/static/portal/lagebild-hessen.js?v=1"></script>
 <script src="/static/portal/lagebild-map-life.js?v=14"></script>
 <script src="/static/portal/lagebild-vector-layers.js?v=15"></script>
-<script src="/static/portal/lagebild-radar.js?v=31"></script>
+<script src="/static/portal/lagebild-radar.js?v=32"></script>
 """
