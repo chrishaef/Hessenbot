@@ -2,6 +2,31 @@
 
 .lagebild {
   --lb-hf: var(--green, #20c997);
+  /* Farben der Traceroutes (Index und Werte wie TR_COLORS im Radar-Skript) */
+  --lb-tr-0: #20c997;
+  --lb-tr-1: #ffc107;
+  --lb-tr-2: #0dcaf0;
+  --lb-tr-3: #fd7e14;
+  --lb-tr-4: #a3e635;
+  --lb-tr-5: #4c6ef5;
+  --lb-tr-6: #f8f9fa;
+  --lb-tr-7: #b08968;
+  --lb-tr-8: #d6f2a6;
+  --lb-tr-9: #1ff97e;
+  --lb-tr-10: #397fc6;
+  --lb-tr-11: #27f91f;
+  --lb-tr-12: #f3c068;
+  --lb-tr-13: #a6c2f2;
+  --lb-tr-14: #7cc0b0;
+  --lb-tr-15: #f9f21f;
+  --lb-tr-16: #1ff9f2;
+  --lb-tr-17: #c1c639;
+  --lb-tr-18: #f2d1a6;
+  --lb-tr-19: #c68039;
+  --lb-tr-20: #51c639;
+  --lb-tr-21: #83c07c;
+  --lb-tr-22: #adb5bd;
+  --lb-tr-23: #68f39b;
   --lb-mqtt: rgb(var(--via-logo-glow, 160, 60, 170));
   --lb-scope-bg: #0a0f0c;
   --lb-ring: rgba(32, 201, 151, 0.28);
@@ -254,6 +279,40 @@
   border-top-width: 1px;
   border-top-style: dashed;
   opacity: 0.55;
+}
+
+.lagebild-leg-line--tr-mqtt {
+  border-top: 2px dotted var(--lb-mqtt);
+}
+
+.lagebild-leg-line--tr-heard {
+  border-top: 1px dashed var(--lb-tr-1);
+  opacity: 0.6;
+}
+
+.lagebild-leg-line--tr-gap {
+  border-top: 1px dotted var(--lb-hf);
+  opacity: 0.6;
+}
+
+/* Mehrere Farben in einem Legendenstrich: je Traceroute eine */
+.lagebild-leg-line--tr-multi {
+  border-top: 0;
+  height: 2px;
+  background: repeating-linear-gradient(
+    90deg,
+    var(--lb-tr-0) 0 5px, transparent 5px 8px,
+    var(--lb-tr-1) 8px 13px, transparent 13px 16px,
+    var(--lb-tr-2) 16px 21px, transparent 21px 24px
+  );
+}
+
+.lb-tr-swatch {
+  display: inline-block;
+  width: 1.6rem;
+  height: 0;
+  border-top: 3px dashed var(--lb-hf);
+  vertical-align: middle;
 }
 
 .lagebild-leg-line--direct {
@@ -539,10 +598,15 @@
     font-size: 0.72rem;
   }
 
-  .lagebild-unpos-table th:nth-child(2),
-  .lagebild-unpos-table td:nth-child(2),
-  .lagebild-unpos-table th:nth-child(5),
-  .lagebild-unpos-table td:nth-child(5) {
+  .lagebild-unpos-table:not(.lagebild-tr-table) th:nth-child(2),
+  .lagebild-unpos-table:not(.lagebild-tr-table) td:nth-child(2),
+  .lagebild-unpos-table:not(.lagebild-tr-table) th:nth-child(5),
+  .lagebild-unpos-table:not(.lagebild-tr-table) td:nth-child(5),
+  /* Traceroute-Liste: Farbe, Von → Nach, Stand und Alter bleiben; Weg und Pakete entfallen */
+  .lagebild-tr-table th:nth-child(4),
+  .lagebild-tr-table td:nth-child(4),
+  .lagebild-tr-table th:nth-child(5),
+  .lagebild-tr-table td:nth-child(5) {
     display: none;
   }
 

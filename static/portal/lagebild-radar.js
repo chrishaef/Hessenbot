@@ -28,6 +28,10 @@
   var unposTable = document.getElementById("lagebild-unpos-table");
   var unposEmpty = document.getElementById("lagebild-unpos-empty");
   var unposCount = document.getElementById("lagebild-unpos-count");
+  var trBody = document.getElementById("lagebild-tr-body");
+  var trTable = document.getElementById("lagebild-tr-table");
+  var trEmpty = document.getElementById("lagebild-tr-empty");
+  var trCount = document.getElementById("lagebild-tr-count");
 
   var state = {
     payload: null,
@@ -392,6 +396,22 @@
 
   function mqttColor() {
     return cssColor("--lb-mqtt", "#a03cb0");
+  }
+
+  // Je Traceroute eine Farbe (Index kommt vom Server, Anzahl = TR_COLOR_COUNT in
+  // modules/lagebild_lines.py, Werte wie --lb-tr-N in lagebild.css). Violett und Magenta
+  // bleiben MQTT vorbehalten, Rot den Fehlern. Die Reihenfolge ist die Rangfolge: Die ersten
+  // Farben liegen am weitesten auseinander und werden zuerst vergeben.
+  var TR_COLORS = [
+    "#20c997", "#ffc107", "#0dcaf0", "#fd7e14", "#a3e635", "#4c6ef5", "#f8f9fa", "#b08968",
+    "#d6f2a6", "#1ff97e", "#397fc6", "#27f91f", "#f3c068", "#a6c2f2", "#7cc0b0", "#f9f21f",
+    "#1ff9f2", "#c1c639", "#f2d1a6", "#c68039", "#51c639", "#83c07c", "#adb5bd", "#68f39b",
+  ];
+
+  function trColor(idx) {
+    var n = TR_COLORS.length;
+    var i = (((Number(idx) || 0) % n) + n) % n;
+    return cssColor("--lb-tr-" + i, TR_COLORS[i]);
   }
 
   function windowMinutes() {
@@ -871,6 +891,97 @@
       t = Math.max(0, Math.min(1, t));
       return { x: botDraw.x + dx2 * t, y: botDraw.y + dy2 * t, off: true };
     }
+    // Traceroute aus Teilstrecken. Farbe = Traceroute, Strichart = Übertragungsweg:
+    // gestrichelt Funk (Rückweg kürzer gestrichelt), gepunktet violett MQTT, dünn und blass
+    // ein Abschnitt, den nur ein Gateway gehört hat, fein gepunktet eine Lücke
+    // (Hop unbekannt oder ohne Position).
+    function drawTrSegments(ev, vis) {
+      var overheard = ev.tr_scope === "overheard";
+      var color = trColor(ev.tr_color);
+      var alpha = vis.alpha * (overheard ? 0.75 : 1);
+      var width = overheard ? 1.2 : 1.9;
+      var arrowSz = overheard ? 5 : 7;
+      var dots = {};
+      function note(pt, isMqtt) {
+        var d = dots[pt.id];
+        if (!d) d = dots[pt.id] = { x: pt.x, y: pt.y, mqtt: false };
+        if (isMqtt) d.mqtt = true;
+      }
+      ev.segments.forEach(function (sg) {
+        if (!sg || !sg.a || !sg.b) return;
+        var pa = project(sg.a.lat, sg.a.lon, center, radiusKm, cx, cy, r);
+        var pb = project(sg.b.lat, sg.b.lon, center, radiusKm, cx, cy, r);
+        pa.id = sg.a.id;
+        pb.id = sg.b.id;
+        snapPts([pa, pb]);
+        var dx = pb.x - pa.x;
+        var dy = pb.y - pa.y;
+        var len = Math.hypot(dx, dy);
+        if (len < 1) return; // beide Enden im selben Kringel
+        var via = sg.via || "rf";
+        // Spur quer zur Strecke: mehrere Traceroutes auf derselben Strecke liegen nebeneinander.
+        // Die Querrichtung hängt an der Node-Reihenfolge, nicht an der Laufrichtung.
+        var nx = -dy / len;
+        var ny = dx / len;
+        if (sg.a.id > sg.b.id) {
+          nx = -nx;
+          ny = -ny;
+        }
+        var lane = Number(sg.lane) || 0;
+        var off = lane ? Math.ceil(lane / 2) * 4 * (lane % 2 ? 1 : -1) : 0;
+        var p1 = { x: pa.x + nx * off, y: pa.y + ny * off };
+        var p2 = { x: pb.x + nx * off, y: pb.y + ny * off };
+        var dash = sg.dir === "back" ? [3, 5] : [7, 4];
+        var segColor = color;
+        var segAlpha = alpha;
+        var segWidth = width;
+        if (via === "mqtt") {
+          segColor = mqttColor();
+          dash = [2, 5];
+        } else if (via === "gap") {
+          dash = [1, 6];
+          segAlpha = alpha * 0.55;
+          segWidth = Math.max(1, width - 0.5);
+        } else if (via === "unknown") {
+          dash = [4, 6];
+          segAlpha = alpha * 0.75;
+        } else if (via === "heard") {
+          // Von einem Gateway gehört; ob es auf der Route weiterging, ist nicht belegt
+          dash = [2, 3];
+          segAlpha = alpha * 0.6;
+          segWidth = Math.max(0.8, width - 0.7);
+        }
+        ctx.globalAlpha = segAlpha;
+        ctx.strokeStyle = segColor;
+        ctx.lineWidth = segWidth;
+        ctx.shadowBlur = 0;
+        ctx.setLineDash(dash);
+        ctx.beginPath();
+        ctx.moveTo(p1.x, p1.y);
+        ctx.lineTo(p2.x, p2.y);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        if (via !== "gap") {
+          // Pfeilspitze immer in der Farbe der Traceroute, auch auf MQTT-Abschnitten
+          ctx.strokeStyle = color;
+          drawArrow(ctx, p1.x, p1.y, p2.x, p2.y, arrowSz);
+        }
+        note(pa, via === "mqtt");
+        note(pb, via === "mqtt");
+      });
+      Object.keys(dots).forEach(function (id) {
+        if (payload.center && Number(id) === payload.center.node_id) return;
+        var d = dots[id];
+        ctx.beginPath();
+        ctx.arc(d.x, d.y, overheard ? 2.4 : 3.2, 0, Math.PI * 2);
+        ctx.fillStyle = d.mqtt ? mqttColor() : color;
+        ctx.globalAlpha = alpha;
+        ctx.fill();
+      });
+      ctx.setLineDash([]);
+      ctx.globalAlpha = 1;
+    }
+
     var chords = {};
     var trMax = {};
     events.forEach(function (ev) {
@@ -878,13 +989,27 @@
       var heard = ev.ts || 0;
       var age = Math.max(0, now - heard);
       var visOpts = {};
-      if (lclass === "tr" && ev.tr_scope === "overheard") visOpts = { spanMul: 0.45, steep: true };
+      var trSession = lclass === "tr" && ev.tr_key && ev.segments && ev.segments.length;
+      if (trSession && ev.tr_scope === "overheard") visOpts = { spanMul: 0.7 };
+      else if (lclass === "tr" && ev.tr_scope === "overheard") visOpts = { spanMul: 0.45, steep: true };
       else if (ev.direct_rf && !ev.via_mqtt) visOpts = { floor: 0.15 };
       var ax = ev.from_lat != null ? project(ev.from_lat, ev.from_lon, center, radiusKm, cx, cy, r) : { x: botPt.x, y: botPt.y };
+      if (trSession && ev.from_lat == null) {
+        // Anfragender ohne Position: der Sweep deckt die Traceroute am ersten bekannten Punkt auf
+        var firstSeg = ev.segments[0].a;
+        ax = project(firstSeg.lat, firstSeg.lon, center, radiusKm, cx, cy, r);
+      }
       var ang = screenAngle(ax.x, ax.y, cx, cy);
       var visId = (ev.from_id || 0) + "-" + heard + "-" + (ev.port || "") + "-" + lclass;
-      activeKeys[blipKey("ev", visId, heard)] = true;
-      var vis = visibilityFor("ev", visId, heard, ang, age, windowS, visOpts);
+      // Eine Traceroute bekommt laufend neue Teilstücke (ts wandert): Kennung und
+      // Aufdeck-Zeitpunkt hängen am ersten Stück, das Verblassen am letzten.
+      var blipHeard = heard;
+      if (trSession) {
+        visId = "tr-" + ev.tr_key;
+        blipHeard = ev.tr_ts_first || heard;
+      }
+      activeKeys[blipKey("ev", visId, blipHeard)] = true;
+      var vis = visibilityFor("ev", visId, blipHeard, ang, age, windowS, visOpts);
       if (!vis.show) return;
       var color = strokeColor(ev.via_mqtt);
       ctx.lineJoin = "round";
@@ -947,6 +1072,11 @@
         else if (ev.ack_state === "failed" || ev.ack_state === "pki") ch.failed += 1;
         else ch.other += 1;
         if (!ev.via_mqtt) ch.mqttOnly = false;
+        return;
+      }
+
+      if (trSession) {
+        drawTrSegments(ev, vis);
         return;
       }
 
@@ -1288,6 +1418,60 @@
     if (unposCount) unposCount.textContent = String(list.length);
   }
 
+  // Liste der Traceroutes im Fenster: Farbe wie auf dem Radar, Stand und Weg in Worten.
+  function renderTraceroutes(payload) {
+    if (!trBody) return;
+    var names = {};
+    ((payload && payload.nodes) || []).concat((payload && payload.nodes_unpositioned) || []).forEach(function (n) {
+      if (n && n.id != null && n.short_name) names[n.id] = n.short_name;
+    });
+    var botId = (payload && payload.bot && payload.bot.node_id) || 0;
+    function label(id) {
+      if (botId && id === botId) return "Bot";
+      return names[id] ? escapeHtml(names[id]) : hexId(id);
+    }
+    var list = ((payload && payload.events) || []).filter(function (ev) {
+      return ev && ev.line_class === "tr" && ev.tr_key;
+    });
+    list.sort(function (a, b) {
+      return (b.ts || 0) - (a.ts || 0);
+    });
+    var now = Date.now() / 1000;
+    var rows = list.map(function (ev) {
+      var stand = ev.tr_complete
+        ? "vollständig"
+        : ev.tr_reply
+          ? "Rückweg teils"
+          : "Teilstrecke";
+      var weg = ev.tr_mqtt ? 'Funk + <span class="lb-via-mqtt">MQTT</span>' : "Funk";
+      if (ev.tr_gap) weg += " · Lücke";
+      var seen = (ev.tr_sources || [])
+        .map(function (s) {
+          return s === "mqtt" ? '<span class="lb-via-mqtt">MQTT</span>' : "Funk";
+        })
+        .join(" + ");
+      seen += " ×" + (Number(ev.tr_parts) || 1);
+      return (
+        '<tr><td><span class="lb-tr-swatch" style="border-top-color:' + trColor(ev.tr_color) + '"></span></td>' +
+        "<td>" + label(ev.from_id) + " → " + label(ev.to_id) +
+        // Dieselbe Strecke mehrfach geprüft: gezeigt wird die neueste, die Zahl nennt alle im Fenster
+        (ev.tr_repeats > 1
+          ? ' <span class="lb-unpos-long" title="' + ev.tr_repeats +
+            ' Traceroutes im Fenster, gezeigt wird die neueste">' + ev.tr_repeats + "×</span>"
+          : "") +
+        "</td>" +
+        "<td>" + stand + "</td>" +
+        "<td>" + weg + "</td>" +
+        "<td>" + seen + "</td>" +
+        "<td>vor " + ageText(Math.max(0, now - (ev.ts || now))) + "</td></tr>"
+      );
+    });
+    trBody.innerHTML = rows.join("");
+    if (trEmpty) trEmpty.hidden = list.length > 0;
+    if (trTable) trTable.hidden = list.length === 0;
+    if (trCount) trCount.textContent = String(list.length);
+  }
+
   function ageText(sec) {
     if (sec < 60) return "<1 min";
     var m = Math.floor(sec / 60);
@@ -1411,6 +1595,10 @@
       " · " +
       miss +
       " Pakete ohne Standort";
+    var ml = s.mqtt_listener;
+    if (ml && ml.enabled) {
+      statusEl.textContent += ml.connected ? " · MQTT-Mithörer verbunden" : " · MQTT-Mithörer getrennt";
+    }
   }
 
   function queryUrl() {
@@ -1892,6 +2080,7 @@
         state.payload = data;
         updateStatus(data);
         renderUnpositioned(data);
+        renderTraceroutes(data);
         syncBasemap(data);
       })
       .catch(function () {

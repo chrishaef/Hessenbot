@@ -568,6 +568,27 @@ retentionIntervalSeconds = 3600
 # Drop nodes not heard for this many days (clamped 1–3650).
 nodeRetainDays = 30
 
+[mqttListener]
+# Eigener, rein lesender MQTT-Zugang des Bots für Traceroutes im Lagebild.
+# Hintergrund: Der Funk-Node reicht dem Bot nur Broadcasts und Pakete an den Bot weiter.
+# Traceroutes zwischen fremden Nodes sieht der Bot nur, wenn er den Broker selbst abonniert.
+# Braucht [meshStore] enabled = True. Der Bot sendet darüber nichts.
+enabled = False
+# True: Broker, Zugang und Root-Topic vom Funk-Node übernehmen (dessen MQTT-Modul),
+# soweit die Felder unten leer sind.
+fromNode = True
+# Eigene Angaben (leer = vom Funk-Node). Echte Zugangsdaten nur in config.ini / ACP.
+host =
+port =
+username =
+# Env HESSENBOT_MQTT_LISTENER_PASSWORD überschreibt das Passwort.
+password =
+tls = False
+# Topic-Wurzel vor /2/e/…, z. B. msh/EU_868
+rootTopic =
+# Leer = automatisch. Nur setzen, wenn der Broker eine bestimmte Client-ID verlangt.
+clientId =
+
 [lagebild]
 # Portal Lagebild page + API. True shows Nav/Route (empty until meshStore enabled).
 enabled = True

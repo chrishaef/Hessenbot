@@ -2155,6 +2155,13 @@ async def main():
                 start_from_settings(my_settings)
             except Exception as e:
                 logger.debug(f"System: mesh_store start failed: {e}")
+            try:
+                # Eigener lesender MQTT-Zugang für Traceroutes (nur wenn [mqttListener] an)
+                from modules import mqtt_listener
+
+                mqtt_listener.start_from_settings(my_settings)
+            except Exception as e:
+                logger.debug(f"System: mqtt_listener start failed: {e}")
         # Create core tasks
         tasks.append(asyncio.create_task(start_rx(), name="mesh_rx"))
         tasks.append(asyncio.create_task(watchdog(), name="watchdog"))

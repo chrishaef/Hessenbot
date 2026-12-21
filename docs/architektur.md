@@ -90,6 +90,7 @@ Vollständige Modul-Tabelle: [modules/README.md](../modules/README.md).
 | Radio-Daemon | `meshtasticd` | OBS Debian, TCP 4403 |
 | ACP-User | SQLite | `data/web_admin_users.db` |
 | Mesh-Store / Diagnose | CLI `sqlite3` (apt) | Backups z. B. `sqlite3 data/mesh_store.db ".backup …"` |
+| MQTT-Mithörer | `paho-mqtt`, `cryptography` | nur für `[mqttListener]`; fehlen sie, bleibt der Mithörer aus |
 | Container | Docker / Compose | optional, siehe `Dockerfile` |
 
 Abhängigkeiten: [`requirements.txt`](../requirements.txt). Pinning erfolgt über die installierte Umgebung, nicht über Lockfile.
@@ -139,3 +140,4 @@ Auth Service-API: `Authorization: Bearer <token>` oder `X-Api-Token`. Rate-Limit
 - Antworten werden in ~160-Zeichen-Chunks gesendet (`splitDelay`).
 - DM-Zustellung: optional `wantAckOnDm`; BBS-DM mit Lesebestätigung und Mesh-ACK-Tracking.
 - Traceroute: globale Warteschlange, Ergebnis per DM.
+- Was der Bot vom Mesh sieht: Der Funk-Node reicht über die Geräteschnittstelle nur Broadcasts und Pakete an den Bot weiter, auch wenn er selbst am MQTT-Broker hängt. Für Traceroutes zwischen fremden Nodes abonniert `modules/mqtt_listener.py` den Broker direkt (nur lesend, `[mqttListener]`). Auf MQTT lädt jedes Gateway jedes Paket hoch, das es über Funk empfängt und entschlüsseln kann, dazu seine eigenen; Pakete aus MQTT lädt die Firmware nicht erneut hoch. Der Bot sieht damit alles, was irgendein Gateway hört. Eine Traceroute erscheint dort als mehrere Zwischenstände, je hörendem Gateway einer. Mit MQTT-Verschlüsselung steht das Gateway selbst nicht in der Route; der Mithörer ergänzt den Empfang aus `gateway_id` und `rx_snr` (`apply_gateway_reception`). `modules/lagebild_lines.py` setzt sie über die Paket-ID der Anfrage zusammen (`build_tr_sessions`) und liefert die zeichenbaren Teilstrecken (`tr_session_segments`).

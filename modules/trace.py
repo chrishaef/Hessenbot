@@ -261,11 +261,18 @@ def _lookup_recent_path_id(
         lo = center - float(window_s)
         hi = center + float(window_s)
         dest = int(dest_id)
+        # Nur Beobachtungen des eigenen Funk-Nodes: Zwischenstände vom MQTT-Mithörer
+        # (source='mqtt', ab Schema v8) sind Teilstrecken und gehören nicht in die Job-Historie.
+        has_source = any(
+            str(r[1]) == "source"
+            for r in conn.execute("PRAGMA table_info(traceroute_paths)").fetchall()
+        )
+        source_clause = "AND source = 'radio'" if has_source else ""
         rows = conn.execute(
-            """
+            f"""
             SELECT id, from_id, to_id, route_json, route_back_json, ts
             FROM traceroute_paths
-            WHERE ts >= ? AND ts <= ? AND (from_id = ? OR to_id = ?)
+            WHERE ts >= ? AND ts <= ? AND (from_id = ? OR to_id = ?) {source_clause}
             ORDER BY ts DESC
             LIMIT 40
             """,
