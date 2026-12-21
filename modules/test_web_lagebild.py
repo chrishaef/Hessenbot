@@ -862,6 +862,7 @@ class LagebildDualPathDisplayTests(unittest.TestCase):
                 to_id=99,
                 port="TRACEROUTE",
                 via_mqtt=0,
+                packet_id=9301,
             )
         )
         self.store.enqueue_traceroute(
@@ -873,6 +874,8 @@ class LagebildDualPathDisplayTests(unittest.TestCase):
                 route_back_json="[5]",
                 snr_towards_json="[12,8,16]",
                 snr_back_json="[16,12]",
+                packet_id=9301,
+                request_id=9300,
             )
         )
         for nid in (5, 8):
@@ -928,6 +931,7 @@ class LagebildDualPathDisplayTests(unittest.TestCase):
                 via_mqtt=0,
                 from_lat=50.12,
                 from_lon=8.68,
+                packet_id=9302,
             )
         )
         self.store.enqueue_traceroute(
@@ -938,6 +942,8 @@ class LagebildDualPathDisplayTests(unittest.TestCase):
                 route_json="[23]",
                 route_back_json="[]",
                 snr_towards_json="[8,12]",
+                packet_id=9302,
+                request_id=0,
             )
         )
         time.sleep(0.2)
@@ -1006,7 +1012,9 @@ class LagebildDualPathDisplayTests(unittest.TestCase):
             )
         )
         self.store.enqueue_observation(
-            ObservationRecord(ts=now - 200, from_id=8, to_id=99, port="TRACEROUTE", via_mqtt=0)
+            ObservationRecord(
+                ts=now - 200, from_id=8, to_id=99, port="TRACEROUTE", via_mqtt=0, packet_id=9304
+            )
         )
         self.store.enqueue_traceroute(
             TracerouteRecord(
@@ -1016,6 +1024,8 @@ class LagebildDualPathDisplayTests(unittest.TestCase):
                 route_json="[5]",
                 route_back_json="[]",
                 snr_towards_json="[8,12]",
+                packet_id=9304,
+                request_id=9303,
             )
         )
         for i in range(200):
@@ -1050,6 +1060,8 @@ class LagebildDualPathDisplayTests(unittest.TestCase):
                     to_id=8,
                     route_json="[]",
                     route_back_json="[]",
+                    packet_id=9400 + i,
+                    request_id=0,
                 )
             )
         time.sleep(0.4)
@@ -1102,7 +1114,9 @@ class LagebildDualPathDisplayTests(unittest.TestCase):
             )
         )
         self.store.enqueue_observation(
-            ObservationRecord(ts=now, from_id=8, to_id=99, port="TRACEROUTE", via_mqtt=0)
+            ObservationRecord(
+                ts=now, from_id=8, to_id=99, port="TRACEROUTE", via_mqtt=0, packet_id=9306
+            )
         )
         self.store.enqueue_traceroute(
             TracerouteRecord(
@@ -1112,6 +1126,8 @@ class LagebildDualPathDisplayTests(unittest.TestCase):
                 route_json="[5]",
                 route_back_json="[]",
                 snr_towards_json="[8,12]",
+                packet_id=9306,
+                request_id=9305,
             )
         )
         time.sleep(0.15)
@@ -1187,7 +1203,9 @@ class LagebildDualPathDisplayTests(unittest.TestCase):
         }
         self._seed_chris_nodes(now)
         self.store.enqueue_observation(
-            ObservationRecord(ts=now - 1, from_id=bot, to_id=rhp4, port="TRACEROUTE", via_mqtt=0)
+            ObservationRecord(
+                ts=now - 1, from_id=bot, to_id=rhp4, port="TRACEROUTE", via_mqtt=0, packet_id=9310
+            )
         )
         self.store.enqueue_traceroute(
             TracerouteRecord(
@@ -1196,10 +1214,14 @@ class LagebildDualPathDisplayTests(unittest.TestCase):
                 to_id=rhp4,
                 route_json=f"[{bs1},{mhr7}]",
                 route_back_json="[]",
+                packet_id=9310,
+                request_id=0,
             )
         )
         self.store.enqueue_observation(
-            ObservationRecord(ts=now, from_id=rhp4, to_id=bot, port="TRACEROUTE", via_mqtt=0)
+            ObservationRecord(
+                ts=now, from_id=rhp4, to_id=bot, port="TRACEROUTE", via_mqtt=0, packet_id=9311
+            )
         )
         self.store.enqueue_traceroute(
             TracerouteRecord(
@@ -1210,6 +1232,8 @@ class LagebildDualPathDisplayTests(unittest.TestCase):
                 route_back_json=f"[{mhr7},{bs1}]",
                 snr_towards_json="[12,8,16]",
                 snr_back_json="[16,8,12]",
+                packet_id=9311,
+                request_id=9310,
             )
         )
         self.store.enqueue_observation(
@@ -1272,6 +1296,8 @@ class LagebildDualPathDisplayTests(unittest.TestCase):
                 route_back_json=f"[{mhr7},{bs1}]",
                 snr_towards_json="[12,8,16]",
                 snr_back_json="[16,8,12]",
+                packet_id=9313,
+                request_id=9312,
             )
         )
         for nid in (bs1, mhr7, rhp4):
@@ -1299,6 +1325,8 @@ class LagebildDualPathDisplayTests(unittest.TestCase):
                 route_back_json=f"[{alt}]",
                 snr_towards_json="[12,8,16]",
                 snr_back_json="[16,12]",
+                packet_id=9315,
+                request_id=9314,
             )
         )
         for nid in (bs1, mhr7, rhp4, alt):
@@ -1370,6 +1398,8 @@ class LagebildDualPathDisplayTests(unittest.TestCase):
                 to_id=vm,
                 route_json="[]",
                 route_back_json="[]",
+                packet_id=9001,
+                request_id=0,
             )
         )
         self.store.enqueue_observation(
@@ -1392,6 +1422,8 @@ class LagebildDualPathDisplayTests(unittest.TestCase):
                 route_back_json=f"[{vm02},{mhr7},{n3060}]",
                 snr_towards_json=snr_t,
                 snr_back_json=snr_b,
+                packet_id=9002,
+                request_id=9001,
             )
         )
         for nid, *_rest in nodes:
@@ -1509,6 +1541,8 @@ class LagebildDualPathDisplayTests(unittest.TestCase):
                 to_id=dest,
                 route_json="[]",
                 route_back_json="[]",
+                packet_id=9201,
+                request_id=0,
             )
         )
         self._wait_rows("SELECT COUNT(*) FROM traceroute_paths", min_count=1)
@@ -1547,6 +1581,8 @@ class LagebildDualPathDisplayTests(unittest.TestCase):
                 route_json=f"[{hop}]",
                 route_back_json="[]",
                 snr_towards_json="[12,8]",
+                packet_id=9230,
+                request_id=0,
             )
         )
         for nid in (hop, dest):
@@ -1590,7 +1626,13 @@ class LagebildDualPathDisplayTests(unittest.TestCase):
         )
         self.store.enqueue_traceroute(
             TracerouteRecord(
-                ts=now - 2, from_id=bot, to_id=dest, route_json="[]", route_back_json="[]"
+                ts=now - 2,
+                from_id=bot,
+                to_id=dest,
+                route_json="[]",
+                route_back_json="[]",
+                packet_id=9210,
+                request_id=0,
             )
         )
         self._wait_rows("SELECT COUNT(*) FROM traceroute_paths", min_count=1)
@@ -1616,6 +1658,8 @@ class LagebildDualPathDisplayTests(unittest.TestCase):
                 route_back_json=f"[{hop}]",
                 snr_towards_json="[8,12]",
                 snr_back_json="[12,8]",
+                packet_id=9211,
+                request_id=9210,
             )
         )
         for nid in (hop, dest):
@@ -1667,6 +1711,8 @@ class LagebildDualPathDisplayTests(unittest.TestCase):
                 to_id=dest,
                 route_json="[]",
                 route_back_json="[]",
+                packet_id=9220,
+                request_id=0,
             )
         )
         self._wait_rows("SELECT COUNT(*) FROM traceroute_paths", min_count=1)
@@ -1691,13 +1737,25 @@ class LagebildDualPathDisplayTests(unittest.TestCase):
                 )
             )
         self.store.enqueue_observation(
-            ObservationRecord(ts=now - 1, from_id=bot, to_id=dest, port="TRACEROUTE", via_mqtt=0)
+            ObservationRecord(
+                ts=now - 1, from_id=bot, to_id=dest, port="TRACEROUTE", via_mqtt=0, packet_id=9240
+            )
         )
         self.store.enqueue_traceroute(
-            TracerouteRecord(ts=now - 1, from_id=bot, to_id=dest, route_json="[]", route_back_json="[]")
+            TracerouteRecord(
+                ts=now - 1,
+                from_id=bot,
+                to_id=dest,
+                route_json="[]",
+                route_back_json="[]",
+                packet_id=9240,
+                request_id=0,
+            )
         )
         self.store.enqueue_observation(
-            ObservationRecord(ts=now, from_id=dest, to_id=bot, port="TRACEROUTE", via_mqtt=0)
+            ObservationRecord(
+                ts=now, from_id=dest, to_id=bot, port="TRACEROUTE", via_mqtt=0, packet_id=9241
+            )
         )
         self.store.enqueue_traceroute(
             TracerouteRecord(
@@ -1708,6 +1766,8 @@ class LagebildDualPathDisplayTests(unittest.TestCase):
                 route_back_json=f"[{hop}]",
                 snr_towards_json="[8,12]",
                 snr_back_json="[12,8]",
+                packet_id=9241,
+                request_id=9240,
             )
         )
         for nid in (hop, dest):
@@ -1759,6 +1819,8 @@ class LagebildDualPathDisplayTests(unittest.TestCase):
                 route_back_json=f"[{hop}]",
                 snr_towards_json="[8,12]",
                 snr_back_json="[12,8]",
+                packet_id=9100,
+                request_id=9099,
             )
         )
         for nid in (peer, hop):

@@ -166,6 +166,22 @@ class DecodeTests(unittest.TestCase):
         self.assertIsNone(ml.decode_traceroute_envelope(b"\xff\x00garbage", self.KEYS))
         self.assertIsNone(ml.decode_traceroute_envelope(b"", self.KEYS))
 
+    def test_successful_non_traceroute_skips_remaining_keys(self) -> None:
+        text = make_envelope(from_id=0x11, to_id=0x99, packet_id=6, portnum=1)
+        keys = [("LongFast", ml.DEFAULT_PSK), ("Hessen", SECRET_KEY), ("Other", bytes(range(32)))]
+        with mock.patch.object(ml, "decrypt_payload", wraps=ml.decrypt_payload) as dec:
+            self.assertIsNone(ml.decode_traceroute_envelope(text, keys))
+            self.assertEqual(dec.call_count, 1)
+
+    def test_wrong_first_key_still_finds_traceroute(self) -> None:
+        payload = make_envelope(
+            from_id=0x11, to_id=0x99, packet_id=9, route=[0x22], key=SECRET_KEY,
+            channel="Hessen", gateway=0x22,
+        )
+        keys = [("Other", bytes(reversed(range(32)))), ("Hessen", SECRET_KEY)]
+        snap = ml.decode_traceroute_envelope(payload, keys)
+        self.assertEqual(snap["route"], [0x22])
+
     def test_unencrypted_uplink(self) -> None:
         # Ohne MQTT-Verschlüsselung lädt das Gateway den selbst fortgeschriebenen Stand hoch
         payload = make_envelope(from_id=0x11, to_id=0x99, packet_id=8, route=[0x22], snr_towards=[40], key=None, gateway=0x22)
@@ -433,6 +449,37 @@ class ConnectionTests(unittest.TestCase):
             (cfg["host"], cfg["username"], cfg["root"]),
             (ml.FIRMWARE_DEFAULT_HOST, ml.FIRMWARE_DEFAULT_USER, ml.FIRMWARE_DEFAULT_ROOT),
         )
+
+    def tearDown(self) -> None:
+        ml.stop()
+
+    def test_retry_after_reconnect_starts_from_node_when_not_running(self) -> None:
+        ml.stop()
+        started: list = []
+
+        def fake_start(settings=None):
+            started.append(settings)
+            return object()
+
+        st = self.settings()
+        with mock.patch.object(ml, "start_from_settings", side_effect=fake_start):
+            ml.retry_after_interface_reconnect(st)
+        self.assertEqual(started, [st])
+
+    def test_retry_after_reconnect_skips_when_running_or_not_from_node(self) -> None:
+        started: list = []
+
+        def fake_start(settings=None):
+            started.append(settings)
+            return object()
+
+        ml._listener = SimpleNamespace(stop=lambda: None)
+        with mock.patch.object(ml, "start_from_settings", side_effect=fake_start):
+            ml.retry_after_interface_reconnect(self.settings())
+            ml._listener = None
+            ml.retry_after_interface_reconnect(self.settings(mqtt_listener_from_node=False))
+            ml.retry_after_interface_reconnect(self.settings(mqtt_listener_enabled=False))
+        self.assertEqual(started, [])
 
     def test_enabled_needs_mesh_store_and_status_hides_credentials(self) -> None:
         self.assertTrue(ml.is_enabled(self.settings()))

@@ -181,8 +181,13 @@ def _decode_data(packet: Any, keys: Iterable[Tuple[str, bytes]], channel_id: str
             continue
         # Nur Traceroutes zählen. Ein falscher Schlüssel ergibt Zufallsbytes, die sich nur
         # sehr selten als Traceroute lesen lassen; andere Pakettypen interessieren hier nicht.
-        if int(data.portnum) == TRACEROUTE_PORTNUM:
+        port = int(data.portnum)
+        if port == TRACEROUTE_PORTNUM:
             return data
+        # Erfolgreich mit diesem Schlüssel geöffnet und kein Traceroute: restliche
+        # Kanalschlüssel nicht mehr durchprobieren.
+        if port != 0:
+            return None
     return None
 
 
@@ -597,6 +602,22 @@ def start_from_settings(settings: Any = None) -> Optional[MqttTracerouteListener
             return None
         _listener = listener
         return listener
+
+
+def retry_after_interface_reconnect(settings: Any = None) -> None:
+    """Nach Interface-Reconnect den Mithörer starten, wenn ``fromNode`` an ist und er nicht läuft.
+
+    Beim Boot kann ``resolve_connection`` ohne eigenen Host ``None`` liefern, solange das
+    Funk-Interface noch fehlt. Der Watchdog-Reconnect holt den Start nach.
+    """
+    st = settings or _settings()
+    if not bool(getattr(st, "mqtt_listener_from_node", True)):
+        return
+    if _listener is not None:
+        return
+    if not is_enabled(st):
+        return
+    start_from_settings(st)
 
 
 def apply_settings(settings: Any = None) -> None:

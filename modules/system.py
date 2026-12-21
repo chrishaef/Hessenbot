@@ -4468,6 +4468,12 @@ async def retry_interface(nodeID):
             host_hint = f" @ {h}:{p}"
         logger.info(f"System: Interface{nodeID} reconnected{host_hint}")
         _ndb.populate_from_interface(globals().get(f"interface{nodeID}"))
+        try:
+            from modules import mqtt_listener
+
+            mqtt_listener.retry_after_interface_reconnect()
+        except Exception as e:
+            logger.debug(f"System: mqtt_listener reconnect retry failed: {e}")
     except Exception as e:
         logger.error(f"System: Error reopening interface{nodeID}: {e}")
         globals()[f"retry_int{nodeID}"] = True
