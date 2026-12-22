@@ -218,6 +218,27 @@ MIGRATIONS: List[str] = [
         value INTEGER NOT NULL
     );
     """,
+    # ---- Version 2: Kanal-Übersicht, Onlinequellen im selben Modell ---------
+    """
+    -- Welche Quelle in welchem Kanal ausgespielt wird (ein Eintrag = Haken gesetzt)
+    CREATE TABLE channel_routes (
+        channel INTEGER NOT NULL,
+        source TEXT NOT NULL,
+        PRIMARY KEY (channel, source)
+    );
+    -- auto = 1: im Modus automatic ohne Freigabe senden
+    CREATE TABLE channel_settings (
+        channel INTEGER PRIMARY KEY,
+        auto INTEGER NOT NULL DEFAULT 0
+    );
+    -- Hash des Inhalts einer Onlinewarnung: erkennt, ob eine Abfrage etwas Neues bringt
+    ALTER TABLE source_warnings ADD COLUMN content_sha256 TEXT;
+    -- Zeitpunkt der Herausgabe bzw. des Empfangs dieser Fassung
+    ALTER TABLE source_warnings ADD COLUMN issued_at TEXT;
+    -- Onlinewarnungen stehen ab jetzt wie DAB+-Warnungen in source_warnings
+    DROP TABLE online_warnings;
+    DELETE FROM correlations WHERE other_kind = 'online';
+    """,
 ]
 
 SCHEMA_VERSION = len(MIGRATIONS)

@@ -61,8 +61,9 @@ def marker_for(kind: str, test_status: str) -> str:
     return ""
 
 
-def prefix_for(short_id: str, kind: str, test_status: str, partial: bool = False) -> str:
-    head = f"{SOURCE_LABEL} {short_id}"
+def prefix_for(short_id: str, kind: str, test_status: str, partial: bool = False,
+               source: str = SOURCE_LABEL) -> str:
+    head = f"{source} {short_id}"
     if partial:
         head += " Teilinfo"
     return f"{head}: {marker_for(kind, test_status)}"
@@ -86,20 +87,20 @@ class Built:
 
 
 def build(short_id: str, kind: str, test_status: str, original_text: Optional[str], area_label: str,
-          max_bytes: int = 200) -> Built:
+          max_bytes: int = 200, source: str = SOURCE_LABEL) -> Built:
     """Funknachricht im Budget. Ohne Text gibt es keine Nachricht."""
     body = normalize_text(original_text)
     if not body:
         return Built(reasons=["no_text"])
     area = f"{area_label}: " if area_label else ""
-    full = f"{prefix_for(short_id, kind, test_status)}{area}{body}"
+    full = f"{prefix_for(short_id, kind, test_status, source=source)}{area}{body}"
     if utf8_len(full) <= max_bytes:
         return Built(text=full, bytes=utf8_len(full), complete=True)
 
     # Zu lang: ganze Sätze behalten, solange sie passen.
     sentences = split_sentences(body)
     tail = f" Volltext: !warning {short_id}"
-    head = f"{prefix_for(short_id, kind, test_status, partial=True)}{area}"
+    head = f"{prefix_for(short_id, kind, test_status, partial=True, source=source)}{area}"
     kept: List[str] = []
     for sentence in sentences:
         attempt = head + " ".join(kept + [sentence]) + tail
@@ -128,7 +129,8 @@ def build_signal_info(short_id: str, test_status: str, area_label: str, max_byte
     return Built(text=text, bytes=utf8_len(text), complete=True, reasons=["signal_info"])
 
 
-def check_manual_text(text: str, short_id: str, kind: str, test_status: str, max_bytes: int = 200) -> List[str]:
+def check_manual_text(text: str, short_id: str, kind: str, test_status: str, max_bytes: int = 200,
+                      source: str = SOURCE_LABEL) -> List[str]:
     """Prüfung eines vom Betreiber bearbeiteten Textes. Leer = zulässig.
 
     Quelle, Kurz-ID und Kennzeichnung (Test, Update, Entwarnung) lassen sich
@@ -140,8 +142,8 @@ def check_manual_text(text: str, short_id: str, kind: str, test_status: str, max
         return ["Text ist leer"]
     if utf8_len(text) > max_bytes:
         problems.append(f"{utf8_len(text)} Byte, erlaubt sind {max_bytes}")
-    if not (text.startswith(f"{SOURCE_LABEL} {short_id}:") or text.startswith(f"{SOURCE_LABEL} {short_id} Teilinfo:")):
-        problems.append(f"Text muss mit „{SOURCE_LABEL} {short_id}:“ beginnen")
+    if not (text.startswith(f"{source} {short_id}:") or text.startswith(f"{source} {short_id} Teilinfo:")):
+        problems.append(f"Text muss mit „{source} {short_id}:“ beginnen")
     marker = marker_for(kind, test_status).strip()
     if marker and marker not in text:
         problems.append(f"Kennzeichnung „{marker}“ fehlt")

@@ -326,6 +326,12 @@ def _sections() -> List[CommandSection]:
                     enabled=lambda: getattr(st, "warn_enabled", False),
                 ),
                 _cmd(
+                    f"{p}warning <Kreis>",
+                    "Warnungen für einen ganzen Kreis: !warning Wetteraukreis · !warning Kreis Offenbach · "
+                    "!warning Landkreis Kassel.",
+                    enabled=lambda: getattr(st, "warn_enabled", False),
+                ),
+                _cmd(
                     f"{p}dealert",
                     "Aktive NINA/Katwarn/DWD-Warnungen für ganz Hessen (alle Kreise), "
                     "ohne Node-GPS und ohne Bot-Position. Gleiche Titel werden zusammengefasst.",

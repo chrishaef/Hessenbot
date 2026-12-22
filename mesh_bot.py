@@ -629,6 +629,15 @@ def handle_warning(message_from_id, deviceID, channel_number, isDM, message=""):
         local = warn_bridge.warning_command(message, isDM)
         if local is not None:
             return local
+        # !warning Wetteraukreis · !warning Kreis Offenbach
+        district_parts = warn_bridge.district_reply(message, isDM)
+        if district_parts:
+            dest = message_from_id if my_settings.useDMForResponse or isDM else 0
+            for i, part in enumerate(district_parts):
+                if i:
+                    time.sleep(my_settings.splitDelay)
+                send_message(part, channel_number, dest, deviceID)
+            return ""
     if not my_settings.enableDEalerts and not local_store:
         return "🤖NINA/Warnung Bund ist in der Konfiguration deaktiviert."
 

@@ -1,4 +1,4 @@
-"""Sendekandidaten, Betriebsmodi, Freigabe und Sendewarteschlange.
+"""Sendekandidaten, Kanal-Übersicht, Betriebsmodi, Freigabe und Sendewarteschlange.
 
 Zustände eines Kandidaten:
 
@@ -13,8 +13,10 @@ Zustände eines Kandidaten:
   superseded             durch neueren Stand ersetzt
   cancelled              vom Betreiber verworfen
 
-Eine Quelle kann nie einen Sendebefehl geben: Über jede Aussendung entscheidet
-diese Schicht anhand des Betriebsmodus und der Regeln unten.
+Die Kanal-Übersicht legt fest, welche Quelle in welchem Kanal ausgespielt wird
+(MoWaS, Katwarn, übrige NINA-Meldungen, DWD, DAB+, DAB+-Testwarnungen), und je
+Kanal, ob im Modus automatic ohne Freigabe gesendet wird. Eine Quelle kann nie
+einen Sendebefehl geben: Über jede Aussendung entscheidet diese Schicht.
 """
 
 from __future__ import annotations
@@ -23,10 +25,10 @@ import json
 import logging
 import threading
 from datetime import timedelta
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, Iterable, List, Optional, Set
 
-from . import geo, message
-from .config import HubConfig
+from . import TRANSPORT_ONLINE, geo, message
+from .config import ROUTE_KEYS, SOURCE_DAB, SOURCE_DAB_TEST, HubConfig, online_source_key
 from .db import Store
 from .util import age_seconds, canonical_json, iso, now_iso, now_utc, sha256_hex, utf8_len
 
@@ -39,15 +41,23 @@ OPEN_STATES = ("shadow", "candidate", "held", "approved", "failed")
 SendFn = Callable[[str, int, int, list], bool]
 
 
+def source_key(sw: dict) -> str:
+    """Spalte der Kanal-Übersicht, unter der eine Warninstanz läuft."""
+    if sw.get("transport") == TRANSPORT_ONLINE:
+        return online_source_key(sw.get("gateway_id") or "")
+    return SOURCE_DAB_TEST if sw.get("test_status") == "test" else SOURCE_DAB
+
+
 class Dispatcher:
     def __init__(self, store: Store, config: HubConfig, area_label: Optional[Callable[[dict], str]] = None,
                  gate: Optional[Callable[[], bool]] = None) -> None:
         self.store = store
         self.config = config
-        self.area_label = area_label or (lambda sw: "")
+        self.area_label = area_label or (lambda sw, compact=False: "")
         # gate: zusätzliche Bedingung von außen (z. B. "diese Instanz ist die handelnde im Cluster")
         self.gate = gate
         self._send_lock = threading.Lock()
+        self.seed_routes()
 
     # ------------------------------------------------------------ Schalter
 
@@ -59,22 +69,92 @@ class Dispatcher:
             self.store.set_meta("dispatch_blocked", "1" if blocked else "0")
             self.store.audit(actor, "dispatch_blocked" if blocked else "dispatch_unblocked")
 
+    # ------------------------------------------------------------ Kanal-Übersicht
+
+    def seed_routes(self) -> None:
+        """Beim ersten Start die Übersicht aus config.ini vorbelegen (channels, testChannel)."""
+        if self.store.get_meta("routes_seeded") == "1":
+            return
+        with self.store.tx():
+            for channel in self.config.channels:
+                self.store.execute(
+                    "INSERT OR IGNORE INTO channel_routes (channel, source) VALUES (?, ?)", (channel, SOURCE_DAB))
+                self.store.execute(
+                    "INSERT OR IGNORE INTO channel_settings (channel, auto) VALUES (?, 1)", (channel,))
+            if self.config.test_channel is not None:
+                self.store.execute(
+                    "INSERT OR IGNORE INTO channel_routes (channel, source) VALUES (?, ?)",
+                    (self.config.test_channel, SOURCE_DAB_TEST))
+            self.store.set_meta("routes_seeded", "1")
+
+    def routes(self) -> Dict[int, Set[str]]:
+        out: Dict[int, Set[str]] = {}
+        for row in self.store.all("SELECT channel, source FROM channel_routes ORDER BY channel"):
+            out.setdefault(row["channel"], set()).add(row["source"])
+        return out
+
+    def autos(self) -> Set[int]:
+        return {r["channel"] for r in self.store.all("SELECT channel FROM channel_settings WHERE auto = 1")}
+
+    def routed_sources(self) -> Set[str]:
+        return {r["source"] for r in self.store.all("SELECT DISTINCT source FROM channel_routes")}
+
+    def channels_for(self, key: str) -> List[int]:
+        return [r["channel"] for r in self.store.all(
+            "SELECT channel FROM channel_routes WHERE source = ? ORDER BY channel", (key,))]
+
+    def save_routes(self, matrix: Dict[int, Iterable[str]], autos: Iterable[int], actor: str) -> None:
+        """Die Übersicht vollständig ersetzen. matrix: Kanal → angehakte Quellen."""
+        clean = {int(ch): sorted({s for s in sources if s in ROUTE_KEYS}) for ch, sources in matrix.items()}
+        auto_set = {int(ch) for ch in autos}
+        with self.store.tx():
+            self.store.execute("DELETE FROM channel_routes")
+            self.store.execute("DELETE FROM channel_settings")
+            for channel, sources in clean.items():
+                if not 0 <= channel <= 7:
+                    continue
+                for source in sources:
+                    self.store.execute(
+                        "INSERT INTO channel_routes (channel, source) VALUES (?, ?)", (channel, source))
+                if channel in auto_set:
+                    self.store.execute(
+                        "INSERT INTO channel_settings (channel, auto) VALUES (?, 1)", (channel,))
+            self.store.set_meta("routes_seeded", "1")
+            self.store.audit(actor, "routes_saved", "", {"routes": {str(k): v for k, v in clean.items() if v},
+                                                        "auto": sorted(auto_set)})
+
     # ------------------------------------------------------------ Bewertung
 
+    def _text(self, sw: dict) -> Optional[str]:
+        """Text, aus dem die Funknachricht entsteht (Onlinewarnung: die amtliche Überschrift)."""
+        return sw.get("headline") if sw.get("transport") == TRANSPORT_ONLINE else sw.get("text")
+
+    def _source(self, sw: dict) -> str:
+        if sw.get("transport") == TRANSPORT_ONLINE:
+            return sw.get("gateway_id") or "NINA"
+        return message.SOURCE_LABEL
+
     def _facts(self, sw: dict) -> str:
-        """Hash der amtlichen Fakten. Gleicher Hash = nichts Neues zu senden."""
+        """Hash der amtlichen Fakten. Gleicher Hash = nichts Neues zu senden.
+
+        Wetterwarnungen des DWD wandern von Kreis zu Kreis. Damit nicht jede
+        Verschiebung eine neue Funknachricht auslöst, zählt bei ihnen das Gebiet
+        nicht zu den Fakten: je Warnlage gibt es eine Meldung.
+        """
+        weather = sw.get("transport") == TRANSPORT_ONLINE and online_source_key(sw.get("gateway_id") or "") == "dwd"
         return sha256_hex(canonical_json([
             "all_clear" if sw["kind"] == "all_clear" else "alert",
             sw["test_status"],
-            message.normalize_text(sw["text"]),
-            json.loads(sw["area_codes"] or "[]"),
-            sw["area_scope"],
+            message.normalize_text(self._text(sw)),
+            [] if weather else json.loads(sw["area_codes"] or "[]"),
+            "weather" if weather else sw["area_scope"],
         ]))
 
     def _channels(self, sw: dict) -> List[int]:
-        if sw["test_status"] == "test":
-            return [self.config.test_channel] if self.config.test_channel is not None else [-1]
-        return list(self.config.channels) or [-1]
+        channels = self.channels_for(source_key(sw))
+        if channels or sw.get("transport") == TRANSPORT_ONLINE:
+            return channels
+        return [-1]  # DAB+ ohne Kanal: Kandidat zum Vergleich, nicht sendbar
 
     def _blockers(self, sw: dict, built_reasons: List[str], complete: bool, channel: int) -> List[str]:
         """Gründe, aus denen ein Kandidat nicht automatisch freigegeben wird."""
@@ -102,31 +182,56 @@ class Dispatcher:
             out.append("critical_omission")
         if sw["time_quality"] == "uncertain":
             out.append("time_uncertain")
-        age = age_seconds(sw["last_observed_at"])
+        age = age_seconds(sw.get("issued_at") or sw["last_observed_at"])
         if age is None or age > cfg.max_age_min * 60:
             out.append("stale_event")
         elif age < -300:
             out.append("time_in_future")
         if channel < 0:
             out.append("no_channel")
-        correlations = self.store.all(
-            "SELECT c.*, o.broadcast_at FROM correlations c LEFT JOIN online_warnings o"
-            " ON c.other_kind = 'online' AND o.id = c.other_id WHERE c.source_warning_id = ?", (sw["id"],)
-        )
-        if any(c["state"] == "confirmed" and c["broadcast_at"] for c in correlations):
-            out.append("already_broadcast_online")
+        # Dieselbe Warnung (sicher zugeordnet) ging in diesem Kanal schon über eine andere Quelle raus
+        if self.store.one(
+            "SELECT 1 FROM dispatch_candidates c JOIN source_warnings s ON s.id = c.source_warning_id"
+            " WHERE c.incident_id = ? AND c.channel = ? AND s.transport != ?"
+            f" AND c.state IN ({', '.join(repr(x) for x in SENT_STATES)})",
+            (sw["incident_id"], channel, sw["transport"]),
+        ):
+            out.append("already_sent_from_other_source")
+        correlations = self.store.all("SELECT * FROM correlations WHERE source_warning_id = ?", (sw["id"],))
+        for correlation in correlations:
+            if correlation["state"] == "confirmed" and self.store.one(
+                "SELECT 1 FROM dispatch_candidates WHERE incident_id = ? AND channel = ?"
+                f" AND state IN ({', '.join(repr(x) for x in SENT_STATES)})", (correlation["other_id"], channel),
+            ) and "already_sent_from_other_source" not in out:
+                out.append("already_sent_from_other_source")
         if cfg.duplicate_policy == "hold" and any(c["state"] == "possible" for c in correlations):
             out.append("possible_duplicate")
+        # Bestehende Sammel-Aussendung der Onlinewarnungen (deAlertAutoBroadcast) lief nach deren Eingang
+        legacy = self.store.get_meta("legacy_online_broadcast_at")
+        if legacy and sw["transport"] != TRANSPORT_ONLINE:
+            sibling = self.store.one(
+                "SELECT first_observed_at FROM source_warnings WHERE incident_id = ? AND transport = ?"
+                " ORDER BY id LIMIT 1", (sw["incident_id"], TRANSPORT_ONLINE))
+            if sibling and (sibling["first_observed_at"] or "") <= legacy:
+                out.append("already_broadcast_online")
         return out
 
-    def _state_for(self, sw: dict, blockers: List[str]) -> str:
+    def _state_for(self, sw: dict, blockers: List[str], channel: int) -> str:
         if sw["mode"] != "live":
             return "shadow"
         if self.config.mode == "shadow":
             return "candidate"
-        if self.config.mode == "automatic" and not blockers:
+        if self.config.mode == "automatic" and not blockers and channel in self.autos():
             return "approved"
         return "held"
+
+    def _reasons(self, sw: dict, base: List[str], blockers: List[str], state: str, channel: int) -> List[str]:
+        extra = []
+        if state == "shadow":
+            extra.append(f"mode_{sw['mode']}")
+        if state == "held" and self.config.mode == "automatic" and not blockers and channel not in self.autos():
+            extra.append("channel_manual")
+        return sorted(set(base + blockers + extra))
 
     def evaluate(self, sw_id: int) -> Optional[int]:
         """Sendekandidaten für den aktuellen Stand einer Warninstanz berechnen."""
@@ -137,40 +242,57 @@ class Dispatcher:
             sw = self.store.one("SELECT * FROM source_warnings WHERE id = ?", (sw_id,))
             if sw is None or sw["relevance"] == geo.OUTSIDE:
                 return None  # außerhalb der Zielregion: nur Archiv
-            if not sw["text"]:
+            text = self._text(sw)
+            if not text:
                 return None  # Signal ohne Text: nichts erfinden
             if sw["content_status"] == "partial" and not sw["ended_at"]:
                 return None  # Text läuft noch ein
+            channels = self._channels(sw)
+            if not channels:
+                return None  # Quelle ist in keinem Kanal angehakt
             incident = self.store.one("SELECT * FROM incidents WHERE id = ?", (sw["incident_id"],))
             facts = self._facts(sw)
             existing = self.store.all(
-                "SELECT * FROM dispatch_candidates WHERE incident_id = ? AND origin != 'signal_info'",
-                (incident["id"],),
+                "SELECT * FROM dispatch_candidates WHERE source_warning_id = ? AND origin != 'signal_info'",
+                (sw_id,),
             )
-            if any(c["facts_sha256"] == facts and c["origin"] == "builder"
-                   and c["state"] not in ("superseded", "cancelled") for c in existing):
-                return None  # gleiche Fakten (Wiederholung, zweites Gateway): nichts Neues
             sent_before = [c for c in existing if c["state"] in SENT_STATES]
-            if any(c["facts_sha256"] == facts for c in sent_before):
-                return None
+            # Dieselben Fakten einer anderen Warninstanz derselben Quelle (Wiederholung, zweites Gateway)
+            siblings = self.store.all(
+                "SELECT c.* FROM dispatch_candidates c JOIN source_warnings s ON s.id = c.source_warning_id"
+                " WHERE c.incident_id = ? AND c.source_warning_id != ? AND s.transport = ?"
+                " AND c.origin != 'signal_info'", (incident["id"], sw_id, sw["transport"]),
+            )
+            sent_before += [c for c in siblings if c["state"] in SENT_STATES]
             kind = sw["kind"] if sw["kind"] in ("alert", "update", "all_clear") else "alert"
-            if kind == "alert" and sent_before:
+            if kind == "alert" and any(c["facts_sha256"] != facts for c in sent_before):
                 kind = "update"  # Inhalt weicht von bereits Gesendetem ab
-            built = message.build(incident["short_id"], kind, sw["test_status"], sw["text"],
-                                  self.area_label(sw), cfg.max_bytes)
-            for old in existing:
+            built = message.build(incident["short_id"], kind, sw["test_status"], text, self.area_label(sw),
+                                  cfg.max_bytes, source=self._source(sw))
+            if not built.complete and sw["transport"] == TRANSPORT_ONLINE:
+                # Die Namen der Kreise passen nicht mehr: knappe Gebietsangabe statt gekürzter Überschrift
+                built = message.build(incident["short_id"], kind, sw["test_status"], text,
+                                      self.area_label(sw, True), cfg.max_bytes, source=self._source(sw))
+            for old in existing + siblings:
                 if old["state"] in OPEN_STATES and old["facts_sha256"] != facts:
                     self._set_state(old["id"], "superseded", ["newer_revision"])
             if not built.ok:
                 self.store.audit("system", "candidate_not_built", incident["short_id"], ", ".join(built.reasons))
                 return None
             first = None
-            for channel in self._channels(sw):
+            for channel in channels:
+                # Gleiche Fakten in diesem Kanal gab es schon (auch verworfen oder bearbeitet): nichts Neues.
+                # Ausnahme: Der Kanal war zwischendurch abgewählt.
+                same = [c for c in existing + siblings if c["facts_sha256"] == facts and c["channel"] == channel
+                        and c["origin"] in ("builder", "manual_edit")
+                        and "channel_unrouted" not in (c["reasons"] or "")]
+                if same or any(c["facts_sha256"] == facts and c["channel"] == channel for c in sent_before):
+                    continue
                 blockers = self._blockers(sw, built.reasons, built.complete, channel)
-                state = self._state_for(sw, blockers)
-                reasons = sorted(set(built.reasons + blockers + ([f"mode_{sw['mode']}"] if state == "shadow" else [])))
+                state = self._state_for(sw, blockers, channel)
                 candidate_id = self._insert(incident["id"], sw, kind, "builder", built.text, built.complete,
-                                            facts, channel, state, reasons,
+                                            facts, channel, state,
+                                            self._reasons(sw, built.reasons, blockers, state, channel),
                                             "policy:auto" if state == "approved" else None)
                 first = first or candidate_id
             return first
@@ -190,22 +312,22 @@ class Dispatcher:
             incident = self.store.one("SELECT * FROM incidents WHERE id = ?", (sw["incident_id"],))
             facts = self._facts(sw)
             existing = self.store.all("SELECT * FROM dispatch_candidates WHERE incident_id = ?", (incident["id"],))
-            sent_same = any(c["facts_sha256"] == facts and c["state"] in SENT_STATES for c in existing)
             kind = sw["kind"] if sw["kind"] in ("alert", "update", "all_clear") else "alert"
             label = self.area_label(sw)
             text = (message.prefix_for(incident["short_id"], kind, sw["test_status"])
                     + (f"{label}: " if label else "") + message.normalize_text(enrichment["summary"]))
             first = None
             for channel in self._channels(sw):
+                sent_same = any(c["facts_sha256"] == facts and c["channel"] == channel
+                                and c["state"] in SENT_STATES for c in existing)
                 blockers = self._blockers(sw, [], True, channel)
                 if enrichment["state"] == "review":
                     blockers.append("method_not_released")
                 if utf8_len(text) > cfg.max_bytes:
                     blockers.append("over_budget")
                 # Ein neuer Kurztext ohne neue amtliche Fakten löst keine zweite Funkmeldung aus.
-                state = "superseded" if sent_same else self._state_for(sw, blockers)
-                reasons = sorted(set(blockers + (["facts_already_sent"] if sent_same else [])
-                                     + ([f"mode_{sw['mode']}"] if state == "shadow" else [])))
+                state = "superseded" if sent_same else self._state_for(sw, blockers, channel)
+                reasons = self._reasons(sw, ["facts_already_sent"] if sent_same else [], blockers, state, channel)
                 candidate_id = self._insert(incident["id"], sw, kind, "enrichment", text, True, facts, channel,
                                             state, reasons, "policy:auto" if state == "approved" else None)
                 first = first or candidate_id
@@ -214,10 +336,20 @@ class Dispatcher:
     def _insert(self, incident_id: str, sw: dict, kind: str, origin: str, text: str, complete: bool, facts: str,
                 channel: int, state: str, reasons: List[str], approved_by: Optional[str]) -> Optional[int]:
         text_hash = sha256_hex(text)
-        key = "|".join([incident_id, origin, facts, text_hash, str(channel), str(self.config.interface)])
-        if self.store.one("SELECT 1 FROM dispatch_candidates WHERE dedupe_key = ?", (key,)):
-            return None
+        key = "|".join([incident_id, str(sw["id"]), origin, facts, text_hash, str(channel),
+                        str(self.config.interface)])
         now = now_iso()
+        known = self.store.one("SELECT id, state, reasons FROM dispatch_candidates WHERE dedupe_key = ?", (key,))
+        if known is not None:
+            if known["state"] == "superseded" and "channel_unrouted" in (known["reasons"] or ""):
+                # Der Kanal war abgewählt und ist wieder angehakt: denselben Kandidaten neu bewerten
+                self.store.execute(
+                    "UPDATE dispatch_candidates SET state = ?, reasons = ?, updated_at = ?, approved_by = ?,"
+                    " approved_at = ? WHERE id = ?",
+                    (state, canonical_json(reasons), now, approved_by, now if approved_by else None, known["id"]),
+                )
+                return known["id"]
+            return None
         candidate_id = self.store.execute(
             "INSERT INTO dispatch_candidates (dedupe_key, incident_id, source_warning_id, revision, kind, origin,"
             " text, text_sha256, bytes, complete, facts_sha256, channel, interface, state, reasons, created_at,"
@@ -240,6 +372,31 @@ class Dispatcher:
             (state, canonical_json(reasons), now_iso(), candidate_id),
         )
 
+    def reevaluate_open(self) -> int:
+        """Nach einer Änderung der Kanal-Übersicht: laufende Warnungen neu bewerten.
+
+        Kandidaten für Kanäle, in denen die Quelle nicht mehr angehakt ist, werden
+        ersetzt; für neu angehakte Kanäle entstehen Kandidaten, soweit die Warnung
+        noch läuft.
+        """
+        count = 0
+        with self.store.tx():
+            routes = self.routes()
+            for candidate in self.store.all(
+                "SELECT c.id, c.channel, c.source_warning_id FROM dispatch_candidates c"
+                " WHERE c.state IN ('candidate', 'held', 'approved', 'failed') AND c.channel >= 0"
+            ):
+                sw = self.store.one("SELECT * FROM source_warnings WHERE id = ?", (candidate["source_warning_id"],))
+                if sw is None or source_key(sw) not in routes.get(candidate["channel"], set()):
+                    self._set_state(candidate["id"], "superseded", ["channel_unrouted"])
+            hold = iso(now_utc() - timedelta(minutes=self.config.active_hold_min))
+            for sw in self.store.all(
+                "SELECT id FROM source_warnings WHERE ended_at IS NULL AND last_observed_at >= ?", (hold,)
+            ):
+                if self.evaluate(sw["id"]):
+                    count += 1
+        return count
+
     # ------------------------------------------------------------ Betreiber
 
     def _approvable(self, candidate: dict, sw: dict) -> List[str]:
@@ -252,9 +409,12 @@ class Dispatcher:
         if sw["mode"] != "live":
             problems.append("Test-/Replay-Daten sind nie sendefähig")
         if candidate["channel"] < 0:
-            problems.append("kein Zielkanal konfiguriert")
-        if sw["test_status"] == "test" and candidate["channel"] != self.config.test_channel:
-            problems.append("Testwarnungen gehen nur auf den Testkanal")
+            problems.append("kein Zielkanal angehakt")
+        elif source_key(sw) not in self.routes().get(candidate["channel"], set()):
+            if sw["test_status"] == "test":
+                problems.append("Testwarnungen gehen nur in Kanäle, in denen „DAB+ Testwarnungen“ angehakt ist")
+            else:
+                problems.append("die Quelle ist in diesem Kanal nicht mehr angehakt")
         if candidate["origin"] != "signal_info" and candidate["facts_sha256"] != self._facts(sw):
             problems.append("die Warnung hat inzwischen einen neueren Stand")
         return problems
@@ -312,7 +472,7 @@ class Dispatcher:
             incident = self.store.one("SELECT * FROM incidents WHERE id = ?", (candidate["incident_id"],))
             text = message.normalize_text(new_text)
             problems = message.check_manual_text(text, incident["short_id"], candidate["kind"], sw["test_status"],
-                                                 self.config.max_bytes)
+                                                 self.config.max_bytes, source=self._source(sw))
             if problems:
                 return problems
             if text == candidate["text"]:

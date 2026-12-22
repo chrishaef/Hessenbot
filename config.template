@@ -602,11 +602,16 @@ mode = shadow
 # False: diese Instanz sendet nie. Bei mehreren Bots im selben Funkgebiet darf
 # nur einer True haben.
 dispatcher = True
-# Kanal-Nummern für Warnungen, kommagetrennt. Leer = es wird nichts gesendet.
+# Welche Quelle in welchem Kanal ausgespielt wird, steht in der Kanal-Übersicht
+# im ACP (Warnungen → Kanäle). Die beiden Zeilen hier belegen sie nur beim
+# allerersten Start vor: channels = DAB+-Warnungen (ohne Freigabe im Modus
+# automatic), testChannel = DAB+-Testwarnungen. Danach gilt die Übersicht.
 channels =
-interface = 1
-# Kanal für Testwarnungen (Stage Test). Leer = Testwarnungen werden nie gesendet.
 testChannel =
+interface = 1
+# Onlinequellen (MoWaS, Katwarn, NINA, DWD) alle so viele Minuten abfragen.
+# Läuft nur, wenn in der Kanal-Übersicht eine Onlinequelle angehakt ist. 0 = aus.
+onlinePollMin = 10
 # Budget der kompletten Funknachricht in UTF-8-Byte (höchstens maxBuffer).
 maxBytes = 200
 # Mindestabstand zwischen zwei Aussendungen und Höchstzahl je Stunde.
@@ -615,7 +620,10 @@ maxPerHour = 6
 # Ältere Ereignisse (z. B. nach einem Ausfall nachgeliefert) werden nicht
 # automatisch gesendet; eine Freigabe verfällt nach dieser Zeit.
 maxAgeMin = 60
-# Eigene Zielregion als GeoJSON (Polygon/MultiPolygon). Leer = Umriss von Hessen.
+# Zielregion: leer = ganz Hessen. Einzelne Kreise als Namen oder Schlüssel,
+# kommagetrennt (z. B. "Wetteraukreis, 06435"), oder eine eigene GeoJSON-Datei
+# (Polygon/MultiPolygon). regionDistricts geht vor regionFile.
+regionDistricts =
 regionFile =
 # Empfängerstatus älter als so viele Sekunden gilt als veraltet (3 Intervalle).
 statusStaleSec = 180

@@ -7,6 +7,26 @@ from typing import List, Optional
 
 MODES = ("disabled", "shadow", "manual", "automatic")
 
+# Quellen der Kanal-Übersicht: (Schlüssel, Beschriftung). Onlinequellen kommen über
+# die NINA-Schnittstelle des Bundes; "nina" steht für alles, was dort nicht MoWaS,
+# Katwarn oder DWD ist (BIWAPP, Hochwasserportal, Polizei).
+ONLINE_SOURCES = (
+    ("mowas", "MoWaS"),
+    ("katwarn", "Katwarn"),
+    ("nina", "NINA (übrige)"),
+    ("dwd", "DWD Wetter"),
+)
+SOURCE_DAB = "dab"
+SOURCE_DAB_TEST = "dab_test"
+ROUTE_SOURCES = ONLINE_SOURCES + ((SOURCE_DAB, "DAB+"), (SOURCE_DAB_TEST, "DAB+ Testwarnungen"))
+ROUTE_KEYS = tuple(key for key, _label in ROUTE_SOURCES)
+
+
+def online_source_key(provider: str) -> str:
+    """Anbieter einer Onlinewarnung → Spalte der Kanal-Übersicht."""
+    name = (provider or "").strip().casefold()
+    return name if name in ("mowas", "katwarn", "dwd") else "nina"
+
 
 @dataclass
 class HubConfig:
@@ -38,6 +58,8 @@ class HubConfig:
 
     # --- Fachliche Regeln ---
     region_file: str = ""
+    region_districts: List[str] = field(default_factory=list)
+    online_poll_min: int = 10
     status_stale_s: int = 180
     active_hold_min: int = 120
     list_hours: int = 12

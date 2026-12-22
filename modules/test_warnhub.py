@@ -382,7 +382,7 @@ class GeoTests(unittest.TestCase):
             hub = WarnHub(HubConfig(enabled=True, db_path=":memory:", region_file=path))
             self.addCleanup(hub.store.close)
             self.assertEqual(hub.region.name, "Hessen")
-            self.assertIn("regionFile", hub.region_error)
+            self.assertIn("Zielregion nicht nutzbar", hub.region_error)
 
 
 # --------------------------------------------------------------------------- Verarbeitung
@@ -617,51 +617,386 @@ class LifecycleTests(HubCase):
         self.assertEqual(self.hub.store.scalar("SELECT outcome FROM events"), "source_disabled")
 
 
+def online(**kw):
+    """Eine Onlinewarnung, wie sie die laufende Abfrage liefert."""
+    item = {"id": "mow.DE-HE-F-123", "provider": "MoWaS", "title": "Großbrand in Frankfurt-Höchst",
+            "description": "Fenster und Türen geschlossen halten. Meiden Sie den Bereich.",
+            "ars": ["06412"], "msg_type": "alert", "sent": ts(1), "expires": None}
+    item.update(kw)
+    return item
+
+
 class CorrelationTests(HubCase):
     MODE = "automatic"
 
-    def online(self, **kw):
-        item = {"id": "mow.DE-HE-F-123", "provider": "MoWaS", "title": "Großbrand in Frankfurt-Höchst",
-                "description": "Fenster und Türen geschlossen halten. Meiden Sie den Bereich.",
-                "area": "Frankfurt am Main"}
-        item.update(kw)
-        return item
-
     def test_b09_similar_online_warning_is_a_possible_duplicate_and_holds_the_broadcast(self):
-        self.hub.processor.record_online([self.online()], broadcast=True)
+        self.hub.processor.sync_online([online()])
         envelope = env(text=TEXT)
         self.feed(envelope)
-        rows = self.hub.store.all("SELECT * FROM correlations WHERE other_kind = 'online'")
-        self.assertEqual([(r["state"], r["reason"]) for r in rows], [("possible", "text_similarity")])
+        rows = self.hub.store.all("SELECT * FROM correlations")
+        self.assertEqual([(r["other_kind"], r["state"], r["reason"]) for r in rows],
+                         [("incident", "possible", "text_and_area")])
         candidate = self.candidates()[0]
         self.assertEqual(candidate["state"], "held")
         self.assertIn("possible_duplicate", self.reasons(candidate))
         self.assertEqual(self.sent, [])
-        # Beide Originale bleiben erhalten
+        # Beide Originale bleiben erhalten, nichts wird zusammengeführt
         self.assertEqual(self.sw(envelope)["text"], TEXT)
-        self.assertEqual(self.hub.store.scalar("SELECT title FROM online_warnings"), "Großbrand in Frankfurt-Höchst")
+        mirrored = self.hub.store.one("SELECT * FROM source_warnings WHERE transport = 'online'")
+        self.assertEqual(mirrored["headline"], "Großbrand in Frankfurt-Höchst")
+        self.assertNotEqual(mirrored["incident_id"], self.sw(envelope)["incident_id"])
 
-    def test_b09_same_cap_identifier_already_broadcast_is_not_sent_again(self):
-        self.hub.processor.record_online([self.online()], broadcast=True)
+    def test_b09_same_warning_via_two_sources_is_sent_once_per_channel(self):
+        """Gleiche CAP-Kennung: ein Vorfall. Was über die eine Quelle raus ist, geht über die andere nicht nochmal."""
+        self.hub.dispatcher.save_routes({2: ["dab", "mowas"]}, [2], "op")
+        self.hub.processor.sync_online([online()])
+        self.hub.tick()
+        self.assertEqual(len(self.sent), 1)
+        self.assertTrue(self.sent[0][0].startswith("MoWaS "))
+        envelope = env(text=TEXT, cap="mow.DE-HE-F-123")
+        self.feed(envelope)
+        mirrored = self.hub.store.one("SELECT * FROM source_warnings WHERE transport = 'online'")
+        self.assertEqual(self.sw(envelope)["incident_id"], mirrored["incident_id"])
+        self.assertEqual(self.sw(envelope)["link_reason"], "cap_identifier")
+        candidate = self.candidates("source_warning_id = %d" % self.sw(envelope)["id"])[0]
+        self.assertEqual(candidate["state"], "held")
+        self.assertIn("already_sent_from_other_source", self.reasons(candidate))
+        self.assertEqual(len(self.sent), 1)
+
+    def test_b09_dab_after_the_legacy_collective_broadcast_waits_for_review(self):
+        self.hub.processor.sync_online([online(ars=[])], complete=False)    # nur gespiegelt, ohne Gebiet
+        self.hub.store.set_meta("legacy_online_broadcast_at", ts(-1))
         self.feed(env(text=TEXT, cap="mow.DE-HE-F-123"))
-        row = self.hub.store.one("SELECT * FROM correlations WHERE other_kind = 'online'")
-        self.assertEqual((row["state"], row["reason"]), ("confirmed", "cap_identifier"))
         candidate = self.candidates()[0]
         self.assertEqual(candidate["state"], "held")
         self.assertIn("already_broadcast_online", self.reasons(candidate))
+        self.assertEqual(self.sent, [])
 
     def test_unrelated_online_warning_does_not_hold_anything(self):
-        self.hub.processor.record_online([self.online(id="dwd.1", title="Amtliche Warnung vor Frost",
-                                                      description="Es tritt leichter Frost auf.", area="Kassel")])
+        self.hub.processor.sync_online([online(id="dwd:1", provider="DWD", title="Amtliche WARNUNG vor FROST",
+                                               description="Es tritt leichter Frost auf.", ars=["06611"])])
         self.feed(env(text=TEXT))
         self.assertEqual(self.hub.store.all("SELECT * FROM correlations"), [])
         self.assertEqual(len(self.sent), 1)
 
     def test_policy_send_ignores_possible_duplicates(self):
         self.hub.config.duplicate_policy = "send"
-        self.hub.processor.record_online([self.online()])
+        self.hub.processor.sync_online([online()])
         self.feed(env(text=TEXT))
         self.assertEqual(len(self.sent), 1)
+
+
+# --------------------------------------------------------------------------- Kreise
+
+
+class DistrictTests(unittest.TestCase):
+    def setUp(self):
+        self.districts = geo.Districts()
+
+    def test_all_hessian_districts_are_present(self):
+        self.assertEqual(len(self.districts.items), 27)                   # 21 Landkreise, 6 kreisfreie Städte
+        self.assertEqual(sum(1 for d in self.districts.items if d.is_city), 6)
+        self.assertIn("GeoBasis-DE / BKG", self.districts.source)
+        self.assertEqual(self.districts.get("064400000000").name, "Wetteraukreis")
+        self.assertEqual(self.districts.get("06415").title, "Stadt Hanau")
+
+    def test_point_lookup(self):
+        for lat, lon, expected in ((50.11, 8.68, "Stadt Frankfurt am Main"), (50.33, 8.75, "Wetteraukreis"),
+                                   (50.13, 8.92, "Stadt Hanau"), (51.31, 9.48, "Stadt Kassel"),
+                                   (50.55, 9.68, "Kreis Fulda")):
+            self.assertEqual(self.districts.of_point(lat, lon).title, expected)
+        self.assertIsNone(self.districts.of_point(48.86, 2.29))           # Paris
+        self.assertIsNone(self.districts.of_point(50.0, 8.27))            # Mainz, knapp außerhalb
+
+    def test_name_lookup_needs_an_unambiguous_district(self):
+        cases = {"Wetteraukreis": "06440", "wetterau": "06440", "Kreis Offenbach": "06438",
+                 "Landkreis Kassel": "06633", "Stadt Kassel": "06611", "lkr giessen": "06531",
+                 "Bergstraße": "06431", "Main-Kinzig": "06435"}
+        for query, ars in cases.items():
+            self.assertEqual(self.districts.lookup(query).ars, ars, query)
+        for query in ("Kassel", "Xy", "", "Kreis Paris"):                 # Stadt oder Landkreis Kassel?
+            self.assertIsNone(self.districts.lookup(query), query)
+
+    def test_touching_and_region_from_districts(self):
+        cell = {"type": "MultiPolygon", "coordinates": [[HESSEN[1]]]}
+        names = [d.name for d in self.districts.touching(cell)]
+        self.assertIn("Frankfurt am Main", names)
+        self.assertIn("Wetteraukreis", names)
+        self.assertNotIn("Kassel", names)
+        region = self.districts.region(["06440", "Main-Kinzig-Kreis", "gibt es nicht"])
+        self.assertEqual(region.name, "Wetteraukreis/Main-Kinzig-Kreis")
+        friedberg = {"type": "Polygon", "coordinates": [[[8.7, 50.3], [8.8, 50.3], [8.8, 50.36], [8.7, 50.36], [8.7, 50.3]]]}
+        kassel = {"type": "MultiPolygon", "coordinates": [[KASSEL[1]]]}
+        self.assertEqual(geo.relevance("coded", "known", friedberg, region)[0], geo.INTERSECTS)
+        self.assertEqual(geo.relevance("coded", "known", kassel, region)[0], geo.OUTSIDE)
+        self.assertIsNone(self.districts.region(["gibt es nicht"]))
+
+    def test_nina_key_of_main_kinzig_includes_hanau(self):
+        """NINA führt Hanau (kreisfrei seit 2026) weiter unter dem Main-Kinzig-Kreis."""
+        geometry = self.districts.geometry_for(["064350000000"], online=True)
+        self.assertTrue(geo.point_in_geometry(50.13, 8.92, geometry, tolerance_km=0))      # Hanau
+        self.assertFalse(geo.point_in_geometry(50.13, 8.92,
+                                               self.districts.geometry_for(["06435"]), tolerance_km=0))
+        self.assertIsNone(self.districts.geometry_for(["99999"]))
+
+    def test_region_of_single_districts_in_the_hub(self):
+        hub = WarnHub(HubConfig(enabled=True, db_path=":memory:", region_districts=["Wetteraukreis"]))
+        self.addCleanup(hub.store.close)
+        self.assertEqual((hub.region.name, hub.region_error), ("Wetteraukreis", ""))
+        broken = WarnHub(HubConfig(enabled=True, db_path=":memory:", region_districts=["Atlantis"]))
+        self.addCleanup(broken.store.close)
+        self.assertEqual(broken.region.name, "Hessen")
+        self.assertIn("regionDistricts", broken.region_error)
+
+
+# --------------------------------------------------------------------------- Kanal-Übersicht
+
+
+class RoutingTests(HubCase):
+    MODE = "automatic"
+
+    def test_overview_is_seeded_once_from_the_config(self):
+        self.assertEqual(self.hub.dispatcher.routes(), {2: {"dab"}, 7: {"dab_test"}})
+        self.assertEqual(self.hub.dispatcher.autos(), {2})
+        self.hub.dispatcher.save_routes({}, [], "op")
+        self.hub.dispatcher.seed_routes()                                 # ein Neustart füllt nichts wieder auf
+        self.assertEqual(self.hub.dispatcher.routes(), {})
+
+    def test_saving_replaces_the_overview_and_ignores_unknown_values(self):
+        self.hub.dispatcher.save_routes({0: ["mowas", "katwarn", "unsinn"], 5: ["dab", "dwd"], 9: ["dab"]},
+                                        [5, 9], "admin")
+        self.assertEqual(self.hub.dispatcher.routes(), {0: {"mowas", "katwarn"}, 5: {"dab", "dwd"}})
+        self.assertEqual(self.hub.dispatcher.autos(), {5})
+        self.assertEqual(self.hub.online_sources_wanted(), ["mowas", "katwarn", "dwd"])
+        audit = self.hub.store.one("SELECT * FROM audit WHERE action = 'routes_saved'")
+        self.assertEqual(audit["actor"], "admin")
+
+    def test_each_source_goes_only_to_its_ticked_channels(self):
+        self.hub.dispatcher.save_routes({0: ["mowas"], 3: ["dab"], 5: ["mowas", "katwarn", "dab", "dwd"]},
+                                        [0, 3, 5], "op")
+        self.feed(env(text=TEXT))
+        self.assertEqual(sorted(ch for _, ch in self.sent), [3, 5])
+        self.sent.clear()
+        self.hub.processor.sync_online([
+            online(title="Bombenfund in Offenbach", description="Evakuierung im Umkreis von 500 Metern.",
+                   ars=["06413"]),
+            online(id="kat.1", provider="Katwarn", title="Stromausfall in Darmstadt", description="", ars=["06411"]),
+            online(id="biw.1", provider="BIWAPP", title="Trinkwasser abkochen in Gießen", description="",
+                   ars=["06531"]),
+        ])
+        self.hub.tick()
+        by_channel = {}
+        for text, channel in self.sent:
+            by_channel.setdefault(channel, []).append(text.split(" ", 1)[0])
+        self.assertEqual(by_channel, {0: ["MoWaS"], 5: ["MoWaS", "Katwarn"]})   # BIWAPP ("NINA übrige") nirgends angehakt
+        self.assertTrue(all(utf8_len(text) <= 200 for text, _ in self.sent))
+
+    def test_adoption_on_a_test_channel_without_touching_the_public_channel(self):
+        """Einführung: im Testkanal geht alles von selbst raus, im öffentlichen Kanal nur nach Freigabe."""
+        self.hub.dispatcher.save_routes({0: ["mowas", "dab"], 5: ["mowas", "katwarn", "nina", "dwd", "dab", "dab_test"]},
+                                        [5], "op")
+        self.feed(env(text=TEXT))
+        self.assertEqual([ch for _, ch in self.sent], [5])
+        public = self.candidates("channel = 0")[0]
+        self.assertEqual(public["state"], "held")
+        self.assertEqual(self.reasons(public), ["channel_manual"])
+        self.assertEqual(self.hub.dispatcher.approve(public["id"], "op", public["text_sha256"]), [])
+        self.hub.tick()
+        self.assertEqual(sorted(ch for _, ch in self.sent), [0, 5])
+        # Testwarnungen des Senders: nur im Kanal mit dem Haken, und auch dort erst nach Freigabe
+        self.sent.clear()
+        self.feed(env(text="Probealarm. Es besteht keine Gefahr.", stage=7, test_status="test", iid=9))
+        test = self.candidates("kind = 'alert' AND text LIKE '%TEST %'")
+        self.assertEqual([(c["channel"], c["state"]) for c in test], [(5, "held")])
+        self.assertEqual(self.sent, [])
+        # Replay-Daten gehen auch im Testkanal nie raus
+        self.feed(env(text=TEXT, mode="replay", iid=3))
+        self.assertEqual(self.sent, [])
+
+    def test_unticking_withdraws_waiting_messages_and_ticking_adds_them_for_running_warnings(self):
+        self.hub.dispatcher.save_routes({2: ["dab"]}, [], "op")           # Kanal 2 nur nach Freigabe
+        envelope = env(text=TEXT)
+        self.feed(envelope)
+        self.assertEqual([(c["channel"], c["state"]) for c in self.candidates()], [(2, "held")])
+        self.hub.dispatcher.save_routes({4: ["dab"]}, [4], "op")
+        self.hub.dispatcher.reevaluate_open()
+        self.hub.tick()
+        states = {c["channel"]: c["state"] for c in self.candidates()}
+        self.assertEqual(states, {2: "superseded", 4: "accepted_by_transport"})
+        self.assertEqual([ch for _, ch in self.sent], [4])
+        old = self.candidates("channel = 2")[0]
+        self.assertTrue(self.hub.dispatcher.approve(old["id"], "op", old["text_sha256"]))   # nicht mehr freizugeben
+        # wieder angehakt: für die laufende Warnung entsteht ein neuer Kandidat
+        self.hub.dispatcher.save_routes({2: ["dab"], 4: ["dab"]}, [4], "op")
+        self.hub.dispatcher.reevaluate_open()
+        self.assertEqual([c["state"] for c in self.candidates("channel = 2")], ["held"])
+        self.assertEqual(len(self.sent), 1)                               # im Kanal 4 nichts doppelt
+
+
+# --------------------------------------------------------------------------- Onlinequellen
+
+
+class OnlineSourceTests(HubCase):
+    MODE = "automatic"
+
+    def setUp(self):
+        super().setUp()
+        self.hub.dispatcher.save_routes({2: ["mowas", "katwarn", "nina", "dwd", "dab"]}, [2], "op")
+
+    def online_sw(self, warning_id="mow.DE-HE-F-123"):
+        return self.hub.store.one("SELECT * FROM source_warnings WHERE transport = 'online' AND alert_id = ?",
+                                  (warning_id,))
+
+    def sync(self, *items, complete=True):
+        stats = self.hub.processor.sync_online(list(items), complete=complete)
+        self.hub.tick()
+        return stats
+
+    def test_warning_is_stored_like_any_other_with_the_area_of_its_districts(self):
+        stats = self.sync(online(ars=["064120000000", "06413"]))
+        self.assertEqual(stats, {"new": 1, "changed": 0, "unchanged": 0, "ended": 0})
+        sw = self.online_sw()
+        self.assertEqual((sw["gateway_id"], sw["revision"], sw["mode"], sw["kind"], sw["relevance"]),
+                         ("MoWaS", 1, "live", "alert", "intersects"))
+        self.assertEqual(json.loads(sw["area_codes"]), ["ARS:06412", "ARS:06413"])
+        self.assertTrue(geo.point_in_geometry(50.11, 8.68, json.loads(sw["geometry"]), tolerance_km=0))
+        self.assertIn("Fenster und Türen", sw["text"])                    # Beschreibung bleibt für die Abfrage
+        text, channel = self.sent[0]
+        short_id = self.hub.store.scalar("SELECT short_id FROM incidents WHERE id = ?", (sw["incident_id"],))
+        self.assertEqual(text, f"MoWaS {short_id}: Frankfurt am Main/Offenbach am Main: Großbrand in Frankfurt-Höchst")
+        self.assertEqual(channel, 2)
+        self.assertLessEqual(utf8_len(text), 200)
+        self.assertEqual(self.hub.store.scalar("SELECT COUNT(*) FROM events WHERE gateway_id = 'MoWaS'"), 1)
+
+    def test_area_label_summarises_many_districts(self):
+        label = self.hub.processor.area_label
+        self.sync(online(ars=["06440"]))
+        self.assertEqual(label(self.online_sw()), "Wetteraukreis")
+        codes = [d.ars for d in self.hub.districts.items if d.ars != "06415"]
+        self.sync(online(id="w2", ars=codes[:9]), online(id="w3", ars=codes), online())
+        many = label(self.online_sw("w2"))                               # Namen, soweit sie passen, dann die Zahl
+        self.assertTrue(many.startswith("Darmstadt/Frankfurt am Main/Offenbach am Main/Wiesbaden/Kr. Bergstraße"))
+        self.assertRegex(many, r" \+\d$")
+        self.assertLessEqual(utf8_len(many), 90)
+        self.assertEqual(label(self.online_sw("w2"), True), "9 Kreise in Hessen")
+        self.assertEqual(label(self.online_sw("w3")), "ganz Hessen")
+        # Eine lange Überschrift wird nicht gekürzt: lieber die knappe Gebietsangabe
+        long_title = ("Trinkwasser im gesamten Versorgungsgebiet verunreinigt – Wasser vor Gebrauch abkochen "
+                      "und Hinweise der Stadtwerke beachten")
+        self.sync(online(id="w4", ars=codes[:9], title=long_title), online(id="w2", ars=codes[:9]),
+                  online(id="w3", ars=codes), online())
+        message_text = self.candidates("source_warning_id = %d" % self.online_sw("w4")["id"])[0]["text"]
+        self.assertIn(": 9 Kreise in Hessen: Trinkwasser", message_text)
+        self.assertLessEqual(utf8_len(message_text), 200)
+
+    def test_repeated_polls_send_nothing_new_and_changes_are_updates(self):
+        self.sync(online())
+        self.assertEqual(self.sync(online())["unchanged"], 1)
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(self.online_sw()["revision"], 1)
+        stats = self.sync(online(title="Großbrand in Frankfurt-Höchst gelöscht – Fenster wieder öffnen",
+                                 msg_type="update"))
+        self.assertEqual(stats["changed"], 1)
+        self.assertEqual(self.online_sw()["revision"], 2)
+        self.assertEqual(len(self.sent), 2)
+        self.assertIn("UPDATE ", self.sent[1][0])
+        self.assertEqual(self.hub.store.scalar("SELECT COUNT(*) FROM events WHERE gateway_id = 'MoWaS'"), 2)
+
+    def test_dropping_out_of_the_list_is_not_an_all_clear(self):
+        self.sync(online())
+        self.assertEqual(self.sync(complete=False)["ended"], 0)           # Abfrage unvollständig: nichts folgern
+        self.assertIsNone(self.online_sw()["ended_at"])
+        self.assertEqual(self.sync()["ended"], 1)
+        row = self.hub.store.one("SELECT * FROM incidents WHERE id = ?", (self.online_sw()["incident_id"],))
+        view = self.hub.incident_view(row)
+        self.assertEqual(view["state"], "active")
+        self.assertIn("Nicht mehr gelistet; keine Entwarnung", view["state_note"])
+        self.assertEqual(len(self.sent), 1)
+        self.sync(online())                                               # taucht wieder auf: kein zweites Mal senden
+        self.assertIsNone(self.online_sw()["ended_at"])
+        self.assertEqual(len(self.sent), 1)
+
+    def test_official_cancel_is_an_all_clear_that_waits_for_review(self):
+        self.sync(online())
+        self.sync(online(title="Entwarnung: Großbrand in Frankfurt-Höchst", msg_type="cancel"))
+        row = self.hub.store.one("SELECT * FROM incidents WHERE id = ?", (self.online_sw()["incident_id"],))
+        self.assertEqual(self.hub.incident_view(row)["state"], "official_all_clear")
+        clear = self.candidates("kind = 'all_clear'")[0]
+        self.assertEqual(clear["state"], "held")
+        self.assertIn("ENTWARNUNG ", clear["text"])
+        self.assertEqual(len(self.sent), 1)
+
+    def test_warnings_that_were_issued_long_ago_are_not_sent_on_first_sight(self):
+        self.sync(online(sent=ts(180)))
+        candidate = self.candidates()[0]
+        self.assertEqual(candidate["state"], "held")
+        self.assertIn("stale_event", self.reasons(candidate))
+        self.assertEqual(self.sent, [])
+
+    def test_weather_warnings_do_not_repeat_when_the_area_moves(self):
+        frost = dict(id="dwd:frost", provider="DWD", title="Amtliche WARNUNG vor FROST", description="Leichter Frost.")
+        self.sync(online(**frost, ars=["06440", "06435"]))
+        self.assertEqual(len(self.sent), 1)
+        self.assertTrue(self.sent[0][0].startswith("DWD "))
+        self.sync(online(**frost, ars=["06440", "06435", "06631", "06535"]))
+        self.assertEqual(self.online_sw("dwd:frost")["revision"], 2)      # gespeichert …
+        self.assertEqual(len(self.sent), 1)                               # … aber keine neue Funknachricht
+
+    def test_unticked_sources_and_areas_outside_the_region_stay_silent(self):
+        self.hub.dispatcher.save_routes({2: ["mowas"]}, [2], "op")
+        self.sync(online(id="kat.1", provider="Katwarn", title="Stromausfall in Darmstadt", ars=["06411"]))
+        self.assertEqual((self.candidates(), self.sent), ([], []))
+        self.assertIsNotNone(self.online_sw("kat.1"))                     # gespeichert und sichtbar bleibt sie
+        self.sync(online(id="x", ars=[]), online(id="kat.1", provider="Katwarn",
+                                                 title="Stromausfall in Darmstadt", ars=["06411"]))
+        unknown = self.candidates()[0]                                    # ohne Kreis: Gebiet unbekannt
+        self.assertEqual(unknown["state"], "held")
+        self.assertIn("area_unknown", self.reasons(unknown))
+
+    def test_region_of_single_districts_filters_online_warnings(self):
+        hub = WarnHub(HubConfig(enabled=True, db_path=":memory:", mode="automatic", min_interval_s=0,
+                                region_districts=["Wetteraukreis"]), send_fn=self._send)
+        self.addCleanup(hub.store.close)
+        hub.dispatcher.save_routes({2: ["mowas"]}, [2], "op")
+        hub.processor.sync_online([online(id="a", ars=["06611"], title="Bombenfund in Kassel"),
+                                   online(id="b", ars=["06440"], title="Chemieunfall in Friedberg")])
+        hub.tick()
+        self.assertEqual(len(self.sent), 1)
+        self.assertIn("Friedberg", self.sent[0][0])
+
+    def test_incomplete_mirror_only_adds_to_what_is_known(self):
+        self.sync(online(ars=["06412", "06413"]))
+        stats = self.sync(online(ars=["06412"], description=""), complete=False)   # ein Kreis, ohne Beschreibung
+        self.assertEqual(stats["unchanged"], 1)
+        self.assertEqual(json.loads(self.online_sw()["area_codes"]), ["ARS:06412", "ARS:06413"])
+
+    def test_queries_by_id_work_for_online_warnings(self):
+        self.sync(online())
+        short_id = self.hub.store.scalar("SELECT short_id FROM incidents WHERE id = ?",
+                                         (self.online_sw()["incident_id"],))
+        summary = commands.handle(self.hub, short_id, is_dm=False)
+        self.assertTrue(summary.startswith(f"MoWaS {short_id}: aktiv"))
+        self.assertIn("wird von der Quelle gelistet", summary)
+        details = commands.handle(self.hub, f"details {short_id}", is_dm=True)
+        self.assertIn("(MoWaS)", details)
+        self.assertIn("Fenster und Türen geschlossen halten", details)
+        # Die Standortabfrage nennt Onlinewarnungen nicht doppelt (das tut die bestehende NINA-Abfrage)
+        self.assertEqual(len(commands.location_lines(self.hub, 50.11, 8.68)), 1)
+
+    def test_district_query_lists_local_dab_warnings_touching_the_district(self):
+        frankfurt = env(text=TEXT)
+        self.feed(frankfurt, env(text="Hochwasser an der Fulda. Uferbereiche meiden.", cells=(KASSEL,), iid=9))
+        districts = self.hub.districts
+        lines = commands.district_lines(self.hub, districts.get("06412"))
+        self.assertEqual(len(lines), 2)
+        self.assertIn("Großbrand", lines[0])
+        lines = commands.district_lines(self.hub, districts.get("06633"))        # Landkreis Kassel
+        self.assertIn("Fulda", lines[0])
+        lines = commands.district_lines(self.hub, districts.get("06431"))        # Bergstraße
+        self.assertEqual(len(lines), 1)
+        self.assertIn("Keine DAB+-Warnung für Kreis Bergstraße", lines[0])
+        self.assertIn("DAB-Empfang", lines[0])
+        self.assertEqual(self.hub.districts_touched(self.sw(frankfurt))[0], "Stadt Frankfurt am Main")
 
 
 # --------------------------------------------------------------------------- Nachrichtenaufbau
@@ -776,7 +1111,7 @@ class DispatchTests(HubCase):
         self.assertEqual([(t.split(":")[1].strip()[:4], ch) for t, ch in self.sent], [("TEST", 7)])
 
     def test_test_warning_without_test_channel_cannot_be_released(self):
-        self.hub.config.test_channel = None
+        self.hub.dispatcher.save_routes({2: ["dab"]}, [2], "op")          # kein Kanal für Testwarnungen
         self.feed(env(text="Probealarm. Es besteht keine Gefahr.", stage=7, test_status="test"))
         candidate = self.candidates()[0]
         self.assertEqual(candidate["channel"], -1)
@@ -947,14 +1282,14 @@ class DispatchTests(HubCase):
         self.assertEqual(len(self.sent), 2)                              # Mindestabstand greift
 
     def test_several_channels_get_one_message_each(self):
-        self.hub.config.channels = [2, 4]
+        self.hub.dispatcher.save_routes({2: ["dab"], 4: ["dab"]}, [2, 4], "op")
         self.feed(env(text=TEXT))
         self.assertEqual(sorted(ch for _, ch in self.sent), [2, 4])
         self.feed(env(text=TEXT, minutes_ago=0.1))
         self.assertEqual(len(self.sent), 2)
 
     def test_without_channel_nothing_can_be_sent(self):
-        self.hub.config.channels = []
+        self.hub.dispatcher.save_routes({}, [], "op")
         self.feed(env(text=TEXT))
         candidate = self.candidates()[0]
         self.assertEqual((candidate["state"], candidate["channel"]), ("held", -1))
@@ -1197,7 +1532,7 @@ class CommandTests(HubCase):
         self.assertIn("DAB-Empfang unbekannt", text)
         self.assertIn("nicht erreichbar", text)
         self.assertIn("gesperrt", text)
-        self.hub.processor.record_online([])
+        self.hub.processor.record_online_ok()
         self.assertIn("zuletzt ok", commands.status_text(self.hub))
 
     def test_active_api_lists_only_real_current_warnings_without_internals(self):
@@ -1253,6 +1588,23 @@ class StoreTests(unittest.TestCase):
                 raise ValueError("abbruch")
         self.assertEqual(store.get_meta("a", "fehlt"), "fehlt")
         store.close()
+
+    def test_upgrade_from_the_first_schema_keeps_data_and_makes_a_backup(self):
+        """Datenbank aus dem ersten Stand (ohne Kanal-Übersicht) wird beim Start angehoben."""
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "warnings.db")
+            with mock.patch.object(db, "MIGRATIONS", db.MIGRATIONS[:1]), mock.patch.object(db, "SCHEMA_VERSION", 1):
+                old = db.Store(path)
+                old.execute("INSERT INTO gateways (gateway_id, token_sha256, created_at) VALUES ('gw-a', 'x', 'jetzt')")
+                old.execute("INSERT INTO online_warnings (id, first_seen_at, last_seen_at) VALUES ('w', 'a', 'b')")
+                old.close()
+            hub = WarnHub(HubConfig(enabled=True, db_path=path, channels=[3], test_channel=6))
+            self.assertEqual(hub.store.get_meta("schema_version"), str(db.SCHEMA_VERSION))
+            self.assertIsNotNone(hub.store.one("SELECT 1 FROM gateways WHERE gateway_id = 'gw-a'"))
+            self.assertEqual(hub.dispatcher.routes(), {3: {"dab"}, 6: {"dab_test"}})   # aus config.ini vorbelegt
+            self.assertIsNone(hub.store.one("SELECT 1 FROM sqlite_master WHERE name = 'online_warnings'"))
+            hub.store.close()
+            self.assertTrue(os.path.exists(f"{path}.bak-v1"))               # Sicherung im alten Schema
 
     def test_mode_set_in_the_acp_survives_a_restart(self):
         with tempfile.TemporaryDirectory() as td:

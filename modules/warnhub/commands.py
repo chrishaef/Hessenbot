@@ -26,7 +26,7 @@ DETAIL_PAGE_BYTES = 170
 
 HELP = (
     "🤖 !warning — Warnungen für den Standort (NINA/Katwarn/DWD und lokal empfangene DAB+-Warnungen).\n"
-    "!warning Friedberg · !warning 50.34 8.76 · !warning JO40AA\n"
+    "!warning Friedberg · !warning Wetteraukreis · !warning 50.34 8.76 · !warning JO40AA\n"
     "!warning <ID> — Kurzfassung · !warning details <ID> — Originaltext (DM)\n"
     "!warning status — Zustand der Quellen"
 )
@@ -66,6 +66,40 @@ def handle(hub, args: str, is_dm: bool) -> Optional[str]:
     return details_text(view, page)
 
 
+def district_lines(hub, district) -> List[str]:
+    """Lokal empfangene DAB+-Warnungen, deren Gebiet einen Kreis berührt."""
+    lines: List[str] = []
+    for view in hub.current_incidents():
+        primary = view["primary"] or {}
+        if view["online"]:
+            continue
+        geometry = json.loads(primary["geometry"]) if primary.get("geometry") else None
+        if primary.get("area_scope") == "coded" and geometry:
+            if not any(district.touches(ring) for ring in geo.rings_of(geometry) if len(ring) >= 4):
+                continue
+            where = view["area_label"]
+        elif primary.get("area_scope") == "ensemble":
+            where = f"{view['area_label']} (Ausdehnung nicht übertragen)"
+        else:
+            where = "Gebiet unbekannt"
+        lines.append(_local_line(view, where))
+    reception = hub.reception_summary()
+    if lines:
+        lines.append(f"Details: !warning <ID>. {reception}.")
+    else:
+        lines.append(f"Keine DAB+-Warnung für {district.title} im lokalen Bestand. {reception}.")
+    return lines
+
+
+def _local_line(view: dict, where: str) -> str:
+    primary = view["primary"] or {}
+    text = message.normalize_text(primary.get("text")) or "Warnsignal ohne Text"
+    if utf8_len(text) > 90:
+        text = paginate(text, 86)[0] + " …"
+    return (f"📻 {view['source_label']} {view['short_id']}{_flags(view)}: {text} [{where}] "
+            f"Stand {local_hm(view['last_observed_at'])}")
+
+
 def _flags(view: dict) -> str:
     flags = []
     if view["mode"] != "live":
@@ -81,7 +115,7 @@ def _flags(view: dict) -> str:
 def summary_text(hub, view: dict) -> str:
     primary = view["primary"] or {}
     area = view["area_label"] or "Gebiet unbekannt"
-    head = f"{message.SOURCE_LABEL} {view['short_id']}{_flags(view)}: {STATE_WORDS.get(view['state'], view['state'])}"
+    head = f"{view['source_label']} {view['short_id']}{_flags(view)}: {STATE_WORDS.get(view['state'], view['state'])}"
     text = message.normalize_text(primary.get("text"))
     if not text:
         body = "Warnsignal ohne Text empfangen, Inhalt nicht bekannt."
@@ -102,7 +136,7 @@ def details_text(view: dict, page: int) -> str:
     page = min(page, len(pages))
     more = f" · weiter: !warning details {view['short_id']} {page + 1}" if page < len(pages) else ""
     origin = {"dls": "DLS", "journaline": "Journaline", "audio_transcript": "Audio-Transkript"}.get(
-        primary.get("text_origin") or "", "DAB")
+        primary.get("text_origin") or "", view["source_label"] if view.get("online") else "DAB")
     return f"{view['short_id']} {page}/{len(pages)} ({origin}): {pages[page - 1]}{more}"
 
 
@@ -163,6 +197,8 @@ def location_lines(hub, lat: float, lon: float) -> List[str]:
     lines: List[str] = []
     for view in hub.current_incidents():
         primary = view["primary"] or {}
+        if view["online"]:
+            continue  # Onlinewarnungen nennt die bestehende Abfrage für den Standort
         geometry = json.loads(primary["geometry"]) if primary.get("geometry") else None
         if primary.get("area_scope") == "coded" and geometry:
             if not geo.point_in_geometry(lat, lon, geometry):
@@ -172,13 +208,7 @@ def location_lines(hub, lat: float, lon: float) -> List[str]:
             where = f"{view['area_label']} (Ausdehnung nicht übertragen)"
         else:
             where = "Gebiet unbekannt"
-        text = message.normalize_text(primary.get("text")) or "Warnsignal ohne Text"
-        if utf8_len(text) > 90:
-            text = paginate(text, 86)[0] + " …"
-        lines.append(
-            f"📻 {message.SOURCE_LABEL} {view['short_id']}{_flags(view)}: {text} [{where}] "
-            f"Stand {local_hm(view['last_observed_at'])}"
-        )
+        lines.append(_local_line(view, where))
     reception = hub.reception_summary()
     if lines:
         lines.append(f"Details: !warning <ID>. {reception}.")

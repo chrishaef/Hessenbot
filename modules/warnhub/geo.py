@@ -279,3 +279,132 @@ def center_of(geometry: Optional[dict]) -> Optional[Tuple[float, float]]:
 
 def all_points(rings: Iterable[Ring]) -> List[Tuple[float, float]]:
     return [p for ring in rings for p in ring]
+
+
+# --------------------------------------------------------------------------- Kreise
+
+
+class District:
+    __slots__ = ("ars", "name", "kind", "rings", "boxes")
+
+    def __init__(self, ars: str, name: str, kind: str, rings: List[Ring]) -> None:
+        self.ars = ars
+        self.name = name
+        self.kind = kind
+        self.rings = rings
+        self.boxes = [bbox_of(r) for r in rings]
+
+    @property
+    def is_city(self) -> bool:
+        return "stadt" in self.kind.casefold()
+
+    @property
+    def title(self) -> str:
+        """Name mit Art, wo der Name allein mehrdeutig wäre (Kassel, Offenbach)."""
+        if self.is_city:
+            return f"Stadt {self.name}"
+        return self.name if "kreis" in self.name.casefold() else f"Kreis {self.name}"
+
+    @property
+    def short(self) -> str:
+        """Knappe, eindeutige Form für Funknachrichten: Städte mit Namen, Landkreise als "Kr. Fulda"."""
+        if self.is_city or "kreis" in self.name.casefold():
+            return self.name
+        return f"Kr. {self.name}"
+
+    def contains(self, lat: float, lon: float) -> bool:
+        return any(b[0] <= lon <= b[2] and b[1] <= lat <= b[3] and point_in_ring(lon, lat, r)
+                   for r, b in zip(self.rings, self.boxes))
+
+    def touches(self, ring: Ring, tolerance_km: float = 0.0) -> bool:
+        return any(rings_touch(ring, own, tolerance_km) for own in self.rings)
+
+
+class Districts:
+    """Kreise und kreisfreie Städte (mitgeliefert: Hessen, BKG VG250, vereinfacht auf rund 100 m)."""
+
+    # NINA führt Hanau (seit 2026 kreisfrei, 06415) weiter unter dem Main-Kinzig-Kreis.
+    ONLINE_ALIASES = {"06435": ("06435", "06415")}
+
+    def __init__(self, path: Optional[Path] = None) -> None:
+        self.items: List[District] = []
+        self.source = ""
+        try:
+            data = json.loads((path or GEODATA / "kreise_hessen.geojson").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            data = {}
+        self.source = str((data.get("properties") or {}).get("source") or "")
+        for feature in data.get("features") or []:
+            props = feature.get("properties") or {}
+            rings = [r for r in rings_of(feature) if len(r) >= 4]
+            if props.get("ars") and rings:
+                self.items.append(District(str(props["ars"]), str(props.get("name") or ""),
+                                           str(props.get("kind") or ""), rings))
+        self._by_ars = {d.ars: d for d in self.items}
+
+    def get(self, ars: str) -> Optional[District]:
+        return self._by_ars.get(str(ars or "")[:5])
+
+    def of_point(self, lat: float, lon: float) -> Optional[District]:
+        return next((d for d in self.items if d.contains(lat, lon)), None)
+
+    def touching(self, geometry: Optional[dict], tolerance_km: float = 0.0) -> List[District]:
+        """Kreise, die von den Flächen berührt werden."""
+        rings = [r for r in rings_of(geometry) if len(r) >= 4]
+        if not rings or len(rings) > MAX_DETAILED_POLYGONS:
+            return []
+        return [d for d in self.items if any(d.touches(r, tolerance_km) for r in rings)]
+
+    def lookup(self, query: str) -> Optional[District]:
+        """Kreis nach Name. Vorsätze wie "Kreis", "Landkreis", "Lkr", "Stadt" sind erlaubt."""
+        wanted = _fold(query)
+        prefix = ""
+        for candidate in ("landkreis ", "lkr. ", "lkr ", "kreis ", "kreisfreie stadt ", "stadt "):
+            if wanted.startswith(candidate):
+                prefix, wanted = candidate.strip(), wanted[len(candidate):].strip()
+                break
+        if len(wanted) < 3:
+            return None
+        matches = [d for d in self.items if _fold(d.name) == wanted]
+        if not matches:
+            matches = [d for d in self.items if _fold(d.name).startswith(wanted)]
+        if prefix in ("stadt", "kreisfreie stadt"):
+            matches = [d for d in matches if d.is_city]
+        elif prefix:
+            matches = [d for d in matches if not d.is_city]
+        return matches[0] if len(matches) == 1 else None
+
+    def geometry_for(self, ars_list: Iterable[str], online: bool = False) -> Optional[dict]:
+        """MultiPolygon der genannten Kreise; None, wenn keiner bekannt ist."""
+        polygons = []
+        for ars in self.expand(ars_list, online):
+            district = self.get(ars)
+            if district is not None:
+                polygons.extend([[[list(p) for p in ring]] for ring in district.rings])
+        return {"type": "MultiPolygon", "coordinates": polygons} if polygons else None
+
+    def expand(self, ars_list: Iterable[str], online: bool = False) -> List[str]:
+        out: List[str] = []
+        for ars in ars_list:
+            key = str(ars or "")[:5]
+            for item in (self.ONLINE_ALIASES.get(key, (key,)) if online else (key,)):
+                if item not in out:
+                    out.append(item)
+        return out
+
+    def region(self, keys: Iterable[str]) -> Optional["Region"]:
+        """Zielregion aus Kreisen (ARS oder Name). None, wenn keiner erkannt wird."""
+        chosen = []
+        for key in keys:
+            district = self.get(key) if str(key).strip().isdigit() else self.lookup(str(key))
+            if district is not None and district not in chosen:
+                chosen.append(district)
+        if not chosen:
+            return None
+        geojson = {
+            "type": "Feature",
+            "properties": {"name": "/".join(d.name for d in chosen), "source": self.source, "tolerance_km": 0.5},
+            "geometry": {"type": "MultiPolygon",
+                         "coordinates": [[[list(p) for p in ring]] for d in chosen for ring in d.rings]},
+        }
+        return Region(geojson)

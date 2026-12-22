@@ -4556,6 +4556,8 @@ def create_app(
                 return redirect(url_for("warnings_admin_index", **back))
             # Ein neuer Token wird genau einmal angezeigt, deshalb hier ohne Umleitung
             args = back
+        from modules import warn_bridge
+
         body = warn_admin.render(
             hub, args,
             csrf=awa.ensure_csrf_token(session),
@@ -4563,6 +4565,8 @@ def create_app(
             can_write=can_write,
             can_admin=can_admin,
             notice=notice,
+            channels=warn_bridge.channel_list(hub.config.interface),
+            hints=warn_bridge.acp_hints(),
         )
         return _render_admin_template(
             "{{ body }}", title="Warnungen", active_tab="warnings", body=Markup(body),

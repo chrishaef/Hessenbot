@@ -15,7 +15,7 @@ from html import escape
 from typing import Any, Dict, List, Optional, Tuple
 
 from . import geo
-from .config import MODES
+from .config import MODES, ONLINE_SOURCES, ROUTE_KEYS, ROUTE_SOURCES
 from .util import age_seconds, local_hm
 
 STATE_LABELS = {
@@ -75,6 +75,9 @@ REASONS = {
     "restart_during_send": "Neustart während der Übergabe",
     "mode_replay": "Replay-Daten",
     "mode_simulation": "Simulationsdaten",
+    "channel_manual": "dieser Kanal sendet nur nach Freigabe",
+    "channel_unrouted": "Quelle in diesem Kanal abgewählt",
+    "already_sent_from_other_source": "dieselbe Warnung ging in diesem Kanal schon über eine andere Quelle raus",
 }
 LINK_REASONS = {
     "new": "eigener Vorfall",
@@ -120,7 +123,8 @@ def _form(url: str, csrf: str, action: str, fields: Dict[str, Any], label: str, 
 
 
 def _nav(url: str, view: str) -> str:
-    items = [("overview", "Übersicht"), ("list", "Warnungen"), ("queue", "Sendeschlange"), ("logs", "Protokolle")]
+    items = [("overview", "Übersicht"), ("channels", "Kanäle"), ("list", "Warnungen"),
+             ("queue", "Sendeschlange"), ("logs", "Protokolle")]
     links = "".join(
         f'<a class="btn btn-sm {"btn-success" if key == view else "btn-outline-secondary"} me-1" '
         f'href="{_e(url)}?view={key}">{label}</a>' for key, label in items
@@ -140,12 +144,19 @@ def not_enabled_html() -> str:
 
 
 def render(hub, args: Dict[str, str], *, csrf: str, url: str, can_write: bool, can_admin: bool,
-           notice: str = "") -> str:
+           notice: str = "", channels: Optional[List[Tuple[int, str]]] = None,
+           hints: Optional[List[str]] = None) -> str:
+    """channels: (Nummer, Name) der Kanäle des Funkgeräts; hints: Hinweise des Bots zur Einrichtung."""
     view = args.get("view") or ("detail" if args.get("id") else "overview")
+    channels = channels or [(i, f"Kanal {i}") for i in range(8)]
     parts = ['<div class="p-3">', _nav(url, view)]
     if notice:
         parts.append(notice)
-    if view == "detail":
+    for hint in hints or []:
+        parts.append(f'<p class="alert alert-warning">{_e(hint)}</p>')
+    if view == "channels":
+        parts.append(_channels(hub, csrf, url, can_admin, channels))
+    elif view == "detail":
         parts.append(_detail(hub, args.get("id", ""), csrf, url, can_write))
     elif view == "list":
         parts.append(_list(hub, args, url))
@@ -154,12 +165,79 @@ def render(hub, args: Dict[str, str], *, csrf: str, url: str, can_write: bool, c
     elif view == "logs":
         parts.append(_logs(hub))
     else:
-        parts.append(_overview(hub, csrf, url, can_admin))
+        parts.append(_overview(hub, csrf, url, can_admin, channels))
     parts.append("</div>")
     return "".join(parts)
 
 
-def _overview(hub, csrf: str, url: str, can_admin: bool) -> str:
+def _routes_summary(hub, channels: List[Tuple[int, str]]) -> str:
+    names = dict(channels)
+    labels = dict(ROUTE_SOURCES)
+    routes, autos = hub.dispatcher.routes(), hub.dispatcher.autos()
+    parts = []
+    for channel in sorted(routes):
+        sources = ", ".join(labels[k] for k in ROUTE_KEYS if k in routes[channel])
+        mode = "ohne Freigabe" if channel in autos else "nach Freigabe"
+        parts.append(f"{_e(names.get(channel, f'Kanal {channel}'))} ({channel}): {_e(sources)} "
+                     f"<small class=\"text-muted\">{mode}</small>")
+    return "<br>".join(parts) or "keiner — es wird nichts gesendet"
+
+
+def _channels(hub, csrf: str, url: str, can_admin: bool, channels: List[Tuple[int, str]]) -> str:
+    """Übersicht: welche Quelle in welchem Kanal ausgespielt wird."""
+    routes, autos = hub.dispatcher.routes(), hub.dispatcher.autos()
+    known = dict(channels)
+    for channel in routes:  # angehakte Kanäle bleiben sichtbar, auch wenn das Funkgerät sie gerade nicht nennt
+        known.setdefault(channel, f"Kanal {channel}")
+    disabled = "" if can_admin else " disabled"
+    head = "".join(f'<th class="text-center">{_e(label)}</th>' for _key, label in ROUTE_SOURCES)
+    rows = []
+    for channel in sorted(known):
+        cells = "".join(
+            f'<td class="text-center"><input class="form-check-input" type="checkbox" name="r_{channel}_{key}" '
+            f'aria-label="{_e(label)} in {_e(known[channel])}"'
+            f'{" checked" if key in routes.get(channel, set()) else ""}{disabled}></td>'
+            for key, label in ROUTE_SOURCES)
+        rows.append(
+            f"<tr><th>{_e(known[channel])} <small class=\"text-muted\">({channel})</small></th>{cells}"
+            f'<td class="text-center"><input class="form-check-input" type="checkbox" name="auto_{channel}" '
+            f'aria-label="ohne Freigabe in {_e(known[channel])}"'
+            f'{" checked" if channel in autos else ""}{disabled}></td></tr>')
+    wanted = hub.online_sources_wanted()
+    poll = (f"Onlinequellen werden alle {hub.config.online_poll_min} Minuten abgefragt."
+            if wanted and hub.config.online_poll_min > 0 else
+            "Onlinequellen werden nicht laufend abgefragt, solange keine in einem Kanal angehakt ist.")
+    out = [
+        '<p>Ein Haken heißt: Warnungen dieser Quelle werden in diesem Kanal ausgespielt. Ohne Haken bleibt die '
+        "Quelle für den Kanal stumm; gespeichert und angezeigt wird trotzdem alles.</p>",
+        f'<form method="post" action="{_e(url)}">'
+        f'<input type="hidden" name="csrf_token" value="{_e(csrf)}">'
+        '<input type="hidden" name="action" value="save_routes">'
+        '<div class="table-responsive"><table class="table table-sm align-middle w-auto">'
+        f'<thead><tr><th>Kanal</th>{head}<th class="text-center">ohne Freigabe senden</th></tr></thead>'
+        f'<tbody>{"".join(rows)}</tbody></table></div>',
+    ]
+    if can_admin:
+        out.append('<button class="btn btn-success" type="submit">Übersicht speichern</button>')
+    else:
+        out.append('<p class="small text-muted">Ändern darf, wer „Warnungen: Quellen &amp; Sperre“ schreiben darf.</p>')
+    out.append("</form>")
+    out.append(
+        '<ul class="small text-muted mt-3">'
+        f"<li>Betriebsmodus ist <strong>{_e(hub.config.mode)}</strong>: {_e(_mode_hint(hub.config.mode))}.</li>"
+        "<li>„ohne Freigabe senden“ wirkt nur im Modus <code>automatic</code> und nur für Warnungen, die alle "
+        "Regeln erfüllen. Ohne den Haken wartet in diesem Kanal jede Meldung auf Freigabe.</li>"
+        "<li>Zum Einführen: einen Testkanal anhaken und dort ohne Freigabe senden lassen; die öffentlichen "
+        "Kanäle bleiben leer oder auf Freigabe.</li>"
+        "<li>„DAB+ Testwarnungen“ sind Meldungen, die der Sender selbst als Test kennzeichnet. Sie gehen nur in "
+        "Kanäle mit diesem Haken und immer erst nach Freigabe. Replay- und Simulationsdaten werden nie gesendet.</li>"
+        "<li>„NINA (übrige)“ sind Meldungen der NINA-Schnittstelle, die nicht von MoWaS, Katwarn oder dem DWD "
+        "stammen (zum Beispiel BIWAPP oder Hochwasserportale).</li>"
+        f"<li>{_e(poll)}</li></ul>")
+    return "".join(out)
+
+
+def _overview(hub, csrf: str, url: str, can_admin: bool, channels: List[Tuple[int, str]]) -> str:
     cfg = hub.config
     queue = hub.dispatcher.queue_info()
     out: List[str] = []
@@ -170,16 +248,17 @@ def _overview(hub, csrf: str, url: str, can_admin: bool) -> str:
         out.append(f'<p class="alert alert-danger">{_e(hub.listener.error)}</p>')
     if hub.region_error:
         out.append(f'<p class="alert alert-warning">{_e(hub.region_error)}</p>')
-    channels = ", ".join(str(c) for c in cfg.channels) or "keiner (nichts wird gesendet)"
     out.append(
         '<table class="table table-sm w-auto"><tbody>'
         f"<tr><th>Betriebsmodus</th><td>{_badge(cfg.mode, 'primary')} "
         f"<small class=\"text-muted\">{_e(_mode_hint(cfg.mode))}</small></td></tr>"
         f"<tr><th>Sendende Instanz</th><td>{'ja' if cfg.dispatcher else 'nein (diese Instanz sendet nie)'}</td></tr>"
-        f"<tr><th>Zielkanäle</th><td>{_e(channels)} · Testkanal: "
-        f"{_e(cfg.test_channel if cfg.test_channel is not None else 'keiner')} · Budget {cfg.max_bytes} Byte</td></tr>"
+        f"<tr><th>Kanäle</th><td>{_routes_summary(hub, channels)}<br>"
+        f"<small><a href=\"{_e(url)}?view=channels\">Übersicht ändern</a> · Budget {cfg.max_bytes} Byte je "
+        f"Funknachricht</small></td></tr>"
         f"<tr><th>Zielregion</th><td>{_e(hub.region.name)} "
         f"<small class=\"text-muted\">{_e(hub.region.source)}, Toleranz {hub.region.tolerance_km:g} km</small></td></tr>"
+        f"<tr><th>Onlinequellen</th><td>{_e(_online_status(hub))}</td></tr>"
         f"<tr><th>Ingest</th><td><code>{_e(hub.listener.url)}</code> "
         f"<small class=\"text-muted\">{'TLS' if cfg.tls else 'ohne TLS'}</small></td></tr>"
         f"<tr><th>Sendeschlange</th><td>{queue['held']} zur Prüfung · {queue['approved']} freigegeben · "
@@ -270,6 +349,19 @@ def _overview(hub, csrf: str, url: str, can_admin: bool) -> str:
     return "".join(out)
 
 
+def _online_status(hub) -> str:
+    labels = dict(ONLINE_SOURCES)
+    wanted = hub.online_sources_wanted()
+    if not wanted:
+        return "in keinem Kanal angehakt; keine laufende Abfrage"
+    if hub.config.online_poll_min <= 0:
+        return "angehakt, aber die Abfrage ist abgeschaltet (onlinePollMin = 0)"
+    ok, error = hub.store.get_meta("online_last_ok"), hub.store.get_meta("online_last_error")
+    state = (f"nicht erreichbar seit {local_hm(error)}" if error and error > ok
+             else f"zuletzt abgefragt {local_hm(ok)}" if ok else "noch keine Abfrage")
+    return f"{', '.join(labels[k] for k in wanted)} · alle {hub.config.online_poll_min} min · {state}"
+
+
 def _mode_hint(mode: str) -> str:
     return {
         "disabled": "Ereignisse werden gespeichert, aber nicht verarbeitet",
@@ -307,7 +399,7 @@ def _list(hub, args: Dict[str, str], url: str) -> str:
         out.append('<p class="text-muted">Keine Einträge.</p>')
         return "".join(out)
     out.append('<div class="table-responsive"><table class="table table-sm align-middle"><thead><tr><th>ID</th>'
-               "<th>Zustand</th><th>Gebiet</th><th>Text</th><th>Quellen</th><th>zuletzt</th></tr></thead><tbody>")
+               "<th>Zustand</th><th>Gebiet</th><th>Text</th><th>Quelle</th><th>zuletzt</th></tr></thead><tbody>")
     for view in views[:size]:
         primary = view["primary"] or {}
         label, tone = STATE_LABELS.get(view["state"], (view["state"], "secondary"))
@@ -318,13 +410,14 @@ def _list(hub, args: Dict[str, str], url: str) -> str:
             flags += " " + _badge("Test", "info")
         if view["function_test"]:
             flags += " " + _badge("Funktionstest", "info")
-        text = primary.get("text") or ""
+        text = (primary.get("headline") if view["online"] else primary.get("text")) or ""
         out.append(
             f'<tr><td><a href="{_e(url)}?id={_e(view["short_id"])}"><strong>{_e(view["short_id"])}</strong></a></td>'
             f"<td>{_badge(label, tone)}{flags}<br><small>{_e(view['state_note'])}</small></td>"
             f"<td>{_e(view['area_label'] or 'unbekannt')}<br><small>{_e(RELEVANCE_LABELS.get(view['relevance'], ''))}</small></td>"
             f"<td>{_e(text[:140]) + ('…' if len(text) > 140 else '') if text else '<em>Signal ohne Text</em>'}</td>"
-            f"<td>{len(view['sources'])}</td><td>{_e(local_hm(view['last_observed_at']))}</td></tr>"
+            f"<td>{_e(view['source_label'])}{' ×' + str(len(view['sources'])) if len(view['sources']) > 1 else ''}"
+            f"</td><td>{_e(local_hm(view['last_observed_at']))}</td></tr>"
         )
     out.append("</tbody></table></div>")
     pager = []
@@ -408,8 +501,11 @@ def _detail(hub, short_id: str, csrf: str, url: str, can_write: bool) -> str:
                    + (f" · {len(codes)} Location Code(s): <code>{_e(', '.join(codes[:12]))}"
                       f"{' …' if len(codes) > 12 else ''}</code>" if codes else "") + "</p>")
         geometry = json.loads(primary["geometry"]) if primary["geometry"] else None
+        touched = hub.districts_touched(primary)
+        if touched:
+            out.append(f"<p>Berührte Kreise: {_e(', '.join(touched))}</p>")
         if geometry:
-            out.append(area_svg(hub.region, geometry))
+            out.append(area_svg(hub.region, geometry, districts=hub.districts))
             out.append('<p class="small text-muted">Dargestellt sind die signalisierten Zellen, keine '
                        "Verwaltungsgrenzen. Die Ortsangabe nennt die größten Orte in diesen Zellen.</p>")
         else:
@@ -420,21 +516,20 @@ def _detail(hub, short_id: str, csrf: str, url: str, can_write: bool) -> str:
 
     # --- Mögliche Dubletten
     correlations = hub.store.all(
-        "SELECT c.*, o.title, o.provider, o.broadcast_at FROM correlations c LEFT JOIN online_warnings o"
-        " ON c.other_kind = 'online' AND o.id = c.other_id WHERE c.source_warning_id IN"
+        "SELECT c.* FROM correlations c WHERE c.other_kind = 'incident' AND c.source_warning_id IN"
         " (SELECT id FROM source_warnings WHERE incident_id = ?) ORDER BY c.id", (view["id"],))
     if correlations:
         out.append('<h3 class="h5 mt-3">Mögliche Dubletten</h3><table class="table table-sm"><thead><tr>'
                    "<th>Andere Warnung</th><th>Übereinstimmung</th><th>Stand</th><th></th></tr></thead><tbody>")
         for c in correlations:
-            if c["other_kind"] == "online":
-                other = f"{_e(c['provider'] or 'Online')}: {_e(c['title'] or c['other_id'])}"
-                if c["broadcast_at"]:
-                    other += f" <small>(gesendet {_e(local_hm(c['broadcast_at']))})</small>"
-            else:
-                row = hub.store.one("SELECT short_id FROM incidents WHERE id = ?", (c["other_id"],))
-                sid = row["short_id"] if row else "?"
-                other = f'<a href="{_e(url)}?id={_e(sid)}">{_e(sid)}</a>'
+            row = hub.store.one("SELECT * FROM incidents WHERE id = ?", (c["other_id"],))
+            if row is None:
+                continue
+            other_view = hub.incident_view(row)
+            headline = ((other_view["primary"] or {}).get("headline") or (other_view["primary"] or {}).get("text")
+                        or "")
+            other = (f'<a href="{_e(url)}?id={_e(row["short_id"])}">{_e(other_view["source_label"])} '
+                     f'{_e(row["short_id"])}</a> <small>{_e(headline[:90])}</small>')
             state = {"possible": "offen", "confirmed": "bestätigt: dieselbe Warnung",
                      "rejected": "verworfen: andere Warnung"}.get(c["state"], c["state"])
             actions = ""
@@ -503,6 +598,8 @@ def _why_none(hub, view: dict) -> str:
         return "Die Quelle ist deaktiviert."
     if view["relevance"] == geo.OUTSIDE:
         return "Das Gebiet berührt die Zielregion nicht."
+    if view.get("online"):
+        return "Diese Quelle ist in keinem Kanal angehakt."
     if not primary.get("text"):
         return "Es liegt kein Text vor; aus einem Signal allein wird keine Warnmeldung gebildet."
     if primary.get("content_status") == "partial" and not primary.get("ended_at"):
@@ -606,8 +703,8 @@ def _table(head: List[str], rows: List[List[Any]]) -> str:
             + "".join(f"<th>{_e(h)}</th>" for h in head) + f"</tr></thead><tbody>{body}</tbody></table></div>")
 
 
-def area_svg(region: geo.Region, geometry: dict, width: int = 420) -> str:
-    """Kleine Karte: Zielregion als Umriss, signalisierte Flächen gefüllt. Nur lokale Daten."""
+def area_svg(region: geo.Region, geometry: dict, width: int = 420, districts=None) -> str:
+    """Kleine Karte: Zielregion als Umriss, Kreisgrenzen dünn, Warngebiet gefüllt. Nur lokale Daten."""
     rings = [r for r in geo.rings_of(geometry) if len(r) >= 4][:400]
     if not rings:
         return ""
@@ -629,6 +726,10 @@ def area_svg(region: geo.Region, geometry: dict, width: int = 420) -> str:
     region_paths = "".join(
         f'<path d="{path(r)}" fill="none" stroke="currentColor" stroke-width="1.2" opacity="0.7"/>'
         for r in region.rings)
+    if districts is not None:
+        region_paths += "".join(
+            f'<path d="{path(r)}" fill="none" stroke="currentColor" stroke-width="0.5" opacity="0.35"/>'
+            for d in districts.items for r in d.rings)
     area_paths = "".join(
         f'<path d="{path(r)}" fill="#dc3545" fill-opacity="0.35" stroke="#dc3545" stroke-width="1"/>' for r in rings)
     return (f'<svg viewBox="0 0 {width} {height}" width="{width}" style="max-width:100%;height:auto" role="img" '
@@ -637,7 +738,8 @@ def area_svg(region: geo.Region, geometry: dict, width: int = 420) -> str:
 
 # --------------------------------------------------------------------------- Aktionen
 
-ADMIN_ACTIONS = ("block", "unblock", "set_mode", "reset_mode", "add_gateway", "rotate_token", "disable_gateway",
+ADMIN_ACTIONS = ("save_routes", "block", "unblock", "set_mode", "reset_mode", "add_gateway", "rotate_token",
+                 "disable_gateway",
                  "enable_gateway", "remove_gateway")
 
 
@@ -648,6 +750,19 @@ def apply(hub, form: Dict[str, str], actor: str, can_admin: bool) -> Tuple[bool,
     if action in ADMIN_ACTIONS and not can_admin:
         return False, "Dafür fehlt die Berechtigung „Warnungen: Quellen & Sperre“.", back, ""
     try:
+        if action == "save_routes":
+            matrix: Dict[int, List[str]] = {}
+            autos: List[int] = []
+            for name in form:
+                parts = name.split("_", 2)
+                if parts[0] == "r" and len(parts) == 3 and parts[1].isdigit() and parts[2] in ROUTE_KEYS:
+                    matrix.setdefault(int(parts[1]), []).append(parts[2])
+                elif parts[0] == "auto" and len(parts) == 2 and parts[1].isdigit():
+                    autos.append(int(parts[1]))
+            hub.dispatcher.save_routes(matrix, autos, actor)
+            hub.dispatcher.reevaluate_open()
+            hub.wake()
+            return True, "Kanal-Übersicht gespeichert.", {"view": "channels"}, ""
         if action == "block":
             hub.dispatcher.set_blocked(True, actor)
             return True, "Aussendung gesperrt.", back, ""

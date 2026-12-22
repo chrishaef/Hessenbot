@@ -15,7 +15,7 @@ import urllib.request
 from unittest import mock
 
 from modules import admin_web_auth as awa
-from modules.test_warnhub import HESSEN, PARIS, TEXT, HubCase, env, ts
+from modules.test_warnhub import HESSEN, KASSEL, PARIS, TEXT, HubCase, env, online, ts
 from modules.warnhub import admin as warn_admin
 from modules.warnhub import hub as hub_module
 from modules.warnhub.config import HubConfig, from_settings
@@ -230,13 +230,14 @@ class AcpTests(HubCase):
         signal = env(iid=4)
         self.feed(envelope, env(cells=(PARIS,), iid=15, notes=("asa_function_test",)), signal)
         short_id = self.incident(envelope)["short_id"]
-        for query in ("", "?view=list", "?view=list&scope=tests", "?view=list&scope=outside", "?view=list&scope=all",
-                      "?view=queue", "?view=logs", f"?id={short_id}", "?id=A2B3"):
+        for query in ("", "?view=channels", "?view=list", "?view=list&scope=tests", "?view=list&scope=outside",
+                      "?view=list&scope=all", "?view=queue", "?view=logs", f"?id={short_id}", "?id=A2B3"):
             response = self.client.get("/warnungen" + query)
             self.assertEqual(response.status_code, 200, query)
         html = self.client.get(f"/warnungen?id={short_id}").get_data(as_text=True)
         self.assertIn("Großbrand in Frankfurt-Höchst", html)
         self.assertIn("<svg", html)                                      # Karte aus lokalen Daten
+        self.assertIn("Berührte Kreise: Stadt Frankfurt am Main", html)
         self.assertNotIn("http://", html.split("<svg", 1)[1].split("</svg>", 1)[0])
         self.assertIn("Freigeben für Kanal 2", html)
         html = self.client.get(f"/warnungen?id={self.incident(signal)['short_id']}").get_data(as_text=True)
@@ -342,19 +343,76 @@ class AcpTests(HubCase):
         self.assertNotIn("add_gateway", html)
 
     def test_correlation_decision(self):
-        self.hub.processor.record_online([{"id": "mow.1", "provider": "MoWaS",
-                                           "title": "Großbrand in Frankfurt-Höchst",
-                                           "description": "Fenster und Türen geschlossen halten. Meiden Sie den Bereich.",
-                                           "area": "Frankfurt"}])
+        self.hub.processor.sync_online([online()])
         envelope = env(text=TEXT)
         self.feed(envelope)
         short_id = self.incident(envelope)["short_id"]
         html = self.client.get(f"/warnungen?id={short_id}").get_data(as_text=True)
         self.assertIn("Mögliche Dubletten", html)
+        self.assertIn("MoWaS ", html)
         row = self.hub.store.one("SELECT * FROM correlations")
         self.form(action="reject_correlation", correlation_id=row["id"], id=short_id)
         row = self.hub.store.one("SELECT * FROM correlations")
         self.assertEqual((row["state"], row["decided_by"]), ("rejected", "admin"))
+
+    def test_channel_overview_shows_and_saves_the_matrix(self):
+        from modules import warn_bridge
+
+        names = [(0, "MeshHessen"), (2, "Warnungen"), (5, "Hessentest")]
+        with mock.patch.object(warn_bridge, "channel_list", return_value=names):
+            html = self.client.get("/warnungen?view=channels").get_data(as_text=True)
+            for label in ("MoWaS", "Katwarn", "NINA (übrige)", "DWD Wetter", "DAB+", "DAB+ Testwarnungen",
+                          "ohne Freigabe senden", "MeshHessen", "Hessentest"):
+                self.assertIn(label, html)
+            self.assertIn('name="r_2_dab" aria-label="DAB+ in Warnungen" checked', html)      # aus config.ini vorbelegt
+            self.assertIn('name="auto_2" aria-label="ohne Freigabe in Warnungen" checked', html)
+            self.assertNotIn('name="r_5_dab" aria-label="DAB+ in Hessentest" checked', html)
+            self.assertIn('name="r_7_dab_test"', html)                    # angehakter Kanal bleibt sichtbar
+            # Testkanal 5 für alles anhaken, öffentlicher Kanal 0 nur MoWaS und nur nach Freigabe
+            data = {"action": "save_routes", "auto_5": "on", "r_0_mowas": "on", "r_9_dab": "on", "r_5_unsinn": "on"}
+            data.update({f"r_5_{key}": "on" for key in ("mowas", "katwarn", "nina", "dwd", "dab", "dab_test")})
+            html = self.form(**data).get_data(as_text=True)
+            self.assertIn("Kanal-Übersicht gespeichert", html)
+            self.assertIn('name="r_5_dwd" aria-label="DWD Wetter in Hessentest" checked', html)
+            self.assertNotIn('name="r_2_dab" aria-label="DAB+ in Warnungen" checked', html)
+            overview = self.client.get("/warnungen").get_data(as_text=True)
+            self.assertIn("Hessentest (5): MoWaS, Katwarn, NINA (übrige), DWD Wetter, DAB+, DAB+ Testwarnungen", overview)
+        self.assertEqual(self.hub.dispatcher.routes(),
+                         {0: {"mowas"}, 5: {"mowas", "katwarn", "nina", "dwd", "dab", "dab_test"}})
+        self.assertEqual(self.hub.dispatcher.autos(), {5})
+
+    def test_saving_the_overview_applies_to_running_warnings(self):
+        self.hub.config.mode = "automatic"
+        envelope = env(text=TEXT)
+        self.feed(envelope)                                              # Kanal 2 aus config.ini, ohne Freigabe
+        self.assertEqual([ch for _, ch in self.sent], [2])
+        self.form(action="save_routes", r_5_dab="on", auto_5="on")
+        self.hub.tick()
+        self.assertEqual([ch for _, ch in self.sent], [2, 5])             # laufende Warnung auch im neuen Kanal
+
+    def test_overview_is_read_only_without_the_source_permission(self):
+        html = warn_admin.render(self.hub, {"view": "channels"}, csrf="t", url="/warnungen", can_write=True,
+                                 can_admin=False)
+        self.assertIn("disabled", html)
+        self.assertNotIn("Übersicht speichern", html)
+        ok, text, _, _ = warn_admin.apply(self.hub, {"action": "save_routes", "r_0_dab": "on"}, "manager",
+                                          can_admin=False)
+        self.assertFalse(ok)
+        self.assertEqual(self.hub.dispatcher.routes(), {2: {"dab"}, 7: {"dab_test"}})
+
+    def test_hint_when_the_collective_broadcast_runs_in_parallel(self):
+        import modules.settings as st
+        from modules import warn_bridge
+
+        self.assertEqual(warn_bridge.acp_hints(), [])
+        self.hub.dispatcher.save_routes({2: ["mowas"]}, [], "op")
+        with mock.patch.multiple(st, create=True, enableDEalerts=True, deAlertAutoBroadcast=True):
+            hints = warn_bridge.acp_hints()
+            self.assertEqual(len(hints), 1)
+            self.assertIn("deAlertAutoBroadcast", hints[0])
+            self.assertIn("deAlertAutoBroadcast", self.client.get("/warnungen").get_data(as_text=True))
+        with mock.patch.multiple(st, create=True, enableDEalerts=True, deAlertAutoBroadcast=False):
+            self.assertEqual(warn_bridge.acp_hints(), [])
 
 
 # --------------------------------------------------------------------------- Einstellungen und Bot
@@ -384,6 +442,7 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual((config.host, config.port, config.allow_insecure_http, config.tls), ("127.0.0.1", 8443, False, False))
         self.assertEqual((config.max_bytes, config.duplicate_policy), (200, "hold"))
         self.assertEqual((config.auto_partial, config.auto_ensemble_scope, config.allowed_aux_methods), (False, False, []))
+        self.assertEqual((config.region_districts, config.online_poll_min), ([], 10))
         self.assertEqual(config.retain_function_test_days, 2)
 
     def test_values_are_read_and_clamped_and_missing_sections_are_fine(self):
@@ -393,7 +452,8 @@ class SettingsTests(unittest.TestCase):
         self.assertFalse(read_warning_settings(parser)["warn_enabled"])     # alte config.ini ohne die Abschnitte
         parser.read_string(
             "[warnings]\nenabled = True\nmode = AUTOMATIC\nchannels = 2, 4;x\ntestChannel = 7\nmaxBytes = 9999\n"
-            "allowedAuxMethods = extractive_rules@1, other\n[warnIngest]\nhost = 172.17.0.1\nport = abc\n"
+            "allowedAuxMethods = extractive_rules@1, other\nregionDistricts = Wetteraukreis, 06435\n"
+            "onlinePollMin = 5\n[warnIngest]\nhost = 172.17.0.1\nport = abc\n"
             "allowInsecureHttp = True\n"
         )
         values = read_warning_settings(parser)
@@ -401,6 +461,8 @@ class SettingsTests(unittest.TestCase):
                          ("automatic", [2, 4], 7))
         self.assertEqual((values["warn_max_bytes"], values["warn_port"], values["warn_host"]), (228, 8443, "172.17.0.1"))
         self.assertEqual(values["warn_allowed_aux_methods"], ["extractive_rules@1", "other"])
+        self.assertEqual((values["warn_region_districts"], values["warn_online_poll_min"]),
+                         (["Wetteraukreis", "06435"], 5))
         self.assertEqual(HubConfig(mode="unsinn").normalized().mode, "shadow")
 
 
@@ -473,20 +535,162 @@ class BridgeTests(HubCase):
         self.assertTrue(kwargs["bypassChuncking"])
         self.assertIs(kwargs["packet_ids_out"], ids)
 
-    def test_online_sources_are_mirrored_and_failures_are_remembered(self):
-        from modules import globalalert, warn_bridge
+    NINA_ITEM = {"id": "mow.DE-HE-1", "i18nTitle": {"de": "Großbrand in Frankfurt"}, "sent": "2026-01-01T10:00:00+01:00",
+                 "payload": {"id": "mow.DE-HE-1", "type": "ALERT",
+                             "data": {"provider": "MOWAS", "headline": "Großbrand", "msgType": "Alert"}}}
 
-        item = {"id": "mow.DE-HE-1", "i18nTitle": {"de": "Großbrand in Frankfurt"},
-                "payload": {"id": "mow.DE-HE-1", "data": {"provider": "MOWAS", "headline": "Großbrand"}}}
-        warn_bridge._observe_online(True, [item, "kaputt"])
-        row = self.hub.store.one("SELECT * FROM online_warnings")
-        self.assertEqual((row["id"], row["provider"], row["title"]), ("mow.DE-HE-1", "MoWaS", "Großbrand in Frankfurt"))
-        self.assertIsNone(row["broadcast_at"])
+    def test_item_summary_for_the_store(self):
+        from modules import globalalert
+
+        summary = globalalert.online_item_summary(self.NINA_ITEM)
+        self.assertEqual((summary["id"], summary["provider"], summary["title"], summary["msg_type"]),
+                         ("mow.DE-HE-1", "MoWaS", "Großbrand in Frankfurt", "alert"))
+        self.assertEqual(summary["sent"], "2026-01-01T10:00:00+01:00")
+        cancel = {"id": "kat.1", "i18nTitle": {"de": "Entwarnung"},
+                  "payload": {"id": "kat.1", "data": {"provider": "KATWARN", "msgType": "Cancel"}}}
+        self.assertEqual(globalalert.online_item_summary(cancel)["msg_type"], "cancel")
+        # Der DWD vergibt je Kreis eine eigene Kennung: dieselbe Warnlage bekommt hier eine gemeinsame
+        frost_a = globalalert._dwd_item_to_dashboard("106440000", {"headline": "Amtliche WARNUNG vor FROST", "warnId": "a"})
+        frost_b = globalalert._dwd_item_to_dashboard("106435000", {"headline": "Amtliche WARNUNG vor FROST", "warnId": "b"})
+        ids = {globalalert.online_item_summary(i)["id"] for i in (frost_a, frost_b)}
+        self.assertEqual(len(ids), 1)
+        self.assertTrue(ids.pop().startswith("dwd:"))
+
+    def test_online_sources_are_mirrored_and_failures_are_remembered(self):
+        """Ohne angehakte Onlinequelle: Meldungen werden nur zum Vergleich gespiegelt, nichts wird gesendet."""
+        from modules import warn_bridge
+
+        warn_bridge._observe_online(True, [self.NINA_ITEM, "kaputt"])
+        row = self.hub.store.one("SELECT * FROM source_warnings WHERE transport = 'online'")
+        self.assertEqual((row["alert_id"], row["gateway_id"], row["headline"], row["relevance"]),
+                         ("mow.DE-HE-1", "MoWaS", "Großbrand in Frankfurt", "unknown"))
+        self.assertEqual(self.candidates(), [])
+        self.assertTrue(self.hub.store.get_meta("online_last_ok"))
         warn_bridge.mark_online_broadcast()
-        self.assertIsNotNone(self.hub.store.scalar("SELECT broadcast_at FROM online_warnings"))
+        self.assertTrue(self.hub.store.get_meta("legacy_online_broadcast_at"))
         warn_bridge._observe_online(False, [])
         self.assertTrue(self.hub.store.get_meta("online_last_error"))
-        self.assertEqual(globalalert.online_item_summary(item)["id"], "mow.DE-HE-1")
+
+    def test_polling_runs_only_for_ticked_sources_and_merges_districts(self):
+        from modules import globalalert, warn_bridge
+
+        self.hub.config.mode = "automatic"
+        ars_list = ("064120000000", "064130000000", "064400000000")
+        frost = {"headline": "Amtliche WARNUNG vor FROST", "description": "Leichter Frost.", "warnId": "x"}
+        katwarn = {"id": "kat.9", "i18nTitle": {"de": "Stromausfall"},
+                   "payload": {"id": "kat.9", "data": {"provider": "KATWARN"}}}
+        calls = []
+
+        def dashboard(ars):
+            calls.append(ars)
+            return [dict(self.NINA_ITEM, sent=ts(1)), katwarn] if ars != "064400000000" else [katwarn]
+
+        with mock.patch.object(globalalert, "HESSEN_KREIS_ARS", ars_list), \
+                mock.patch.object(globalalert, "fetch_nina_dashboard", side_effect=dashboard), \
+                mock.patch.object(globalalert, "fetch_dwd_warnapp_warnings", return_value={}), \
+                mock.patch.object(globalalert, "fetch_dwd_alerts_for_ars",
+                                  side_effect=lambda ars: [globalalert._dwd_item_to_dashboard("1" + ars[:5] + "000", frost)]), \
+                mock.patch.object(globalalert, "_fetch_warning_description", return_value="Fenster schließen.") as detail:
+            self.assertIsNone(warn_bridge.poll_online_once())             # nichts angehakt: keine Abfrage
+            self.assertEqual(calls, [])
+            self.hub.dispatcher.save_routes({2: ["mowas", "dwd"]}, [2], "op")
+            stats = warn_bridge.poll_online_once()
+            self.assertEqual((stats["new"], stats["failed"]), (2, 0))    # MoWaS und DWD; Katwarn ist nicht angehakt
+            self.assertEqual(sorted(calls), sorted(ars_list))
+            self.assertIsNone(warn_bridge.poll_online_once())             # innerhalb des Abstands: keine neue Abfrage
+            mowas = self.hub.store.one("SELECT * FROM source_warnings WHERE alert_id = 'mow.DE-HE-1'")
+            self.assertEqual(json.loads(mowas["area_codes"]), ["ARS:06412", "ARS:06413"])
+            self.assertIn("Fenster schließen.", mowas["text"])            # Beschreibung einmal nachgeladen
+            dwd = self.hub.store.one("SELECT * FROM source_warnings WHERE gateway_id = 'DWD'")
+            self.assertEqual(len(json.loads(dwd["area_codes"])), 3)       # eine Warnlage, drei Kreise
+            self.assertIsNone(self.hub.store.one("SELECT 1 FROM source_warnings WHERE gateway_id = 'Katwarn'"))
+            self.hub.tick()
+            self.assertEqual(sorted(text.split(" ")[0] for text, _ in self.sent), ["DWD", "MoWaS"])
+            stats = warn_bridge.poll_online_once(force=True)
+            self.assertEqual((stats["new"], stats["changed"], stats["unchanged"]), (0, 0, 2))
+            self.assertEqual(detail.call_count, 1)                        # bekannte Warnung: kein erneuter Abruf
+            self.hub.tick()
+            self.assertEqual(len(self.sent), 2)
+
+    def test_partial_and_total_failure_of_the_online_query(self):
+        from modules import globalalert, warn_bridge
+
+        self.hub.dispatcher.save_routes({2: ["mowas"]}, [2], "op")
+        self.hub.processor.sync_online([online()])
+        ars_list = ("064120000000", "064130000000")
+
+        def flaky(ars):
+            if ars == "064130000000":
+                raise OSError("Zeitüberschreitung")
+            return []
+
+        with mock.patch.object(globalalert, "HESSEN_KREIS_ARS", ars_list):
+            with mock.patch.object(globalalert, "fetch_nina_dashboard", side_effect=flaky):
+                stats = warn_bridge.poll_online_once(force=True)
+                self.assertEqual((stats["failed"], stats["ended"]), (1, 0))     # unvollständig: nichts gilt als beendet
+            with mock.patch.object(globalalert, "fetch_nina_dashboard", side_effect=OSError("kein Netz")):
+                self.assertEqual(warn_bridge.poll_online_once(force=True), {"failed": 2})
+                self.assertTrue(self.hub.store.get_meta("online_last_error"))
+            with mock.patch.object(globalalert, "fetch_nina_dashboard", return_value=[]):
+                self.assertEqual(warn_bridge.poll_online_once(force=True)["ended"], 1)
+        self.hub.config.online_poll_min = 0
+        self.assertIsNone(warn_bridge.poll_online_once(force=True))       # abgeschaltet
+
+    def test_channel_names_come_from_the_radio(self):
+        import sys
+        import types
+
+        from modules import warn_bridge
+
+        fake = types.ModuleType("modules.system")
+        fake.build_channel_cache = lambda: [
+            {"interface_id": 2, "channels": {"Fremd": {"number": 0}}},
+            {"interface_id": 1, "channels": {"MeshHessen": {"number": 0, "label": "#MeshHessen"},
+                                             "Hessentest": {"number": 5}, "kaputt": "x", "zu hoch": {"number": 9}}},
+        ]
+        with mock.patch.dict(sys.modules, {"modules.system": fake}):
+            self.assertEqual(warn_bridge.channel_list(1), [(0, "#MeshHessen"), (5, "Hessentest")])
+        with mock.patch.dict(sys.modules):
+            sys.modules.pop("modules.system", None)
+            self.assertEqual(warn_bridge.channel_list(1), [])             # Funkgerät unbekannt: Seite zeigt 0 bis 7
+
+    def test_district_query(self):
+        import modules.settings as st
+        from modules import globalalert, warn_bridge
+
+        self.feed(env(text=TEXT), env(text="Hochwasser an der Fulda. Uferbereiche meiden.", cells=(KASSEL,), iid=9))
+        with mock.patch.multiple(st, create=True, enableDEalerts=True), \
+                mock.patch.object(globalalert, "build_warning_messages_for_ars",
+                                  return_value=["📍 Wetteraukreis", "DWD: Frost"]) as online_part:
+            parts = warn_bridge.district_reply("!warning Wetteraukreis", True)
+            self.assertEqual(parts[:2], ["📍 Wetteraukreis", "DWD: Frost"])
+            self.assertIn("Großbrand", parts[2])                          # die Zelle berührt den Wetteraukreis
+            self.assertEqual(online_part.call_args[0][:2], ("064400000000", "Wetteraukreis"))
+            warn_bridge.district_reply("!warning Stadt Hanau", True)      # NINA kennt Hanau nur im Main-Kinzig-Kreis
+            self.assertEqual(online_part.call_args[0][0], "064350000000")
+            # Orte bleiben Ortsabfragen, auch wenn ein Kreis so heißt
+            for place in ("!warning Fulda", "!warning Offenbach", "!warning Kassel", "!warning Friedberg", "!warning"):
+                self.assertIsNone(warn_bridge.district_reply(place, True), place)
+            self.assertIn("Fulda", " ".join(warn_bridge.district_reply("!warning Landkreis Kassel", True)))
+        with mock.patch.multiple(st, create=True, enableDEalerts=False):
+            parts = warn_bridge.district_reply("!warning Kreis Bergstraße", False)
+            self.assertEqual(len(parts), 1)
+            self.assertIn("Keine DAB+-Warnung für Kreis Bergstraße", parts[0])
+
+    def test_district_messages_from_the_online_sources(self):
+        from modules import globalalert
+
+        item = {"id": "mow.1", "i18nTitle": {"de": "Großbrand in Friedberg"},
+                "payload": {"id": "mow.1", "data": {"provider": "MOWAS", "area": "Friedberg"}}}
+        with mock.patch.object(globalalert, "fetch_alerts_for_ars", return_value=[item]) as fetch:
+            parts = globalalert.build_warning_messages_for_ars("064400000000", "Wetteraukreis")
+            self.assertIn("Wetteraukreis", parts[0])
+            self.assertIn("Großbrand", " ".join(parts))
+            fetch.assert_called_once()
+        with mock.patch.object(globalalert, "fetch_alerts_for_ars", return_value=[]), \
+                mock.patch.dict(globalalert.ONLINE_STATE, {"ok": False}):
+            self.assertIn(globalalert.WARNING_OFFLINE_MSG,
+                          " ".join(globalalert.build_warning_messages_for_ars("064400000000", "Wetteraukreis")))
 
     def test_no_online_answer_does_not_read_like_no_warning(self):
         """Scheitert die Online-Abfrage, heißt die Antwort nicht „keine Meldungen“."""

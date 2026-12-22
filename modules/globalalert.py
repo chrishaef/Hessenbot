@@ -1,6 +1,7 @@
 # helper functions to use location data for data outside US/north america
 # K7MHI Kelly Keeton 2024
 
+import hashlib
 import json
 import re
 import time
@@ -38,14 +39,43 @@ def _note_online(ok: bool, items=None) -> None:
 
 
 def online_item_summary(item: dict) -> dict:
-    """Kennung, Herausgeber, Titel, Beschreibung und Gebiet einer Meldung (ohne Abruf)."""
+    """Kennung, Herausgeber, Titel, Beschreibung, Art und Zeiten einer Meldung (ohne Abruf)."""
+    payload = item.get("payload") if isinstance(item.get("payload"), dict) else {}
+    data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
+    provider = _alert_provider(item)
+    title = _alert_title(item)
+    warning_id = _warning_id_from_item(item)
+    if provider == "DWD":
+        # Der DWD vergibt je Kreis eine eigene Kennung für dieselbe Warnlage: nach Titel zusammenfassen
+        warning_id = "dwd:" + hashlib.sha1(title.casefold().encode("utf-8")).hexdigest()[:20]
+    raw_type = f"{data.get('msgType') or ''} {payload.get('type') or ''}".casefold()
+    msg_type = "cancel" if "cancel" in raw_type else "update" if "update" in raw_type else "alert"
     return {
-        "id": _warning_id_from_item(item),
-        "provider": _alert_provider(item),
-        "title": _alert_title(item),
+        "id": warning_id,
+        "provider": provider,
+        "title": title,
         "description": _description_from_payload(item),
         "area": _area_from_payload(item),
+        "msg_type": msg_type,
+        "sent": item.get("sent") or item.get("effective") or None,
+        "expires": item.get("expires") or None,
     }
+
+
+def build_warning_messages_for_ars(ars: str, label: str, max_alerts: int = 5,
+                                   include_detail: bool = False) -> list[str]:
+    """Mesh-taugliche Antwortteile für einen Kreis (!warning <Kreis>)."""
+    items = fetch_alerts_for_ars(normalize_nina_ars(ars))
+    header = f"📍 {label}"
+    if not items:
+        none_msg = WARNING_OFFLINE_MSG if ONLINE_STATE["ok"] is False else WARNING_NONE_MSG
+        return _split_mesh_chunks(f"{header}\n{none_msg}")
+    blocks = [header]
+    for item in items[:max_alerts]:
+        blocks.append(_format_warning_block(item, include_detail=include_detail))
+    if len(items) > max_alerts:
+        blocks.append(f"+{len(items) - max_alerts} weitere")
+    return _pack_mesh_blocks(blocks)
 
 
 def _clean_html(text: str) -> str:

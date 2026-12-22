@@ -24,7 +24,7 @@ import uuid
 from datetime import timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
-from . import TRANSPORT_DAB, geo, message
+from . import TRANSPORT_DAB, TRANSPORT_ONLINE, geo, message
 from .config import HubConfig
 from .db import Store
 from .ingest import ORIGINAL_EVENTS
@@ -36,10 +36,12 @@ START_STAGES = (0, 4)       # Level 1 Start, Level 2 Start: beginnt einen neuen 
 FOLLOWUP_STAGES = (1, 2, 3, 5, 6)  # Update, Repeat, Critical
 TEST_STAGE = 7
 FUNCTION_TEST_NOTE = "asa_function_test"
-AREA_LABEL_BYTES = 34
+AREA_LABEL_BYTES = 36
+ONLINE_AREA_BYTES = 90   # Onlinewarnungen haben kurze Überschriften: Platz für die Namen der Kreise
 
 # Zuordnungen, die auf einer festen Regel beruhen (keine Ähnlichkeitsvermutung)
-SURE_LINKS = ("same_transmission", "incident_followup", "identical_repeat", "continuation_hint")
+SURE_LINKS = ("same_transmission", "incident_followup", "identical_repeat", "continuation_hint",
+              "cap_identifier")
 
 _ID_LETTERS = "ABCDEFGHJKLMNPRSTUVWXYZ"
 _ID_DIGITS = "23456789"
@@ -67,12 +69,13 @@ def similarity(a: Optional[str], b: Optional[str]) -> float:
 
 class Processor:
     def __init__(self, store: Store, config: HubConfig, region: geo.Region, places: geo.Places,
-                 dispatcher: Any = None) -> None:
+                 dispatcher: Any = None, districts: Optional[geo.Districts] = None) -> None:
         self.store = store
         self.config = config
         self.region = region
         self.places = places
         self.dispatcher = dispatcher
+        self.districts = districts if districts is not None else geo.Districts()
 
     # ------------------------------------------------------------ Schleife
 
@@ -128,9 +131,10 @@ class Processor:
         gateway_id, alert_id = envelope["gateway_id"], envelope["alert_id"]
         revision, observed = envelope["revision"], envelope["observed_at"]
         notes = list((envelope.get("evidence") or {}).get("notes") or [])
+        transport = src.get("transport") or TRANSPORT_DAB
         current = self.store.one(
             "SELECT * FROM source_warnings WHERE transport = ? AND gateway_id = ? AND alert_id = ?",
-            (TRANSPORT_DAB, gateway_id, alert_id),
+            (transport, gateway_id, alert_id),
         )
         if current is not None and revision < current["revision"]:
             # Verspätete ältere Revision: bleibt als Historie in events, der Stand wird nicht zurückgedreht.
@@ -184,6 +188,9 @@ class Processor:
             "relevance_note": rel_note,
             "time_quality": envelope["time_quality"],
             "last_observed_at": observed,
+            # Zeitpunkt, zu dem diese Fassung herausgegeben bzw. empfangen wurde: Maß für "alt"
+            "issued_at": warning.get("issued_at") or observed,
+            "content_sha256": envelope.get("content_sha256"),
             "expires_at": warning.get("expires_at"),
             "notes": canonical_json(notes),
             # Bundesweiter ASA-Funktionstest (Hinweis des Gateways). Über die Relevanz
@@ -203,7 +210,7 @@ class Processor:
         if current is None:
             incident_id, reason = self._assign_incident(envelope)
             fields.update(
-                incident_id=incident_id, transport=TRANSPORT_DAB, gateway_id=gateway_id, alert_id=alert_id,
+                incident_id=incident_id, transport=transport, gateway_id=gateway_id, alert_id=alert_id,
                 first_observed_at=observed, link_reason=reason, created_at=now_iso(),
             )
             columns = ", ".join(fields)
@@ -252,6 +259,19 @@ class Processor:
         """
         src, area = envelope["source"], envelope["warning"]["area"]
         gateway_id, mode = envelope["gateway_id"], envelope["mode"]
+        transport = src.get("transport") or TRANSPORT_DAB
+        cap = src.get("cap_identifier")
+        if cap:
+            # Dieselbe amtliche Kennung in einer anderen Quelle: sicher dieselbe Warnung
+            other = self.store.one(
+                "SELECT incident_id FROM source_warnings WHERE mode = ? AND transport != ?"
+                " AND (alert_id = ? OR cap_identifier = ?) ORDER BY id LIMIT 1",
+                (mode, transport, cap, cap),
+            )
+            if other:
+                return other["incident_id"], "cap_identifier"
+        if transport != TRANSPORT_DAB:
+            return self._new_incident(), "new"
         for note in (envelope.get("evidence") or {}).get("notes") or []:
             if note.startswith("possible_continuation_of:"):
                 ref = note.split(":", 1)[1].strip().split(" ")[0]
@@ -312,25 +332,16 @@ class Processor:
         self._refresh_incident(old)
 
     def _find_possible_duplicates(self, sw_id: int) -> None:
-        """Ähnliche Warnungen anderer Vorfälle und Onlinequellen vormerken — nie zusammenführen."""
+        """Ähnliche Warnungen anderer Vorfälle vormerken — nie zusammenführen.
+
+        Verglichen wird über alle Quellen (DAB+ und Onlinequellen): ähnlicher
+        Text und überlappendes Gebiet. Zwei Meldungen desselben Online-Anbieters
+        gelten nicht als Dublette; er gibt sie bewusst getrennt heraus.
+        """
         sw = self.source_warning(sw_id)
         if not sw["text"] or sw["relevance"] == geo.OUTSIDE:
             return
         now = now_iso()
-        day_ago = iso(now_utc() - timedelta(hours=24))
-        for online in self.store.all("SELECT * FROM online_warnings WHERE last_seen_at >= ?", (day_ago,)):
-            if sw["cap_identifier"] and sw["cap_identifier"] == online["id"]:
-                state, score, reason = "confirmed", 1.0, "cap_identifier"
-            else:
-                score = similarity(sw["text"], f"{online['title']} {online['description']} {online['area']}")
-                if score < 0.6:
-                    continue
-                state, reason = "possible", "text_similarity"
-            self.store.execute(
-                "INSERT OR IGNORE INTO correlations (source_warning_id, other_kind, other_id, state, score,"
-                " reason, created_at) VALUES (?, 'online', ?, ?, ?, ?, ?)",
-                (sw_id, online["id"], state, score, reason, now),
-            )
         since = iso(now_utc() - timedelta(minutes=self.config.incident_window_min))
         others = self.store.all(
             "SELECT * FROM source_warnings WHERE incident_id != ? AND mode = ? AND text IS NOT NULL"
@@ -339,8 +350,11 @@ class Processor:
         )
         geometry = json.loads(sw["geometry"]) if sw["geometry"] else None
         for other in others:
+            if sw["transport"] == TRANSPORT_ONLINE and other["transport"] == TRANSPORT_ONLINE \
+                    and other["gateway_id"] == sw["gateway_id"]:
+                continue
             score = similarity(sw["text"], other["text"])
-            if score < 0.8:
+            if score < (0.6 if sw["transport"] != other["transport"] else 0.8):
                 continue
             other_geometry = json.loads(other["geometry"]) if other["geometry"] else None
             if geometry and other_geometry and not geo.geometries_overlap(geometry, other_geometry):
@@ -460,31 +474,109 @@ class Processor:
 
     # ------------------------------------------------------------ Onlinequellen
 
-    def record_online(self, items: List[dict], broadcast: bool = False) -> int:
-        """Warnungen der bestehenden Onlinequellen spiegeln (für Vergleich und Anzeige).
+    def sync_online(self, warnings: List[dict], complete: bool = True) -> Dict[str, int]:
+        """Aktuellen Stand der Onlinequellen (NINA-Schnittstelle, DWD) übernehmen.
 
-        items: Dicts mit id, provider, title, description, area.
+        warnings: je Warnung ein Dict mit id, provider, title, description, ars
+        (Liste der Kreise), msg_type (alert/update/cancel), sent, expires.
+        Eine Warnung wird wie eine DAB+-Warninstanz gespeichert: mit Revisionen,
+        Gebiet (Flächen der Kreise), Vorfall und Sendekandidat.
+
+        complete: Die Abfrage hat alle Kreise erreicht. Nur dann gelten nicht
+        mehr gelistete Warnungen als beendet — das ist keine Entwarnung.
         """
         now = now_iso()
-        count = 0
+        stats = {"new": 0, "changed": 0, "unchanged": 0, "ended": 0}
+        seen = set()
         with self.store.tx():
-            for item in items:
-                warning_id = str(item.get("id") or "").strip()
-                if not warning_id:
+            for item in warnings:
+                warning_id = str(item.get("id") or "").strip()[:200]
+                provider = (str(item.get("provider") or "").strip() or "NINA")[:40]
+                title = message.normalize_text(item.get("title"))[:300]
+                if not warning_id or not title:
                     continue
-                self.store.execute(
-                    "INSERT INTO online_warnings (id, provider, title, description, area, first_seen_at,"
-                    " last_seen_at, broadcast_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
-                    " ON CONFLICT(id) DO UPDATE SET last_seen_at = excluded.last_seen_at,"
-                    " title = excluded.title, description = excluded.description, area = excluded.area,"
-                    " broadcast_at = COALESCE(online_warnings.broadcast_at, excluded.broadcast_at)",
-                    (warning_id[:200], str(item.get("provider") or "")[:40], str(item.get("title") or "")[:300],
-                     str(item.get("description") or "")[:4000], str(item.get("area") or "")[:500], now, now,
-                     now if broadcast else None),
+                seen.add((provider, warning_id))
+                description = str(item.get("description") or "").strip()[:8000]
+                ars = sorted({str(a)[:5] for a in item.get("ars") or [] if str(a)[:5].isdigit()})
+                msg_type = str(item.get("msg_type") or "").casefold()
+                kind = {"update": "update", "cancel": "all_clear"}.get(msg_type, "alert")
+                expires = iso(parse_iso(item.get("expires"))) if parse_iso(item.get("expires")) else None
+                content = sha256_hex(canonical_json([title, description, ars, kind, expires]))
+                current = self.store.one(
+                    "SELECT id, revision, content_sha256, area_codes, text, headline FROM source_warnings"
+                    " WHERE transport = ? AND gateway_id = ? AND alert_id = ?",
+                    (TRANSPORT_ONLINE, provider, warning_id),
                 )
-                count += 1
+                if current is not None and not complete:
+                    # Teilabfrage (ein Kreis, ohne Beschreibung): Bekanntes ergänzen, nie verkürzen
+                    known = [c[4:] for c in json.loads(current["area_codes"] or "[]") if c.startswith("ARS:")]
+                    ars = sorted(set(ars) | set(known))
+                    if not description and (current["text"] or "").startswith(current["headline"] or "\x00"):
+                        description = current["text"][len(current["headline"]):].strip()
+                    content = sha256_hex(canonical_json([title, description, ars, kind, expires]))
+                if current is not None and current["content_sha256"] == content:
+                    self.store.execute(
+                        "UPDATE source_warnings SET last_observed_at = ?, ended_at = NULL WHERE id = ?",
+                        (now, current["id"]),
+                    )
+                    stats["unchanged"] += 1
+                    continue
+                revision = current["revision"] + 1 if current is not None else 1
+                geometry = self.districts.geometry_for(ars, online=True)
+                names = [d.title for d in (self.districts.get(a) for a in ars) if d is not None]
+                text = f"{title}\n{description}" if description else title
+                issued = iso(parse_iso(item.get("sent"))) if parse_iso(item.get("sent")) else now
+                envelope = {
+                    "schema_version": "1.0",
+                    "event_id": str(uuid.uuid5(uuid.NAMESPACE_URL, f"{provider}|{warning_id}|{revision}|{content}")),
+                    "gateway_id": provider,
+                    "event_type": "warning.all_clear" if kind == "all_clear" else
+                                  "warning.observed" if current is None else "warning.updated",
+                    "mode": "live",
+                    "observed_at": now,
+                    "time_quality": "synced",
+                    "alert_id": warning_id,
+                    "revision": revision,
+                    "content_sha256": content,
+                    "source": {"transport": TRANSPORT_ONLINE, "phase": "listed", "cap_identifier": warning_id},
+                    "warning": {
+                        "kind": kind, "test_status": "actual", "original_text": text, "text_origin": "other",
+                        "content_status": "complete", "headline": title, "language": "de",
+                        "issued_at": issued, "expires_at": expires,
+                        "area": {
+                            "description": None, "location_codes": [f"ARS:{a}" for a in ars], "geometry": geometry,
+                            "scope": "coded" if geometry else "unknown", "status": "known" if geometry else "unknown",
+                            "districts": names,
+                        },
+                    },
+                    "evidence": {"notes": []},
+                }
+                self.store.execute(
+                    "INSERT OR IGNORE INTO events (event_id, gateway_id, alert_id, revision, event_type, mode,"
+                    " payload_sha256, payload, received_at, processed_at, outcome)"
+                    " VALUES (?, ?, ?, ?, ?, 'live', ?, ?, ?, ?, 'applied')",
+                    (envelope["event_id"], provider, warning_id, revision, envelope["event_type"], content,
+                     canonical_json(envelope), now, now),
+                )
+                self._apply_original(envelope)
+                stats["new" if current is None else "changed"] += 1
+            if complete:
+                for row in self.store.all(
+                    "SELECT id, incident_id, gateway_id, alert_id FROM source_warnings WHERE transport = ?"
+                    " AND ended_at IS NULL", (TRANSPORT_ONLINE,),
+                ):
+                    if (row["gateway_id"], row["alert_id"]) in seen:
+                        continue
+                    self.store.execute(
+                        "UPDATE source_warnings SET ended_at = ?, end_observed = 1 WHERE id = ?", (now, row["id"])
+                    )
+                    self._refresh_incident(row["incident_id"])
+                    stats["ended"] += 1
             self.store.set_meta("online_last_ok", now)
-        return count
+        return stats
+
+    def record_online_ok(self) -> None:
+        self.store.set_meta("online_last_ok", now_iso())
 
     def record_online_failure(self) -> None:
         self.store.set_meta("online_last_error", now_iso())
@@ -497,9 +589,33 @@ class Processor:
             raise KeyError(sw_id)
         return row
 
-    def area_label(self, sw: dict) -> str:
-        """Gebiet in Worten für Funknachricht und Anzeige. Leer = unbekannt."""
-        if sw.get("area_description"):
+    def area_label(self, sw: dict, compact: bool = False) -> str:
+        """Gebiet in Worten für Funknachricht und Anzeige. Leer = unbekannt.
+
+        compact: kürzeste Form, wenn die Nachricht sonst nicht ins Budget passt.
+        """
+        if sw.get("transport") == TRANSPORT_ONLINE:
+            codes = [c[4:] for c in json.loads(sw.get("area_codes") or "[]") if c.startswith("ARS:")]
+            found = [d for d in (self.districts.get(c) for c in codes) if d is not None]
+            # Hanau zählt bei NINA zum Main-Kinzig-Kreis und hat dort keinen eigenen Schlüssel
+            total = len([d for d in self.districts.items if d.ars != "06415"])
+            names = [d.short for d in found]
+            if not found:
+                label = ""
+            elif len(found) >= total:
+                label = "ganz Hessen"
+            elif compact:
+                label = names[0] if len(names) == 1 else f"{len(names)} Kreise in Hessen"
+            else:
+                label = "/".join(names)
+                if len(label.encode("utf-8")) > ONLINE_AREA_BYTES:
+                    kept: List[str] = []
+                    for name in names:
+                        if len("/".join(kept + [name]).encode("utf-8")) > ONLINE_AREA_BYTES - 5:
+                            break
+                        kept.append(name)
+                    label = "/".join(kept) + f" +{len(names) - len(kept)}"
+        elif sw.get("area_description"):
             label = message.normalize_text(sw["area_description"])[:60]
         elif sw.get("area_scope") == "ensemble":
             name = (sw.get("ensemble_label") or "").strip() or sw.get("channel") or sw.get("ensemble_id") or ""
@@ -507,7 +623,7 @@ class Processor:
         elif sw.get("geometry"):
             geometry = json.loads(sw["geometry"])
             names = self.places.within(geometry, 3)
-            # Höchstens so viele Orte, wie in rund 34 Byte passen: Die Angabe zählt zum Budget.
+            # Höchstens so viele Orte, wie in rund 36 Byte passen: Die Angabe zählt zum Budget.
             while len(names) > 1 and len(("Raum " + "/".join(names)).encode("utf-8")) > AREA_LABEL_BYTES:
                 names.pop()
             if names:
@@ -536,11 +652,27 @@ class Processor:
         hold = self.config.active_hold_min * 60
         recent = [s for s in sws if (age_seconds(s["ended_at"] or s["last_observed_at"]) or 1e12) <= hold]
         ongoing = [s for s in recent if not s["ended_at"]]
+        online = bool(sws) and all(s["transport"] == TRANSPORT_ONLINE for s in sws)
         if ongoing:
-            return incident["status"], note or "Aussendung läuft"
+            return incident["status"], note or ("wird von der Quelle gelistet" if online else "Aussendung läuft")
+        ended = "Nicht mehr gelistet" if online else "Aussendung beendet"
         if recent:
-            return incident["status"], note or "Aussendung beendet; keine Entwarnung bekannt"
-        return "unknown", note or "Aussendung beendet; aktueller Stand unbekannt, keine Entwarnung bekannt"
+            return incident["status"], note or f"{ended}; keine Entwarnung bekannt"
+        return "unknown", note or f"{ended}; aktueller Stand unbekannt, keine Entwarnung bekannt"
+
+    def source_label(self, sw: Optional[dict]) -> str:
+        """Kennzeichnung der Quelle am Anfang einer Funknachricht."""
+        if sw is not None and sw.get("transport") == TRANSPORT_ONLINE:
+            return sw.get("gateway_id") or "NINA"
+        return message.SOURCE_LABEL
+
+    def message_text(self, sw: dict) -> Optional[str]:
+        """Der Text, aus dem die Funknachricht entsteht.
+
+        Bei Onlinewarnungen die amtliche Überschrift: Sie ist als Kurzfassung
+        gedacht, die Beschreibung bleibt für die Abfrage beim Bot.
+        """
+        return sw.get("headline") if sw.get("transport") == TRANSPORT_ONLINE else sw.get("text")
 
     def is_test(self, sws: List[dict]) -> bool:
         return any(s["test_status"] == "test" for s in sws)
@@ -590,7 +722,6 @@ class Processor:
                 "DELETE FROM incidents WHERE NOT EXISTS"
                 " (SELECT 1 FROM source_warnings s WHERE s.incident_id = incidents.id) AND created_at < ?",
                 (max(limits.values()),))
-            self.store.execute("DELETE FROM online_warnings WHERE last_seen_at < ?", (limits["irrelevant"],))
             self.store.execute("DELETE FROM conflicts WHERE at < ?", (limits["other"],))
             self.store.execute("DELETE FROM audit WHERE at < ?", (limits["other"],))
             if any(removed.values()):

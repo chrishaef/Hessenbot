@@ -7,8 +7,8 @@ import logging
 import threading
 from typing import Any, Callable, Dict, List, Optional
 
-from . import geo
-from .config import MODES, HubConfig, from_settings
+from . import TRANSPORT_ONLINE, geo
+from .config import MODES, ONLINE_SOURCES, HubConfig, from_settings
 from .contracts import Contracts
 from .core import Processor
 from .db import Store
@@ -32,17 +32,26 @@ class WarnHub:
         if override in MODES:
             self.config.mode = override
         self.contracts = Contracts(contracts_dir) if contracts_dir else Contracts()
+        self.districts = geo.Districts()
+        self.region_error = ""
         try:
-            self.region = geo.load_region(self.config.region_file)
-            self.region_error = ""
+            if self.config.region_districts:
+                # Zielregion aus Kreisen (ARS oder Name); geht vor regionFile
+                region = self.districts.region(self.config.region_districts)
+                if region is None:
+                    raise ValueError("regionDistricts nennt keinen bekannten Kreis")
+                self.region = region
+            else:
+                self.region = geo.load_region(self.config.region_file)
         except (OSError, ValueError) as error:
-            # Eine kaputte Regionsdatei darf den Empfang nicht verhindern.
+            # Eine kaputte Angabe darf den Empfang nicht verhindern.
             self.region = geo.load_region("")
-            self.region_error = f"regionFile nicht nutzbar ({error}); es gilt der Umriss von Hessen"
+            self.region_error = f"Zielregion nicht nutzbar ({error}); es gilt der Umriss von Hessen"
             logger.error("warnhub: %s", self.region_error)
         self.places = geo.Places()
         self.dispatcher = Dispatcher(self.store, self.config, gate=gate)
-        self.processor = Processor(self.store, self.config, self.region, self.places, self.dispatcher)
+        self.processor = Processor(self.store, self.config, self.region, self.places, self.dispatcher,
+                                   districts=self.districts)
         self.dispatcher.area_label = self.processor.area_label
         self._wake = threading.Event()
         self.ingest = IngestService(self.store, self.contracts, self.config, on_stored=self._wake.set)
@@ -154,6 +163,8 @@ class WarnHub:
             "state_note": note,
             "primary": primary,
             "area_label": self.processor.area_label(primary) if primary else "",
+            "source_label": self.processor.source_label(primary),
+            "online": bool(sws) and all(s["transport"] == TRANSPORT_ONLINE for s in sws),
             "test": self.processor.is_test(sws),
             "mode": primary["mode"] if primary else "live",
             "relevance": _best_relevance(sws),
@@ -186,6 +197,17 @@ class WarnHub:
             if hours <= self.config.list_hours:
                 out.append(view)
         return out
+
+    def online_sources_wanted(self) -> List[str]:
+        """Onlinequellen, die in mindestens einem Kanal angehakt sind."""
+        routed = self.dispatcher.routed_sources()
+        return [key for key, _label in ONLINE_SOURCES if key in routed]
+
+    def districts_touched(self, sw: Optional[dict]) -> List[str]:
+        """Kreise, die das Gebiet einer Warninstanz berührt (für Anzeige und Abfrage nach Kreis)."""
+        if not sw or not sw.get("geometry"):
+            return []
+        return [d.title for d in self.districts.touching(json.loads(sw["geometry"]))]
 
     def incident_by_short_id(self, short_id: str) -> Optional[Dict[str, Any]]:
         row = self.store.one("SELECT * FROM incidents WHERE short_id = ?", (short_id.strip().upper(),))

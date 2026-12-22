@@ -349,6 +349,10 @@ def read_warning_settings(cfg) -> dict:
         'warn_max_per_hour': _int('warnings', 'maxPerHour', 6, 0, 1000),
         'warn_max_age_min': _int('warnings', 'maxAgeMin', 60, 1, 10080),
         'warn_region_file': _text('warnings', 'regionFile'),
+        'warn_region_districts': [
+            k.strip() for k in _text('warnings', 'regionDistricts').split(',') if k.strip()
+        ],
+        'warn_online_poll_min': _int('warnings', 'onlinePollMin', 10, 0, 1440),
         'warn_status_stale_s': _int('warnings', 'statusStaleSec', 180, 30, 86400),
         'warn_active_hold_min': _int('warnings', 'activeHoldMin', 120, 1, 10080),
         'warn_list_hours': _int('warnings', 'listHours', 12, 1, 720),

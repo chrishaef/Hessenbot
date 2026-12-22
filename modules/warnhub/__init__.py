@@ -20,3 +20,4 @@ und ohne Internet testbar.
 
 API_VERSION = "v1"
 TRANSPORT_DAB = "dab_asa"
+TRANSPORT_ONLINE = "online"
