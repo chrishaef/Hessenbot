@@ -449,21 +449,87 @@ class MasterDmTakeoverTests(unittest.TestCase):
         self.assertIn(own_key[:24], sent[0])
         self.assertNotIn(cluster.config.master_private_key_b64[:16], sent[0])
 
-    def test_dm_arrives_from_the_own_radio_without_a_broker(self):
-        from meshtastic.protobuf import mesh_pb2
+    def _trace_line(self, to=MASTER_ID, from_node=PKC_FROM, packet_id=PKC_PACKET_ID):
+        import json
 
-        msg = mesh_pb2.MqttClientProxyMessage(
-            topic="msh/EU_868/2/e/PKI/!000000a1", data=self._envelope()
-        )
-        self.assertTrue(cluster.handle_radio_proxy_message(msg))
-        self.assertEqual(self.answered, [(PKC_FROM, "test")])
-        # Kommt dieselbe DM zusätzlich über den Broker, wird sie nicht doppelt beantwortet
-        self.assertFalse(cluster.handle_mqtt_message("t", self._envelope(gateway="!000000bb")))
-        self.assertEqual(len(self.answered), 1)
-        # JSON-/Textnachrichten des Funkgeräts werden übergangen
-        text = mesh_pb2.MqttClientProxyMessage(topic="msh/x/2/json/a", text="{}")
-        self.assertFalse(cluster.handle_radio_proxy_message(text))
-        self.assertFalse(cluster.handle_radio_proxy_message(object()))
+        return json.dumps({
+            "id": packet_id, "time_ms": 1234.0, "timestamp": 1766400000, "to": to,
+            "from": from_node, "channel": 0, "want_ack": True, "rssi": -97, "snr": 6.25,
+            "size": len(PKC_PAYLOAD), "bytes": PKC_PAYLOAD.hex(),
+        }).encode() + b"\n"
+
+    def test_dm_arrives_from_the_radio_trace_without_any_network(self):
+        from modules import cluster_trace
+
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "packets.json")
+            with open(path, "wb") as fh:
+                fh.write(self._trace_line())                    # von vor dem Start
+            follower = cluster_trace.TraceFollower(path, cluster.handle_raw_packet)
+            self.assertEqual(follower.read_new(), 0)            # Altbestand wird nicht nachgeholt
+            self.assertEqual(self.answered, [])
+            with open(path, "ab") as fh:
+                fh.write(self._trace_line(to=MASTER_ID + 1))    # an jemand anderen
+                fh.write(b'{"id":1,"from":2,"to":3,"type":"text","payload":{"text":"x"}}\n')
+                fh.write(b"kein json\n")
+                fh.write(self._trace_line())
+            self.assertEqual(follower.read_new(), 2)            # zwei Paketzeilen
+            self.assertEqual(self.answered, [(PKC_FROM, "test")])
+            # Dieselbe DM zusätzlich über den Broker: keine zweite Antwort
+            self.assertFalse(cluster.handle_mqtt_message("t", self._envelope()))
+            self.assertEqual(len(self.answered), 1)
+            follower._close()
+
+    def test_trace_survives_truncation_rotation_and_split_lines(self):
+        from modules import cluster_trace
+
+        seen = []
+        handler = lambda f, t, i, payload, ch: seen.append(i)
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "packets.json")
+            open(path, "wb").close()
+            follower = cluster_trace.TraceFollower(path, handler)
+            follower.read_new()
+            line = self._trace_line(packet_id=1)
+            with open(path, "ab") as fh:
+                fh.write(line[:20])                             # Zeile noch nicht fertig
+            self.assertEqual(follower.read_new(), 0)
+            with open(path, "ab") as fh:
+                fh.write(line[20:])
+            self.assertEqual(follower.read_new(), 1)
+            with open(path, "ab") as fh:
+                fh.write(self._trace_line(packet_id=5))
+            self.assertEqual(follower.read_new(), 1)
+            # logrotate copytruncate: Datei wird geleert und weiter beschrieben
+            with open(path, "wb") as fh:
+                fh.write(self._trace_line(packet_id=2))
+            self.assertEqual(follower.read_new(), 1)
+            self.assertEqual(seen, [1, 5, 2])
+            if os.name != "nt":      # Windows lässt das Umbenennen offener Dateien nicht zu
+                # Datei ersetzt (umbenannt + neu angelegt): die neue wird von vorn gelesen
+                os.replace(path, path + ".1")
+                with open(path, "wb") as fh:
+                    fh.write(self._trace_line(packet_id=3))
+                self.assertEqual(follower.read_new(), 1)
+                with open(path, "ab") as fh:
+                    fh.write(self._trace_line(packet_id=4))
+                self.assertEqual(follower.read_new(), 1)
+                self.assertEqual(seen, [1, 5, 2, 3, 4])
+            follower._close()
+
+    def test_missing_trace_file_is_reported_and_picked_up_later(self):
+        from modules import cluster_trace
+
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "packets.json")
+            follower = cluster_trace.TraceFollower(path, lambda *a: None)
+            self.assertEqual(follower.read_new(), 0)
+            self.assertFalse(follower.stats["open"])
+            self.assertTrue(follower.stats["error"])
+            open(path, "wb").close()
+            follower.read_new()
+            self.assertTrue(follower.stats["open"])
+            follower._close()
 
     def test_listener_passes_every_message_to_the_hook(self):
         from modules import mqtt_listener
@@ -554,22 +620,20 @@ class MasterKeyTransferTests(unittest.TestCase):
             cluster.config.master_private_key_b64 = "QUJD"
             listener.status = lambda: {"enabled": True, "connected": True}
             self.assertEqual(cluster.interception_status(), (True, []))
-            # Ohne Broker genügt ein Funkgerät, das seinen MQTT-Uplink an den Bot gibt
+            # Ohne Broker genügt die Trace-Datei des eigenen Funkgeräts
             listener.status = lambda: {"enabled": False}
-            self.assertFalse(cluster.interception_status()[0])
-            iface = _iface()
-            mqtt = iface.localNode.moduleConfig.mqtt
-            mqtt.enabled, mqtt.encryption_enabled, mqtt.proxy_to_client_enabled = True, True, True
-            channel = mock.Mock()
-            channel.settings.uplink_enabled = True
-            iface.localNode.channels = [channel]
-            with mock.patch.dict(sys.modules, {"modules.system": _fake_system(iface)}):
+            ready, missing = cluster.interception_status()
+            self.assertFalse(ready)
+            self.assertIn("HESSENBOT_RADIO_TRACE_FILE", missing[0])
+            trace = types.ModuleType("modules.cluster_trace")
+            trace.status = lambda: {"configured": True, "open": True}
+            with mock.patch.dict(sys.modules, {"modules.cluster_trace": trace}):
                 self.assertEqual(cluster.interception_status(), (True, []))
-                mqtt.proxy_to_client_enabled = False
-                self.assertFalse(cluster.interception_status()[0])
-                mqtt.proxy_to_client_enabled = True
-                channel.settings.uplink_enabled = False
-                self.assertFalse(cluster.interception_status()[0])
+                trace.status = lambda: {"configured": True, "open": False}
+                cluster.config.radio_trace_file = "/var/log/meshtasticd/packets.json"
+                ready, missing = cluster.interception_status()
+                self.assertFalse(ready)
+                self.assertIn("nicht lesbar", missing[0])
 
 
 class _RecordingCouch:

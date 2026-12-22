@@ -25,9 +25,10 @@ All configuration is ENV-driven (see .env.*.template).
 Status
 ------
   Setup and the current state of each feature: docs/cluster-setup.md.
-  DMs to the master are read from MQTT, not from the slave's radio: the
-  radio hands only broadcasts and packets addressed to its own node to
-  the client API. See handle_mqtt_message().
+  DMs to the master do not arrive as received packets: the radio hands
+  only broadcasts and packets addressed to its own node to the client API.
+  A slave reads them from meshtasticd's packet trace or from MQTT. See
+  handle_raw_packet().
 """
 from __future__ import annotations
 
@@ -108,6 +109,10 @@ class ClusterConfig:
     mqtt_broker_url: str = ""          # e.g. mqtt://broker.example.com:1883
     mqtt_check_enabled: bool = False   # probe MQTT independently on slave
 
+    # Packet trace written by meshtasticd (Logging.TraceFile) — slave reads
+    # DMs to the master from it, see cluster_trace.py
+    radio_trace_file: str = ""
+
     @classmethod
     def from_env(cls) -> "ClusterConfig":
         cfg = cls()
@@ -149,6 +154,7 @@ class ClusterConfig:
         cfg.mqtt_check_enabled = os.environ.get(
             "HESSENBOT_MQTT_CHECK", "false"
         ).lower() in ("1", "true", "yes")
+        cfg.radio_trace_file = os.environ.get("HESSENBOT_RADIO_TRACE_FILE", "").strip()
         return cfg
 
     @property
@@ -277,6 +283,9 @@ def init(
     if config.role == ClusterRole.SLAVE:
         _start_heartbeat()
         _register_mqtt_hook()
+        if config.radio_trace_file:
+            from modules import cluster_trace
+            cluster_trace.start(config.radio_trace_file, handle_raw_packet)
 
     if config.role == ClusterRole.MASTER:
         _load_slave_registry()
@@ -651,48 +660,19 @@ def interception_status() -> tuple[bool, List[str]]:
         st = listener.status() if listener is not None else {}
     except Exception:
         st = {}
-    # Two ways in: the broker (bot's own MQTT connection) or the own radio
-    # handing its MQTT uplink to the bot.
-    if not (st.get("enabled") and st.get("connected")) and not radio_proxy_ready():
-        missing.append(
-            "kein Empfangsweg: MQTT-Mithörer nicht verbunden und Funkgerät "
-            "nicht im Client-Proxy-Betrieb"
-        )
+    # Two ways in: the own radio's packet trace (no network needed) or the
+    # broker (bot's own MQTT connection).
+    trace = sys.modules.get("modules.cluster_trace")
+    trace_open = bool(trace.status().get("open")) if trace is not None else False
+    if not trace_open and not (st.get("enabled") and st.get("connected")):
+        if config.radio_trace_file:
+            missing.append(f"Trace-Datei des Funkgeräts nicht lesbar ({config.radio_trace_file})")
+        else:
+            missing.append(
+                "kein Empfangsweg: weder Trace-Datei des Funkgeräts "
+                "(HESSENBOT_RADIO_TRACE_FILE) noch MQTT-Mithörer"
+            )
     return not missing, missing
-
-
-def radio_proxy_ready() -> bool:
-    """True when the own radio hands its MQTT uplink to the bot.
-
-    Needs the radio's MQTT module on, with encryption and "proxy to client",
-    and at least one channel with uplink. The radio then passes every packet
-    it would publish — including encrypted DMs between other nodes it hears
-    on LoRa — to the connected client. No broker and no internet involved.
-    """
-    try:
-        node = getattr(local_interface(), "localNode", None)
-        mqtt = node.moduleConfig.mqtt
-        if not (mqtt.enabled and mqtt.encryption_enabled and mqtt.proxy_to_client_enabled):
-            return False
-        channels = getattr(node, "channels", None) or []
-        return any(getattr(ch.settings, "uplink_enabled", False) for ch in channels)
-    except Exception:
-        return False
-
-
-def handle_radio_proxy_message(proxymessage: Any) -> bool:
-    """A message the own radio wants published on MQTT (client proxy mode).
-
-    Only read here: see handle_mqtt_message(). Returns True when a DM to
-    the master was answered.
-    """
-    try:
-        if proxymessage.WhichOneof("payload_variant") != "data":
-            return False
-        return handle_mqtt_message(str(proxymessage.topic), bytes(proxymessage.data))
-    except Exception as e:
-        logger.debug(f"Cluster: radio proxy message not usable: {e}")
-        return False
 
 
 def _master_dm_is_new(from_node: int, packet_id: int) -> bool:
@@ -717,22 +697,47 @@ def _answer_master_dm(from_node: int, text: str) -> None:
         logger.error(f"Cluster: answering DM to master failed: {e}")
 
 
-def handle_mqtt_message(topic: str, payload: bytes) -> bool:
-    """Hook of the bot's MQTT listener. True when a DM to the master was answered.
-
-    The radio never passes packets for other nodes to the bot as received
-    packets, but gateways upload encrypted DMs between other nodes to MQTT
-    (channel "PKI"). In standalone-active mode a slave that holds the
-    master's key reads the DMs to the master there and answers them from
-    its own node. The messages come from the broker (MQTT listener) or
-    straight from the own radio (handle_radio_proxy_message).
-    """
-    if not (
+def _takeover_armed() -> bool:
+    """Only a slave in standalone-active mode that holds the master's key
+    reads DMs to the master. In normal operation the key is not touched."""
+    return bool(
         config.role == ClusterRole.SLAVE
         and mode == ClusterMode.STANDALONE_ACTIVE
         and config.master_node_id
         and config.master_private_key is not None
-    ):
+    )
+
+
+def handle_raw_packet(
+    from_node: int, to_node: int, packet_id: int, payload: bytes, channel: int = 0
+) -> bool:
+    """A still-encrypted packet as the radio received it. True when it was a
+    DM to the master and was answered.
+
+    The radio never passes packets for other nodes to a connected client.
+    They reach the bot from the radio's packet trace (cluster_trace.py) or
+    from MQTT (handle_mqtt_message). The answer goes out from this node.
+    """
+    if not _takeover_armed():
+        return False
+    if int(to_node) != config.master_node_id or not payload:
+        return False
+    if not _master_dm_is_new(from_node, packet_id):
+        return False
+    text = decrypt_master_dm(from_node, packet_id, bytes(payload))
+    if text is None:
+        return False
+    _answer_master_dm(from_node, text)
+    return True
+
+
+def handle_mqtt_message(topic: str, payload: bytes) -> bool:
+    """Hook of the bot's MQTT listener. True when a DM to the master was answered.
+
+    Gateways upload encrypted DMs between other nodes to MQTT (channel
+    "PKI"); see handle_raw_packet().
+    """
+    if not _takeover_armed():
         return False
     try:
         from meshtastic.protobuf import mqtt_pb2
@@ -742,21 +747,15 @@ def handle_mqtt_message(topic: str, payload: bytes) -> bool:
         if not envelope.HasField("packet"):
             return False
         packet = envelope.packet
-        if int(packet.to) != config.master_node_id:
+        if packet.WhichOneof("payload_variant") != "encrypted":
             return False
-        if packet.WhichOneof("payload_variant") != "encrypted" or not packet.encrypted:
-            return False
-        from_node = int(getattr(packet, "from"))
-        if not _master_dm_is_new(from_node, packet.id):
-            return False
-        text = decrypt_master_dm(from_node, packet.id, bytes(packet.encrypted))
+        return handle_raw_packet(
+            int(getattr(packet, "from")), int(packet.to), int(packet.id),
+            bytes(packet.encrypted), int(packet.channel),
+        )
     except Exception as e:
         logger.debug(f"Cluster: MQTT packet for master not usable: {e}")
         return False
-    if text is None:
-        return False
-    _answer_master_dm(from_node, text)
-    return True
 
 
 def _register_mqtt_hook() -> None:

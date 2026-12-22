@@ -107,3 +107,5 @@ hostname = 192.168.1.50
 ```
 
 In diesem Fall den Block `devices:` aus der Compose-Datei entfernen.
+
+Ein LoRa-Modul direkt am Pi läuft als `meshtasticd`. Der Bot verbindet sich dann per TCP damit (`hostname = host.docker.internal` aus dem Container, sonst `127.0.0.1`). Nur in dieser Bauform kann das Funkgerät alle empfangenen Pakete roh in eine Datei schreiben, die ein Slave für die Übernahme von DMs an den Master braucht, wenn kein Internet mehr da ist. Siehe [cluster-setup.md](cluster-setup.md), Abschnitt 7.

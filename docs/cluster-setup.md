@@ -62,14 +62,16 @@ Zwei Folgen dieser Regel:
 
 Schreibt ein Nutzer den Master an, während dessen Bot ausgefallen ist, kann ein Slave die DM lesen und an seiner Stelle antworten. Dafür braucht der Slave den privaten Schlüssel des Master-Funkgeräts.
 
-Ein Funkgerät gibt empfangene Pakete an fremde Node-IDs nicht an den Bot weiter. Es lädt sie aber als Gateway verschlüsselt zu MQTT hoch (Kanal `PKI`). Dort liest der Slave-Bot mit. Dafür gibt es zwei Wege:
+Ein Funkgerät gibt empfangene Pakete an fremde Node-IDs nicht an den Bot weiter. Der Slave-Bot bekommt sie auf einem von zwei Wegen:
 
 | Weg | Was nötig ist | Wann er trägt |
 |---|---|---|
-| Über den Broker | Am Slave der MQTT-Mithörer (`[mqttListener]`). Irgendein Gateway hört die DM und lädt sie hoch. | Solange der Broker vom Slave-Standort aus erreichbar ist |
-| Über das eigene Funkgerät | Am Funkgerät des Slaves: MQTT-Modul an, Verschlüsselung an, „Proxy to Client“ an, Uplink auf mindestens einem Kanal. Das Funkgerät hört die DM selbst über LoRa. | Auch ohne Internet und ohne Broker |
+| Trace-Datei des Funkgeräts | Das Funkgerät läuft als `meshtasticd` auf dem Pi und schreibt jedes empfangene Paket roh in eine Datei. Der Bot liest sie mit. | Auch ohne Internet und ohne Broker. Das Funkgerät muss die DM selbst über LoRa hören. |
+| MQTT-Broker | Am Slave der MQTT-Mithörer (`[mqttListener]`). Irgendein Gateway hört die DM und lädt sie verschlüsselt hoch. | Solange der Broker vom Slave-Standort aus erreichbar ist |
 
-Beim zweiten Weg übergibt das Funkgerät alles, was es zu MQTT hochladen würde, an den Bot statt an einen Broker. Der Bot liest darin nur mit und leitet nichts an einen Broker weiter. Ein Funkgerät in dieser Einstellung ist deshalb kein MQTT-Gateway mehr. Wer das Funkgerät des Slaves als Gateway braucht, nimmt den Weg über den Broker.
+Die Trace-Datei ist der vorgesehene Weg für den Betrieb auf dem Raspberry Pi. MQTT am Funkgerät bleibt dabei unverändert eingeschaltet; die Datei ist eine zusätzliche Ausgabe von `meshtasticd`. Beide Wege lassen sich zugleich nutzen. Kommt dieselbe DM über beide, wird sie einmal beantwortet.
+
+Die Trace-Datei gibt es nur bei `meshtasticd`, also bei einem LoRa-Modul direkt am Pi. Ein eigenständiges Funkgerät am USB-Anschluss hat keine solche Ausgabe; dort bleibt der Weg über den Broker.
 
 So läuft es ab:
 
@@ -82,7 +84,7 @@ Voraussetzungen für beide Wege:
 - Der Slave ist im Standalone-Modus. Im Normalbetrieb antwortet der Master selbst.
 - Der Master-Schlüssel ist an den Slave übertragen, siehe Abschnitt 7.
 - Der Slave kennt den öffentlichen Schlüssel des Absenders. Die NodeDB wird dafür zwischen den Standorten abgeglichen.
-- Die DM erreicht per Funk ein Gateway mit Internet (erster Weg) oder das Funkgerät des Slaves (zweiter Weg).
+- Die DM erreicht per Funk das Funkgerät des Slaves (Trace-Datei) oder ein Gateway mit Internet (Broker).
 
 Beantwortet werden Textnachrichten. Sind mehrere Slaves im Standalone-Modus und haben den Schlüssel, antwortet jeder von ihnen. Die Cluster-Seite des Slaves zeigt, ob er bereit ist und was gegebenenfalls fehlt.
 
@@ -92,14 +94,14 @@ Der Slave tritt dabei nie mit der Identität des Masters auf:
 - Im Normalbetrieb benutzt der Slave den Master-Schlüssel gar nicht. Er liest DMs an den Master erst im Standalone-Modus.
 - Antworten gehen von der Node-ID des Slaves aus und sind mit dessen eigenem Schlüssel verschlüsselt. Der Nutzer bekommt die Antwort deshalb als neue Unterhaltung mit dem Slave, nicht als Antwort des Masters.
 
-Für den Weg über den Broker muss dieser von den Slave-Standorten aus erreichbar bleiben, wenn der Standort des Masters ausfällt. Ein Broker, der nur am Master-Standort läuft, fällt mit ihm aus. Dann bleibt der Weg über das eigene Funkgerät.
+Für den Weg über den Broker muss dieser von den Slave-Standorten aus erreichbar bleiben, wenn der Standort des Masters ausfällt. Ein Broker, der nur am Master-Standort läuft, fällt mit ihm aus. Dann bleibt die Trace-Datei.
 
 ### Was nicht geht
 
 - **Antworten im Kanal.** Master und Slaves antworten unabhängig voneinander. Hören mehrere Bots denselben Befehl in einem Kanal, antwortet jeder von ihnen.
 - **Gemeinsames Lagebild.** Bewusst nicht Teil des Clusters, siehe oben.
 
-Geprüft wurden Datenabgleich, Zustellregel und Schlüsselübergabe mit einem Master, zwei Slaves und drei CouchDB-3.3-Containern. Die Entschlüsselung ist gegen den Testvektor aus den Tests der Firmware geprüft. Heartbeat und Cluster-Seite laufen in automatischen Tests. Nicht geprüft ist alles, was ein echtes Funkgerät braucht: der vollständige Compose-Stack, das Auslesen des Schlüssels aus dem Funkgerät und die Übernahme einer DM über einen echten Broker oder über das eigene Funkgerät.
+Geprüft wurden Datenabgleich, Zustellregel und Schlüsselübergabe mit einem Master, zwei Slaves und drei CouchDB-3.3-Containern. Die Entschlüsselung ist gegen den Testvektor aus den Tests der Firmware geprüft. Das Lesen der Trace-Datei ist mit nachgebildeten Zeilen im Format der Firmware getestet. Heartbeat und Cluster-Seite laufen in automatischen Tests. Nicht geprüft ist alles, was ein echtes Funkgerät braucht: der vollständige Compose-Stack, das Auslesen des Schlüssels aus dem Funkgerät und die Übernahme einer DM aus der Trace-Datei eines echten `meshtasticd` oder über einen echten Broker.
 
 ## 2. Aufbau
 
@@ -304,7 +306,65 @@ Liefert das Funkgerät den Schlüssel nicht, meldet die Seite das. Dann den Schl
 
 Am Slave zusätzlich einen Empfangsweg einrichten (Abschnitt 1, „DMs an den Master bei einem Ausfall“).
 
-Für den Weg über den Broker den MQTT-Mithörer einschalten:
+### Empfangsweg Trace-Datei (meshtasticd auf dem Pi)
+
+1. Ein Verzeichnis anlegen, in das `meshtasticd` schreiben darf. Der Benutzer des Dienstes steht in `systemctl show meshtasticd -p User`; ist die Ausgabe leer, läuft er als `root`.
+
+   ```bash
+   sudo install -d -o meshtasticd -g meshtasticd -m 750 /var/log/meshtasticd
+   ```
+
+2. In `/etc/meshtasticd/config.yaml` die Trace-Datei eintragen und den Dienst neu starten:
+
+   ```yaml
+   Logging:
+     TraceFile: /var/log/meshtasticd/packets.json
+   ```
+
+   ```bash
+   sudo systemctl restart meshtasticd
+   ```
+
+   Die Datei wächst mit jedem empfangenen Paket um eine Zeile.
+
+3. Die Datei begrenzen, sonst füllt sie auf Dauer die Karte. `/etc/logrotate.d/meshtasticd-trace` anlegen:
+
+   ```
+   /var/log/meshtasticd/packets.json {
+       size 20M
+       rotate 1
+       copytruncate
+       missingok
+       notifempty
+   }
+   ```
+
+   `copytruncate` ist nötig, weil `meshtasticd` die Datei offen hält.
+
+4. Dem Bot die Datei nennen. In `.env.slave`:
+
+   ```
+   HESSENBOT_RADIO_TRACE_FILE=/radio-trace/packets.json
+   RADIO_TRACE_DIR=/var/log/meshtasticd
+   ```
+
+   `RADIO_TRACE_DIR` ist das Verzeichnis auf dem Pi; die Compose-Datei bindet es nur lesend als `/radio-trace` in den Container ein. Läuft der Bot ohne Docker, steht in `HESSENBOT_RADIO_TRACE_FILE` direkt der Pfad auf dem Pi, und der Benutzer des Bots braucht Leserecht auf die Datei.
+
+5. Den Slave neu starten. Im Log erscheint:
+
+   ```
+   ClusterTrace: following radio trace /radio-trace/packets.json
+   ```
+
+Der Bot liest nur, was nach seinem Start in die Datei geschrieben wird. Er wertet die Zeilen ausschließlich im Standalone-Modus aus und nur für DMs an den Master.
+
+Die Datei enthält alle empfangenen Pakete, die entschlüsselbaren zusätzlich im Klartext. Sie sollte deshalb nur für `meshtasticd` und den Bot lesbar sein.
+
+Läuft `meshtasticd` auf dem Pi und der Bot im Container, verbindet sich der Bot per TCP mit dem Funkgerät: in `config.ini` `type = tcp` und `hostname = host.docker.internal`, und in `docker-compose.slave.yml` den Block `devices:` entfernen.
+
+### Empfangsweg MQTT-Broker
+
+Den MQTT-Mithörer einschalten:
 
 ```ini
 [mqttListener]
@@ -312,17 +372,6 @@ enabled = True
 ```
 
 Ohne weitere Angaben nutzt er die MQTT-Zugangsdaten des eigenen Funkgeräts. Ein eigenes, nur lesendes Konto am Broker ist die sauberere Lösung; die Felder dafür stehen in `config.template`.
-
-Für den Weg über das eigene Funkgerät dessen MQTT-Modul so einstellen:
-
-```bash
-meshtastic --set mqtt.enabled true \
-           --set mqtt.encryption_enabled true \
-           --set mqtt.proxy_to_client_enabled true
-meshtastic --ch-index 0 --ch-set uplink_enabled true
-```
-
-Das Funkgerät lädt danach nichts mehr selbst zu einem Broker hoch.
 
 ## 8. Abgleich und Ausfall testen
 
@@ -410,6 +459,7 @@ Auf Slaves entsprechend mit `docker-compose.slave.yml` und `.env.slave`. Alle St
 | Slave steht in der Liste auf „noch nie“ | Er hat seit dem Start des Masters keinen Heartbeat geschickt, oder er kennt die Node-ID seines Funkgeräts noch nicht | Log des Slaves prüfen; die Node-ID in der Liste mit der des Funkgeräts vergleichen |
 | Eine BBS-DM wird nicht zugestellt | Im Normalbetrieb stellt nur der Master zu, und er hört den Empfänger nicht | Abschnitt 1, „Wer zustellt und alarmiert“ |
 | Slave beantwortet DMs an den Master nicht | Er ist nicht im Standalone-Modus, oder eine Voraussetzung fehlt | Cluster-Seite des Slaves öffnen: Sie nennt, was fehlt. Im Log des Slaves steht bei Erfolg `Cluster: answering DM to master`. |
+| Cluster-Seite meldet „Trace-Datei des Funkgeräts nicht lesbar“ | Datei fehlt, falscher Pfad oder kein Leserecht | Prüfen, ob `meshtasticd` die Datei schreibt (`tail -f`), `RADIO_TRACE_DIR` und Rechte prüfen |
 | „Master-Key nicht verfügbar“ bei „Key senden“ | Das Funkgerät gibt den Schlüssel nicht heraus | Schlüssel in `HESSENBOT_MASTER_PRIVATE_KEY` am Master eintragen, Abschnitt 7 |
 | Cluster-Seite leitet auf die Übersicht um | Konto ist kein Administrator | Mit einem Administrator-Konto anmelden |
 | Bot-Container startet nicht, Fehler zu `/dev/ttyACM0` | Funkgerät nicht angeschlossen oder anderer Pfad | `MESHTASTIC_SERIAL_DEVICE` anpassen |
@@ -450,6 +500,8 @@ Auf Slaves entsprechend mit `docker-compose.slave.yml` und `.env.slave`. Alle St
 | `HESSENBOT_SERVICE_CHECK_TTL` | Slave | `60` | Sekunden, für die der Dienststatus der Cluster-Seite zwischengespeichert wird |
 | `HESSENBOT_MQTT_CHECK` | Slave | `false` | zusätzliche Prüfung des MQTT-Brokers |
 | `HESSENBOT_MQTT_BROKER_URL` | Slave | leer | Adresse des Brokers für diese Prüfung |
+| `HESSENBOT_RADIO_TRACE_FILE` | Slave | leer | Trace-Datei von `meshtasticd`, aus Sicht des Bots. Leer = dieser Empfangsweg ist aus. |
+| `RADIO_TRACE_DIR` | Slave | `./data/radio-trace` | Verzeichnis der Trace-Datei auf dem Pi; wird als `/radio-trace` in den Container eingebunden |
 | `HESSENBOT_WEB_PASSWORD` | beide | leer | Passwort des Web-Admin, hat Vorrang vor `config.ini` |
 | `HESSENBOT_WEB_SECRET` | beide | leer | Schlüssel für die Sitzungen des Web-Admin |
 | `WEB_ADMIN_BIND`, `WEB_ADMIN_PORT` | beide | `127.0.0.1`, `8420` | Adresse und Port, unter denen das Web-Admin am Rechner erreichbar ist |
