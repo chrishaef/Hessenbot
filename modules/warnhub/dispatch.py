@@ -190,18 +190,20 @@ class Dispatcher:
         if channel < 0:
             out.append("no_channel")
         # Dieselbe Warnung (sicher zugeordnet) ging in diesem Kanal schon über eine andere Quelle raus
+        # oder ist dort dafür freigegeben. Sonst gingen zwei Fassungen raus, wenn beide Quellen fast
+        # gleichzeitig melden.
+        taken = ", ".join(repr(x) for x in SENT_STATES + ("approved",))
         if self.store.one(
             "SELECT 1 FROM dispatch_candidates c JOIN source_warnings s ON s.id = c.source_warning_id"
-            " WHERE c.incident_id = ? AND c.channel = ? AND s.transport != ?"
-            f" AND c.state IN ({', '.join(repr(x) for x in SENT_STATES)})",
+            f" WHERE c.incident_id = ? AND c.channel = ? AND s.transport != ? AND c.state IN ({taken})",
             (sw["incident_id"], channel, sw["transport"]),
         ):
             out.append("already_sent_from_other_source")
         correlations = self.store.all("SELECT * FROM correlations WHERE source_warning_id = ?", (sw["id"],))
         for correlation in correlations:
             if correlation["state"] == "confirmed" and self.store.one(
-                "SELECT 1 FROM dispatch_candidates WHERE incident_id = ? AND channel = ?"
-                f" AND state IN ({', '.join(repr(x) for x in SENT_STATES)})", (correlation["other_id"], channel),
+                f"SELECT 1 FROM dispatch_candidates WHERE incident_id = ? AND channel = ? AND state IN ({taken})",
+                (correlation["other_id"], channel),
             ) and "already_sent_from_other_source" not in out:
                 out.append("already_sent_from_other_source")
         if cfg.duplicate_policy == "hold" and any(c["state"] == "possible" for c in correlations):

@@ -314,7 +314,7 @@ Neue Abhängigkeit: `jsonschema` (dieselbe Bibliothek, mit der das Gateway den V
 
 ## 11. Stand der Prüfung
 
-Automatische Tests: `modules/test_warnhub.py` und `modules/test_warnhub_web.py` (141 Tests), dazu die bestehende Testauswahl der CI.
+Automatische Tests: `modules/test_warnhub.py` und `modules/test_warnhub_web.py` (142 Tests), dazu die bestehende Testauswahl der CI.
 
 | ID | Testfall | Stand |
 |---|---|---|

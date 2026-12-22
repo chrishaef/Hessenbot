@@ -77,7 +77,7 @@ REASONS = {
     "mode_simulation": "Simulationsdaten",
     "channel_manual": "dieser Kanal sendet nur nach Freigabe",
     "channel_unrouted": "Quelle in diesem Kanal abgewählt",
-    "already_sent_from_other_source": "dieselbe Warnung ging in diesem Kanal schon über eine andere Quelle raus",
+    "already_sent_from_other_source": "dieselbe Warnung geht in diesem Kanal schon über eine andere Quelle raus",
 }
 LINK_REASONS = {
     "new": "eigener Vorfall",

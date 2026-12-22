@@ -663,6 +663,27 @@ class CorrelationTests(HubCase):
         self.assertIn("already_sent_from_other_source", self.reasons(candidate))
         self.assertEqual(len(self.sent), 1)
 
+    def test_b09_both_sources_arriving_together_still_give_one_broadcast(self):
+        """Beide Quellen melden, bevor etwas gesendet ist: Es wird trotzdem nur eine Fassung von selbst gesendet."""
+        self.hub.dispatcher.save_routes({2: ["dab", "mowas"]}, [2], "op")
+        self.hub.processor.sync_online([online()])                       # freigegeben, noch nicht gesendet
+        envelope = env(text=TEXT, cap="mow.DE-HE-F-123")
+        self.feed(envelope)                                              # ein Durchlauf verarbeitet und sendet
+        self.assertEqual(len(self.sent), 1)
+        self.assertTrue(self.sent[0][0].startswith("MoWaS "))
+        held = self.candidates("source_warning_id = %d" % self.sw(envelope)["id"])[0]
+        self.assertEqual(held["state"], "held")
+        self.assertIn("already_sent_from_other_source", self.reasons(held))
+        # umgekehrte Reihenfolge: DAB+ zuerst, dann die Onlinequelle
+        self.sent.clear()
+        other = env(text="Bombenfund in Offenbach. Evakuierung ab 14 Uhr.", cap="mow.DE-HE-OF-9", iid=6)
+        self.post(other)
+        self.hub.processor.process_pending()
+        self.hub.processor.sync_online([online(), online(id="mow.DE-HE-OF-9", title="Bombenfund in Offenbach",
+                                                         ars=["06413"])])
+        self.hub.tick()
+        self.assertEqual([text.split(" ")[0] for text, _ in self.sent], ["DAB/ASA"])
+
     def test_b09_dab_after_the_legacy_collective_broadcast_waits_for_review(self):
         self.hub.processor.sync_online([online(ars=[])], complete=False)    # nur gespiegelt, ohne Gebiet
         self.hub.store.set_meta("legacy_online_broadcast_at", ts(-1))
