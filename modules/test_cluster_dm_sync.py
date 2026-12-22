@@ -93,6 +93,37 @@ class ClusterDmSyncTests(unittest.TestCase):
         self.assertEqual(self.bbs.dm_msg_id(entry), "beef")
         self.assertIsNone(entry["mesh_request_id"])
 
+    def test_private_flag_and_bell_survive_replication(self):
+        # Push: Sichtbarkeit und Glocke stehen im replizierten Dokument
+        self.bbs.bbs_post_dm(1001, "nicht oeffentlich", 2002, require_user_ack=True)
+        self.bbs.bbs_dm[1]["public"] = False
+        self.bbs.bbs_dm[1]["alert_bell"] = True
+        self.cs._sync_bbs_dm()
+        doc = list(self._docs().values())[0]
+        self.assertIs(doc["public"], False)
+        self.assertIs(doc["alert_bell"], True)
+
+        # Pull auf einem anderen Knoten: die DM bleibt nicht oeffentlich
+        self.bbs.bbs_dm = [self.bbs.make_placeholder_dm()]
+        self.cs._dm_seen_keys = set()
+        self.cs._sync_bbs_dm()
+        self.assertEqual(len(self.bbs.bbs_dm), 2)
+        self.assertIs(self.bbs.bbs_dm[1]["public"], False)
+        self.assertIs(self.bbs.bbs_dm[1]["alert_bell"], True)
+
+    def test_pull_of_legacy_doc_keeps_default_visibility(self):
+        # Dokument eines aelteren Knotens ohne die neuen Felder
+        self.couch.put("hessenbot_bbs_dm", "dm_id_f00d", {
+            "dm_key": "id_f00d", "to": 3003, "body": "alte mail", "from": 4004,
+            "require_user_ack": True, "state": "queued", "created_at": 5.0,
+            "attempt_count": 0, "msg_id": "f00d",
+        })
+        self.cs._sync_bbs_dm()
+        entry = self.bbs.bbs_dm[1]
+        self.assertIs(entry["public"], True)
+        self.assertIs(entry["alert_bell"], False)
+        self.assertEqual(entry["status_changed_at"], 5.0)
+
     def test_pull_skips_terminal_and_resets_delivering(self):
         for state, key in (("acked", "id_dead"), ("delivering", "id_cafe")):
             self.couch.put("hessenbot_bbs_dm", f"dm_{key}", {

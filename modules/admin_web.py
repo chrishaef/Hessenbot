@@ -5105,6 +5105,9 @@ def create_app(
         mode = cluster.mode.value if st.cluster_enabled else "standalone"
         slaves = cluster.get_slave_registry() if role == "master" else {}
         services = all_status()
+        # POSTs der Seite laufen durch den ACP-weiten CSRF-Schutz
+        csrf_h = html_escape(awa.ensure_csrf_token(session), quote=True)
+        csrf_field = f'<input type="hidden" name="csrf_token" value="{csrf_h}">'
 
         # Format last_seen for each slave
         now = __import__("time").time()
@@ -5158,19 +5161,19 @@ def create_app(
                 nid_h = html_escape(str(nid))
                 if r.get("authorized"):
                     actions = (
-                        f'<form action="/cluster/deauthorize" method="post">'
+                        f'<form action="/cluster/deauthorize" method="post">{csrf_field}'
                         f'<input type="hidden" name="node_id" value="{nid_h}">'
                         f'<button class="btn-warn">Sperren</button></form>'
                     )
                     if not r.get("master_key_transferred"):
                         actions += (
-                            f'<form action="/cluster/transfer-key" method="post">'
+                            f'<form action="/cluster/transfer-key" method="post">{csrf_field}'
                             f'<input type="hidden" name="node_id" value="{nid_h}">'
                             f'<button>Key senden</button></form>'
                         )
                 else:
                     actions = (
-                        f'<form action="/cluster/authorize" method="post">'
+                        f'<form action="/cluster/authorize" method="post">{csrf_field}'
                         f'<input type="hidden" name="node_id" value="{nid_h}">'
                         f'<button>Autorisieren</button></form>'
                     )
@@ -5195,6 +5198,7 @@ def create_app(
 
         <h2>Slave hinzufügen</h2>
         <form action="/cluster/authorize" method="post">
+          {csrf_field}
           Node-ID: <input type="text" name="node_id" placeholder="!aabbccdd" size="12">
           &nbsp; Name: <input type="text" name="name" placeholder="Hessenbot FFM" size="20">
           &nbsp; CouchDB-URL: <input type="text" name="couch_url" placeholder="http://slave-ffm:5984" size="28">

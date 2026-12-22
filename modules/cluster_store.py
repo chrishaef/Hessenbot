@@ -460,9 +460,18 @@ def _dm_key(entry: Dict) -> str:
     return "h_" + hashlib.sha1(base.encode("utf-8", "replace")).hexdigest()[:20]
 
 
+# Fields added to the DM record after the first cluster version (portal
+# visibility, bell, retention timestamps). Docs written by older nodes lack
+# them, so they are copied only when present; bbstools.migrate_dm_entry()
+# then fills the defaults instead of reading a missing value as False.
+_DM_SYNC_OPTIONAL_FIELDS = (
+    "public", "alert_bell", "delivered_at", "user_acked_at", "status_changed_at",
+)
+
+
 def _dm_sync_fields(entry: Dict) -> Dict:
     """The replicated subset of a DM entry (no _id/_rev, JSON-safe)."""
-    return {
+    fields = {
         k: entry.get(k)
         for k in (
             "to", "body", "from", "require_user_ack", "state", "created_at",
@@ -470,6 +479,10 @@ def _dm_sync_fields(entry: Dict) -> Dict:
             "msg_id", "notify_sender", "notified_unknown_target",
         )
     }
+    for k in _DM_SYNC_OPTIONAL_FIELDS:
+        if k in entry:
+            fields[k] = entry[k]
+    return fields
 
 
 def _sync_bbs_dm() -> None:

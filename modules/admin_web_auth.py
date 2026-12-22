@@ -286,6 +286,12 @@ ENDPOINT_TAB: Dict[str, Tuple[str, bool]] = {
     "users_edit": ("users", False),
     "users_delete": ("users", True),
     "users_reset_permissions": ("users", True),
+    # Cluster: Tab-ID steht bewusst nicht in TAB_ACCESS → nur Administrator,
+    # nicht delegierbar (Slave-Freigabe und Master-Key-Übergabe).
+    "cluster_dashboard": ("cluster", False),
+    "cluster_authorize": ("cluster", True),
+    "cluster_deauthorize": ("cluster", True),
+    "cluster_transfer_key": ("cluster", True),
 }
 
 _WRITE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
@@ -1019,6 +1025,8 @@ CSRF_EXEMPT_ENDPOINTS = frozenset(
         "faq_pki_check",
         "blitzwatch_public",
         "api_v1_dm",
+        # Slave → Master, Token-Auth wie die Service-API (keine Browser-Session)
+        "cluster_sync_push",
     }
 )
 
