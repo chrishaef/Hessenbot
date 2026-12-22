@@ -9,12 +9,12 @@ Jeder Standort betreibt einen vollständigen Bot mit eigenem Funkgerät und eige
 | Funktion | Stand |
 |---|---|
 | Rollen Master, Slave, Standalone über Umgebungsvariablen | funktioniert |
-| Gemeinsamer Datenbestand: BBS-Beiträge, BBS-DMs, Orte, Checkliste, Inventar | funktioniert |
+| Gemeinsamer Datenbestand: BBS, DMs, Group-DMs, Umfragen, Orte, Checkliste, Inventar, NodeDB, Blitzwatch, News | funktioniert |
 | Slave überwacht Master und MQTT und meldet einen Ausfall im Kanal | funktioniert |
-| Slave übernimmt im Standalone-Modus die Zustellung wartender BBS-DMs | funktioniert |
+| Slave übernimmt im Standalone-Modus Zustellung und Blitzwatch-Alarme | funktioniert |
+| Slave beantwortet im Standalone-Modus DMs an die Node-ID des Masters | funktioniert über MQTT, siehe unten |
 | Cluster-Seite im Web-Admin (`/cluster`) mit Slave-Liste, nur für Administratoren | funktioniert |
-| Slave beantwortet DMs, die an die Node-ID des Masters gerichtet sind | funktioniert nicht |
-| „Key senden“ auf der Cluster-Seite | ohne Wirkung, nicht benutzen |
+| Gemeinsames Lagebild | nicht umgesetzt |
 
 ### Gemeinsamer Datenbestand
 
@@ -24,9 +24,14 @@ Jeder Bot gleicht seine Daten einmal pro Minute mit seiner CouchDB ab. Die Couch
 |---|---|
 | BBS-Beiträge | neue Beiträge und Löschungen |
 | BBS-DMs | wartende DMs und ihr Zustellstand, einschließlich Lesebestätigung |
+| Group-DMs | Group-DMs mit dem Zustellstand je Empfänger, Abbruch, Löschung; Empfängergruppen |
+| Umfragen | Umfragen und jede einzelne Stimme |
 | Orte | gespeicherte Orte, Änderungen und Löschungen |
 | Checkliste | Check-ins, Check-outs, Freigaben, Intervalle, Löschungen |
-| Inventar | Artikel mit Preis und Bestand, Verkäufe, Leihen, Rückgaben |
+| Inventar | Artikel mit Preis und Bestand, Verkäufe, Leihen, Rückgaben, Warenkörbe |
+| NodeDB | Langname, Kurzname und öffentlicher Schlüssel der bekannten Nodes |
+| Blitzwatch | Einstellungen je Node, zusätzliche Orte, Zeitpunkt des letzten Alarms |
+| News | die News-Datei und die Dateien `data/<Quelle>_news.txt` |
 
 Dabei gilt:
 
@@ -34,26 +39,51 @@ Dabei gilt:
 - Ändern zwei Standorte denselben Datensatz innerhalb derselben ein bis zwei Minuten, bleibt die später abgeglichene Fassung. Beim Inventar heißt das: Verkaufen zwei Standorte gleichzeitig denselben Artikel, stimmt der Bestand danach nicht.
 - Zwei BBS-Beiträge mit gleichem Betreff und Text gelten als derselbe Beitrag. So verhält sich das BBS auch an einem einzelnen Bot.
 - Die Nummern der BBS-Beiträge sind je Standort verschieden. `bbsread 3` zeigt an zwei Standorten nicht unbedingt denselben Beitrag.
-- Nicht abgeglichen werden Group-DMs, Umfragen, die NodeDB, das Lagebild, Blitzwatch, News, die Warenkörbe des Inventars, `config.ini` und die Benutzer des Web-Admin.
+- Umfragen behalten ihre Nummer, wenn sie an einem Standort angelegt werden. Legen zwei Standorte gleichzeitig Umfragen an, unterscheiden sich deren Nummern je Standort. Stimmen von verschiedenen Standorten zählen zusammen.
+- Von der NodeDB wird geteilt, was an einem Node gleich bleibt: Namen und Schlüssel. Wann ein Standort einen Node zuletzt gehört hat und über wie viele Hops, bleibt dort. Räumt ein Standort alte Einträge auf, bleiben sie an den anderen erhalten.
+- News-Dateien über 64 KB werden nicht übertragen.
+- Nicht abgeglichen werden das Lagebild, die Einmal-Codes der Blitzwatch-Webseite, `config.ini` und die Benutzer des Web-Admin.
 
-### Wer BBS-DMs zustellt
+Das Lagebild zeigt, was der eigene Bot empfängt: jedes Paket mit Signalstärke und Hops aus Sicht dieses Standorts. Diese Beobachtungen lassen sich nicht einfach zusammenlegen, ohne dass die Darstellung falsch wird. Jeder Standort hat deshalb weiter sein eigenes Lagebild.
 
-Alle Standorte halten dieselbe Warteschlange. Zugestellt wird nach dieser Regel:
+### Wer zustellt und alarmiert
 
-- Im Normalbetrieb stellt nur der Master zu. Er übernimmt auch Wiederholungen und das Ablaufen von DMs mit Lesebestätigung. Slaves nehmen DMs an und reichen sie weiter.
-- Im Standalone-Modus stellt der Slave zu. Kommt der Master zurück, übernimmt er den Zustellstand der Slaves und stellt bereits zugestellte DMs nicht noch einmal zu.
+Alle Standorte halten dieselben Warteschlangen und Einstellungen. Damit nichts doppelt gesendet wird, handelt immer nur ein Bot:
+
+- Im Normalbetrieb der Master. Er stellt BBS-DMs und Group-DMs zu, übernimmt Wiederholungen und das Ablaufen von DMs mit Lesebestätigung und sendet die Blitzwatch-Alarme. Slaves nehmen DMs an und reichen sie weiter.
+- Im Standalone-Modus der Slave. Kommt der Master zurück, übernimmt er den Stand der Slaves und sendet bereits Zugestelltes nicht noch einmal. Die Blitzwatch-Wartezeit nach einem Alarm gilt über den Wechsel hinweg.
 
 Zwei Folgen dieser Regel:
 
 - Der Master muss den Empfänger erreichen, über Funk oder über MQTT. Eine DM an einen Node, den nur ein Slave per Funk hört, wird im Normalbetrieb nicht zugestellt.
-- Fällt der Master aus, erreichen sich auch die Slaves nicht mehr, weil die Replikation über ihn läuft. Hören mehrere Slaves denselben Empfänger, kann jeder von ihnen die DM zustellen.
+- Fällt der Master aus, erreichen sich auch die Slaves nicht mehr, weil die Replikation über ihn läuft. Hören mehrere Slaves denselben Empfänger, kann jeder von ihnen zustellen.
+
+### DMs an den Master bei einem Ausfall
+
+Schreibt ein Nutzer den Master an, während dessen Bot ausgefallen ist, kann ein Slave die DM lesen und an seiner Stelle antworten. Dafür braucht der Slave den privaten Schlüssel des Master-Funkgeräts und einen eigenen MQTT-Zugang. Der Weg über das eigene Funkgerät des Slaves ist nicht möglich: Ein Funkgerät gibt nur Rundrufe und Pakete an die eigene Node-ID an den Bot weiter, auch wenn der Bot den passenden Schlüssel hätte.
+
+So läuft es ab:
+
+1. Der Nutzer sendet die DM an den Master. Jedes Gateway, das sie hört, lädt sie verschlüsselt zum MQTT-Broker hoch (Kanal `PKI`).
+2. Der Slave-Bot liest am Broker mit, erkennt die Node-ID des Masters als Empfänger und entschlüsselt die DM mit dem Master-Schlüssel.
+3. Der Slave beantwortet die DM von seiner eigenen Node-ID aus. Die Antwort beginnt mit „📡 <Name des Slaves> (Stellvertreter):“.
+
+Voraussetzungen:
+
+- Der Slave ist im Standalone-Modus. Im Normalbetrieb antwortet der Master selbst.
+- Am Slave ist der MQTT-Mithörer eingeschaltet (`[mqttListener]` in `config.ini`) und mit dem Broker verbunden. Fällt mit dem Master auch der Broker aus, gibt es diesen Weg nicht.
+- Der Master-Schlüssel ist an den Slave übertragen, siehe Abschnitt 7.
+- Mindestens ein Gateway hört die DM und lädt sie hoch. Dafür muss an dem Gateway die MQTT-Verschlüsselung eingeschaltet sein und mindestens ein Kanal den Uplink erlauben.
+- Der Slave kennt den öffentlichen Schlüssel des Absenders. Die NodeDB wird dafür zwischen den Standorten abgeglichen.
+
+Beantwortet werden Textnachrichten. Sind mehrere Slaves im Standalone-Modus und haben den Schlüssel, antwortet jeder von ihnen. Die Cluster-Seite des Slaves zeigt, ob er bereit ist und was gegebenenfalls fehlt.
 
 ### Was nicht geht
 
-- **DMs an den Master.** Das Funkgerät gibt nur Rundrufe und Pakete an die eigene Node-ID an den Bot weiter. Eine DM an die Node-ID des Masters kommt beim Slave-Bot deshalb nie an und bleibt bei einem Ausfall unbeantwortet. Nutzer müssen dann den Slave anschreiben; dessen Ansage im Kanal nennt ihn. Der Master-Schlüssel wird nirgends gebraucht: `HESSENBOT_MASTER_PRIVATE_KEY` bleibt leer.
 - **Antworten im Kanal.** Master und Slaves antworten unabhängig voneinander. Hören mehrere Bots denselben Befehl in einem Kanal, antwortet jeder von ihnen.
+- **Gemeinsames Lagebild.** Siehe oben.
 
-Geprüft wurden der Datenabgleich und die DM-Regel mit einem Master, zwei Slaves und drei CouchDB-3.3-Containern, außerdem der Heartbeat über HTTP und die Cluster-Seite in automatischen Tests. Nicht geprüft ist der vollständige Compose-Stack mit angeschlossenem Funkgerät.
+Geprüft wurden Datenabgleich, Zustellregel und Schlüsselübergabe mit einem Master, zwei Slaves und drei CouchDB-3.3-Containern. Die Entschlüsselung ist gegen den Testvektor aus den Tests der Firmware geprüft. Heartbeat und Cluster-Seite laufen in automatischen Tests. Nicht geprüft sind der vollständige Compose-Stack mit angeschlossenem Funkgerät, das Auslesen des Schlüssels aus einem echten Funkgerät und die Übernahme einer DM über einen echten Broker.
 
 ## 2. Aufbau
 
@@ -143,7 +173,7 @@ Diese Werte anpassen:
 | `HESSENBOT_NODE_NAME` | Anzeigename, zum Beispiel `Hessenbot Master` |
 | `HESSENBOT_API_TOKEN` | das gemeinsame Token |
 | `HESSENBOT_MASTER_API_BIND` | VPN-Adresse des Masters, zum Beispiel `10.8.0.1` |
-| `HESSENBOT_MASTER_PRIVATE_KEY` | leer lassen |
+| `HESSENBOT_MASTER_PRIVATE_KEY` | leer lassen; der Bot liest den Schlüssel aus dem Funkgerät |
 | `COUCHDB_PASS` | eigenes Passwort für die CouchDB des Masters |
 | `HESSENBOT_WEB_PASSWORD` | Passwort für das Web-Admin |
 | `HESSENBOT_WEB_SECRET` | zufälliger Wert, zum Beispiel aus `openssl rand -hex 32` |
@@ -192,7 +222,7 @@ nano .env.slave
 | `HESSENBOT_MASTER_URL` | Adresse des Masters ohne Port und ohne Schrägstrich am Ende, zum Beispiel `http://10.8.0.1` |
 | `HESSENBOT_MASTER_API_PORT` | `8421` |
 | `HESSENBOT_API_TOKEN` | dasselbe Token wie auf dem Master |
-| `HESSENBOT_MASTER_PRIVATE_KEY` | leer lassen |
+| `HESSENBOT_MASTER_PRIVATE_KEY` | leer lassen; der Schlüssel kommt vom Master, siehe Abschnitt 7 |
 | `COUCHDB_PASS` | eigenes Passwort für die CouchDB dieses Slaves |
 | `COUCHDB_BIND` | VPN-Adresse des Slaves, zum Beispiel `10.8.0.2` |
 | `HESSENBOT_STANDALONE_ANNOUNCE_CHANNEL` | Kanal-Index für Ansagen |
@@ -244,9 +274,26 @@ Ob die Replikation läuft, zeigt die CouchDB des Masters:
 curl -s -u admin:MASTER_COUCH_PASS http://127.0.0.1:5984/_scheduler/docs
 ```
 
-Für jeden Slave erscheinen elf Einträge. Jeder muss `"state": "running"` zeigen. Steht dort `crashing`, erreicht der Master die CouchDB des Slaves nicht oder die Zugangsdaten stimmen nicht. Der Grund steht im Feld `info`.
+Für jeden Slave erscheinen 21 Einträge. Jeder muss `"state": "running"` zeigen. Steht dort `crashing`, erreicht der Master die CouchDB des Slaves nicht oder die Zugangsdaten stimmen nicht. Der Grund steht im Feld `info`.
 
 Der Heartbeat hängt nicht vom Eintrag in der Liste ab: Jeder Slave mit gültigem Token kann den Master abfragen.
+
+Slaves, die schon vor einem Update eingetragen waren, müssen nicht neu eingetragen werden. Kommen mit einem Update weitere Datenarten hinzu, ergänzt der Master die Replikation beim Start selbst.
+
+### Master-Schlüssel an den Slave geben
+
+Damit ein Slave bei einem Ausfall DMs an den Master beantworten kann (Abschnitt 1), in der Slave-Liste „Key senden“ wählen. Der Master liest den privaten Schlüssel aus seinem Funkgerät und legt ihn für diesen Slave in der CouchDB ab. Die Replikation überträgt ihn nur an diesen Slave. Der Slave übernimmt ihn nach ein bis zwei Minuten, zusammen mit der Node-ID des Masters. Seine Cluster-Seite zeigt danach „DMs an den Master übernehmen: bereit“, sofern auch der MQTT-Mithörer läuft.
+
+Liefert das Funkgerät den Schlüssel nicht, meldet die Seite das. Dann den Schlüssel am Master in `HESSENBOT_MASTER_PRIVATE_KEY` eintragen (Base64, aus `meshtastic --export-config`) und den Bot neu starten.
+
+Am Slave zusätzlich den MQTT-Mithörer einschalten:
+
+```ini
+[mqttListener]
+enabled = True
+```
+
+Ohne weitere Angaben nutzt er die MQTT-Zugangsdaten des eigenen Funkgeräts. Ein eigenes, nur lesendes Konto am Broker ist die sauberere Lösung; die Felder dafür stehen in `config.template`.
 
 ## 8. Abgleich und Ausfall testen
 
@@ -332,7 +379,9 @@ Auf Slaves entsprechend mit `docker-compose.slave.yml` und `.env.slave`. Alle St
 | Meldung „Replikation fehlgeschlagen“ beim Autorisieren | CouchDB hat die Replikationseinträge abgelehnt | Log der Master-CouchDB ansehen, URL und Zugangsdaten prüfen |
 | Replikation steht auf `crashing` | Master erreicht die Slave-CouchDB nicht | `COUCHDB_BIND` am Slave und die Verbindung prüfen: `curl http://10.8.0.2:5984/` vom Master-Rechner |
 | Slave steht in der Liste auf „noch nie“ | Er hat seit dem Start des Masters keinen Heartbeat geschickt, oder er kennt die Node-ID seines Funkgeräts noch nicht | Log des Slaves prüfen; die Node-ID in der Liste mit der des Funkgeräts vergleichen |
-| Eine BBS-DM wird nicht zugestellt | Im Normalbetrieb stellt nur der Master zu, und er hört den Empfänger nicht | Abschnitt 1, „Wer BBS-DMs zustellt“ |
+| Eine BBS-DM wird nicht zugestellt | Im Normalbetrieb stellt nur der Master zu, und er hört den Empfänger nicht | Abschnitt 1, „Wer zustellt und alarmiert“ |
+| Slave beantwortet DMs an den Master nicht | Er ist nicht im Standalone-Modus, oder eine Voraussetzung fehlt | Cluster-Seite des Slaves öffnen: Sie nennt, was fehlt. Im Log des Slaves steht bei Erfolg `Cluster: answering DM to master`. |
+| „Master-Key nicht verfügbar“ bei „Key senden“ | Das Funkgerät gibt den Schlüssel nicht heraus | Schlüssel in `HESSENBOT_MASTER_PRIVATE_KEY` am Master eintragen, Abschnitt 7 |
 | Cluster-Seite leitet auf die Übersicht um | Konto ist kein Administrator | Mit einem Administrator-Konto anmelden |
 | Bot-Container startet nicht, Fehler zu `/dev/ttyACM0` | Funkgerät nicht angeschlossen oder anderer Pfad | `MESHTASTIC_SERIAL_DEVICE` anpassen |
 | Keine Ansage im Kanal | Kanal-Index existiert auf dem Funkgerät nicht | `HESSENBOT_STANDALONE_ANNOUNCE_CHANNEL` auf einen vorhandenen Index setzen |
@@ -345,6 +394,7 @@ Auf Slaves entsprechend mit `docker-compose.slave.yml` und `.env.slave`. Alle St
 - Heartbeat und Replikation laufen über HTTP. Ohne VPN gehen Token und CouchDB-Passwörter im Klartext über das Netz.
 - Die Zugangsdaten der Slave-CouchDB stehen in den Replikationseinträgen der Master-CouchDB.
 - Alle Standorte sehen die geteilten Daten vollständig, auch nicht öffentliche BBS-DMs und private Orte.
+- Der Master-Schlüssel liegt nach „Key senden“ unverschlüsselt in der CouchDB des Masters und des Slaves. Wer eine dieser Datenbanken lesen kann, kann alle DMs an den Master entschlüsseln. Den Schlüssel deshalb nur an Slaves geben, deren Standort und CouchDB-Zugang vertrauenswürdig sind, und die CouchDBs nur im VPN erreichbar machen. Wird ein Slave aufgegeben, hilft nur ein neues Schlüsselpaar am Master-Funkgerät.
 - Jeder Standort bekommt ein eigenes CouchDB-Passwort.
 
 ## 12. Alle Variablen
@@ -357,8 +407,8 @@ Auf Slaves entsprechend mit `docker-compose.slave.yml` und `.env.slave`. Alle St
 | `HESSENBOT_MASTER_API_BIND` | Master | `0.0.0.0` | Adresse, auf der Port 8421 veröffentlicht wird |
 | `HESSENBOT_MASTER_API_PORT` | beide | `8421` | Port der Cluster-API am Master |
 | `HESSENBOT_MASTER_URL` | Slave | leer | Adresse des Masters ohne Port |
-| `HESSENBOT_MASTER_NODE_ID` | Slave | `0` | Node-ID des Master-Funkgeräts. Ohne Wirkung, solange Slaves keine DMs an den Master übernehmen können. |
-| `HESSENBOT_MASTER_PRIVATE_KEY` | beide | leer | leer lassen, siehe Abschnitt 1 |
+| `HESSENBOT_MASTER_NODE_ID` | Slave | `0` | Node-ID des Master-Funkgeräts. Kann leer bleiben: Der Slave bekommt sie mit dem Master-Schlüssel. |
+| `HESSENBOT_MASTER_PRIVATE_KEY` | beide | leer | Privater Schlüssel des Master-Funkgeräts, Base64. Normalerweise leer: Der Master liest ihn aus dem Funkgerät, der Slave bekommt ihn über „Key senden“. Ein eingetragener Wert hat Vorrang. |
 | `COUCHDB_URL` | beide | `http://localhost:5984` | CouchDB aus Sicht des Bots. Die Compose-Dateien setzen `http://couchdb:5984`. |
 | `COUCHDB_USER`, `COUCHDB_PASS` | beide | `admin` | Zugang zur eigenen CouchDB |
 | `COUCHDB_BIND` | beide | `127.0.0.1` | Adresse, auf der die CouchDB veröffentlicht wird. Am Slave die VPN-Adresse. |

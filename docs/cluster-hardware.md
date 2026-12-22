@@ -67,9 +67,15 @@ meshtastic --info | grep -E "myNodeNum|Owner"
 
 ### 2.4 Schlüssel des Funkgeräts
 
-Jedes Funkgerät behält sein eigenes Schlüsselpaar. Der private Schlüssel des Master-Funkgeräts wird für den Cluster nicht gebraucht und muss nicht exportiert werden. `HESSENBOT_MASTER_PRIVATE_KEY` bleibt in allen `.env`-Dateien leer.
+Jedes Funkgerät behält sein eigenes Schlüsselpaar. In die Funkgeräte der Slaves wird kein fremder Schlüssel geladen.
 
-Der Grund: Ein Slave kann DMs an den Master nicht übernehmen. Das Funkgerät gibt nur Rundrufe und Pakete an die eigene Node-ID an den Bot weiter.
+Der private Schlüssel des Master-Funkgeräts kann an Slaves gegeben werden, damit sie bei einem Ausfall DMs an den Master lesen und beantworten. Der Master-Bot liest ihn dazu selbst aus seinem Funkgerät; exportieren muss man ihn normalerweise nicht. Der Schlüssel wird nur im Bot-Prozess des Slaves benutzt. Ablauf, Voraussetzungen und Risiken stehen in [cluster-setup.md](cluster-setup.md), Abschnitte 1, 7 und 11.
+
+Falls der Bot den Schlüssel nicht auslesen kann, lässt er sich von Hand exportieren und am Master in `HESSENBOT_MASTER_PRIVATE_KEY` eintragen:
+
+```bash
+meshtastic --export-config | grep -i privateKey
+```
 
 ### 2.5 MQTT am Funkgerät (optional)
 
