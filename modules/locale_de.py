@@ -2,7 +2,10 @@
 
 BOT_NAME = "Hessenbot"
 MESH_ORG = "Meshhessen"
-BBS_WEB_ADMIN_SENDER = f"{BOT_NAME} ({MESH_ORG} Web-Admin)"
+# Absender für Node 0 (Web/Admin-Aussendungen, BBS-Beiträge, Anzeige).
+BBS_WEB_ADMIN_SENDER = BOT_NAME
+# Früherer Anzeigename — nur Erkennung/Migration, nicht mehr setzen.
+BBS_WEB_ADMIN_SENDER_LEGACY = f"{BOT_NAME} ({MESH_ORG} Web-Admin)"
 HELP_PREFIX = f"{BOT_NAME} ({MESH_ORG}) · !cmd?: "
 
 WMO_WEATHER_DE = {

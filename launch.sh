@@ -20,14 +20,12 @@ export HOME=$(pwd)
 
 if [[ "$1" == mesh* ]]; then
     python3 mesh_bot.py
-elif [[ "$1" == "html" ]]; then
-    python3 etc/report_generator.py
-elif [[ "$1" == "html5" ]]; then
-    python3 etc/report_generator5.py
 elif [[ "$1" == add* ]]; then
     python3 script/addFav.py
 else
-    echo "Usage: ./launch.sh mesh | html | html5 | add"
+    echo "Usage: ./launch.sh mesh | add"
+    echo "  mesh  — start Hessenbot (mesh_bot.py); public stats are the Flask portal ([webAdmin])"
+    echo "  add   — run script/addFav.py (favorite nodes)"
     exit 1
 fi
 

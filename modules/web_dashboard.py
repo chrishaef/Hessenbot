@@ -1,5 +1,5 @@
 ﻿#!/usr/bin/env python3
-# Public bot statistics page (Flask), inspired by etc/report_generator5.py log parsing.
+# Public bot statistics page (Flask); parses meshbot/messages logs for the portal.
 
 from __future__ import annotations
 
@@ -9,16 +9,20 @@ import pickle
 import platform
 import re
 import subprocess
+import sys
 import time
 from collections import Counter, defaultdict, deque
 from datetime import datetime, timedelta
 from html import escape as html_escape
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 import threading
 
 from modules.paths import path_in_repo, repo_root
 
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+
+# Rolling window for Statistik KPIs, Top-Befehle, Aktivität (über Mitternacht via Live+Vortag).
+STATS_WINDOW_HOURS = 24
 
 # Host CPU metrics history (admin overview sparklines)
 _HOST_HIST_MAX = 60
@@ -54,6 +58,9 @@ def _parse_ts_from_log_line(line: str) -> Optional[datetime]:
 
 
 _REALM_TEXT_PREFIX_RE = re.compile(r"^[\w.*-]+\s*\|\s*", re.IGNORECASE)
+# Persisted RX path on meshbot/messages.log lines (see link_status.rx_via_log_token).
+# Last-hop badge; optional ``+MQTT`` when ViaMQTT was set on a Funk RX.
+_RX_VIA_TOKEN_RE = re.compile(r"\s+Via:(MQTT|Funk(?:\+MQTT)?)\b", re.IGNORECASE)
 
 
 def _strip_realm_text_prefix(text: str) -> str:
@@ -64,6 +71,76 @@ def _strip_realm_text_prefix(text: str) -> str:
         if stripped == out:
             return out
         out = stripped
+
+
+def split_rx_via_token(text: str) -> Tuple[str, Optional[str]]:
+    """Strip ``Via:MQTT`` / ``Via:Funk`` / ``Via:Funk+MQTT`` from a log line.
+
+    Returns (cleaned, ``mqtt``|``radio``|``radio+mqtt``|None).
+    """
+    if not text:
+        return text, None
+    m = _RX_VIA_TOKEN_RE.search(text)
+    if not m:
+        return text, None
+    token = m.group(1).upper()
+    if token == "MQTT":
+        via: Optional[str] = "mqtt"
+    elif "MQTT" in token:
+        via = "radio+mqtt"
+    else:
+        via = "radio"
+    cleaned = (text[: m.start()] + text[m.end() :]).rstrip()
+    return cleaned, via
+
+
+# Cache-bust for inline LoRa/MQTT message badges (same PNGs as KPI tiles).
+_TRANSPORT_LOGO_VER = "2"
+
+
+def _transport_logo_img(kind: str) -> str:
+    """Inline LoRa/MQTT logo pair (light + dark), same assets as KPI tiles."""
+    if kind not in ("lora", "mqtt"):
+        return ""
+    base = f"/static/portal/{kind}-logo"
+    ver = _TRANSPORT_LOGO_VER
+    return (
+        f'<img class="mesh-via-logo-img mesh-via-logo-img--light" '
+        f'src="{base}.png?v={ver}" alt="" decoding="async">'
+        f'<img class="mesh-via-logo-img mesh-via-logo-img--dark" '
+        f'src="{base}-dark.png?v={ver}" alt="" decoding="async">'
+    )
+
+
+def _transport_logo_badge(kind: str, title: str) -> str:
+    """Single transport logo badge (LoRa or MQTT)."""
+    imgs = _transport_logo_img(kind)
+    if not imgs:
+        return ""
+    return (
+        f'<span class="mesh-via-logo mesh-via-logo--{html_escape(kind)}" '
+        f'title="{html_escape(title)}">{imgs}</span>'
+    )
+
+
+def format_message_transport_badge(transport: Optional[str]) -> str:
+    """LoRa/MQTT logo badge(s) for a message; empty when unknown (legacy logs).
+
+    ``radio+mqtt`` (Funk last hop, ViaMQTT on path) shows both logos.
+    """
+    if transport == "mqtt":
+        return _transport_logo_badge("mqtt", "Empfangen über MQTT")
+    if transport == "radio":
+        return _transport_logo_badge("lora", "Empfangen über Funk (LoRa)")
+    if transport == "radio+mqtt":
+        return (
+            '<span class="mesh-via-logos" '
+            'title="Letzter Hop Funk; ViaMQTT auf dem Pfad">'
+            f'{_transport_logo_badge("lora", "Funk (LoRa)")}'
+            f'{_transport_logo_badge("mqtt", "MQTT auf dem Pfad")}'
+            "</span>"
+        )
+    return ""
 
 
 class _NodeDirectory:
@@ -177,6 +254,7 @@ def _extract_message_event(
     if not timestamp:
         return None
 
+    plain, transport = split_rx_via_token(plain)
     dev_m = re.search(r"Device:(\d+)", plain)
     device = int(dev_m.group(1)) if dev_m else None
     channel, channel_label = _parse_channel_from_log(plain, device)
@@ -187,6 +265,8 @@ def _extract_message_event(
         "channel": channel,
         "channel_label": channel_label,
     }
+    if transport:
+        base["transport"] = transport
 
     if "Sending DM:" in plain or "Sending Multi-Chunk DM:" in plain:
         to_m = re.search(r"\sTo:\s*(.+?)$", plain)
@@ -241,10 +321,19 @@ def _format_message_line(entry: Dict[str, Any]) -> str:
     if entry.get("kind") == "dm":
         suffix = " · DM"
     elif entry.get("kind") == "channel" and entry.get("channel") is not None:
-        suffix = f" · {entry.get('channel_label') or f'Kanal {entry['channel']}'}"
-
+        label = entry.get("channel_label") or f"Kanal {entry['channel']}"
+        suffix = f" · {label}"
 
     return f"{t} · {direction}: {peer}{suffix}"
+
+
+def _format_message_line_html(entry: Dict[str, Any]) -> str:
+    """Like ``_format_message_line`` but with optional LoRa/MQTT logo badge(s)."""
+    line = html_escape(_format_message_line(entry))
+    badge = format_message_transport_badge(entry.get("transport"))
+    if not badge:
+        return line
+    return f'{line} <span class="ms-1">{badge}</span>'
 
 
 def _short_timestamp(ts_iso: str) -> str:
@@ -319,16 +408,18 @@ def _parse_messages_log_lines(
     """Parse messages.log lines (pipe format)."""
     events: List[Dict[str, Any]] = []
     for line in lines:
+        raw = line.strip()
+        raw, transport = split_rx_via_token(raw)
         m = re.match(
             r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}),(\d+) \| "
             r"Device:(\d+) (Channel:\d+(?:\|[^|]+)?) \| ([^|]+) \|(?: DM \|)?\s*(.*)$",
-            line.strip(),
+            raw,
         )
         if not m:
             m = re.match(
                 r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}),(\d+) \| "
                 r"Device:(\d+) Channel:(\d+) \| ([^|]+) \|(?: DM \|)?\s*(.*)$",
-                line.strip(),
+                raw,
             )
         if not m:
             continue
@@ -342,21 +433,25 @@ def _parse_messages_log_lines(
         else:
             channel, channel_label = int(ch_field), f"Kanal {ch_field}"
         peer = nodes.resolve(name.strip())
-        is_dm = " DM |" in line
+        is_dm = " DM |" in raw
         body = _strip_realm_text_prefix(_text.strip().replace("\n", " "))
-        events.append(
-            {
-                "time": ts.isoformat(),
-                "time_short": ts.strftime("%H:%M:%S"),
-                "dir": "in",
-                "kind": "dm" if is_dm else "channel",
-                "channel": channel,
-                "channel_label": channel_label,
-                "device": device,
-                "text": body,
-                **peer,
-            }
-        )
+        body, body_via = split_rx_via_token(body)
+        if body_via and not transport:
+            transport = body_via
+        event: Dict[str, Any] = {
+            "time": ts.isoformat(),
+            "time_short": ts.strftime("%H:%M:%S"),
+            "dir": "in",
+            "kind": "dm" if is_dm else "channel",
+            "channel": channel,
+            "channel_label": channel_label,
+            "device": device,
+            "text": body,
+            **peer,
+        }
+        if transport:
+            event["transport"] = transport
+        events.append(event)
     return events
 
 
@@ -378,6 +473,8 @@ def _empty_log_stats() -> Dict[str, Any]:
         "warnings": [],
         "errors": [],
         "hourly_activity": {},
+        "hourly_msg_in": {},
+        "hourly_msg_out": {},
         "bbs_messages": 0,
         "messages_waiting": 0,
         "total_messages": 0,
@@ -462,17 +559,34 @@ def parse_meshbot_log(log_path: str, max_lines: int = 25000) -> Dict[str, Any]:
     return stats
 
 
+def _bbs_dm_log_is_public(plain: str) -> bool:
+    """Parse ``public=`` from BBS-DM log lines; missing → public (legacy default)."""
+    m = re.search(r"\bpublic=(True|False|1|0|yes|no)\b", plain or "", re.IGNORECASE)
+    if not m:
+        return True
+    return m.group(1).lower() in ("true", "1", "yes")
+
+
 def _parse_meshbot_log_uncached(log_path: str, max_lines: int = 25000) -> Dict[str, Any]:
-    """Parse meshbot.log (same patterns as report_generator5)."""
+    """Parse meshbot.log (+ newest midnight rotation) like the message feed."""
     stats = _empty_log_stats()
-    if not os.path.isfile(log_path):
+    log_dir = os.path.dirname(os.path.realpath(log_path))
+    basename = os.path.basename(log_path) or "meshbot.log"
+    from modules.admin_mesh_chat import _resolve_rotated_log_paths, _tail_merged_log_paths
+
+    # TimedRotatingFileHandler rolls at midnight — without the previous file,
+    # Top-Befehle / Aktivität look empty until the new day accumulates lines.
+    paths = _resolve_rotated_log_paths(log_dir, basename, max_backups=1)
+    if not paths:
         stats["log_error"] = f"Logdatei nicht gefunden: {log_path}"
         return stats
 
-    lines = _tail_lines(log_path, max_lines)
+    lines = _tail_merged_log_paths(paths, max_lines)
     stats["log_lines"] = len(lines)
 
-    hourly: Dict[str, int] = defaultdict(int)
+    cutoff_24h = datetime.now() - timedelta(hours=STATS_WINDOW_HOURS)
+    hourly_in: Dict[str, int] = defaultdict(int)
+    hourly_out: Dict[str, int] = defaultdict(int)
     unique_users: set = set()
     command_counts: Counter = Counter()
     message_types: Counter = Counter()
@@ -487,13 +601,14 @@ def _parse_meshbot_log_uncached(log_path: str, max_lines: int = 25000) -> Dict[s
 
     for line in lines:
         plain = _strip_ansi(line)
-        timestamp_match = re.match(r"(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}),\d+", line)
-        if timestamp_match:
-            timestamp = _parse_ts_from_log_line(line)
-            if timestamp:
-                hourly[timestamp.strftime("%Y-%m-%d %H:00:00")] += 1
+        # Accept "YYYY-MM-DD HH:MM:SS" with or without ",mmm" fractional seconds.
+        # Older/manual lines without ms must still count for BBS-DM 24h retention.
+        ts = _parse_ts_from_log_line(plain) or _parse_ts_from_log_line(line)
+        if ts is not None:
+            timestamp = ts
+        in_window = timestamp is not None and timestamp >= cutoff_24h
 
-        if "Bot detected Commands" in line or "LLM Query:" in line:
+        if in_window and ("Bot detected Commands" in line or "LLM Query:" in line):
             command = re.search(r"'cmd': '(\w+)'", line)
             user = re.search(r"From: (.+)$", line)
             if "LLM Query:" in line and timestamp:
@@ -511,13 +626,22 @@ def _parse_meshbot_log_uncached(log_path: str, max_lines: int = 25000) -> Dict[s
         if ns_match:
             nodes.register(int(ns_match.group(1)), short=ns_match.group(2))
 
-        evt = _extract_message_event(plain, timestamp, nodes) if timestamp else None
+        evt = (
+            _extract_message_event(plain, timestamp, nodes)
+            if in_window and timestamp
+            else None
+        )
         if evt:
+            is_chunk = bool(re.search(r"\bChunker\d+", plain))
             if evt.get("dir") == "out":
                 message_types["Ausgehend"] += 1
+                # Multi-Chunk fragments log per chunk; count the logical send once.
+                if timestamp and not is_chunk:
+                    hourly_out[timestamp.strftime("%Y-%m-%d %H:00:00")] += 1
             else:
                 message_types["Eingehend"] += 1
-            stats["total_messages"] += 1
+            if not is_chunk:
+                stats["total_messages"] += 1
             if timestamp:
                 peer = _format_message_peer(evt)
                 direction = "An" if evt.get("dir") == "out" else "Von"
@@ -525,17 +649,18 @@ def _parse_meshbot_log_uncached(log_path: str, max_lines: int = 25000) -> Dict[s
                     (timestamp.isoformat(), f"{direction}: {peer}")
                 )
 
-        user_match = re.search(r"From: '([^']+)'(?: To:|$)", plain) or re.search(
-            r"From: (.+)$", plain
-        )
-        if user_match:
-            unique_users.add(user_match.group(1).strip()[:80])
+        if in_window:
+            user_match = re.search(r"From: '([^']+)'(?: To:|$)", plain) or re.search(
+                r"From: (.+)$", plain
+            )
+            if user_match:
+                unique_users.add(user_match.group(1).strip()[:80])
 
-        if "WARNING |" in line:
+        if in_window and "WARNING |" in line:
             # Eigenes Echo über MQTT/Kanal — kein Betriebsfehler, nicht in Warnlisten
             if "loop or traffic replay detected" not in plain:
                 warnings.append(line.strip()[:200])
-        if "ERROR |" in line or "CRITICAL |" in line:
+        if in_window and ("ERROR |" in line or "CRITICAL |" in line):
             errors.append(line.strip()[:200])
 
         bbs_match = re.search(
@@ -545,9 +670,9 @@ def _parse_meshbot_log_uncached(log_path: str, max_lines: int = 25000) -> Dict[s
             stats["bbs_messages"] = int(bbs_match.group(1))
             stats["messages_waiting"] = int(bbs_match.group(2))
 
-        if "BBS DM Queued:" in plain and timestamp:
+        if in_window and "BBS DM Queued:" in plain and timestamp:
             qm = re.search(r"from=(\d+)\s+to=(\d+)", plain)
-            if qm:
+            if qm and _bbs_dm_log_is_public(plain):
                 bbs_dm_queued.append(
                     {
                         "time": timestamp.isoformat(),
@@ -556,36 +681,39 @@ def _parse_meshbot_log_uncached(log_path: str, max_lines: int = 25000) -> Dict[s
                     }
                 )
 
-        if "BBS DM Delivery:" in plain and timestamp:
-            dm_new = re.search(r"from=(\d+)\s+to=(\d+)", plain)
-            if dm_new:
-                bbs_dm_delivered.append(
-                    {
-                        "time": timestamp.isoformat(),
-                        "from_id": dm_new.group(1),
-                        "to_id": dm_new.group(2),
-                    }
-                )
+        if in_window and "BBS DM Delivery:" in plain and timestamp:
+            if not _bbs_dm_log_is_public(plain):
+                pass
             else:
-                dm_del = re.search(r"BBS DM Delivery:\s*(.+?)\s+For:\s*(.+)$", plain)
-                if dm_del:
-                    to_label = dm_del.group(2).strip()[:80]
-                    to_resolved = nodes.resolve(to_label)
+                dm_new = re.search(r"from=(\d+)\s+to=(\d+)", plain)
+                if dm_new:
                     bbs_dm_delivered.append(
                         {
                             "time": timestamp.isoformat(),
-                            "text": dm_del.group(1).strip(),
-                            "to": to_label,
-                            "to_id": to_resolved.get("id") or "",
-                            "from_id": "",
+                            "from_id": dm_new.group(1),
+                            "to_id": dm_new.group(2),
                         }
                     )
+                else:
+                    dm_del = re.search(r"BBS DM Delivery:\s*(.+?)\s+For:\s*(.+)$", plain)
+                    if dm_del:
+                        to_label = dm_del.group(2).strip()[:80]
+                        to_resolved = nodes.resolve(to_label)
+                        bbs_dm_delivered.append(
+                            {
+                                "time": timestamp.isoformat(),
+                                "text": dm_del.group(1).strip(),
+                                "to": to_label,
+                                "to_id": to_resolved.get("id") or "",
+                                "from_id": "",
+                            }
+                        )
 
-        if "| Telemetry:" in line:
+        if "Telemetry:" in plain or re.search(r"\bInt:\d+", plain):
             telemetry_match = re.search(
-                r"Telemetry:(\d+) numPacketsRx:(\d+).*?totalNodes:(\d+) Online:(\d+).*?"
-                r"Uptime:(\d+d) Volt:([\d.]+) Firmware:([\d.]+)",
-                line,
+                r"(?:Telemetry|Int):(\d+) numPacketsRx:(\d+).*?totalNodes:(\d+) Online:(\d+).*?"
+                r"Uptime:(\S+) Volt:([\d.]+).*?Firmware:([\d.\w]+)",
+                plain,
             )
             if telemetry_match:
                 iface, _rx, total, online, uptime, volt, fw = telemetry_match.groups()
@@ -615,13 +743,25 @@ def _parse_meshbot_log_uncached(log_path: str, max_lines: int = 25000) -> Dict[s
                     stats["node2_ID"] = node_id
 
     log_dir = os.path.dirname(os.path.realpath(log_path))
+    # Canonical inbound traffic (all channels + DM) lives in messages.log — not meshbot noise.
+    for ev in _parse_messages_log_tail(log_path, nodes, max_lines=8000):
+        ts_raw = ev.get("time")
+        if not ts_raw:
+            continue
+        try:
+            ts = datetime.fromisoformat(str(ts_raw))
+        except ValueError:
+            continue
+        if ts < cutoff_24h:
+            continue
+        hourly_in[ts.strftime("%Y-%m-%d %H:00:00")] += 1
+
     from modules.admin_mesh_chat import build_merged_message_feed
 
     recent_messages = build_merged_message_feed(log_dir, limit=120)
 
     node_rx_counts: defaultdict[int, int] = defaultdict(int)
     node_rx_counts_24h: defaultdict[int, int] = defaultdict(int)
-    cutoff_24h = datetime.now() - timedelta(hours=24)
     for e in recent_messages:
         if e.get("dir") != "in":
             continue
@@ -643,7 +783,12 @@ def _parse_meshbot_log_uncached(log_path: str, max_lines: int = 25000) -> Dict[s
 
     stats["command_counts"] = command_counts
     stats["message_types"] = message_types
-    stats["hourly_activity"] = dict(hourly)
+    stats["hourly_msg_in"] = dict(hourly_in)
+    stats["hourly_msg_out"] = dict(hourly_out)
+    stats["hourly_activity"] = {
+        key: int(hourly_in.get(key, 0)) + int(hourly_out.get(key, 0))
+        for key in set(hourly_in) | set(hourly_out)
+    }
     stats["unique_users"] = list(unique_users)[-30:]
     stats["warnings"] = warnings[-15:][::-1]
     stats["errors"] = errors[-15:][::-1]
@@ -682,22 +827,34 @@ def _load_bbs_public_messages() -> List[List[Any]]:
 
 
 def _format_bbs_public_timestamp(when_raw: str) -> str:
-    if not when_raw:
-        return "—"
     try:
-        return datetime.strptime(when_raw[:19], "%Y-%m-%d %H:%M:%S").strftime(
-            "%d.%m.%Y %H:%M"
-        )
-    except ValueError:
-        return when_raw[:16] if len(when_raw) >= 16 else when_raw
+        from modules.bbstools import format_bbs_timestamp_display
+
+        return format_bbs_timestamp_display(when_raw)
+    except Exception:
+        if not when_raw:
+            return "—"
+        try:
+            return datetime.strptime(str(when_raw)[:19], "%Y-%m-%d %H:%M:%S").strftime(
+                "%d.%m.%Y %H:%M"
+            )
+        except ValueError:
+            raw = str(when_raw)
+            return raw[:16] if len(raw) >= 16 else raw
 
 
 def _render_bbs_public_item_html(entry: List[Any]) -> str:
-    mid = entry[0] if entry else "?"
-    subject = str(entry[1]).strip() if len(entry) > 1 else "—"
-    body = str(entry[2]).strip() if len(entry) > 2 else ""
-    from_id = entry[3] if len(entry) > 3 else 0
-    when_raw = str(entry[4]) if len(entry) > 4 else ""
+    try:
+        from modules.bbstools import normalize_bbs_public_entry
+
+        row = normalize_bbs_public_entry(entry)
+    except Exception:
+        row = list(entry) if isinstance(entry, (list, tuple)) else []
+    mid = row[0] if row else "?"
+    subject = str(row[1]).strip() if len(row) > 1 else "—"
+    body = str(row[2]).strip() if len(row) > 2 else ""
+    from_id = row[3] if len(row) > 3 else 0
+    when_raw = str(row[4]) if len(row) > 4 else ""
 
     sender = html_escape(_bbs_dm_party_label(from_id))
     when_disp = html_escape(_format_bbs_public_timestamp(when_raw))
@@ -741,9 +898,12 @@ def _render_bbs_public_html(messages: List[List[Any]], *, enabled: bool) -> str:
     )
 
 
-def _load_bbs_dm_queue() -> List[List[Any]]:
-    """Pending BBS DMs (without internal placeholder row 0)."""
-    rows: List[List[Any]] = []
+def _load_bbs_dm_queue() -> List[Any]:
+    """Pending BBS DMs (without internal placeholder row 0).
+
+    Entries are dicts after Issue #9 migrate; legacy list triples still load.
+    """
+    rows: List[Any] = []
     try:
         import modules.bbstools as bbs
 
@@ -762,16 +922,61 @@ def _load_bbs_dm_queue() -> List[List[Any]]:
                     rows = loaded
             except Exception:
                 pass
-    return rows[1:] if len(rows) > 1 else []
+    if not rows:
+        return []
+    try:
+        from modules.bbstools import is_placeholder_dm
+
+        from modules.bbstools import dm_is_public
+
+        out: List[Any] = []
+        for idx, row in enumerate(rows):
+            if idx == 0 or is_placeholder_dm(row, idx):
+                continue
+            # Public portal only — Admin-CP reads bbs_dm directly.
+            if not dm_is_public(row):
+                continue
+            out.append(row)
+        return out
+    except Exception:
+        return rows[1:] if len(rows) > 1 else []
 
 
 def _format_dm_timestamp(iso_time: str) -> str:
     if not iso_time:
         return "—"
     try:
-        return datetime.fromisoformat(iso_time).strftime("%d.%m.%Y %H:%M")
-    except ValueError:
-        return iso_time[:16] if len(iso_time) >= 16 else iso_time
+        from modules.bbstools import format_bbs_timestamp_display
+
+        # Accept ISO with T or space; format like public BBS (DD.MM.YYYY HH:MM).
+        raw = str(iso_time).replace("T", " ")
+        return format_bbs_timestamp_display(raw)
+    except Exception:
+        try:
+            return datetime.fromisoformat(iso_time).strftime("%d.%m.%Y %H:%M")
+        except ValueError:
+            return iso_time[:16] if len(iso_time) >= 16 else iso_time
+
+
+def _epoch_to_iso_berlin(epoch: Any) -> str:
+    """Unix epoch → ISO local wall clock in Europe/Berlin (for BBS-DM queue rows)."""
+    try:
+        ts = float(epoch)
+    except (TypeError, ValueError):
+        return ""
+    if ts <= 0:
+        return ""
+    try:
+        from zoneinfo import ZoneInfo
+
+        return datetime.fromtimestamp(ts, ZoneInfo("Europe/Berlin")).strftime(
+            "%Y-%m-%d %H:%M:%S"
+        )
+    except Exception:
+        try:
+            return datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M:%S")
+        except (OverflowError, OSError, ValueError):
+            return ""
 
 
 def _bbs_dm_party_label(node_id: Any) -> str:
@@ -802,10 +1007,76 @@ def _lookup_dm_sent_time(
     return best
 
 
+def _bbs_dm_row_times(
+    row: Any,
+    queued_log: List[Dict[str, Any]],
+) -> tuple[str, str]:
+    """(Eingereicht, Weitergeleitet) ISO strings for a live queue row.
+
+    Prefer ``created_at`` / delivery-or-ACK epochs on Issue #9 dicts so
+    web-admin posts show times without depending on meshbot.log parse matches.
+    """
+    from_id, to_id = _bbs_dm_row_ids(row)
+    sent = ""
+    received = ""
+    if isinstance(row, dict):
+        sent = _epoch_to_iso_berlin(row.get("created_at"))
+        attempts = int(row.get("attempt_count") or 0)
+        state = str(row.get("state") or "")
+        # Prefer confirmation / delivery timestamp for the second column.
+        for key in ("user_acked_at", "delivered_at", "status_changed_at", "last_attempt_at"):
+            if key == "status_changed_at" and state in ("queued",):
+                continue
+            if key == "last_attempt_at" and attempts <= 0 and state not in (
+                "awaiting_user_ack",
+                "delivering",
+                "delivered",
+                "acked",
+                "expired",
+                "failed",
+            ):
+                continue
+            received = _epoch_to_iso_berlin(row.get(key))
+            if received:
+                break
+    if not sent:
+        sent = _lookup_dm_sent_time(queued_log, from_id, to_id)
+    return sent, received
+
+
 def _bbs_dm_status_badge(status: str) -> str:
+    if status == "acked":
+        return '<span class="badge text-bg-success dash-dm-badge">bestätigt</span>'
     if status == "delivered":
         return '<span class="badge text-bg-success dash-dm-badge">zugestellt</span>'
+    if status == "awaiting_user_ack":
+        return (
+            '<span class="badge text-bg-info dash-dm-badge">warte auf ACK</span>'
+        )
+    if status in ("expired", "failed"):
+        return (
+            f'<span class="badge text-bg-secondary dash-dm-badge">'
+            f'{html_escape(status)}</span>'
+        )
     return '<span class="badge text-bg-warning text-dark dash-dm-badge">wartend</span>'
+
+
+def _bbs_dm_row_ids(row: Any) -> tuple[Any, Any]:
+    """Extract (from_id, to_id) from dict or legacy [to, body, from] list."""
+    from modules.bbstools import dm_from, dm_to
+
+    return dm_from(row), dm_to(row)
+
+
+def _bbs_dm_row_status(row: Any) -> str:
+    if isinstance(row, dict):
+        st = str(row.get("state") or "queued")
+        if st in ("acked", "delivered"):
+            return st
+        if st in ("awaiting_user_ack", "expired", "failed", "delivering"):
+            return st
+        return "waiting"
+    return "waiting"
 
 
 def _render_bbs_dm_item_html(
@@ -820,7 +1091,9 @@ def _render_bbs_dm_item_html(
     an = html_escape(_bbs_dm_party_label(to_id))
     sent_disp = html_escape(_format_dm_timestamp(sent))
     recv_disp = html_escape(_format_dm_timestamp(received))
-    state_cls = "delivered" if status == "delivered" else "waiting"
+    state_cls = (
+        "delivered" if status in ("delivered", "acked") else "waiting"
+    )
     return (
         f'<li class="dash-dm-item dash-dm-item--{state_cls}">'
         '<TAG class="dash-dm-body">'
@@ -841,46 +1114,47 @@ def _render_bbs_dm_item_html(
 
 
 def _render_bbs_dm_queue_html(
-    queue: List[List[Any]],
+    queue: List[Any],
     delivered: List[Dict[str, Any]],
     queued_log: List[Dict[str, Any]],
     *,
     enabled: bool,
 ) -> str:
+    """Render BBS DMs from ``bbsdm.pkl`` only (same source as Admin).
+
+    ``delivered`` / log rows are ignored so Admin delete and 24h retention stay
+    in sync with the public portal. Parameter kept for call-site compatibility.
+    """
+    del delivered  # log-based ghosts diverged from Admin; pickle is canonical
     if not enabled:
         return '<p class="text-muted small mb-0">Mesh-BBS ist deaktiviert.</p>'
     items: List[str] = []
+    try:
+        from modules.bbstools import is_placeholder_dm
+    except Exception:
+        is_placeholder_dm = lambda _row, _idx=-1: False  # noqa: E731
     for row in reversed(queue[-25:]):
-        to_id = row[0] if len(row) > 0 else 0
-        from_id = row[2] if len(row) > 2 else 0
-        sent = _lookup_dm_sent_time(queued_log, from_id, to_id)
-        items.append(
-            _render_bbs_dm_item_html(
-                from_id=from_id,
-                to_id=to_id,
-                sent=sent,
-                received="",
-                status="waiting",
+        try:
+            # Defensive: queue from _load_bbs_dm_queue is already filtered, but
+            # callers may pass a raw bbs_dm list including the sentinel.
+            # Pass index=-1 so only explicit placeholders are skipped (index 0
+            # alone would treat every first reversed row as a sentinel).
+            if is_placeholder_dm(row, -1):
+                continue
+            from_id, to_id = _bbs_dm_row_ids(row)
+            sent, received = _bbs_dm_row_times(row, queued_log)
+            items.append(
+                _render_bbs_dm_item_html(
+                    from_id=from_id,
+                    to_id=to_id,
+                    sent=sent,
+                    received=received,
+                    status=_bbs_dm_row_status(row),
+                )
             )
-        )
-    for entry in reversed(delivered[-15:]):
-        to_id = entry.get("to_id") or ""
-        from_id = entry.get("from_id") or ""
-        received = str(entry.get("time") or "")
-        if not to_id and entry.get("to"):
-            to_id = str(entry.get("to"))
-        sent = _lookup_dm_sent_time(
-            queued_log, from_id, to_id, before=received
-        )
-        items.append(
-            _render_bbs_dm_item_html(
-                from_id=from_id or "—",
-                to_id=to_id or "—",
-                sent=sent,
-                received=received,
-                status="delivered",
-            )
-        )
+        except Exception:
+            # Never let one bad queue row blank the whole public dashboard.
+            continue
     if not items:
         return '<p class="text-muted small mb-0">Keine BBS-DMs.</p>'
     return (
@@ -890,21 +1164,62 @@ def _render_bbs_dm_queue_html(
     )
 
 
-def _resolve_node_label(node_id: Any) -> str:
+def _resolve_node_names(node_id: Any) -> tuple[str, str]:
+    """Return (shortName, longName) for a leaderboard node id."""
     if node_id is None:
-        return "—"
+        return "?", "—"
+    try:
+        nid = int(node_id)
+    except (TypeError, ValueError):
+        return "?", str(node_id)
+    short = ""
+    long_name = ""
     try:
         from modules.system import get_name_from_number
 
-        name = get_name_from_number(int(node_id), "short", 1)
-        if name and str(name).strip() and str(name) != str(node_id):
-            return f"{name} · !{int(node_id):08x}"
+        resolved_short = get_name_from_number(nid, "short", 1)
+        if (
+            resolved_short
+            and str(resolved_short).strip()
+            and not str(resolved_short).startswith("!")
+            and str(resolved_short) != str(nid)
+        ):
+            short = str(resolved_short).strip()
+        resolved_long = get_name_from_number(nid, "long", 1)
+        if (
+            resolved_long
+            and str(resolved_long).strip()
+            and not str(resolved_long).startswith("!")
+        ):
+            long_name = _clean_peer_long_name(str(resolved_long).strip())
     except Exception:
         pass
-    try:
-        return f"!{int(node_id):08x}"
-    except (TypeError, ValueError):
-        return str(node_id)
+    if not short:
+        try:
+            from modules import nodedb as ndb
+
+            ndb._ensure_nodedb_loaded()
+            cached_short = ndb.get_node_short_name(nid)
+            if cached_short and str(cached_short).strip():
+                short = str(cached_short).strip()
+            if not long_name:
+                cached_long = ndb.get_node_long_name(nid)
+                if cached_long and str(cached_long).strip():
+                    long_name = _clean_peer_long_name(str(cached_long).strip())
+        except Exception:
+            pass
+    if not short:
+        short = f"!{nid:08x}"
+    if not long_name:
+        long_name = "—"
+    return short, long_name
+
+
+def _resolve_node_label(node_id: Any) -> str:
+    short, long_name = _resolve_node_names(node_id)
+    if long_name and long_name != "—":
+        return f"{short} · {long_name}"
+    return short
 
 
 # Throttle the expensive leaderboard load (pickle read + full NodeDB sync inside
@@ -952,6 +1267,8 @@ def _load_mesh_leaderboard_uncached() -> Dict[str, Any]:
         return lb
 
     try:
+        if os.path.getsize(pkl) == 0:
+            return lb
         with open(pkl, "rb") as f:
             disk = pickle.load(f)
         if not isinstance(disk, dict):
@@ -967,6 +1284,8 @@ def _load_mesh_leaderboard_uncached() -> Dict[str, Any]:
 
         if not lb:
             lb = disk
+    except (EOFError, pickle.UnpicklingError, OSError):
+        pass
     except Exception:
         pass
     return lb
@@ -1061,24 +1380,24 @@ def _cached_nodedb_leaders(cutoff_ts: float) -> Dict[str, Any]:
 
 def _leaderboard_web_rows(
     lb: Dict[str, Any], *, log: Optional[Dict[str, Any]] = None
-) -> List[str]:
-    """Human-readable mesh leaderboard lines (nur Einträge der letzten 24h)."""
+) -> List[Dict[str, str]]:
+    """Structured mesh leaderboard rows for the last 24h (category / node / value)."""
     cutoff = _leaderboard_24h_cutoff()
     msg_24h = _leaderboard_24h_message_leader(log)
     nodedb_leaders = _cached_nodedb_leaders(cutoff)
     specs = [
-        ("mostMessages", "💬 Meiste Nachrichten", lambda r: str(int(r["value"]))),
-        ("mostTMessages", "📊 Meiste Telemetrie", lambda r: str(int(r["value"]))),
-        ("lowestBattery", "🪫 Niedrigster Akku", lambda r: f"{round(float(r['value']), 1)} %"),
-        ("longestUptime", "🕰️ Längste Laufzeit", lambda r: _format_uptime(r["value"])),
-        ("highestDBm", "📶 Bestes SNR", lambda r: f"{r['value']} dB"),
-        ("weakestDBm", "📶 Schwächstes SNR", lambda r: f"{r['value']} dB"),
-        ("fastestSpeed", "🚓 Höchstgeschwindigkeit", lambda r: f"{round(float(r['value']), 1)} km/h"),
-        ("highestAltitude", "🚀 Höchste Höhe", lambda r: f"{int(round(float(r['value'])))} m"),
-        ("coldestTemp", "🥶 Kälteste Temperatur", lambda r: f"{round(float(r['value']), 1)} °C"),
-        ("hottestTemp", "🥵 Heißeste Temperatur", lambda r: f"{round(float(r['value']), 1)} °C"),
+        ("mostMessages", "Meiste Nachrichten", lambda r: str(int(r["value"]))),
+        ("mostTMessages", "Meiste Telemetrie", lambda r: str(int(r["value"]))),
+        ("lowestBattery", "Niedrigster Akku", lambda r: f"{round(float(r['value']), 1)} %"),
+        ("longestUptime", "Längste Laufzeit", lambda r: _format_uptime(r["value"])),
+        ("highestDBm", "Bestes SNR", lambda r: f"{r['value']} dB"),
+        ("weakestDBm", "Schwächstes SNR", lambda r: f"{r['value']} dB"),
+        ("fastestSpeed", "Höchstgeschwindigkeit", lambda r: f"{round(float(r['value']), 1)} km/h"),
+        ("highestAltitude", "Höchste Höhe", lambda r: f"{int(round(float(r['value'])))} m"),
+        ("coldestTemp", "Kälteste Temperatur", lambda r: f"{round(float(r['value']), 1)} °C"),
+        ("hottestTemp", "Heißeste Temperatur", lambda r: f"{round(float(r['value']), 1)} °C"),
     ]
-    lines: List[str] = []
+    rows: List[Dict[str, str]] = []
     for key, title, fmt in specs:
         if key == "mostMessages" and msg_24h:
             rec = msg_24h
@@ -1094,24 +1413,36 @@ def _leaderboard_web_rows(
             continue
         if key == "hottestTemp" and float(rec.get("value", -999)) <= -999:
             continue
-        node = _resolve_node_label(rec["nodeID"])
-        lines.append(f"{title}: {fmt(rec)} · {node}")
-    return lines
+        short, long_name = _resolve_node_names(rec["nodeID"])
+        node = f"{short} · {long_name}" if long_name != "—" else short
+        rows.append({"category": title, "node": node, "value": fmt(rec)})
+    return rows
 
 
 def _render_mesh_leaderboard_html(
     lb: Dict[str, Any], *, log: Optional[Dict[str, Any]] = None
 ) -> str:
-    lines = _leaderboard_web_rows(lb, log=log)
-    if not lines:
+    rows = _leaderboard_web_rows(lb, log=log)
+    if not rows:
         return (
             '<div class="dash-card-body">'
             '<p class="text-muted small mb-0">In den letzten 24 Stunden noch keine Rekorde.</p></div>'
         )
+    items = []
+    for row in rows:
+        items.append(
+            '<li class="dash-leaderboard-row">'
+            '<div class="dash-leaderboard-main">'
+            f'<div class="dash-leaderboard-cat">{html_escape(row["category"])}</div>'
+            f'<div class="dash-leaderboard-node">{html_escape(row["node"])}</div>'
+            "</div>"
+            f'<div class="dash-leaderboard-val">{html_escape(row["value"])}</div>'
+            "</li>"
+        )
     return (
         '<div class="dash-card-body">'
-        '<ul class="dash-list dash-scroll dash-equal-scroll mb-0">'
-        + "".join(f"<li>{html_escape(line)}</li>" for line in lines)
+        '<ul class="dash-leaderboard dash-list dash-scroll dash-equal-scroll mb-0">'
+        + "".join(items)
         + "</ul></div>"
     )
 
@@ -1277,9 +1608,11 @@ def _channel_recent_messages(
 def _render_toplist_message_item(entry: Dict[str, Any]) -> str:
     """HH:MM Shortname | Longname, then message body on the next line."""
     short, long_name = _peer_display_names(entry)
+    badge = format_message_transport_badge(entry.get("transport"))
+    badge_html = f' <span class="dash-toplist-msg__via">{badge}</span>' if badge else ""
     meta = (
         f"{html_escape(_hhmm_from_event(entry))} "
-        f"{html_escape(short)} | {html_escape(long_name)}"
+        f"{html_escape(short)} | {html_escape(long_name)}{badge_html}"
     )
     text = (entry.get("text") or "").strip().replace("\r\n", "\n").replace("\r", "\n")
     if text:
@@ -1304,6 +1637,18 @@ def _dashboard_messages_channel() -> int:
     return 1
 
 
+def _parse_dashboard_channel(raw: Any, *, default: Optional[int] = None) -> int:
+    """Validate a public dashboard channel query value; fall back to default / config."""
+    fallback = _dashboard_messages_channel() if default is None else int(default)
+    try:
+        ch = int(raw)
+    except (TypeError, ValueError):
+        return fallback
+    if ch < 0 or ch > 7:
+        return fallback
+    return ch
+
+
 def _dashboard_channel_title(channel: int, rx_node: int = 1) -> str:
     try:
         from modules.system import format_channel_label
@@ -1313,13 +1658,47 @@ def _dashboard_channel_title(channel: int, rx_node: int = 1) -> str:
         return f"Kanal {channel}"
 
 
-def _dashboard_messages_heading(channel: int) -> str:
-    """Überschrift-Zusatz z. B. „Kanal 1 · #1MeshHessen“."""
-    name = _dashboard_channel_title(channel)
-    generic = f"Kanal {channel}"
-    if name == generic or name == f"Channel{channel}":
-        return html_escape(generic)
-    return html_escape(f"{generic} · {name}")
+def _dashboard_channel_choices(selected: int) -> List[Dict[str, Any]]:
+    """Radio channels for the Messages dropdown; always includes the selected index."""
+    channels: List[Dict[str, Any]] = []
+    try:
+        from modules.admin_web_ops import list_radio_channels
+
+        channels = list(list_radio_channels() or [])
+    except Exception:
+        channels = []
+    by_num: Dict[int, Dict[str, Any]] = {}
+    for entry in channels:
+        try:
+            num = int(entry.get("number"))
+        except (TypeError, ValueError, AttributeError):
+            continue
+        label = str(entry.get("label") or f"Kanal {num}").strip() or f"Kanal {num}"
+        by_num[num] = {"number": num, "label": label}
+    if selected not in by_num:
+        by_num[selected] = {
+            "number": selected,
+            "label": _dashboard_channel_title(selected),
+        }
+    return [by_num[n] for n in sorted(by_num)]
+
+
+def _render_messages_channel_select(selected: int, channels: List[Dict[str, Any]]) -> str:
+    opts = []
+    for entry in channels:
+        num = int(entry["number"])
+        label = str(entry.get("label") or f"Kanal {num}")
+        sel = " selected" if num == selected else ""
+        opts.append(
+            f'<option value="{num}"{sel}>{html_escape(label)} (#{num})</option>'
+        )
+    return (
+        '<label class="visually-hidden" for="dash-messages-channel">Kanal</label>'
+        '<select id="dash-messages-channel" class="form-select form-select-sm dash-messages-channel" '
+        'data-dash-messages-channel aria-label="Kanal">'
+        + "".join(opts)
+        + "</select>"
+    )
 
 
 def _render_toplist_html(
@@ -1349,20 +1728,115 @@ def _render_toplist_html(
 </div>"""
 
 
-def _activity_series(hourly: Dict[str, int], *, hours: int = 48) -> tuple[List[str], List[int]]:
-    if not hourly:
-        return [], []
-    keys = sorted(hourly.keys())[-hours:]
+def _activity_series(
+    hourly_in: Dict[str, int],
+    hourly_out: Optional[Dict[str, int]] = None,
+    *,
+    hours: int = STATS_WINDOW_HOURS,
+    end: Optional[datetime] = None,
+) -> tuple[List[str], List[int], List[int]]:
+    labels, recv, sent, _ch, _air = _activity_chart_series(
+        hourly_in, hourly_out or {}, hours=hours, end=end
+    )
+    return labels, recv, sent
+
+
+def _activity_chart_series(
+    hourly_in: Dict[str, Any],
+    hourly_out: Optional[Dict[str, Any]] = None,
+    *,
+    hours: int = STATS_WINDOW_HOURS,
+    end: Optional[datetime] = None,
+) -> tuple[
+    List[str],
+    List[int],
+    List[int],
+    List[Optional[float]],
+    List[Optional[float]],
+]:
+    """Continuous last-N-hour Empfangen/Gesendet; util series attached when live samples exist."""
+    incoming = hourly_in or {}
+    outgoing = hourly_out or {}
+    hours = max(1, int(hours))
+    if end is None and not incoming and not outgoing:
+        return [], [], [], [], []
+    end_dt = end or datetime.now()
+    end_hour = end_dt.replace(minute=0, second=0, microsecond=0)
+    keys = [
+        (end_hour - timedelta(hours=i)).strftime("%Y-%m-%d %H:00:00")
+        for i in range(hours - 1, -1, -1)
+    ]
     labels: List[str] = []
-    values: List[int] = []
+    recv: List[int] = []
+    sent: List[int] = []
     for key in keys:
         try:
             dt = datetime.strptime(key, "%Y-%m-%d %H:00:00")
             labels.append(dt.strftime("%d.%m %H:%M"))
         except ValueError:
             labels.append(key[-11:] if len(key) > 11 else key)
-        values.append(int(hourly[key]))
-    return labels, values
+        recv.append(int(incoming.get(key, 0) or 0))
+        sent.append(int(outgoing.get(key, 0) or 0))
+    empty: List[Optional[float]] = [None] * len(labels)
+    return labels, recv, sent, empty, empty
+
+
+# Chart display only: minute samples in local_util (RAM + data/local_util.json); Kanalauslastung is
+# averaged into N-minute buckets so the activity line is not a noisy scribble.
+_ACTIVITY_UTIL_BUCKET_MIN = 5
+
+
+def _bucket_avg_series(
+    values: List[Optional[float]], *, bucket: int = _ACTIVITY_UTIL_BUCKET_MIN
+) -> List[Optional[float]]:
+    """Average non-None values per bucket; place avg on the last index of each bucket."""
+    bucket = max(1, int(bucket))
+    out: List[Optional[float]] = [None] * len(values)
+    i = 0
+    while i < len(values):
+        chunk = values[i : i + bucket]
+        nums = [float(v) for v in chunk if v is not None]
+        if nums:
+            out[i + len(chunk) - 1] = round(sum(nums) / len(nums), 2)
+        i += bucket
+    return out
+
+
+def _activity_chart_with_util(
+    hourly_in: Dict[str, Any],
+    hourly_out: Dict[str, Any],
+    minute_keys: List[str],
+    chutil: List[Optional[float]],
+    airtx: List[Optional[float]],
+) -> tuple[
+    List[str],
+    List[Optional[int]],
+    List[Optional[int]],
+    List[Optional[float]],
+    List[Optional[float]],
+]:
+    """Minute timeline: util chart-smoothed; message counts on the hour (spanGaps)."""
+    labels: List[str] = []
+    recv: List[Optional[int]] = []
+    sent: List[Optional[int]] = []
+    for key in minute_keys:
+        try:
+            dt = datetime.strptime(key, "%Y-%m-%d %H:%M:00")
+            labels.append(dt.strftime("%d.%m %H:%M"))
+            hour_key = dt.strftime("%Y-%m-%d %H:00:00")
+            if dt.minute == 0:
+                recv.append(int((hourly_in or {}).get(hour_key, 0) or 0))
+                sent.append(int((hourly_out or {}).get(hour_key, 0) or 0))
+            else:
+                recv.append(None)
+                sent.append(None)
+        except ValueError:
+            labels.append(key[-11:] if len(key) > 11 else key)
+            recv.append(None)
+            sent.append(None)
+    # Only Kanalauslastung is downsampled; Sendezeit stays denser and is drawn on top.
+    ch_smooth = _bucket_avg_series(list(chutil), bucket=_ACTIVITY_UTIL_BUCKET_MIN)
+    return labels, recv, sent, ch_smooth, list(airtx)
 
 
 def render_admin_log_alerts_html(log: Dict[str, Any]) -> str:
@@ -1504,13 +1978,32 @@ def _host_info() -> Dict[str, str]:
 
 
 def collect_host_snapshot(*, include_cpu: bool = True) -> Dict[str, Any]:
-    """Current host metrics (strings + optional numeric CPU fields)."""
+    """Current host metrics (strings + optional numeric CPU/RAM/disk fields)."""
+    from modules import host_telemetry as ht
+
     out: Dict[str, Any] = {
         "uptime": "—",
+        "uptime_compact": "—",
         "memory": "—",
         "disk": "—",
+        "memory_used_mb": None,
+        "memory_total_mb": None,
+        "memory_pct": None,
+        "disk_used_bytes": None,
+        "disk_total_bytes": None,
+        "disk_pct": None,
         "cpu_pct": None,
         "cpu_temp_c": None,
+        "throttle": {"raw": None, "active": [], "occurred": []},
+        "net": {
+            "online": None,
+            "month_up": "—",
+            "month_down": "—",
+            "total_up": "—",
+            "total_down": "—",
+            "month_label": "",
+            "total_label": "",
+        },
         "ts": time.time(),
     }
     if platform.system() == "Linux":
@@ -1524,16 +2017,56 @@ def collect_host_snapshot(*, include_cpu: bool = True) -> Dict[str, Any]:
                 )
 
             out["uptime"] = run("uptime -p") or "—"
-            out["memory"] = (
-                f"{run('free -m | awk \'/Mem:/ {print $7}\'')} / "
-                f"{run('free -m | awk \'/Mem:/ {print $2}\'')} MB frei"
-            )
-            out["disk"] = (
-                f"{run('df -h / | awk \'NR==2 {print $4}\'')} frei von "
-                f"{run('df -h / | awk \'NR==2 {print $2}\'')}"
-            )
+            out["uptime_compact"] = ht.format_uptime_compact(out["uptime"])
+            mem_used = run("free -m | awk '/Mem:/ {print $3}'")
+            mem_total = run("free -m | awk '/Mem:/ {print $2}'")
+            mem_free = run("free -m | awk '/Mem:/ {print $7}'")
+            out["memory"] = f"{mem_free} / {mem_total} MB frei"
+            try:
+                used_mb = int(mem_used)
+                total_mb = int(mem_total)
+                out["memory_used_mb"] = used_mb
+                out["memory_total_mb"] = total_mb
+                if total_mb > 0:
+                    out["memory_pct"] = round(100.0 * used_mb / total_mb, 1)
+            except (TypeError, ValueError):
+                pass
+            disk_free = run("df -h / | awk 'NR==2 {print $4}'")
+            disk_total = run("df -h / | awk 'NR==2 {print $2}'")
+            out["disk"] = f"{disk_free} frei von {disk_total}"
+            disk_nums = run("df -B1 / | awk 'NR==2 {print $3 \" \" $2}'").split()
+            if len(disk_nums) == 2:
+                try:
+                    used_b = int(disk_nums[0])
+                    total_b = int(disk_nums[1])
+                    out["disk_used_bytes"] = used_b
+                    out["disk_total_bytes"] = total_b
+                    if total_b > 0:
+                        out["disk_pct"] = round(100.0 * used_b / total_b, 1)
+                except (TypeError, ValueError):
+                    pass
         except Exception:
             pass
+        try:
+            out["throttle"] = ht.collect_throttle_status()
+        except Exception:
+            pass
+        try:
+            net = ht.sample_net_counters()
+            online = ht.check_internet_online(ht.net_check_target_from_settings())
+            out["net"] = {
+                "online": online,
+                "month_up": net.get("month_up") or "—",
+                "month_down": net.get("month_down") or "—",
+                "total_up": net.get("total_up") or "—",
+                "total_down": net.get("total_down") or "—",
+                "month_label": net.get("month_label") or "",
+                "total_label": net.get("total_label") or "",
+            }
+        except Exception:
+            pass
+    else:
+        out["uptime_compact"] = ht.format_uptime_compact(out.get("uptime"))
     if include_cpu:
         out["cpu_pct"] = _sample_cpu_percent()
         out["cpu_temp_c"] = _sample_cpu_temp_c()
@@ -1589,76 +2122,224 @@ def get_host_metrics_payload() -> Dict[str, Any]:
         hist = list(_host_history)
     return {
         "uptime": snap["uptime"],
+        "uptime_compact": snap.get("uptime_compact") or snap["uptime"],
         "memory": snap["memory"],
         "disk": snap["disk"],
+        "memory_used_mb": snap.get("memory_used_mb"),
+        "memory_total_mb": snap.get("memory_total_mb"),
+        "memory_pct": snap.get("memory_pct"),
+        "disk_used_bytes": snap.get("disk_used_bytes"),
+        "disk_total_bytes": snap.get("disk_total_bytes"),
+        "disk_pct": snap.get("disk_pct"),
         "cpu_pct": snap["cpu_pct"],
         "cpu_temp_c": snap["cpu_temp_c"],
+        "throttle": snap.get("throttle") or {"raw": None, "active": [], "occurred": []},
+        "net": snap.get("net")
+        or {
+            "online": None,
+            "month_up": "—",
+            "month_down": "—",
+            "total_up": "—",
+            "total_down": "—",
+            "month_label": "",
+            "total_label": "",
+        },
         "history": hist,
         "sample_sec": _HOST_SAMPLE_SEC,
     }
 
 
-def render_host_metrics_html() -> str:
-    """Host uptime/RAM/disk/CPU for admin UI (with sparkline hooks)."""
+def _host_gauge_bar(pct: Any) -> str:
+    try:
+        value = max(0.0, min(100.0, float(pct)))
+    except (TypeError, ValueError):
+        value = 0.0
+        pct_attr = ""
+    else:
+        pct_attr = f"{value:.1f}"
+    width = f"{value:.1f}"
+    return (
+        f'<div class="host-gauge" role="meter" aria-valuemin="0" aria-valuemax="100"'
+        f' aria-valuenow="{html_escape(pct_attr or "0")}" data-host-gauge>'
+        f'<div class="host-gauge-fill" data-host-gauge-fill style="width:{width}%"></div>'
+        f"</div>"
+    )
+
+
+def _host_throttle_badges_html(throttle: Any) -> str:
+    """Red badges inside CPU tile; empty when not Pi / no flags."""
+    if not isinstance(throttle, dict):
+        return ""
+    active = [str(x) for x in (throttle.get("active") or [])]
+    occurred = [str(x) for x in (throttle.get("occurred") or [])]
+    chips: List[str] = []
+    for label in active:
+        chips.append(
+            f'<span class="host-throttle-badge host-throttle-badge--now">'
+            f"{html_escape(label)}</span>"
+        )
+    for label in occurred:
+        if label in active:
+            continue
+        chips.append(
+            f'<span class="host-throttle-badge host-throttle-badge--boot">'
+            f"{html_escape(label)} · seit Boot</span>"
+        )
+    if not chips:
+        return ""
+    return '<div class="host-throttle-row" data-host="throttle">' + "".join(chips) + "</div>"
+
+
+def _host_net_online_html(online: Any) -> str:
+    if online is True:
+        cls, text = "status-up", "Online"
+    elif online is False:
+        cls, text = "status-down", "Offline"
+    else:
+        cls, text = "", "—"
+    return (
+        f'<span class="host-net-online" data-host="net_online">'
+        f'<span class="status-dot {cls}"></span>'
+        f'<span data-host="net_online_text">{html_escape(text)}</span></span>'
+    )
+
+
+def render_host_metrics_html(
+    *,
+    csrf_token: str = "",
+    can_reset_net: bool = False,
+) -> str:
+    """Host uptime/RAM/disk/CPU/net for admin UI (with sparkline hooks)."""
     ensure_host_metrics_sampler()
     data = get_host_metrics_payload()
+    data["can_reset_net"] = bool(can_reset_net)
+    data["csrf_token"] = csrf_token or ""
     cpu = data.get("cpu_pct")
     temp = data.get("cpu_temp_c")
     cpu_s = "—" if cpu is None else f"{cpu:.1f} %"
     temp_s = "—" if temp is None else f"{temp:.1f} °C"
+    mem_pct = data.get("memory_pct")
+    disk_pct = data.get("disk_pct")
+    mem_pct_s = "—" if mem_pct is None else f"{mem_pct:.0f} %"
+    disk_pct_s = "—" if disk_pct is None else f"{disk_pct:.0f} %"
+    uptime_s = str(data.get("uptime_compact") or data.get("uptime") or "—")
+    net = data.get("net") if isinstance(data.get("net"), dict) else {}
+    net_month = html_escape(str(net.get("month_label") or ""))
+    net_total = html_escape(str(net.get("total_label") or ""))
+    throttle_html = _host_throttle_badges_html(data.get("throttle"))
+    online_html = _host_net_online_html(net.get("online"))
+    reset_attr = "1" if can_reset_net else "0"
+    csrf_attr = html_escape(csrf_token or "", quote=True)
+    total_cls = "host-net-total"
+    if can_reset_net:
+        total_cls += " host-net-total--resettable"
     payload = json.dumps(data, separators=(",", ":")).replace("<", "\\u003c")
     return f"""
-<div id="host-metrics" data-api="/api/admin/host-metrics">
+<div id="host-metrics" data-api="/api/admin/host-metrics"
+     data-net-reset-api="/api/admin/host-net-reset"
+     data-can-reset-net="{reset_attr}" data-csrf="{csrf_attr}">
   <script type="application/json" id="host-metrics-bootstrap">{payload}</script>
-  <div class="row g-2 mb-2">
-    <div class="col-md-4">
-      <div class="metric-card">
+  <div class="row g-2 mb-2 host-metrics-top">
+    <div class="col-6 col-md-3">
+      <div class="metric-card host-metric-tile">
         <div class="metric-label">Uptime</div>
-        <div class="metric-value small" data-host="uptime">{html_escape(str(data["uptime"]))}</div>
+        <div class="metric-value host-metric-value" data-host="uptime">{html_escape(uptime_s)}</div>
       </div>
     </div>
-    <div class="col-md-4">
-      <div class="metric-card">
-        <div class="metric-label">RAM</div>
-        <div class="metric-value small" data-host="memory">{html_escape(str(data["memory"]))}</div>
+    <div class="col-6 col-md-3">
+      <div class="metric-card host-metric-tile">
+        <div class="d-flex justify-content-between align-items-baseline gap-2">
+          <div class="metric-label mb-0">RAM</div>
+          <div class="host-metric-pct" data-host="memory_pct">{html_escape(mem_pct_s)}</div>
+        </div>
+        {_host_gauge_bar(mem_pct)}
+        <div class="metric-value host-metric-value" data-host="memory">{html_escape(str(data["memory"]))}</div>
       </div>
     </div>
-    <div class="col-md-4">
-      <div class="metric-card">
-        <div class="metric-label">Disk</div>
-        <div class="metric-value small" data-host="disk">{html_escape(str(data["disk"]))}</div>
+    <div class="col-6 col-md-3">
+      <div class="metric-card host-metric-tile">
+        <div class="d-flex justify-content-between align-items-baseline gap-2">
+          <div class="metric-label mb-0">Disk</div>
+          <div class="host-metric-pct" data-host="disk_pct">{html_escape(disk_pct_s)}</div>
+        </div>
+        {_host_gauge_bar(disk_pct)}
+        <div class="metric-value host-metric-value" data-host="disk">{html_escape(str(data["disk"]))}</div>
+      </div>
+    </div>
+    <div class="col-6 col-md-3">
+      <div class="metric-card host-metric-tile host-metric-net">
+        <div class="d-flex justify-content-between align-items-baseline gap-2">
+          <div class="metric-label mb-0">Netz</div>
+          {online_html}
+        </div>
+        <div class="host-net-line"><span class="host-net-k">Monat</span> <span data-host="net_month">{net_month}</span></div>
+        <div class="{total_cls}" data-host="net_total" {"role=\"button\" tabindex=\"0\"" if can_reset_net else ""}><span class="host-net-k">Gesamt</span> <span data-host="net_total_rates">{net_total}</span></div>
+        <div class="host-net-reset" data-host-net-reset hidden>
+          <button type="button" class="btn btn-sm btn-outline-danger" data-net-reset-confirm>Zurücksetzen</button>
+          <button type="button" class="btn btn-sm btn-link" data-net-reset-cancel>Abbrechen</button>
+        </div>
       </div>
     </div>
   </div>
   <div class="row g-2 mb-0">
     <div class="col-md-6">
-      <div class="metric-card host-metric-spark">
+      <div class="metric-card host-metric-spark" data-host-cpu-spark>
         <div class="d-flex justify-content-between align-items-baseline gap-2">
           <div class="metric-label mb-0">CPU-Auslastung</div>
-          <div class="metric-value small mb-0" data-host="cpu_pct">{html_escape(cpu_s)}</div>
+          <div class="metric-value host-metric-value mb-0" data-host="cpu_pct">{html_escape(cpu_s)}</div>
         </div>
+        {throttle_html}
         <canvas class="host-sparkline" data-spark="cpu_pct" width="320" height="48" aria-hidden="true"></canvas>
-        <div class="form-text mb-0">wie <code>!sysinfo</code> / sysEnv.sh · Verlauf ~{int(_HOST_HIST_MAX * _HOST_SAMPLE_SEC / 60)}&nbsp;min</div>
       </div>
     </div>
     <div class="col-md-6">
       <div class="metric-card host-metric-spark">
         <div class="d-flex justify-content-between align-items-baseline gap-2">
           <div class="metric-label mb-0">CPU-Temperatur</div>
-          <div class="metric-value small mb-0" data-host="cpu_temp_c">{html_escape(temp_s)}</div>
+          <div class="metric-value host-metric-value mb-0" data-host="cpu_temp_c">{html_escape(temp_s)}</div>
         </div>
         <canvas class="host-sparkline" data-spark="cpu_temp_c" width="320" height="48" aria-hidden="true"></canvas>
-        <div class="form-text mb-0">thermal zone / vcgencmd · Verlauf ~{int(_HOST_HIST_MAX * _HOST_SAMPLE_SEC / 60)}&nbsp;min</div>
       </div>
     </div>
   </div>
 </div>
-<script src="/static/portal/host-metrics.js?v=1"></script>
+<script src="/static/portal/host-metrics.js?v=5"></script>
 """
 
 
-def collect_runtime_stats() -> Dict[str, Any]:
+def _safe_link_status() -> Optional[Dict[str, Any]]:
+    """Link tiles must never break the portal: only read an already-loaded radio runtime, never raise."""
+    try:
+        system_mod = sys.modules.get("modules.system")
+        if system_mod is None:
+            return None
+        from modules.link_status import collect_link_status
+
+        snap = collect_link_status(system_mod)
+        hw = snap.get("hardware")
+        mqtt = snap.get("mqtt")
+        rates = snap.get("rates")
+        return {
+            "hardware": hw if isinstance(hw, list) else [],
+            "mqtt": mqtt if isinstance(mqtt, dict) else None,
+            "rates": rates if isinstance(rates, dict) else {},
+        }
+    except Exception:
+        return None
+
+
+LIVE_VIEWS = ("stats", "bbs", "nodedb")
+
+
+def collect_runtime_stats(*, view: str = "stats") -> Dict[str, Any]:
+    """Runtime fragments for one public dashboard view (stats | bbs | nodedb).
+
+    Only the active view loads its heavy lists (BBS messages / NodeDB rows).
+    """
     import modules.settings as st
+
+    if view not in LIVE_VIEWS:
+        view = "stats"
 
     out: Dict[str, Any] = {
         "motd": getattr(st, "MOTD", "—"),
@@ -1667,52 +2348,77 @@ def collect_runtime_stats() -> Dict[str, Any]:
         "bbs_public_messages": [],
         "bbs_dm_count": 0,
         "bbs_dm_queue": [],
+        "bbs_group_dm": [],
+        "bbs_group_dm_count": 0,
         "mesh_leaderboard": {},
         "node_summary": [],
         "node_tables": [],
         "mesh_nodes_total": 0,
         "interfaces_active": 0,
+        "link_status": None,
     }
-    try:
-        import modules.bbstools as bbs
+    out["link_status"] = _safe_link_status()
 
-        public = _load_bbs_public_messages()
-        out["bbs_public_messages"] = public
-        out["bbs_public_count"] = len(public)
-        dm_queue = _load_bbs_dm_queue()
-        out["bbs_dm_queue"] = dm_queue
-        out["bbs_dm_count"] = len(dm_queue)
-    except Exception:
-        out["bbs_public_messages"] = _load_bbs_public_messages()
-        out["bbs_public_count"] = len(out["bbs_public_messages"])
-        out["bbs_dm_queue"] = _load_bbs_dm_queue()
-        out["bbs_dm_count"] = len(out["bbs_dm_queue"])
+    if view in ("stats", "bbs"):
+        try:
+            public = _load_bbs_public_messages()
+            out["bbs_public_count"] = len(public)
+            if view == "bbs":
+                out["bbs_public_messages"] = public
+            dm_queue = _load_bbs_dm_queue()
+            out["bbs_dm_count"] = len(dm_queue)
+            if view == "bbs":
+                out["bbs_dm_queue"] = dm_queue
+            try:
+                from modules import bbs_group_dm as gdm
 
-    out["mesh_leaderboard"] = _load_mesh_leaderboard()
+                groups = gdm.list_public_group_dms()
+                out["bbs_group_dm_count"] = len(groups)
+                if view == "bbs":
+                    out["bbs_group_dm"] = groups
+            except Exception:
+                pass
+        except Exception:
+            public = _load_bbs_public_messages()
+            out["bbs_public_count"] = len(public)
+            if view == "bbs":
+                out["bbs_public_messages"] = public
+            dm_queue = _load_bbs_dm_queue()
+            out["bbs_dm_count"] = len(dm_queue)
+            if view == "bbs":
+                out["bbs_dm_queue"] = dm_queue
 
-    try:
-        from modules import admin_web_ops as ops
+    if view == "stats":
+        out["mesh_leaderboard"] = _load_mesh_leaderboard()
 
-        ifaces = ops.iter_radio_interfaces()
-        out["interfaces_active"] = len(ifaces)
-        total = 0
-        for i in ifaces:
-            err, rows = ops.list_node_rows(i)
-            out["node_tables"].append({"iface": i, "error": err, "rows": rows})
-            if err:
-                out["node_summary"].append(f"IF{i}: {err}")
-                continue
-            total += len(rows)
-            local = next((r for r in rows if r.get("is_self")), None)
-            if local:
-                out["node_summary"].append(
-                    f"IF{i}: {local['shortName']} ({local['node_id']}) — {len(rows)} Knoten"
-                )
-            else:
-                out["node_summary"].append(f"IF{i}: {len(rows)} Knoten in NodeDB")
-        out["mesh_nodes_total"] = total
-    except Exception as e:
-        out["node_summary"].append(f"NodeDB: {e!s}")
+    if view in ("stats", "nodedb"):
+        try:
+            from modules import admin_web_ops as ops
+
+            ifaces = ops.iter_radio_interfaces()
+            out["interfaces_active"] = len(ifaces)
+            total = 0
+            for i in ifaces:
+                err, rows = ops.list_node_rows(i)
+                if view == "nodedb":
+                    out["node_tables"].append({"iface": i, "error": err, "rows": rows})
+                if err:
+                    if view == "nodedb":
+                        out["node_summary"].append(f"IF{i}: {err}")
+                    continue
+                total += len(rows)
+                if view == "nodedb":
+                    local = next((r for r in rows if r.get("is_self")), None)
+                    if local:
+                        out["node_summary"].append(
+                            f"IF{i}: {local['shortName']} ({local['node_id']}) — {len(rows)} Knoten"
+                        )
+                    else:
+                        out["node_summary"].append(f"IF{i}: {len(rows)} Knoten in NodeDB")
+            out["mesh_nodes_total"] = total
+        except Exception as e:
+            if view == "nodedb":
+                out["node_summary"].append(f"NodeDB: {e!s}")
 
     return out
 
@@ -1726,7 +2432,25 @@ def _want_ack_on_dm_enabled() -> bool:
         return True
 
 
-def collect_dashboard(log_dir: str) -> Dict[str, Any]:
+def _empty_dashboard_log() -> Dict[str, Any]:
+    return {
+        "total_messages": 0,
+        "command_counts": {},
+        "unique_users": [],
+        "command_timestamps": [],
+        "recent_messages": [],
+        "hourly_activity": {},
+        "bbs_dm_delivered": [],
+        "bbs_dm_queued": [],
+        "node_rx_counts_by_id": {},
+        "node_rx_counts_24h_by_id": {},
+    }
+
+
+def collect_dashboard(log_dir: str, view: str = "stats") -> Dict[str, Any]:
+    """Collect data for one public dashboard view (default: Statistik)."""
+    if view not in LIVE_VIEWS:
+        view = "stats"
     try:
         # Use the cached channel list; forcing a rebuild here would do live radio
         # I/O on every page load and compete with the packet handler. Channel
@@ -1740,43 +2464,290 @@ def collect_dashboard(log_dir: str) -> Dict[str, Any]:
     log_path = os.path.join(base, "meshbot.log")
     if not os.path.isfile(log_path):
         log_path = path_in_repo("logs/meshbot.log")
-    want_ack_dm = _want_ack_on_dm_enabled()
-    dm_delivery_24h = None
-    if want_ack_dm:
-        try:
-            from modules.dm_delivery_stats import parse_dm_delivery_stats_24h
 
-            dm_delivery_24h = parse_dm_delivery_stats_24h(log_dir)
-        except Exception:
-            dm_delivery_24h = {
-                "confirmed": 0,
-                "failed_pki": 0,
-                "failed_other": 0,
-                "hours": 24,
-                "lines_scanned": 0,
-                "top_problem_nodes": [],
-            }
+    want_ack_dm = False
+    dm_delivery_24h = None
+    if view == "stats":
+        want_ack_dm = _want_ack_on_dm_enabled()
+        if want_ack_dm:
+            try:
+                from modules.dm_delivery_stats import parse_dm_delivery_stats_24h
+
+                dm_delivery_24h = parse_dm_delivery_stats_24h(log_dir)
+            except Exception:
+                dm_delivery_24h = {
+                    "confirmed": 0,
+                    "failed_pki": 0,
+                    "failed_other": 0,
+                    "hours": 24,
+                    "lines_scanned": 0,
+                    "top_problem_nodes": [],
+                }
+
+    if view == "nodedb":
+        log_data: Dict[str, Any] = _empty_dashboard_log()
+    else:
+        log_data = parse_meshbot_log(log_path)
+
     return {
         "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "repo": repo_root(),
         "log_path": log_path,
         "log_dir": os.path.dirname(os.path.realpath(log_path)),
-        "log": parse_meshbot_log(log_path),
-        "runtime": collect_runtime_stats(),
+        "log": log_data,
+        "runtime": collect_runtime_stats(view=view),
         "want_ack_on_dm": want_ack_dm,
         "dm_delivery_24h": dm_delivery_24h,
+        "view": view,
     }
 
 
-def _metric_card(title: str, value: str, sub: str = "", accent: str = "") -> str:
+def _metric_card(title: str, value: str, sub: str = "", accent: str = "", *, key: str = "") -> str:
     val_cls = f" metric-value {accent}" if accent else "metric-value"
     sub_text = html_escape(sub) if sub else "&nbsp;"
+    key_attr = f' data-kpi="{html_escape(key)}"' if key else ""
+    logo = _kpi_logo_html(key)
+    logo_cls = " metric-card--logo" if logo else ""
     return f"""
-    <div class="metric-card h-100">
+    <div class="metric-card{logo_cls} h-100"{key_attr}>
+      {logo}
       <div class="metric-label">{html_escape(title)}</div>
       <div class="{val_cls.strip()}">{html_escape(value)}</div>
       <div class="metric-label metric-sub">{sub_text}</div>
     </div>"""
+
+
+_LINK_DOT_CLASS = {
+    "ok": "status-up status-dot--pulse",
+    "warn": "status-maintenance",
+    "down": "status-down status-dot--pulse",
+}
+
+
+_KPI_LOGOS: Dict[str, Tuple[str, str]] = {
+    "hardware": ("lora", "2"),
+    "mqtt": ("mqtt", "1"),
+    "users": ("users", "1"),
+    "nodes": ("mesh", "1"),
+    "bbs_dm": ("crypted", "1"),
+    "messages": ("messages", "1"),
+    "commands": ("commands", "1"),
+    "bbs_public": ("bbs-public", "1"),
+}
+
+
+def _kpi_logo_html(kind: str) -> str:
+    """Decorative tile icon (light + dark variant, switched via CSS) for KPI tiles."""
+    entry = _KPI_LOGOS.get(kind)
+    if not entry:
+        return ""
+    name, ver = entry
+    base = f"/static/portal/{name}-logo"
+    return (
+        f'<span class="metric-logo metric-logo--{name}" aria-hidden="true">'
+        f'<img class="metric-logo-img metric-logo-img--light" src="{base}.png?v={ver}" alt="" decoding="async">'
+        f'<img class="metric-logo-img metric-logo-img--dark" src="{base}-dark.png?v={ver}" alt="" decoding="async">'
+        "</span>"
+    )
+
+
+def _fmt_int_de(n: int) -> str:
+    return f"{int(n):,}".replace(",", ".")
+
+
+def _sparkline_path(points: List[Tuple[float, float]]) -> str:
+    """Smooth (Catmull-Rom -> cubic Bezier) SVG path through the points."""
+    d = f"M{points[0][0]:.2f},{points[0][1]:.2f}"
+    last = len(points) - 1
+    for i in range(last):
+        p0 = points[i - 1] if i > 0 else points[i]
+        p1, p2 = points[i], points[i + 1]
+        p3 = points[i + 2] if i + 2 <= last else p2
+        c1 = (p1[0] + (p2[0] - p0[0]) / 6, p1[1] + (p2[1] - p0[1]) / 6)
+        c2 = (p2[0] - (p3[0] - p1[0]) / 6, p2[1] - (p3[1] - p1[1]) / 6)
+        d += f" C{c1[0]:.2f},{c1[1]:.2f} {c2[0]:.2f},{c2[1]:.2f} {p2[0]:.2f},{p2[1]:.2f}"
+    return d
+
+
+def _series_points(series: Any, *, width: float, height: float, peak: int) -> List[Tuple[float, float]]:
+    vals = [max(0, int(v)) for v in series] if isinstance(series, (list, tuple)) else []
+    if len(vals) < 2:
+        return []
+    step = width / (len(vals) - 1)
+    return [(i * step, height - 2 - (v / peak) * (height - 8)) for i, v in enumerate(vals)]
+
+
+def _sparkline_bg_svg(rate: Any, kind: str) -> str:
+    """Soft background sparklines (absolutely positioned; text stays on top).
+
+    LoRa: In + Out. MQTT: In only (Out hidden — bot has no broker TX counter).
+    """
+    if not isinstance(rate, dict):
+        return ""
+    show_out = kind != "mqtt"
+    in_block = rate.get("in") if isinstance(rate.get("in"), dict) else {}
+    out_block = rate.get("out") if isinstance(rate.get("out"), dict) else {}
+    series_in = in_block.get("series")
+    series_out = out_block.get("series") if show_out else None
+    vals_in = [max(0, int(v)) for v in series_in] if isinstance(series_in, (list, tuple)) else []
+    vals_out = [max(0, int(v)) for v in series_out] if isinstance(series_out, (list, tuple)) else []
+    if len(vals_in) < 2 and len(vals_out) < 2:
+        return ""
+    n = max(len(vals_in), len(vals_out), 2)
+    if len(vals_in) < n:
+        vals_in = (vals_in + [0] * n)[:n]
+    if show_out and len(vals_out) < n:
+        vals_out = (vals_out + [0] * n)[:n]
+    width, height = 120, 40
+    peak_vals = vals_in + (vals_out if show_out else []) + [1]
+    peak = max(peak_vals)
+    pts_in = _series_points(vals_in, width=width, height=height, peak=peak)
+    pts_out = (
+        _series_points(vals_out, width=width, height=height, peak=peak) if show_out else []
+    )
+    if len(pts_in) < 2 and len(pts_out) < 2:
+        return ""
+    grad = f"spark-grad-{html_escape(kind)}"
+    label = "In Pakete" if not show_out else "In/Out Pakete"
+    parts = [
+        f'<svg class="metric-spark-bg" viewBox="0 0 {width} {height}" preserveAspectRatio="none" '
+        f'role="img" aria-label="{label}"><title>{label}</title>',
+        f'<defs><linearGradient id="{grad}" x1="0" y1="0" x2="0" y2="1">'
+        '<stop offset="0" stop-color="currentColor" stop-opacity="0.34"/>'
+        '<stop offset="1" stop-color="currentColor" stop-opacity="0.05"/></linearGradient></defs>',
+    ]
+    if len(pts_in) >= 2:
+        line_in = _sparkline_path(pts_in)
+        parts.append(
+            f'<path class="spark-area spark-area--in" d="{line_in} L{width},{height} L0,{height} Z" '
+            f'fill="url(#{grad})"/>'
+        )
+        parts.append(f'<path class="spark-line spark-line--in" d="{line_in}"/>')
+    if show_out and len(pts_out) >= 2:
+        line_out = _sparkline_path(pts_out)
+        parts.append(f'<path class="spark-line spark-line--out" d="{line_out}"/>')
+    parts.append("</svg>")
+    return "".join(parts)
+
+
+def _rate_line_html(rate: Any, *, kind: str = "") -> str:
+    """Subtitle: Pakete/h (— while rate['building']). MQTT shows In only."""
+    if rate.get("building"):
+        return '<span class="metric-rate-text"><strong>—</strong> Pakete/h · Verlauf wird aufgebaut …</span>'
+    in_block = rate.get("in") if isinstance(rate.get("in"), dict) else {}
+    in_ph = _fmt_int_de(in_block.get("per_hour") or 0)
+    if kind == "mqtt":
+        return (
+            f'<span class="metric-rate-text">'
+            f'In ≈ <strong>{in_ph}</strong> Pakete/h'
+            f"</span>"
+        )
+    out_block = rate.get("out") if isinstance(rate.get("out"), dict) else {}
+    out_ph = _fmt_int_de(out_block.get("per_hour") or 0)
+    return (
+        f'<span class="metric-rate-text">'
+        f'In ≈ <strong>{in_ph}</strong> · Out ≈ <strong>{out_ph}</strong> Pakete/h'
+        f"</span>"
+    )
+
+
+def _status_card(
+    title: str,
+    value: str,
+    sub: Any = "",
+    state: str = "unknown",
+    *,
+    kind: str = "",
+    rate: Optional[Dict[str, Any]] = None,
+) -> str:
+    """KPI tile with a status dot (state: ok | warn | down | unknown); ``sub`` may hold several lines.
+
+    ``rate`` (link_status.packet_rate_series entry) appends an In/Out "Pakete/h" subtitle and draws
+    dual sparklines as tile background; the tile keeps its size (no extra row).
+    """
+    dot_cls = _LINK_DOT_CLASS.get(state, "")
+    sub_lines = [sub] if isinstance(sub, str) else list(sub)
+    lines = [html_escape(x) for x in sub_lines if x]
+    spark = ""
+    if isinstance(rate, dict):
+        try:
+            rate_html = _rate_line_html(rate, kind=kind or "")
+            if not rate.get("building"):
+                spark = _sparkline_bg_svg(rate, kind or "tile")
+            lines.append(rate_html)
+        except Exception:
+            spark = ""
+    sub_text = "<br>".join(lines) or "&nbsp;"
+    kind_attr = f' data-status-kind="{html_escape(kind)}" data-kpi="{html_escape(kind)}"' if kind else ""
+    logo = _kpi_logo_html(kind)
+    logo_cls = " metric-card--logo" if logo else ""
+    spark_cls = " metric-card--spark" if spark else ""
+    return f"""
+    <div class="metric-card metric-card--status{logo_cls}{spark_cls} h-100" data-link-state="{html_escape(state)}"{kind_attr}>
+      {spark}{logo}
+      <div class="metric-label">{html_escape(title)}</div>
+      <div class="metric-value metric-value--status">
+        <span class="status-dot {dot_cls}" aria-hidden="true"></span>
+        <span class="metric-status-text">{html_escape(value)}</span>
+      </div>
+      <div class="metric-label metric-sub">{sub_text}</div>
+    </div>"""
+
+
+def _link_rate(link: Optional[Dict[str, Any]], kind: str) -> Optional[Dict[str, Any]]:
+    rates = (link or {}).get("rates")
+    rate = rates.get(kind) if isinstance(rates, dict) else None
+    return rate if isinstance(rate, dict) else None
+
+
+def _hardware_status_card(link: Optional[Dict[str, Any]]) -> str:
+    """LoRa Transceiver tile from link_status.collect_link_status()['hardware'].
+
+    No connection type in the subtitle; connected tiles show the LoRa packet rate instead.
+    """
+    title = "LoRa Transceiver"
+    hw = (link or {}).get("hardware")
+    if not isinstance(hw, list) or not hw:
+        return _status_card(title, "—", "", "unknown", kind="hardware")
+    if any(h.get("connected") for h in hw):
+        tx_off = any(h.get("connected") and h.get("tx_enabled") is False for h in hw)
+        if tx_off:
+            value = "TX aus"
+        else:
+            mqtt = (link or {}).get("mqtt")
+            hf_only = isinstance(mqtt, dict) and mqtt.get("node_enabled") is False
+            if not hf_only:
+                hf_only = any(h.get("connected") and h.get("mqtt_enabled") is False for h in hw)
+            value = "Verbunden HF-Only" if hf_only else "Verbunden"
+        return _status_card(title, value, "", "ok", kind="hardware", rate=_link_rate(link, "lora"))
+    first = hw[0]
+    state = "warn" if first.get("state") == "warn" else "down"
+    return _status_card(title, "Getrennt", str(first.get("detail") or ""), state, kind="hardware")
+
+
+def _mqtt_status_card(link: Optional[Dict[str, Any]]) -> str:
+    """MQTT tile from link_status.collect_link_status()['mqtt']: status plus packets/h only."""
+    title = "MQTT-Status"
+    mqtt = (link or {}).get("mqtt")
+    if not isinstance(mqtt, dict):
+        return _status_card(title, "—", "", "unknown", kind="mqtt")
+    if mqtt.get("node_enabled") is False:
+        return _status_card(title, "Deaktiviert", "", "unknown", kind="mqtt")
+    state = str(mqtt.get("state") or "unknown")
+    text = str(mqtt.get("text") or "")
+    if state == "ok":
+        return _status_card(title, "Verbunden", "", state, kind="mqtt", rate=_link_rate(link, "mqtt"))
+    if state == "warn":
+        return _status_card(title, "Keine Daten", text, state, kind="mqtt", rate=_link_rate(link, "mqtt"))
+    value = "Getrennt" if state == "down" else "Unbekannt"
+    return _status_card(title, value, text, state, kind="mqtt")
+
+
+def _safe_status_card(builder: Any, link: Any, title: str, kind: str) -> str:
+    try:
+        return builder(link if isinstance(link, dict) else None)
+    except Exception:
+        return _status_card(title, "—", "", "unknown", kind=kind)
 
 
 def _list_items(items: List[str], empty: str = "Keine Einträge") -> str:
@@ -1785,11 +2756,15 @@ def _list_items(items: List[str], empty: str = "Keine Einträge") -> str:
     return "".join(f"<li>{html_escape(str(x))}</li>" for x in items)
 
 
-def _render_public_nodedb(node_tables: List[Dict[str, Any]]) -> str:
-    from modules.admin_web_ops import nodedb_row_search_attr, nodedb_search_toolbar_html
-
+def _render_public_nodedb(node_tables: List[Dict[str, Any]], *, with_script: bool = True) -> str:
     if not node_tables:
         return '<p class="text-muted mb-0">Keine Meshtastic-Schnittstelle verbunden.</p>'
+
+    from modules.admin_web_ops import (
+        nodedb_row_attrs,
+        nodedb_search_toolbar_html,
+        nodedb_sortable_th,
+    )
 
     parts: List[str] = []
     for block in node_tables:
@@ -1816,18 +2791,34 @@ def _render_public_nodedb(node_tables: List[Dict[str, Any]]) -> str:
                 else ""
             )
             trs.append(
-                f"<tr{nodedb_row_search_attr(r)}>"
-                f"<td><code>{r['node_id']}</code></td>"
-                f"<td>{r['shortName']}{local}</td>"
-                f"<td>{r['longName']}</td>"
-                f"<td>{r.get('location_html', '—')}</td>"
-                f"<td>{r.get('blitzwatch_html', '—')}</td>"
-                f'<td class="text-nowrap">{html_escape(str(r.get("lastHeard", "—")))}</td>'
+                f"<tr{nodedb_row_attrs(r)}>"
+                f'<td class="cell-node-id" data-label="Node ID">'
+                f'<span class="cell-value"><code>{r["node_id"]}</code></span></td>'
+                f'<td class="cell-short" data-label="Kurzname">'
+                f'<span class="cell-value">{r["shortName"]}{local}</span></td>'
+                f'<td class="cell-name" data-label="Name">'
+                f'<span class="cell-value">{r["longName"]}</span></td>'
+                f'<td class="cell-location" data-label="Standort">'
+                f'<span class="cell-value">{r.get("location_html", "—")}</span></td>'
+                f'<td class="cell-bw" data-label="Blitzwatch">'
+                f'<span class="cell-value">{r.get("blitzwatch_html", "—")}</span></td>'
+                f'<td class="cell-heard text-nowrap" data-label="Zuletzt gehört">'
+                f'<span class="cell-value">{html_escape(str(r.get("lastHeard", "—")))}</span></td>'
                 "</tr>"
             )
         trs.append(
             '<tr class="nodedb-search-empty" hidden>'
             '<td colspan="6" class="text-muted small">Keine Treffer für die Suche.</td></tr>'
+        )
+        head = (
+            "<tr>"
+            + nodedb_sortable_th("Node ID", "id", sort_type="text")
+            + nodedb_sortable_th("Kurzname", "short", sort_type="text")
+            + nodedb_sortable_th("Name", "long", sort_type="text")
+            + nodedb_sortable_th("Standort", "loc", sort_type="text")
+            + nodedb_sortable_th("Blitzwatch", "bw", sort_type="num")
+            + nodedb_sortable_th("Zuletzt gehört", "heard", sort_type="num")
+            + "</tr>"
         )
         parts.append(
             f"""
@@ -1836,20 +2827,17 @@ def _render_public_nodedb(node_tables: List[Dict[str, Any]]) -> str:
   <span class="text-muted fw-normal nodedb-iface-count">({len(rows)} Knoten)</span>
 </h3>
 <div class="table-scroll dash-nodedb-scroll mb-3">
-  <table class="nodes-table table table-sm table-hover mb-0">
-    <thead>
-      <tr>
-        <th>Node ID</th>
-        <th>Kurzname</th>
-        <th>Name</th>
-        <th>Standort</th>
-        <th>Blitzwatch</th>
-        <th>Zuletzt gehört</th>
-      </tr>
-    </thead>
+  <table class="nodes-table table table-sm table-hover mb-0" data-nodedb-table="public-{html_escape(str(iface))}">
+    <thead>{head}</thead>
     <tbody>{"".join(trs)}</tbody>
   </table>
 </div>"""
+        )
+    scripts = ""
+    if with_script:
+        scripts = (
+            '<script src="/static/portal/nodedb-search.js"></script>'
+            '<script src="/static/portal/nodedb-sort.js"></script>'
         )
     return (
         '<div class="nodedb-search-block">'
@@ -1857,7 +2845,7 @@ def _render_public_nodedb(node_tables: List[Dict[str, Any]]) -> str:
         + '<div class="nodedb-search-scope">'
         + "".join(parts)
         + "</div></div>"
-        '<script src="/static/portal/nodedb-search.js"></script>'
+        + scripts
     )
 
 
@@ -1865,85 +2853,150 @@ def _message_list_items(entries: List[Dict[str, Any]], empty: str = "Keine Nachr
     if not entries:
         return f'<li class="text-muted">{html_escape(empty)}</li>'
     ordered = sorted(entries, key=lambda e: e.get("time") or "")
-    lines = [_format_message_line(e) for e in reversed(ordered[-12:])]
-    return "".join(f"<li>{html_escape(line)}</li>" for line in lines)
+    return "".join(
+        f"<li>{_format_message_line_html(e)}</li>" for e in reversed(ordered[-12:])
+    )
 
 
-def render_dashboard_page(data: Dict[str, Any]) -> str:
+def _kpi_cards(log: Dict[str, Any], rt: Dict[str, Any], cmd: Any) -> List[Any]:
+    """KPI tiles as (key, html); shared by the page render and the live-refresh endpoint."""
+    link = rt.get("link_status")
+    return [
+        ("messages", _metric_card("Nachrichten", str(log["total_messages"]), "letzte 24h", key="messages")),
+        (
+            "commands",
+            _metric_card(
+                "Befehle",
+                str(len(cmd)),
+                f"{sum(cmd.values())} Aufrufe (24h)",
+                "text-success",
+                key="commands",
+            ),
+        ),
+        ("users", _metric_card("Nutzer", str(len(log["unique_users"])), "letzte 24h", "text-info", key="users")),
+        (
+            "bbs_public",
+            _metric_card(
+                "BBS öffentlich",
+                str(rt["bbs_public_count"]),
+                "live" if rt["bbs_enabled"] else "deaktiviert",
+                key="bbs_public",
+            ),
+        ),
+        ("bbs_dm", _metric_card("BBS DMs", str(rt["bbs_dm_count"]), key="bbs_dm")),
+        (
+            "nodes",
+            _metric_card(
+                "Mesh-Knoten",
+                str(rt["mesh_nodes_total"]),
+                "",
+                "text-success",
+                key="nodes",
+            ),
+        ),
+        ("hardware", _safe_status_card(_hardware_status_card, link, "LoRa Transceiver", "hardware")),
+        ("mqtt", _safe_status_card(_mqtt_status_card, link, "MQTT-Status", "mqtt")),
+    ]
+
+
+def _section_html(icon: str, title: str, body: str, *, intro: str = "", badge: Optional[int] = None) -> str:
+    badge_html = (
+        f'<span class="badge text-bg-secondary ms-2 fw-normal">{badge}</span>' if badge is not None else ""
+    )
+    return (
+        f'<h2 class="section-title h5"><i class="bi bi-{icon} me-2 text-success"></i>{title}{badge_html}</h2>'
+        f"{intro}{body}"
+    )
+
+
+def _chart_payload(data: Dict[str, Any]) -> Dict[str, Any]:
     log = data["log"]
-    rt = data["runtime"]
     raw_cmd = log.get("command_counts") or {}
     cmd: Counter = raw_cmd if isinstance(raw_cmd, Counter) else Counter(raw_cmd)
     top_cmds = cmd.most_common(12)
-    activity_labels, activity_values = _activity_series(log.get("hourly_activity") or {})
-    lb = rt.get("mesh_leaderboard") or {}
+    hourly_in = log.get("hourly_msg_in") or {}
+    hourly_out = log.get("hourly_msg_out") or {}
+    if not hourly_in and not hourly_out:
+        # Legacy fallback: combined hourly_activity treated as Empfangen.
+        hourly_in = log.get("hourly_activity") or {}
+    try:
+        from modules.local_util import sample_local_util, util_series
+
+        sample_local_util()
+        util = util_series()
+    except Exception:
+        util = {"has_samples": False}
+    try:
+        from modules.link_status import sample_lora_tx_from_system
+
+        sample_lora_tx_from_system()
+    except Exception:
+        pass
+    if util.get("has_samples"):
+        (
+            activity_labels,
+            activity_in,
+            activity_out,
+            activity_chutil,
+            activity_airtx,
+        ) = _activity_chart_with_util(
+            hourly_in,
+            hourly_out,
+            util.get("keys") or [],
+            util.get("chutil") or [],
+            util.get("airtx") or [],
+        )
+    else:
+        (
+            activity_labels,
+            activity_in,
+            activity_out,
+            activity_chutil,
+            activity_airtx,
+        ) = _activity_chart_series(hourly_in, hourly_out)
     dm_stats_chart = data.get("dm_delivery_24h") or {}
     dm_delivery_values = [
         int(dm_stats_chart.get("confirmed", 0) or 0),
         int(dm_stats_chart.get("failed_pki", 0) or 0),
         int(dm_stats_chart.get("failed_other", 0) or 0),
     ]
-    chart_data_json = json.dumps(
-        {
-            "cmdLabels": [c[0] for c in top_cmds],
-            "cmdValues": [c[1] for c in top_cmds],
-            "activityLabels": activity_labels,
-            "activityValues": activity_values,
-            "dmDeliveryLabels": ["Bestätigt", "PKI-Fehler", "Sonst. Fehler"],
-            "dmDeliveryValues": dm_delivery_values if data.get("want_ack_on_dm") else [],
-        },
-        ensure_ascii=False,
-    )
+    return {
+        "cmdLabels": [c[0] for c in top_cmds],
+        "cmdValues": [c[1] for c in top_cmds],
+        "activityLabels": activity_labels,
+        "activityInValues": activity_in,
+        "activityOutValues": activity_out,
+        "activityChUtilValues": activity_chutil,
+        "activityAirTxValues": activity_airtx,
+        "dmDeliveryLabels": ["Bestätigt", "PKI-Fehler", "Sonst. Fehler"],
+        "dmDeliveryValues": dm_delivery_values if data.get("want_ack_on_dm") else [],
+    }
+
+
+def _stats_sections(data: Dict[str, Any], *, messages_channel: Optional[int] = None) -> Dict[str, str]:
+    """Inner HTML of every live-refreshed card on the Statistik view."""
+    log = data["log"]
+    rt = data["runtime"]
+    charts = _chart_payload(data)
+    activity_labels = charts["activityLabels"]
     activity_chart_body = (
         '<div class="chart-canvas-wrap chart-canvas-wrap--wide"><canvas id="activityChart"></canvas></div>'
         if activity_labels
-        else '<p class="text-muted small mb-0">Noch keine Aktivitätsdaten im Log.</p>'
+        else '<p class="text-muted small mb-0">Noch keine Nachrichten im Log.</p>'
     )
     cmd_chart_body = (
         '<div class="chart-canvas-wrap"><canvas id="cmdChart"></canvas></div>'
-        if top_cmds
+        if charts["cmdLabels"]
         else '<p class="text-muted small mb-0">Noch keine Befehle im Log.</p>'
     )
-    cards = [
-        _metric_card("Nachrichten", str(log["total_messages"]), "meshbot.log"),
-        _metric_card("Befehle", str(len(cmd)), f"{sum(cmd.values())} Aufrufe", "text-success"),
-        _metric_card("Nutzer", str(len(log["unique_users"])), "eindeutig", "text-info"),
-        _metric_card(
-            "BBS öffentlich",
-            str(rt["bbs_public_count"]),
-            "live" if rt["bbs_enabled"] else "deaktiviert",
-        ),
-        _metric_card("BBS DMs", str(rt["bbs_dm_count"])),
-        _metric_card(
-            "Mesh-Knoten",
-            str(rt["mesh_nodes_total"]),
-            f"{rt['interfaces_active']} Radio(s)",
-            "text-success",
-        ),
-    ]
-
-    recent_cmds_html = _command_list_items(log["command_timestamps"][-12:])
-    recent_msgs_html = _message_list_items(log.get("recent_messages") or [])
-    nodedb_html = _render_public_nodedb(rt.get("node_tables") or [])
-    motd_text = html_escape(str(rt.get("motd", "—"))[:500])
-    bbs_public = rt.get("bbs_public_messages") or []
-    bbs_public_html = _render_bbs_public_html(
-        bbs_public, enabled=bool(rt.get("bbs_enabled"))
-    )
-    bbs_count = len(bbs_public)
-    bbs_dm_queue = rt.get("bbs_dm_queue") or []
-    bbs_dm_delivered = log.get("bbs_dm_delivered") or []
-    dm_count = len(bbs_dm_queue)
-    bbs_dm_html = _render_bbs_dm_queue_html(
-        bbs_dm_queue,
-        bbs_dm_delivered,
-        log.get("bbs_dm_queued") or [],
-        enabled=bool(rt.get("bbs_enabled")),
-    )
-    msg_ch = _dashboard_messages_channel()
-    msg_ch_heading = _dashboard_messages_heading(msg_ch)
+    if messages_channel is not None:
+        msg_ch = _parse_dashboard_channel(messages_channel)
+    else:
+        msg_ch = _dashboard_messages_channel()
+    channel_choices = _dashboard_channel_choices(msg_ch)
+    channel_select = _render_messages_channel_select(msg_ch, channel_choices)
     toplist_html = _render_toplist_html(log, channel=msg_ch, log_dir=data.get("log_dir"))
-    leaderboard_html = _render_mesh_leaderboard_html(lb, log=log)
+    leaderboard_html = _render_mesh_leaderboard_html(rt.get("mesh_leaderboard") or {}, log=log)
     want_ack_dm = bool(data.get("want_ack_on_dm"))
     dm_stats = data.get("dm_delivery_24h")
     from modules.dm_delivery_stats import render_dm_delivery_stats_html
@@ -1961,34 +3014,251 @@ def render_dashboard_page(data: Dict[str, Any]) -> str:
             "(<code>wantAckOnDm = False</code> in der Config)."
             "</p>"
         )
+    motd_text = html_escape(str(rt.get("motd", "—"))[:500])
+    messages_title = (
+        '<span class="dash-messages-title">'
+        '<i class="bi bi-chat-left-text me-2 text-success"></i>Messages'
+        f"</span>{channel_select}"
+    )
+    return {
+        "motd": _section_html("chat-quote", "Message of the Day", f'<p class="motd-box mb-0">{motd_text}</p>'),
+        "activity": _section_html(
+            "activity",
+            "Aktivität über die Zeit (24h)",
+            activity_chart_body,
+        ),
+        "cmd_chart": _section_html(
+            "bar-chart",
+            "Top-Befehle (24h)",
+            f'<div class="dash-card-body">{cmd_chart_body}</div>',
+        ),
+        "dm_delivery": _section_html(
+            "envelope-check",
+            "DM-Zustellung (24h)",
+            f'<div class="dash-card-body">{dm_delivery_body}</div>',
+        ),
+        "messages": (
+            f'<h2 class="section-title h5 dash-messages-heading">{messages_title}</h2>'
+            f"{toplist_html}"
+        ),
+        "leaderboard": _section_html("award", "Leaderboard (24h)", leaderboard_html),
+        "recent_cmds": _section_html(
+            "clock-history",
+            "Letzte Befehle",
+            f'<ul class="dash-list dash-list--mono dash-scroll mb-0">'
+            f'{_command_list_items(log["command_timestamps"][-12:])}</ul>',
+        ),
+        "recent_msgs": _section_html(
+            "chat-dots",
+            "Letzte Nachrichten",
+            f'<ul class="dash-list dash-scroll mb-0">{_message_list_items(log.get("recent_messages") or [])}</ul>',
+        ),
+    }
 
-    messages_lb_row_html = f"""
-<div class="row g-3 mb-4 dash-equal-cards">
-  <div class="col-lg-6 d-flex">
-    <div class="section-card flex-fill d-flex flex-column w-100">
-      <h2 class="section-title h5">
-        <i class="bi bi-chat-left-text me-2 text-success"></i>Messages
-        <span class="text-muted fw-normal fs-6">— {msg_ch_heading}</span>
-      </h2>
-      {toplist_html}
-    </div>
-  </div>
-  <div class="col-lg-6 d-flex">
-    <div class="section-card flex-fill d-flex flex-column w-100">
-      <h2 class="section-title h5"><i class="bi bi-award me-2 text-success"></i>Leaderboard (24h)</h2>
-      {leaderboard_html}
-    </div>
-  </div>
-</div>"""
+
+def _bbs_dm_public_badge_count(
+    queue: List[Any], delivered: List[Dict[str, Any]]
+) -> int:
+    """Count visible public BBS-DM rows from the pickle queue (Admin parity)."""
+    del delivered
+    try:
+        from modules.bbstools import is_placeholder_dm
+    except Exception:
+        is_placeholder_dm = lambda _row, _idx=-1: False  # noqa: E731
+    n = 0
+    for row in queue:
+        try:
+            if is_placeholder_dm(row, -1):
+                continue
+            n += 1
+        except Exception:
+            continue
+    return n
+
+
+def _render_bbs_group_dm_public_html(groups: List[Any], *, enabled: bool) -> str:
+    if not enabled:
+        return '<p class="text-muted small mb-0">Mesh-BBS ist deaktiviert.</p>'
+    if not groups:
+        return '<p class="text-muted small mb-0">Keine öffentlichen Group-DMs.</p>'
+    try:
+        from modules import bbs_group_dm as gdm
+        from modules.bbstools import bbs_party_display_label
+    except Exception:
+        return '<p class="text-muted small mb-0">Group-DMs nicht verfügbar.</p>'
+    items: List[str] = []
+    for g in groups[:25]:
+        if not isinstance(g, dict):
+            continue
+        body = html_escape(str(g.get("body") or "")[:160])
+        agg = html_escape(gdm.parent_aggregate_label(g))
+        created = html_escape(gdm.format_status_changed_display(g.get("created_at")))
+        rec_bits = []
+        for r in g.get("recipients") or []:
+            name = html_escape(bbs_party_display_label(r.get("to")))
+            st = html_escape(
+                gdm.recipient_status_label(str(r.get("state") or ""), r if isinstance(r, dict) else None)
+            )
+            rec_bits.append(f"<li><span class=\"dash-dm-v\">{name}</span> · {st}</li>")
+        rec_html = (
+            f'<ul class="dash-list dash-list--compact mb-0">{"".join(rec_bits)}</ul>'
+            if rec_bits
+            else ""
+        )
+        items.append(
+            f'<li class="dash-dm-item dash-dm-item--waiting">'
+            f'<div class="dash-dm-body">'
+            f'<div class="dash-dm-row"><span class="dash-dm-k">Text</span>'
+            f'<span class="dash-dm-v">{body}</span></div>'
+            f'<div class="dash-dm-row"><span class="dash-dm-k">Status</span>'
+            f'<span class="dash-dm-v">{agg}</span></div>'
+            f"{rec_html}"
+            f"</div>"
+            f'<div class="dash-dm-aside">'
+            f'<div class="dash-dm-time"><span class="dash-dm-time-k">Eingereicht</span>'
+            f'<span class="dash-dm-time-v">{created}</span></div>'
+            f"</div></li>"
+        )
+    return (
+        '<ul class="dash-list dash-list--dm dash-scroll dash-scroll--dm mb-0">'
+        + "".join(items)
+        + "</ul>"
+    )
+
+
+def _bbs_sections(data: Dict[str, Any]) -> Dict[str, str]:
+    log = data["log"]
+    rt = data["runtime"]
+    bbs_public = rt.get("bbs_public_messages") or []
+    bbs_dm_queue = rt.get("bbs_dm_queue") or []
+    bbs_dm_delivered = log.get("bbs_dm_delivered") or []
+    bbs_group = rt.get("bbs_group_dm") or []
+    try:
+        bbs_dm_html = _render_bbs_dm_queue_html(
+            bbs_dm_queue,
+            bbs_dm_delivered,
+            log.get("bbs_dm_queued") or [],
+            enabled=bool(rt.get("bbs_enabled")),
+        )
+    except Exception as e:
+        # Isolate BBS-DM render failures (e.g. unexpected queue shape) so the
+        # rest of the public dashboard (NodeDB / Blitzwatch / charts) still loads.
+        bbs_dm_html = (
+            '<p class="alert alert-warning mb-0">BBS-DMs konnten nicht geladen '
+            f"werden ({html_escape(type(e).__name__)}).</p>"
+        )
+    try:
+        bbs_group_html = _render_bbs_group_dm_public_html(
+            bbs_group, enabled=bool(rt.get("bbs_enabled"))
+        )
+    except Exception as e:
+        bbs_group_html = (
+            '<p class="alert alert-warning mb-0">Group-DMs konnten nicht geladen '
+            f"werden ({html_escape(type(e).__name__)}).</p>"
+        )
+    dm_badge = _bbs_dm_public_badge_count(bbs_dm_queue, bbs_dm_delivered)
+    return {
+        "bbs_public": _section_html(
+            "inboxes",
+            "BBS öffentlich",
+            _render_bbs_public_html(bbs_public, enabled=bool(rt.get("bbs_enabled"))),
+            intro='<p class="small text-muted mb-2">Absender, Zeit, Betreff und Text · neueste zuerst</p>',
+            badge=len(bbs_public),
+        ),
+        "bbs_dm": _section_html(
+            "envelope-paper", "BBS-DM Warteschlange", bbs_dm_html, badge=dm_badge
+        ),
+        "bbs_group_dm": _section_html(
+            "people",
+            "Group-DM",
+            bbs_group_html,
+            badge=len(bbs_group),
+        ),
+    }
+
+
+def _nodedb_sections(data: Dict[str, Any]) -> Dict[str, str]:
+    return {
+        "nodedb": _section_html(
+            "diagram-3",
+            "NodeDB",
+            _render_public_nodedb(data["runtime"].get("node_tables") or [], with_script=False),
+        )
+    }
+
+
+def _live_sections(
+    data: Dict[str, Any], view: str, *, messages_channel: Optional[int] = None
+) -> Dict[str, str]:
+    if view == "stats":
+        return _stats_sections(data, messages_channel=messages_channel)
+    builder = {"bbs": _bbs_sections, "nodedb": _nodedb_sections}[view]
+    return builder(data)
+
+
+_LIVE_TTL_SEC = 5.0
+_live_cache: Dict[Any, Dict[str, Any]] = {}
+_live_cache_lock = threading.Lock()
+
+
+def collect_live_payload(
+    log_dir: str, view: str = "stats", *, messages_channel: Optional[int] = None
+) -> Dict[str, Any]:
+    """Public JSON for live dashboard refresh of one view (rendered fragments only, no secrets).
+
+    Results are cached for a few seconds so many open browsers do not multiply the parsing work.
+    """
+    if view not in LIVE_VIEWS:
+        view = "stats"
+    channel = None
+    if view == "stats":
+        channel = (
+            _parse_dashboard_channel(messages_channel)
+            if messages_channel is not None
+            else _dashboard_messages_channel()
+        )
+    now = time.time()
+    key = (log_dir, view, channel)
+    with _live_cache_lock:
+        hit = _live_cache.get(key)
+        if hit is not None and (now - hit["ts"]) < _LIVE_TTL_SEC:
+            return hit["payload"]
+    data = collect_dashboard(log_dir, view=view)
+    payload: Dict[str, Any] = {
+        "ts": now,
+        "view": view,
+        "sections": _live_sections(data, view, messages_channel=channel),
+    }
+    if view == "stats":
+        payload["tiles"] = {k: h.strip() for k, h in _kpi_cards(data["log"], data["runtime"], _command_counter(data["log"]))}
+        payload["charts"] = _chart_payload(data)
+        payload["messages_channel"] = channel
+    with _live_cache_lock:
+        _live_cache[key] = {"ts": now, "payload": payload}
+    return payload
+
+
+def _command_counter(log: Dict[str, Any]) -> Counter:
+    raw_cmd = log.get("command_counts") or {}
+    return raw_cmd if isinstance(raw_cmd, Counter) else Counter(raw_cmd)
+
+
+def render_dashboard_page(data: Dict[str, Any], view: str = "stats") -> str:
+    """Render one public dashboard page (stats | bbs | nodedb) — no multi-panel payload."""
+    if view not in LIVE_VIEWS:
+        view = str(data.get("view") or "stats")
+    if view not in LIVE_VIEWS:
+        view = "stats"
+
+    log = data["log"]
     log_note = ""
     if log.get("log_error"):
-        log_note = f'<p class="alert alert-info mb-3"><i class="bi bi-info-circle me-2"></i>{html_escape(log["log_error"])}</p>'
-    try:
-        stand_time = datetime.strptime(data["generated_at"], "%Y-%m-%d %H:%M:%S").strftime("%H:%M")
-    except ValueError:
-        stand_time = html_escape(str(data.get("generated_at", ""))[-5:])
+        log_note = (
+            f'<p class="alert alert-info mb-3"><i class="bi bi-info-circle me-2"></i>'
+            f'{html_escape(log["log_error"])}</p>'
+        )
 
-    return f"""
+    hero = """
 <div class="hero-section mb-4">
   <div class="row align-items-center g-3">
     <div class="col-lg-8">
@@ -1996,96 +3266,73 @@ def render_dashboard_page(data: Dict[str, Any]) -> str:
         <i class="bi bi-broadcast text-success me-2"></i>Hessenbot
       </h1>
     </div>
-    <div class="col-lg-4 text-lg-end">
-      <button type="button" id="dash-refresh-btn" class="btn btn-success">
-        <i class="bi bi-arrow-clockwise me-2"></i>Aktualisieren
-      </button>
-      <p class="small text-muted mt-2 mb-0">Stand {html_escape(stand_time)}</p>
-    </div>
   </div>
 </div>
-{log_note}
+"""
 
-<div class="dash-panels">
-<div data-dash-panel="stats">
-<div class="stat-grid">{"".join(cards)}</div>
-
-<div class="section-card mb-4">
-  <h2 class="section-title h5"><i class="bi bi-chat-quote me-2 text-success"></i>Message of the Day</h2>
-  <p class="motd-box mb-0">{motd_text}</p>
-</div>
-
-<div class="section-card mb-4">
-  <h2 class="section-title h5"><i class="bi bi-activity me-2 text-success"></i>Aktivität über die Zeit</h2>
-  <p class="small text-muted mb-2">Log-Zeilen pro Stunde (letzte {len(activity_labels)} Stunden)</p>
-  {activity_chart_body}
-</div>
-
+    if view == "bbs":
+        bbs = _bbs_sections(data)
+        panel = f"""
+<div class="section-card mb-4" data-live-section="bbs_public">{bbs["bbs_public"]}</div>
+<div class="section-card mb-4" data-live-section="bbs_dm">{bbs["bbs_dm"]}</div>
+<div class="section-card mb-4" data-live-section="bbs_group_dm">{bbs["bbs_group_dm"]}</div>
+"""
+        scripts = '<script src="/static/portal/dashboard-live.js?v=7"></script>'
+    elif view == "nodedb":
+        nodedb = _nodedb_sections(data)["nodedb"]
+        panel = f'<div class="section-card mb-4" data-live-section="nodedb">{nodedb}</div>'
+        scripts = """
+<script src="/static/portal/nodedb-search.js"></script>
+<script src="/static/portal/nodedb-sort.js"></script>
+<script src="/static/portal/dashboard-live.js?v=7"></script>
+"""
+    else:
+        rt = data["runtime"]
+        chart_data_json = json.dumps(_chart_payload(data), ensure_ascii=False)
+        cards = [html for _key, html in _kpi_cards(log, rt, _command_counter(log))]
+        st = _stats_sections(data)
+        panel = f"""
+<div class="stat-grid" id="dash-kpi-grid">{"".join(cards)}</div>
+<div class="section-card mb-4" data-live-section="motd">{st["motd"]}</div>
+<div class="section-card mb-4" data-live-section="activity">{st["activity"]}</div>
 <div class="row g-3 mb-4 dash-equal-cards dash-charts-pair">
   <div class="col-lg-6">
-    <div class="section-card h-100">
-      <h2 class="section-title h5"><i class="bi bi-bar-chart text-success me-2"></i>Top-Befehle</h2>
-      <div class="dash-card-body">{cmd_chart_body}</div>
-    </div>
+    <div class="section-card h-100" data-live-section="cmd_chart">{st["cmd_chart"]}</div>
   </div>
   <div class="col-lg-6">
-    <div class="section-card h-100">
-      <h2 class="section-title h5">
-        <i class="bi bi-envelope-check me-2 text-success"></i>DM-Zustellung (24h)
-      </h2>
-      <div class="dash-card-body">{dm_delivery_body}</div>
-    </div>
+    <div class="section-card h-100" data-live-section="dm_delivery">{st["dm_delivery"]}</div>
   </div>
 </div>
-
-{messages_lb_row_html}
-
+<div class="row g-3 mb-4 dash-equal-cards">
+  <div class="col-lg-6 d-flex">
+    <div class="section-card flex-fill d-flex flex-column w-100" data-live-section="messages">{st["messages"]}</div>
+  </div>
+  <div class="col-lg-6 d-flex">
+    <div class="section-card flex-fill d-flex flex-column w-100" data-live-section="leaderboard">{st["leaderboard"]}</div>
+  </div>
+</div>
 <div class="row g-3 mb-4">
   <div class="col-lg-6">
-    <div class="section-card">
-      <h2 class="section-title h5"><i class="bi bi-clock-history me-2 text-success"></i>Letzte Befehle</h2>
-      <ul class="dash-list dash-scroll mb-0">{recent_cmds_html}</ul>
-    </div>
+    <div class="section-card" data-live-section="recent_cmds">{st["recent_cmds"]}</div>
   </div>
   <div class="col-lg-6">
-    <div class="section-card">
-      <h2 class="section-title h5"><i class="bi bi-chat-dots me-2 text-success"></i>Letzte Nachrichten</h2>
-      <ul class="dash-list dash-scroll mb-0">{recent_msgs_html}</ul>
-    </div>
+    <div class="section-card" data-live-section="recent_msgs">{st["recent_msgs"]}</div>
   </div>
 </div>
-</div>
-
-<div data-dash-panel="bbs" hidden>
-<div class="section-card mb-4">
-  <h2 class="section-title h5">
-    <i class="bi bi-inboxes me-2 text-success"></i>BBS öffentlich
-    <span class="badge text-bg-secondary ms-2 fw-normal">{bbs_count}</span>
-  </h2>
-  <p class="small text-muted mb-2">Absender, Zeit, Betreff und Text · neueste zuerst</p>
-  {bbs_public_html}
-</div>
-
-<div class="section-card mb-4">
-  <h2 class="section-title h5">
-    <i class="bi bi-envelope-paper me-2 text-success"></i>BBS-DM Warteschlange
-    <span class="badge text-bg-secondary ms-2 fw-normal">{dm_count}</span>
-  </h2>
-  {bbs_dm_html}
-</div>
-</div>
-
-<div data-dash-panel="nodedb" hidden>
-<div class="section-card mb-4">
-  <h2 class="section-title h5"><i class="bi bi-diagram-3 me-2 text-success"></i>NodeDB</h2>
-  {nodedb_html}
-</div>
-</div>
-</div>
-
+"""
+        scripts = f"""
 <script type="application/json" id="dash-chart-data">{chart_data_json}</script>
 <script src="/static/portal/chart.umd.min.js"></script>
-<script src="/static/portal/dashboard-charts.js"></script>
-<script src="/static/portal/dashboard-views.js?v=2"></script>
+<script src="/static/portal/dashboard-charts.js?v=6"></script>
+<script src="/static/portal/dashboard-live.js?v=7"></script>
+"""
+
+    return f"""
+{hero}
+{log_note}
+<div class="dash-panels" id="dash-live-root" data-api="/api/public/dashboard-live" data-dash-view="{html_escape(view)}">
+{panel}
+</div>
+{scripts}
 """
 

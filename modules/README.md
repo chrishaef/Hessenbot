@@ -18,10 +18,12 @@ Python-Module für `mesh_bot.py` und das Flask-Web-Portal. Konfiguration über `
 
 | Modul | Aufgabe |
 |-------|---------|
-| `globalalert.py` | NINA/Katwarn/DWD — `!warning`, `!dealert` |
+| `globalalert.py` | NINA/Katwarn/DWD — `!warning` (Standort), `!dealert` (ganz Hessen) |
 | `wx_meteo.py` | Open-Meteo — `!wx` |
 | `wx_extra.py` | `!uv`, `!regen`, `!blitz` |
 | `blitzwatch.py` | Nähe-Warnung — Home + Zusatzorte, Mesh + Web-PIN |
+| `antenna.py` | Antennenpflege — `ant …` per DM, Web-Code, lokale DB, Übertragung an den MQTT-Webadmin |
+| `mqtt_listener.py` | Eigener lesender MQTT-Zugang des Bots: Traceroutes fremder Nodes fürs Lagebild (`[mqttListener]`) |
 | `metar.py` | METAR-Flughafenwetter |
 | `locationdata.py` | Standort-Args, Map-Orte, Geocoding-Helfer |
 | `location_request.py` | Positionsanfrage per Mesh wenn Node-GPS fehlt; Pending/Timeout |
@@ -33,13 +35,15 @@ Python-Module für `mesh_bot.py` und das Flask-Web-Portal. Konfiguration über `
 | `admin_web.py` | Flask-App: öffentlich + `/admin` |
 | `admin_web_ops.py` | Admin-Helfer (NodeDB, Kanäle, Blitzwatch-UI, …) |
 | `admin_web_theme.py` | Portal-Shell, Navbar, Footer |
+| `admin_web_auth.py` | ACP-Rollen, SQLite-Benutzerstore, Rechte-Overrides, Capability-Guards |
 | `web_dashboard.py` | Statistik-Dashboard |
 | `web_commands_help.py` | `/befehle`; Blitzwatch-Guide für `/mein-blitzwatch` |
+| `web_antenna.py` | `/antenne` (Formular + Erklärung zur Antennenpflege) |
 | `web_faq_help.py` | `/faq` |
 | `web_legal.py` | `/impressum`, `/datenschutz` |
 | `admin_config.py` / `admin_config_tooltips.py` | Einstellungsformular + Tooltips |
 
-Aktivierung: `[webAdmin] enabled = True` in `config.ini`. Logs liegen unter `logs/` (Anzeige im Admin-Tab **Logs**).
+Aktivierung: `[webAdmin] enabled = True` in `config.ini`. Logs liegen unter `logs/` (Anzeige im Admin-Tab **Logs**). Zusätzliche ACP-Benutzer: Tab **Benutzer**, DB unter `[webAdmin] users_db` (Default `data/web_admin_users.db`); optionale Rechte-Overrides pro Benutzer (`permissions_json`).
 
 ## Optionale Features
 

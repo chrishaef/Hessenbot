@@ -5,11 +5,19 @@ from __future__ import annotations
 
 import base64
 import html
+import inspect
 import os
 import re
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
+from modules import lora_fullpower
+from modules.admin_node_config import (
+    FULL_GAIN_WARNING_TEXT,
+    device_role_options_html,
+    plan_tx_power_change,
+    validate_device_role,
+)
 from modules.paths import path_in_repo
 
 
@@ -17,6 +25,13 @@ def _system_mod():
     import modules.system as system_mod
 
     return system_mod
+
+
+def _write_st_config(st) -> None:
+    """Persist st.config with canonical key case (see admin_config.write_config_file)."""
+    from modules.admin_config import write_config_file
+
+    write_config_file(st.config, st.config_file)
 
 
 def iter_radio_interfaces() -> List[int]:
@@ -83,6 +98,75 @@ def _map_position_for_node(node_num: int) -> Tuple[bool, Optional[float], Option
         return False, None, None
 
 
+def resolve_node_transport(
+    live: Optional[Tuple[bool, float]], node: Dict[str, Any]
+) -> Tuple[Optional[str], str]:
+    """
+    ("mqtt" | "radio" | None, source). Same signals as link_status: last packet's
+    transport_mechanism / viaMqtt (live), else the NodeInfo viaMqtt flag; None if never heard.
+    """
+    if live is not None:
+        return ("mqtt" if live[0] else "radio"), "live"
+    if node.get("viaMqtt") or node.get("via_mqtt"):
+        return "mqtt", "nodeinfo"
+    if node.get("lastHeard"):
+        return "radio", "nodeinfo"
+    return None, ""
+
+
+def resolve_node_hops(
+    node: Dict[str, Any],
+    transport: Optional[str],
+    persistent_hops: int = 0,
+    *,
+    is_self: bool = False,
+) -> Tuple[Optional[int], str]:
+    """
+    (hops, source) from NodeInfo ``hopsAway``; fall back to the learned positive count in
+    data/nodedb.json. 0 = direct, only trusted when not heard via MQTT. None = unknown.
+    """
+    if is_self:
+        return None, ""
+    raw = node.get("hopsAway", node.get("hops_away"))
+    if raw is not None:
+        try:
+            hops = int(raw)
+        except (TypeError, ValueError):
+            hops = -1
+        if hops > 0:
+            return hops, "nodeinfo"
+        if hops == 0 and transport == "radio" and node.get("lastHeard"):
+            return 0, "nodeinfo"
+    if persistent_hops and persistent_hops > 0:
+        return int(persistent_hops), "nodedb"
+    return None, ""
+
+
+def _format_hops(hops: Optional[int], source: str) -> str:
+    if hops is None:
+        return '<span class="text-muted" title="Hop-Anzahl unbekannt">—</span>'
+    src = "NodeInfo (hopsAway)" if source == "nodeinfo" else "zuletzt gelernt (data/nodedb.json)"
+    if hops == 0:
+        return f'<span title="Direkt empfangen — {src}">Direkt</span>'
+    return f'<span title="{hops} Hop(s) — {src}">{hops}</span>'
+
+
+def _format_transport(transport: Optional[str], source: str, ts: Optional[float]) -> str:
+    if transport is None:
+        return '<span class="text-muted" title="Übertragungsweg unbekannt">—</span>'
+    if source == "live" and ts:
+        try:
+            when = time.strftime("%H:%M:%S", time.localtime(ts))
+        except (OverflowError, OSError, ValueError):
+            when = ""
+        tip = f"Letztes Paket seit Botstart ({when})" if when else "Letztes Paket seit Botstart"
+    else:
+        tip = "Laut NodeInfo (kein Paket seit Botstart)"
+    if transport == "mqtt":
+        return f'<span class="badge bg-info text-dark" title="{html.escape(tip)}">MQTT</span>'
+    return f'<span class="badge bg-secondary" title="{html.escape(tip)}">Funk</span>'
+
+
 def list_node_rows(iface_id: int) -> Tuple[Optional[str], List[Dict[str, Any]]]:
     """Return (error_message or None, rows dicts for template)."""
     from modules.system import decimal_to_hex
@@ -96,6 +180,17 @@ def list_node_rows(iface_id: int) -> Tuple[Optional[str], List[Dict[str, Any]]]:
     nodes = getattr(iface, "nodes", None) or {}
     myn = sm.__dict__.get(f"myNodeNum{iface_id}", 777)
     rows: List[Dict[str, Any]] = []
+    try:
+        from modules import nodedb as _ndb
+        from modules.link_status import last_node_transport
+
+        _ndb._ensure_nodedb_loaded()
+    except Exception:
+        _ndb = None
+
+        def last_node_transport(_i, _n):  # type: ignore[misc]
+            return None
+
     for node in nodes.values():
         num = node.get("num")
         if num is None:
@@ -105,7 +200,7 @@ def list_node_rows(iface_id: int) -> Tuple[Optional[str], List[Dict[str, Any]]]:
         long_n = html.escape(str(user.get("longName", "")))
         lh = node.get("lastHeard") or 0
         try:
-            lh_s = time.strftime("%Y-%m-%d %H:%M", time.localtime(lh)) if lh else "—"
+            lh_s = time.strftime("%H:%M %d.%m", time.localtime(lh)) if lh else "—"
         except (OverflowError, OSError, TypeError):
             lh_s = "—"
         snr = node.get("snr", "")
@@ -121,9 +216,40 @@ def list_node_rows(iface_id: int) -> Tuple[Optional[str], List[Dict[str, Any]]]:
             node_id_disp = html.escape(decimal_to_hex(int(num)))
         except (TypeError, ValueError):
             node_id_disp = "—"
+        live = last_node_transport(iface_id, num)
+        transport, transport_src = resolve_node_transport(live, node)
+        if is_self:
+            transport, transport_src = None, ""
+        persistent_hops = 0
+        if _ndb is not None:
+            try:
+                persistent_hops = _ndb.get_node_hops_away(int(num))
+            except Exception:
+                persistent_hops = 0
+        hops, hops_src = resolve_node_hops(
+            node, transport, persistent_hops, is_self=is_self
+        )
+        # Prefer live names; if the radio only has a stub, fill from persistent DB.
+        if _ndb is not None and (not short_n or not long_n):
+            try:
+                cached = _ndb.get_node(int(num))
+            except Exception:
+                cached = {}
+            if not short_n and cached.get("shortName"):
+                short_n = html.escape(str(cached["shortName"]))
+            if not long_n and cached.get("longName"):
+                long_n = html.escape(str(cached["longName"]))
         rows.append(
             {
                 "num": num,
+                "favorite": bool(node.get("isFavorite")),
+                "hops": hops,
+                "hops_source": hops_src,
+                "hops_html": _format_hops(hops, hops_src),
+                "transport": transport,
+                "transport_html": _format_transport(
+                    transport, transport_src, live[1] if live else None
+                ),
                 "node_id": node_id_disp,
                 "shortName": short_n,
                 "longName": long_n,
@@ -132,15 +258,81 @@ def list_node_rows(iface_id: int) -> Tuple[Optional[str], List[Dict[str, Any]]]:
                 "snr": snr,
                 "is_self": is_self,
                 "has_gps": has_gps,
+                "lat": lat if has_gps else None,
+                "lon": lon if has_gps else None,
                 "location_source": loc_source,
                 "location_html": format_node_location_html(
                     has_gps, lat, lon, source=loc_source
                 ),
+                "from_persistent": False,
             }
         )
+    # Nodes only in data/nodedb.json (evicted from meshtasticd flash NodeDB).
+    if _ndb is not None:
+        seen_nums = {int(r["num"]) for r in rows if r.get("num") is not None}
+        try:
+            persistent = _ndb.list_nodes()
+        except Exception:
+            persistent = []
+        for nid, entry in persistent:
+            if nid in seen_nums:
+                continue
+            short_n = html.escape(str(entry.get("shortName") or ""))
+            long_n = html.escape(str(entry.get("longName") or ""))
+            if not short_n and not long_n:
+                continue
+            lh = float(entry.get("lastSeen") or 0)
+            try:
+                lh_s = time.strftime("%H:%M %d.%m", time.localtime(lh)) if lh else "—"
+            except (OverflowError, OSError, TypeError, ValueError):
+                lh_s = "—"
+            try:
+                node_id_disp = html.escape(decimal_to_hex(int(nid)))
+            except (TypeError, ValueError):
+                node_id_disp = "—"
+            persistent_hops = 0
+            try:
+                persistent_hops = int(entry.get("hopsAway") or 0)
+            except (TypeError, ValueError):
+                persistent_hops = 0
+            hops, hops_src = resolve_node_hops(
+                {}, None, persistent_hops, is_self=False
+            )
+            rows.append(
+                {
+                    "num": nid,
+                    "favorite": False,
+                    "hops": hops,
+                    "hops_source": hops_src,
+                    "hops_html": _format_hops(hops, hops_src),
+                    "transport": None,
+                    "transport_html": _format_transport(None, "", None),
+                    "node_id": node_id_disp,
+                    "shortName": short_n,
+                    "longName": long_n,
+                    "lastHeard": lh_s,
+                    "lastHeard_raw": lh or 0,
+                    "snr": "",
+                    "is_self": nid == myn,
+                    "has_gps": False,
+                    "lat": None,
+                    "lon": None,
+                    "location_source": "",
+                    "location_html": format_node_location_html(False, None, None),
+                    "from_persistent": True,
+                }
+            )
     rows.sort(key=lambda r: r.get("lastHeard_raw", 0), reverse=True)
     _enrich_blitzwatch_rows(rows)
     return None, rows
+
+
+def sort_rows_favorites_first(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Favorites first, then newest lastHeard (stable)."""
+    return sorted(
+        rows,
+        key=lambda r: (not r.get("favorite"), -(r.get("lastHeard_raw") or 0)),
+    )
 
 
 def _enrich_blitzwatch_rows(rows: List[Dict[str, Any]]) -> None:
@@ -267,6 +459,18 @@ def nodedb_row_search_text(row: Dict[str, Any]) -> str:
         text = html.unescape(str(val)).strip()
         if text and text != "—":
             parts.append(text)
+    if row.get("favorite"):
+        parts.append("favorit")
+    transport = row.get("transport")
+    if transport == "mqtt":
+        parts.append("mqtt")
+    elif transport == "radio":
+        parts.append("funk lora radio")
+    hops = row.get("hops")
+    if hops == 0:
+        parts.append("direkt 0 hops")
+    elif hops:
+        parts.append(f"{hops} hop hops")
     parts.append("gps" if row.get("has_gps") else "kein gps")
     if row.get("blitzwatch_active"):
         parts.append("blitzwatch an")
@@ -277,6 +481,84 @@ def nodedb_row_search_text(row: Dict[str, Any]) -> str:
 
 def nodedb_row_search_attr(row: Dict[str, Any]) -> str:
     return f' data-search="{html.escape(nodedb_row_search_text(row), quote=True)}"'
+
+
+def _nodedb_sort_text(value: Any) -> str:
+    text = html.unescape(str(value if value is not None else "")).strip()
+    if not text or text == "—":
+        return ""
+    return text.casefold()
+
+
+def nodedb_row_sort_values(row: Dict[str, Any]) -> Dict[str, str]:
+    """Plain sort keys for client-side NodeDB column sorting (empty = unknown/last)."""
+    values: Dict[str, str] = {
+        "fav": "1" if row.get("favorite") else "0",
+        "num": str(int(row["num"])) if row.get("num") is not None else "",
+        "id": _nodedb_sort_text(row.get("node_id")),
+        "short": _nodedb_sort_text(row.get("shortName")),
+        "long": _nodedb_sort_text(row.get("longName")),
+        "heard": str(int(row.get("lastHeard_raw") or 0) or ""),
+        "bw": "1" if row.get("blitzwatch_active") else "0",
+        "transport": _nodedb_sort_text(row.get("transport") or ""),
+    }
+    hops = row.get("hops")
+    if hops is None:
+        values["hops"] = ""
+    else:
+        try:
+            values["hops"] = str(int(hops))
+        except (TypeError, ValueError):
+            values["hops"] = ""
+    snr = row.get("snr")
+    if snr is None or snr == "":
+        values["snr"] = ""
+    else:
+        try:
+            values["snr"] = str(float(snr))
+        except (TypeError, ValueError):
+            values["snr"] = ""
+    if row.get("has_gps") and row.get("lat") is not None and row.get("lon") is not None:
+        try:
+            values["loc"] = f"{float(row['lat']):.5f},{float(row['lon']):.5f}"
+        except (TypeError, ValueError):
+            values["loc"] = ""
+    else:
+        values["loc"] = ""
+    return values
+
+
+def nodedb_row_sort_attrs(row: Dict[str, Any]) -> str:
+    parts = [
+        f' data-s-{key}="{html.escape(val, quote=True)}"'
+        for key, val in nodedb_row_sort_values(row).items()
+        if val != ""
+    ]
+    return "".join(parts)
+
+
+def nodedb_row_attrs(row: Dict[str, Any]) -> str:
+    """Combined search + sort attributes for a NodeDB <tr>."""
+    return nodedb_row_search_attr(row) + nodedb_row_sort_attrs(row)
+
+
+def nodedb_sortable_th(
+    label: str,
+    col: str,
+    *,
+    sort_type: str = "text",
+    title: str = "",
+) -> str:
+    """Clickable column header for client-side NodeDB sorting."""
+    tip = f' title="{html.escape(title)}"' if title else ""
+    return (
+        f'<th class="nodedb-sortable" scope="col" data-sort-col="{html.escape(col)}" '
+        f'data-sort-type="{html.escape(sort_type)}" aria-sort="none"{tip}>'
+        f'<button type="button" class="nodedb-sort-btn">'
+        f'<span class="nodedb-sort-label">{html.escape(label)}</span>'
+        f'<span class="nodedb-sort-ind" aria-hidden="true"></span>'
+        f"</button></th>"
+    )
 
 
 def nodedb_search_toolbar_html(*, placeholder: str = "Knoten suchen (ID, Name, …)") -> str:
@@ -290,6 +572,72 @@ def nodedb_search_toolbar_html(*, placeholder: str = "Knoten suchen (ID, Name, �
     <span class="input-group-text nodedb-search-count text-muted" aria-live="polite"></span>
   </div>
 </div>"""
+
+
+CLIENT_BASE_ROLE = 12
+
+
+def local_device_role_hint(iface: Any) -> Optional[str]:
+    """Warning text when the local node's role is not CLIENT_BASE (favorites then save no hops)."""
+    try:
+        local_cfg = iface.localNode.localConfig
+        if not local_cfg.HasField("device"):
+            return None
+        role = int(local_cfg.device.role)
+    except Exception:
+        return None
+    if role == CLIENT_BASE_ROLE:
+        return None
+    name = _NODE_ROLE_LABELS.get(role, str(role))
+    return (
+        f"Rolle der lokalen Node ist {name}: Favoriten werden zwar in der Node gespeichert, "
+        "das Hop-Sparen (Pakete von/zu Favoriten wie ein Router weiterleiten) greift aber nur mit "
+        "der Rolle CLIENT_BASE (Node Settings → Gerät)."
+    )
+
+
+def _set_cached_favorite(iface: Any, node_num: int, value: bool) -> None:
+    """Mirror the new state into the python-meshtastic node dict (the node sends no update)."""
+    entries = []
+    by_num = getattr(iface, "nodesByNum", None)
+    if isinstance(by_num, dict) and node_num in by_num:
+        entries.append(by_num[node_num])
+    for node in (getattr(iface, "nodes", None) or {}).values():
+        if isinstance(node, dict) and node.get("num") == node_num:
+            entries.append(node)
+    for entry in entries:
+        if value:
+            entry["isFavorite"] = True
+        else:
+            entry.pop("isFavorite", None)
+
+
+def set_node_favorite_on_radio(iface_id: int, node_num: int, favorite: bool) -> Tuple[bool, str]:
+    """
+    Set/clear a favorite in the local node's NodeDB (AdminMessage set_favorite_node /
+    remove_favorite_node via Node.setFavorite / removeFavorite). Returns (ok, German status).
+    """
+    from meshtastic import LOCAL_ADDR
+
+    sm = _system_mod()
+    iface = sm.__dict__.get(f"interface{iface_id}")
+    if iface is None:
+        return False, "Interface nicht verbunden."
+    myn = sm.__dict__.get(f"myNodeNum{iface_id}", 777)
+    if node_num == myn:
+        return False, "Der eigene Knoten kann nicht als Favorit markiert werden."
+    try:
+        local = iface.getNode(LOCAL_ADDR, requestChannels=False, timeout=90)
+        if favorite:
+            local.setFavorite(node_num)
+        else:
+            local.removeFavorite(node_num)
+    except Exception as e:
+        return False, f"Fehler beim Setzen des Favoriten: {e!s}"
+    _set_cached_favorite(iface, node_num, favorite)
+    return True, (
+        "Favorit in der Node gesetzt." if favorite else "Favorit in der Node entfernt."
+    )
 
 
 def remove_node_from_radio(iface_id: int, node_num: int) -> str:
@@ -317,8 +665,7 @@ def save_motd_to_config(motd: str) -> None:
     if "general" not in st.config:
         st.config["general"] = {}
     st.config["general"]["motd"] = text
-    with open(st.config_file, "w", encoding="utf-8") as fh:
-        st.config.write(fh)
+    _write_st_config(st)
     st.MOTD = text
 
 
@@ -350,20 +697,26 @@ def parse_broadcast_schedule_form(form) -> Tuple[bool, int, int, str, str, str]:
     return enabled, iface, channel, mode, interval, sched_time
 
 
+def split_schedule_times(sched_time: str) -> list[str]:
+    """Split a comma-separated time list ("06:00, 18:00") into clean parts."""
+    return [t.strip() for t in str(sched_time or "").split(",") if t.strip()]
+
+
 def validate_broadcast_schedule(mode: str, interval: str, sched_time: str) -> Optional[str]:
     mode = (mode or "").strip().lower()
-    if mode in _TIME_REQUIRED_MODES and not sched_time:
-        return "Bitte eine Uhrzeit (HH:MM) angeben."
+    times = split_schedule_times(sched_time)
+    if mode in _TIME_REQUIRED_MODES and not times:
+        return "Bitte eine Uhrzeit (HH:MM) angeben — mehrere mit Komma: 06:00, 18:00."
     if mode in _INTERVAL_MODES:
         try:
             if int(interval or "0") < 1:
                 return "Intervall muss mindestens 1 sein."
         except ValueError:
             return "Intervall muss eine Zahl sein."
-    if sched_time and len(sched_time) >= 5:
-        parts = sched_time.split(":")
+    for tim in times:
+        parts = tim.split(":")
         if len(parts) != 2:
-            return "Uhrzeit im Format HH:MM (z. B. 09:30)."
+            return "Uhrzeit im Format HH:MM (z. B. 09:30) — mehrere mit Komma trennen."
         try:
             h, m = int(parts[0]), int(parts[1])
             if not (0 <= h <= 23 and 0 <= m <= 59):
@@ -453,10 +806,31 @@ def _schedule_ui_block(
     time_name: str,
     time_value: str,
     heading: str = "Wann und wie oft?",
+    allow_multi_time: bool = False,
 ) -> str:
-    """Shared adaptive interval/time controls (MOTD/News/Scheduler)."""
+    """Shared adaptive interval/time controls (MOTD/News/Scheduler).
+
+    allow_multi_time renders the time field as text so several comma-separated
+    times ("06:00, 18:00") can be entered (one job per time).
+    """
     ivl = html.escape(str(interval_value or "1"))
     tim = html.escape(str(time_value or ""))
+    if allow_multi_time:
+        time_input = (
+            f'<input type="text" class="form-control" style="max-width: 16rem" '
+            f'name="{html.escape(time_name)}" id="sched-time-{html.escape(time_name)}" '
+            f'data-schedule-time value="{tim}" placeholder="06:00, 18:00" '
+            f'pattern="\\s*([01]?\\d|2[0-3]):[0-5]\\d(\\s*,\\s*([01]?\\d|2[0-3]):[0-5]\\d)*\\s*" '
+            f'title="HH:MM, mehrere Uhrzeiten mit Komma (z. B. 06:00, 18:00)">'
+        )
+        time_hint = "HH:MM — mehrere Versandzeiten mit Komma trennen (z. B. 06:00, 18:00)."
+    else:
+        time_input = (
+            f'<input type="time" class="form-control" style="max-width: 12rem" '
+            f'name="{html.escape(time_name)}" id="sched-time-{html.escape(time_name)}" '
+            f'data-schedule-time value="{tim}" title="Format HH:MM">'
+        )
+        time_hint = "Nur bei tages- oder uhrzeitbasierten Plänen nötig."
     return f"""
 <div class="schedule-ui border rounded p-3 mb-3" data-schedule-ui>
   <h3 class="h6 mb-3">{html.escape(heading)}</h3>
@@ -475,11 +849,8 @@ def _schedule_ui_block(
   </div>
   <div class="mt-3" data-schedule-time-row>
     <label class="form-label" for="sched-time-{html.escape(time_name)}">Uhrzeit</label>
-    <input type="time" class="form-control" style="max-width: 12rem"
-           name="{html.escape(time_name)}" id="sched-time-{html.escape(time_name)}"
-           data-schedule-time value="{tim}"
-           title="Format HH:MM">
-    <div class="form-text">Nur bei tages- oder uhrzeitbasierten Plänen nötig.</div>
+    {time_input}
+    <div class="form-text">{html.escape(time_hint)}</div>
   </div>
   <p class="schedule-ui-summary alert alert-secondary small py-2 px-3 mb-0 mt-3"
      data-schedule-summary role="status">…</p>
@@ -497,6 +868,7 @@ def broadcast_schedule_form_html(
     interval: str,
     sched_time: str,
     config_section: str,
+    show_intro: bool = True,
 ) -> str:
     chk = " checked" if enabled else ""
     cur = (mode or "day").strip().lower()
@@ -518,14 +890,15 @@ def broadcast_schedule_form_html(
         )
     opts.append("</optgroup></select>")
 
-    # Normalize HH:MM for type=time (needs HH:MM)
-    tim = (sched_time or "").strip()
-    if tim and len(tim) >= 4 and ":" in tim:
+    # Normalize each comma-separated time to HH:MM
+    norm = []
+    for tim in split_schedule_times(sched_time):
         parts = tim.split(":")
         try:
-            tim = f"{int(parts[0]):02d}:{int(parts[1]):02d}"
-        except ValueError:
-            pass
+            norm.append(f"{int(parts[0]):02d}:{int(parts[1]):02d}")
+        except (ValueError, IndexError):
+            norm.append(tim)
+    tim = ", ".join(norm)
 
     schedule_block = _schedule_ui_block(
         mode_name="bc_mode",
@@ -534,18 +907,24 @@ def broadcast_schedule_form_html(
         interval_value=str(interval or "1"),
         time_name="bc_time",
         time_value=tim,
+        allow_multi_time=True,
     )
     sec = html.escape(config_section)
     iface_sel = iface_select_html("bc_interface", iface, element_id="bc_interface")
     ch_sel = channel_select_html(
         "bc_channel", channel, iface_id=int(iface), element_id="bc_channel"
     )
+    intro = ""
+    if show_intro:
+        intro = (
+            f'<p class="text-muted small mb-3">Einstellungen in <code>config.ini</code> → '
+            f"<code>[{sec}]</code>.\n"
+            "Unabhängig vom allgemeinen Scheduler. Kanäle kommen von der Meshtastic-Instanz.</p>\n"
+        )
     return f"""
 <hr class="my-4">
 <h2 class="h5 mb-3">Automatischer Versand</h2>
-<p class="text-muted small mb-3">Einstellungen in <code>config.ini</code> → <code>[{sec}]</code>.
-Unabhängig vom allgemeinen Scheduler. Kanäle kommen von der Meshtastic-Instanz.</p>
-<div class="form-check mb-3">
+{intro}<div class="form-check mb-3">
   <input class="form-check-input" type="checkbox" name="bc_enabled" id="bc_en"{chk}>
   <label class="form-check-label" for="bc_en">Automatisch senden</label>
 </div>
@@ -676,8 +1055,7 @@ def _save_broadcast_section(
     sec["mode"] = mode.strip().lower()
     sec["interval"] = interval.strip()
     sec["time"] = sched_time.strip()
-    with open(st.config_file, "w", encoding="utf-8") as fh:
-        st.config.write(fh)
+    _write_st_config(st)
 
     setattr(st, f"{prefix}_enabled", enabled)
     setattr(st, f"{prefix}_interface", iface)
@@ -710,8 +1088,7 @@ def save_scheduler_to_config(
     sec["value"] = value.strip()
     sec["interval"] = interval.strip()
     sec["time"] = sched_time.strip()
-    with open(st.config_file, "w", encoding="utf-8") as fh:
-        st.config.write(fh)
+    _write_st_config(st)
 
     st.scheduler_enabled = enabled
     st.schedulerInterface = iface
@@ -843,13 +1220,15 @@ def save_channel_test_to_config(
     mode_clean = {}
     for ch in clean:
         if ch in modes:
-            entry = modes[ch]
-            if len(entry) >= 3:
-                mode_clean[ch] = (entry[0], entry[1], bool(entry[2]))
-            else:
-                mode_clean[ch] = (entry[0], entry[1], False)
+            entry = tuple(modes[ch])
+            mode_clean[ch] = (
+                entry[0],
+                entry[1] if len(entry) > 1 else "",
+                bool(entry[2]) if len(entry) > 2 else False,
+                entry[3] if len(entry) > 3 else "",
+            )
         else:
-            mode_clean[ch] = ("long", "", False)
+            mode_clean[ch] = ("long", "", False, "")
     modes_s = st.serialize_channel_test_modes(mode_clean)
 
     if "channelTest" not in st.config:
@@ -857,8 +1236,7 @@ def save_channel_test_to_config(
     st.config["channelTest"]["enabled"] = "True" if enabled else "False"
     st.config["channelTest"]["channels"] = ",".join(clean)
     st.config["channelTest"]["modes"] = modes_s
-    with open(st.config_file, "w", encoding="utf-8") as fh:
-        st.config.write(fh)
+    _write_st_config(st)
 
     st.channel_test_enabled = enabled
     st.channel_test_channels = clean
@@ -916,8 +1294,7 @@ def save_rate_limit_settings_to_config(
     sec["cmdRateLimitNotifyOnce"] = "True" if notify_once else "False"
     sec["cmdExpensiveCooldownSec"] = str(expensive_cooldown)
     sec["cmdExpensiveCommands"] = ",".join(seen)
-    with open(st.config_file, "w", encoding="utf-8") as fh:
-        st.config.write(fh)
+    _write_st_config(st)
 
     return reload_runtime_settings()
 
@@ -1029,6 +1406,7 @@ def build_channel_test_html(
     avail = available_channels_for_test()
     emoji_choices = list(st.CHANNEL_TEST_EMOJI_CHOICES)
     default_emoji = st.CHANNEL_TEST_DEFAULT_EMOJI
+    default_mqtt_emoji = st.CHANNEL_TEST_DEFAULT_MQTT_EMOJI
 
     rows_meta: List[Dict[str, Any]] = []
     seen_nums: set = set()
@@ -1046,34 +1424,38 @@ def build_channel_test_html(
     for ch in rows_meta:
         num = ch["number"]
         active = num in selected_set
-        entry = parsed_modes.get(num, ("long", "", False))
+        entry = parsed_modes.get(num, ("long", "", False, ""))
         mode = entry[0] if entry else "long"
         emoji = entry[1] if len(entry) > 1 else ""
         hops_on = bool(entry[2]) if len(entry) > 2 else False
+        mqtt_emoji = entry[3] if len(entry) > 3 else ""
         if mode != "react":
             mode = "long"
-            emoji = ""
-            hops_on = False
-        if mode == "react" and not emoji:
             emoji = default_emoji
+            mqtt_emoji = default_mqtt_emoji
+            hops_on = False
+        emoji = emoji or default_emoji
+        mqtt_emoji = mqtt_emoji or default_mqtt_emoji
         active_chk = " checked" if active else ""
         long_sel = " selected" if mode == "long" else ""
         react_sel = " selected" if mode == "react" else ""
         react_hidden = "" if mode == "react" else " is-hidden"
         hops_chk = " checked" if hops_on else ""
-        emoji_btns = []
-        for em in emoji_choices:
-            is_sel = (mode == "react" and em == emoji) or (
-                mode == "long" and em == default_emoji
-            )
-            active_em = " is-active" if (mode == "react" and em == emoji) else ""
-            checked = " checked" if is_sel else ""
-            emoji_btns.append(
-                f'<label class="ct-emoji-btn{active_em}">'
-                f'<input type="radio" name="emoji_{html.escape(num, quote=True)}" '
-                f'value="{html.escape(em, quote=True)}"{checked}>'
-                f"<span>{html.escape(em)}</span></label>"
-            )
+
+        def _emoji_buttons(field: str, current: str) -> str:
+            btns = []
+            for em in emoji_choices:
+                is_sel = em == current
+                btns.append(
+                    f'<label class="ct-emoji-btn{" is-active" if is_sel else ""}">'
+                    f'<input type="radio" name="{field}_{html.escape(num, quote=True)}" '
+                    f'value="{html.escape(em, quote=True)}"{" checked" if is_sel else ""}>'
+                    f"<span>{html.escape(em)}</span></label>"
+                )
+            return "".join(btns)
+
+        funk_btns = _emoji_buttons("emoji", emoji)
+        mqtt_btns = _emoji_buttons("emojimqtt", mqtt_emoji)
         channel_rows.append(
             f"""
 <div class="ct-channel-row" data-channel="{html.escape(num, quote=True)}">
@@ -1098,8 +1480,12 @@ def build_channel_test_html(
   </div>
   <div class="ct-react-opts{react_hidden}" data-picker-for="{html.escape(num, quote=True)}">
     <div class="ct-emoji-picker">
-      <span class="small text-muted me-2">Emoji</span>
-      <div class="ct-emoji-group">{"".join(emoji_btns)}</div>
+      <span class="small text-muted me-2 ct-emoji-label">Funk</span>
+      <div class="ct-emoji-group">{funk_btns}</div>
+    </div>
+    <div class="ct-emoji-picker mt-2">
+      <span class="small text-muted me-2 ct-emoji-label">MQTT</span>
+      <div class="ct-emoji-group">{mqtt_btns}</div>
     </div>
     <div class="form-check form-switch ct-hops-switch mt-2 mb-0">
       <input class="form-check-input" type="checkbox" name="hops_{html.escape(num, quote=True)}"
@@ -1133,11 +1519,8 @@ def build_channel_test_html(
 <div class="section-card mb-3">
   <h2 class="h5 mb-1">Channel-Test</h2>
   <p class="small text-muted mb-0">
-    Auf <code>test</code> / <code>Test</code> (ohne <code>!</code>) im gewählten Kanal antworten.
-    <strong>Lange Testnachricht</strong> = wie <code>!test</code>.
-    <strong>Reaction</strong> = Emoji (👍 oder ✅) auf die Originalnachricht;
-    optional zusätzlich die Hop-Anzahl als Ziffern-Emoji.
-    Andere Befehle bleiben unverändert (DM / <code>!</code>).
+    Antwort auf <code>test</code> / <code>Test</code> (ohne <code>!</code>): lange Testnachricht
+    oder Emoji-Reaction — mit eigenem Emoji für Funk und MQTT.
   </p>
 </div>
 <form method="post" id="ctForm" class="section-card">
@@ -1150,10 +1533,6 @@ def build_channel_test_html(
   {manual_block}
   <button type="submit" class="btn btn-success">Speichern</button>
 </form>
-<p class="small text-muted mt-3 mb-0">
-  Gespeichert in <code>config.ini</code> → <code>[channelTest]</code>
-  (<code>channels</code>, <code>modes</code>).
-</p>
 <script>
 (function () {{
   function syncRow(row) {{
@@ -1169,7 +1548,7 @@ def build_channel_test_html(
     if (sel) sel.addEventListener("change", function () {{ syncRow(row); }});
     row.querySelectorAll(".ct-emoji-btn input").forEach(function (inp) {{
       inp.addEventListener("change", function () {{
-        row.querySelectorAll(".ct-emoji-btn").forEach(function (b) {{
+        inp.closest(".ct-emoji-group").querySelectorAll(".ct-emoji-btn").forEach(function (b) {{
           b.classList.toggle("is-active", b.querySelector("input") === inp);
         }});
       }});
@@ -1274,8 +1653,7 @@ def save_ban_list(node_ids: List[str]) -> List[str]:
     if "bbs" not in st.config:
         st.config["bbs"] = {}
     st.config["bbs"]["bbs_ban_list"] = ",".join(cleaned)
-    with open(st.config_file, "w", encoding="utf-8") as fh:
-        st.config.write(fh)
+    _write_st_config(st)
 
     return cleaned
 
@@ -1309,8 +1687,7 @@ def save_mesh_admin_list(node_ids: List[str]) -> List[str]:
     if "bbs" not in st.config:
         st.config["bbs"] = {}
     st.config["bbs"]["bbs_admin_list"] = ",".join(cleaned)
-    with open(st.config_file, "w", encoding="utf-8") as fh:
-        st.config.write(fh)
+    _write_st_config(st)
 
     return cleaned
 
@@ -1332,7 +1709,11 @@ _CONFIG_ATTR_ALIASES = {
     "bbsDmAckMaxAttempts": "bbs_dm_ack_max_attempts",
     "bbsDmAckExpireSeconds": "bbs_dm_ack_expire_seconds",
     "bbsDmNotifySender": "bbs_dm_notify_sender",
+    "bbsGroupDmMaxRecipients": "bbs_group_dm_max_recipients",
+    "bbsGroupDmSendGapSeconds": "bbs_group_dm_send_gap_seconds",
+    "blitzWatchEnabled": "blitz_watch_enabled",
 }
+_CONFIG_ATTR_ALIASES_LOWER = {k.lower(): v for k, v in _CONFIG_ATTR_ALIASES.items()}
 
 
 def _patch_settings_from_config(st) -> None:
@@ -1340,7 +1721,9 @@ def _patch_settings_from_config(st) -> None:
     st.config.read(st.config_file, encoding="utf-8")
     for section in st.config.sections():
         for key in st.config[section]:
-            attr = _CONFIG_ATTR_ALIASES.get(key, key)
+            attr = _CONFIG_ATTR_ALIASES.get(key) or _CONFIG_ATTR_ALIASES_LOWER.get(
+                key.lower(), key
+            )
             if not hasattr(st, attr):
                 continue
             cur = getattr(st, attr)
@@ -1361,6 +1744,25 @@ def _patch_settings_from_config(st) -> None:
                     setattr(st, attr, st.config[section].get(key, ""))
             except (ValueError, AttributeError):
                 continue
+    _patch_antenna_settings(st)
+
+
+def _patch_antenna_settings(st) -> None:
+    """[antenna] und [mqttListener] sektionsbezogen spiegeln.
+
+    Die Alias-Tabelle oben kennt nur Schlüsselnamen. ``enabled`` steht in vielen Sektionen,
+    ``syncIntervalMin`` muss in Sekunden umgerechnet werden — deshalb liest settings das selbst.
+    """
+    for reader_name in ("read_antenna_settings", "read_mqtt_listener_settings"):
+        reader = getattr(st, reader_name, None)
+        if reader is None:
+            continue
+        try:
+            values = reader(st.config)
+        except (ValueError, AttributeError):
+            continue
+        for attr, value in values.items():
+            setattr(st, attr, value)
 
 
 def _sync_wx_extra_trap_list() -> None:
@@ -1397,6 +1799,27 @@ def _sync_metar_trap_list() -> None:
     without = tuple(t for t in sm.trap_list if t not in trap_list_metar)
     if st.location_enabled and getattr(st, "metar_enabled", True):
         sm.trap_list = without + trap_list_metar
+    else:
+        sm.trap_list = without
+
+
+def _sync_antenna_trap_list() -> None:
+    """ant in trap_list nach Web-Admin-Änderung (ohne Bot-Neustart)."""
+    import modules.settings as st
+
+    try:
+        import modules.system as sm
+        from modules.antenna import initialize_antenna_database, trap_list_antenna
+    except Exception:
+        return
+
+    enabled = bool(getattr(st, "antenna_enabled", False))
+    # system.py kennt die Variable erst nach einem Start mit [antenna]; hier immer setzen.
+    sm.antenna_enabled = enabled
+    without = tuple(t for t in sm.trap_list if t not in trap_list_antenna)
+    if enabled:
+        sm.trap_list = without + trap_list_antenna
+        initialize_antenna_database()
     else:
         sm.trap_list = without
 
@@ -1449,6 +1872,13 @@ def reload_runtime_settings() -> bool:
     _sync_settings_to_system()
     _sync_metar_trap_list()
     _sync_wx_extra_trap_list()
+    _sync_antenna_trap_list()
+    try:
+        from modules import mqtt_listener
+
+        mqtt_listener.apply_settings(st)
+    except Exception:
+        pass
 
     try:
         rebuild_scheduler_jobs()
@@ -1587,6 +2017,8 @@ def fetch_local_node_settings(iface_id: int) -> Tuple[Optional[str], Optional[Di
         "node_id_hex": decimal_to_hex(node_num) if node_num else "—",
         "short_name": short_name,
         "long_name": long_name,
+        "is_licensed": bool(user.get("isLicensed")),
+        "is_unmessagable": bool(user.get("isUnmessagable")),
         "role": int(dev.role),
         "role_name": _enum_name("DeviceConfig.Role", dev.role, _NODE_ROLE_LABELS),
         "rebroadcast_mode": int(dev.rebroadcast_mode),
@@ -1604,6 +2036,8 @@ def fetch_local_node_settings(iface_id: int) -> Tuple[Optional[str], Optional[Di
         "lora_region": _enum_name("LoRaConfig.RegionCode", lora.region, {}),
         "lora_modem_preset": _enum_name("LoRaConfig.ModemPreset", lora.modem_preset, {}),
         "lora_channel_num": int(lora.channel_num),
+        "lora_tx_power": int(lora.tx_power),
+        "lora_tx_enabled": bool(lora.tx_enabled),
     }
 
 
@@ -1645,6 +2079,10 @@ def _coords_changed(current: Dict[str, Any], lat: float, lon: float, alt_m: Opti
     if cur_alt is None:
         return True
     return int(cur_alt) != int(alt_m)
+
+
+def _form_checked(form, name: str) -> bool:
+    return (form.get(name) or "").strip().lower() in ("1", "on", "yes", "true")
 
 
 def apply_local_node_settings(iface_id: int, form) -> Tuple[bool, str]:
@@ -1696,11 +2134,37 @@ def apply_local_node_settings(iface_id: int, form) -> Tuple[bool, str]:
     except (TypeError, ValueError):
         return False, "Rolle oder Rebroadcast-Modus ungültig."
 
+    role_err = validate_device_role(role, int(current["role"]))
+    if role_err:
+        return False, role_err
+
+    full_gain_now = lora_fullpower.detect_profile().profile == "fullgain"
+    full_gain_request: Optional[bool] = None
+    if _form_checked(form, "fullgain_present"):
+        desired = _form_checked(form, "fullgain_enable")
+        if desired != full_gain_now:
+            full_gain_request = desired
+    target_full_gain = full_gain_now if full_gain_request is None else full_gain_request
+
+    tx_power_new, err = plan_tx_power_change(
+        current["lora_tx_power"],
+        form.get("tx_power"),
+        target_full_gain,
+        mode_changed=full_gain_request is not None,
+    )
+    if err:
+        return False, err
+    if full_gain_request is not None and not lora_fullpower.helper_available():
+        return False, "Full gain: Root-Helper nicht installiert (Installer bzw. update.sh ausführen)."
+
     changes: List[str] = []
 
     if short_name != current["short_name"] or long_name != current["long_name"]:
+        owner_kw: Dict[str, Any] = {"is_licensed": bool(current.get("is_licensed"))}
+        if "is_unmessagable" in inspect.signature(node.setOwner).parameters:
+            owner_kw["is_unmessagable"] = bool(current.get("is_unmessagable"))
         try:
-            node.setOwner(long_name=long_name, short_name=short_name)
+            node.setOwner(long_name=long_name, short_name=short_name, **owner_kw)
         except Exception as e:
             return False, f"Name konnte nicht gesetzt werden: {e!s}"
         changes.append("Name")
@@ -1750,6 +2214,22 @@ def apply_local_node_settings(iface_id: int, form) -> Tuple[bool, str]:
         except Exception as e:
             return False, f"Feste Position konnte nicht gesetzt werden: {e!s}"
         changes.append("Feste Position")
+
+    if tx_power_new is not None:
+        node.localConfig.lora.tx_power = tx_power_new
+        try:
+            node.writeConfig("lora")
+        except Exception as e:
+            return False, f"LoRa-Config (tx_power) konnte nicht geschrieben werden: {e!s}"
+        changes.append(f"Sendeleistung {tx_power_new} dBm")
+
+    if full_gain_request is not None:
+        ok, note = lora_fullpower.request_profile(full_gain_request)
+        label = "Full gain an" if full_gain_request else "Full gain aus"
+        if not ok:
+            saved = f" Gespeichert auf dem Gerät: {', '.join(changes)}." if changes else ""
+            return False, f"{label} nicht umgeschaltet: {note}{saved}"
+        changes.append(label)
 
     if not changes:
         return True, "Keine Änderungen."
@@ -1804,9 +2284,24 @@ def fetch_local_channels(iface_id: int) -> Tuple[Optional[str], Optional[List[Di
                 "uplink": bool(slot.get("uplink")),
                 "downlink": bool(slot.get("downlink")),
                 "empty": int(slot.get("role") or 0) == 0 and not name,
+                **_channel_module_settings(node, int(slot["index"])),
             }
         )
     return None, out
+
+
+def _channel_module_settings(node, idx: int) -> Dict[str, Any]:
+    """position_precision / is_muted from ChannelSettings.module_settings (None if unsupported)."""
+    out: Dict[str, Any] = {"position_precision": None, "is_muted": None}
+    try:
+        ms = node.channels[idx].settings.module_settings
+    except Exception:
+        return out
+    if hasattr(ms, "position_precision"):
+        out["position_precision"] = int(ms.position_precision)
+    if hasattr(ms, "is_muted"):
+        out["is_muted"] = bool(ms.is_muted)
+    return out
 
 
 def _parse_channel_psk(psk_raw: str) -> Tuple[Optional[bytes], Optional[str]]:
@@ -1917,6 +2412,19 @@ def _apply_local_channel_settings(iface_id: int, form) -> Tuple[bool, str]:
     uplink = form.get("uplink_enabled") in ("1", "on", "true", "yes")
     downlink = form.get("downlink_enabled") in ("1", "on", "true", "yes")
 
+    module_settings = getattr(settings, "module_settings", None)
+    pos_precision: Optional[int] = None
+    if module_settings is not None and hasattr(module_settings, "position_precision"):
+        pp_raw = (form.get("position_precision") or "").strip()
+        if pp_raw:
+            try:
+                pos_precision = int(pp_raw)
+            except ValueError:
+                return False, "Positionsgenauigkeit: ganze Zahl 0–32 erwartet."
+            if not 0 <= pos_precision <= 32:
+                return False, "Positionsgenauigkeit: Wert zwischen 0 und 32 (0 = keine Position, 32 = exakt)."
+    is_muted = form.get("is_muted") in ("1", "on", "true", "yes")
+
     psk_raw = (form.get("psk") or "").strip()
     psk_changed = False
     if psk_raw:
@@ -1935,6 +2443,10 @@ def _apply_local_channel_settings(iface_id: int, form) -> Tuple[bool, str]:
     settings.name = name
     settings.uplink_enabled = uplink
     settings.downlink_enabled = downlink
+    if pos_precision is not None:
+        module_settings.position_precision = pos_precision
+    if module_settings is not None and hasattr(module_settings, "is_muted") and "is_muted_present" in form:
+        module_settings.is_muted = is_muted
     ch.role = role
     ch.index = idx
 
@@ -1962,6 +2474,8 @@ def _apply_local_channel_settings(iface_id: int, form) -> Tuple[bool, str]:
             bits.append("PSK=geändert")
     bits.append(f"Up={'an' if uplink else 'aus'}")
     bits.append(f"Down={'an' if downlink else 'aus'}")
+    if pos_precision is not None:
+        bits.append(f"Pos-Genauigkeit={pos_precision}")
     return True, (
         f"Kanal #{idx} gespeichert ({', '.join(bits)}). "
         "Empfang auf einem neuen Slot: Channel-Test neu speichern; "
@@ -1988,6 +2502,54 @@ def _channel_role_options(index: int, selected: int) -> str:
     return "".join(opts)
 
 
+_POSITION_PRECISION_CHOICES: Tuple[Tuple[int, str], ...] = (
+    (0, "0 – keine Position"),
+    (10, "10 – ca. 23 km"),
+    (11, "11 – ca. 12 km"),
+    (12, "12 – ca. 5,8 km"),
+    (13, "13 – ca. 2,9 km"),
+    (14, "14 – ca. 1,5 km"),
+    (15, "15 – ca. 730 m"),
+    (16, "16 – ca. 360 m"),
+    (17, "17 – ca. 180 m"),
+    (18, "18 – ca. 90 m"),
+    (19, "19 – ca. 45 m"),
+    (32, "32 – exakt"),
+)
+
+
+def _channel_module_settings_html(idx: int, ch: Dict[str, Any]) -> str:
+    """Per-channel module settings (Companion: Positionsgenauigkeit, stumm)."""
+    cols = []
+    pp = ch.get("position_precision")
+    if pp is not None:
+        choices = list(_POSITION_PRECISION_CHOICES)
+        if all(int(pp) != v for v, _ in choices):
+            choices.insert(0, (int(pp), f"{int(pp)} (aktuell)"))
+        opts = "".join(
+            f'<option value="{v}"{" selected" if v == int(pp) else ""}>{html.escape(label)}</option>'
+            for v, label in choices
+        )
+        cols.append(
+            f"""<div class="col-md-3">
+        <label class="form-label" for="ch-pp-{idx}">Positionsgenauigkeit</label>
+        <select class="form-select form-select-sm" id="ch-pp-{idx}" name="position_precision">{opts}</select>
+      </div>"""
+        )
+    if ch.get("is_muted") is not None:
+        chk = " checked" if ch.get("is_muted") else ""
+        cols.append(
+            f"""<div class="col-md-2">
+        <input type="hidden" name="is_muted_present" value="1">
+        <div class="form-check mt-4">
+          <input class="form-check-input" type="checkbox" name="is_muted" id="ch-mute-{idx}" value="1"{chk}>
+          <label class="form-check-label" for="ch-mute-{idx}">Stumm</label>
+        </div>
+      </div>"""
+        )
+    return "".join(cols)
+
+
 def build_channels_settings_html(
     channels: List[Dict[str, Any]],
     *,
@@ -2005,6 +2567,7 @@ def build_channels_settings_html(
         up_chk = " checked" if ch.get("uplink") else ""
         down_chk = " checked" if ch.get("downlink") else ""
         role_opts = _channel_role_options(idx, int(ch.get("role") or 0))
+        module_cols = _channel_module_settings_html(idx, ch)
         badge = ""
         if idx == 0:
             badge = '<span class="badge bg-primary ms-1">Primary</span>'
@@ -2054,6 +2617,7 @@ def build_channels_settings_html(
           <label class="form-check-label" for="ch-down-{idx}">Downlink</label>
         </div>
       </div>
+      {module_cols}
       <div class="col-md-2">
         <button type="submit" class="btn btn-sm btn-outline-primary w-100"
                 onclick="return confirm('Kanal #{idx} wirklich auf dem Gerät speichern?');">
@@ -2082,13 +2646,9 @@ def build_channels_settings_html(
 {''.join(rows) if rows else '<p class="text-muted">Keine Kanäle geladen.</p>'}
 """
 
-
-def node_settings_role_options(selected: int) -> str:
-    opts = []
-    for val, label in sorted(_NODE_ROLE_LABELS.items()):
-        sel = " selected" if val == selected else ""
-        opts.append(f'<option value="{val}"{sel}>{html.escape(label)}</option>')
-    return "".join(opts)
+def node_settings_role_options(selected: int, role_name: Optional[str] = None) -> str:
+    """Allow-listed device roles for the overview form; keep a foreign current role visible."""
+    return device_role_options_html(int(selected), current_label=role_name)
 
 
 def node_settings_rebroadcast_options(selected: int) -> str:
@@ -2099,23 +2659,88 @@ def node_settings_rebroadcast_options(selected: int) -> str:
     return "".join(opts)
 
 
+_TX_POWER_BLOCK_STYLE = (
+    "<style>.hb-fg-warn{display:none}.form-check-input:checked~.hb-fg-warn{display:block}</style>"
+)
+
+_TX_POWER_BLOCK_SCRIPT = """<script>
+(function () {
+  var box = document.getElementById("ns-fullgain");
+  var input = document.getElementById("ns-txpower");
+  var est = document.getElementById("ns-tx-est");
+  var range = document.getElementById("ns-tx-range");
+  if (!input) return;
+  function sync() {
+    var on = !!(box && box.checked);
+    var lo = on ? input.dataset.onMin : input.dataset.offMin;
+    var hi = on ? input.dataset.onMax : input.dataset.offMax;
+    input.min = lo;
+    input.max = hi;
+    var v = parseInt(input.value, 10);
+    if (!isNaN(v)) {
+      if (v > parseInt(hi, 10)) { input.value = hi; v = parseInt(hi, 10); }
+      if (v < parseInt(lo, 10)) { input.value = lo; v = parseInt(lo, 10); }
+    }
+    if (range) range.textContent = lo + "\u2013" + hi;
+    if (est) {
+      est.hidden = !on;
+      if (!isNaN(v)) est.textContent = "\u2248 " + (v + parseInt(input.dataset.paGain, 10)) + " dBm am Anschluss";
+    }
+  }
+  input.addEventListener("input", sync);
+  if (box) box.addEventListener("change", sync);
+  sync();
+})();
+</script>"""
+
+
+def _tx_power_block_html(settings: Dict[str, Any]) -> str:
+    """Sendeleistung (LoRa): value field plus the Full gain switch (warning only while its checkbox is ticked)."""
+    status = lora_fullpower.detect_profile()
+    full_gain = status.profile == "fullgain"
+    off_min, off_max = lora_fullpower.power_range(False)
+    on_min, on_max = lora_fullpower.power_range(True)
+    low, high = (on_min, on_max) if full_gain else (off_min, off_max)
+    value = max(low, min(high, int(settings["lora_tx_power"])))
+    est_hidden = "" if full_gain else " hidden"
+    estimate = f"≈ {lora_fullpower.connector_estimate(value)} dBm am Anschluss"
+    switch = ""
+    if status.profile in ("fullgain", "standard", "custom"):
+        helper = lora_fullpower.helper_available()
+        checked = " checked" if full_gain else ""
+        disabled = "" if helper else ' disabled title="Root-Helper nicht installiert"'
+        switch = (
+            ('<input type="hidden" name="fullgain_present" value="1">' if helper else "")
+            + '<div class="form-check form-switch">'
+            f'<input class="form-check-input" type="checkbox" role="switch" id="ns-fullgain" name="fullgain_enable" value="1"{checked}{disabled}>'
+            '<label class="form-check-label" for="ns-fullgain">Full gain</label>'
+            f'<div class="alert alert-danger small mt-2 mb-0 hb-fg-warn">{html.escape(FULL_GAIN_WARNING_TEXT)}</div>'
+            "</div>"
+        )
+    return f"""{_TX_POWER_BLOCK_STYLE}
+  <h5 class="mb-3">Sendeleistung (LoRa)</h5>
+  <div class="row g-3 mb-2 align-items-start">
+    <div class="col-md-5">
+      <label class="form-label" for="ns-txpower">Sendeleistung (dBm, <span id="ns-tx-range">{low}–{high}</span>)</label>
+      <div class="input-group">
+        <input class="form-control" type="number" id="ns-txpower" name="tx_power" min="{low}" max="{high}" step="1" required
+               value="{value}" data-off-min="{off_min}" data-off-max="{off_max}" data-on-min="{on_min}" data-on-max="{on_max}"
+               data-pa-gain="{lora_fullpower.FULLGAIN_PA_GAIN_DB}">
+        <span class="input-group-text" id="ns-tx-est"{est_hidden}>{estimate}</span>
+      </div>
+    </div>
+    <div class="col-md-7 pt-md-4">{switch}</div>
+  </div>
+  {_TX_POWER_BLOCK_SCRIPT}
+"""
+
+
 def build_node_settings_html(
     settings: Dict[str, Any],
     *,
     iface_id: int,
-    ifaces: List[int],
-    form_action: str,
 ) -> str:
     """HTML form for local node settings."""
-    tab_parts = []
-    for i in ifaces:
-        cls = "btn-light" if i == iface_id else "btn-outline-secondary"
-        sep = "&" if "?" in form_action else "?"
-        tab_parts.append(
-            f'<a class="btn btn-sm {cls}" href="{html.escape(form_action)}{sep}iface={i}">IF {i}</a>'
-        )
-    tabs = " ".join(tab_parts)
-
     lat_val = settings["latitude"]
     lon_val = settings["longitude"]
     lat_disp = "" if lat_val is None else f"{float(lat_val):.6f}".rstrip("0").rstrip(".")
@@ -2130,7 +2755,6 @@ def build_node_settings_html(
     cfg_lon = settings["config_longitude"]
 
     return f"""
-<p class="small text-muted mb-2">Schnittstelle: {tabs}</p>
 <p class="small text-muted">Liest und schreibt die Konfiguration der <strong>lokal verbundenen</strong> Meshtastic-Node
   (wie <code>meshtastic --set</code>). Änderungen werden im Gerät gespeichert und gelten unabhängig vom Bot.</p>
 <p class="small text-muted">Dieser Bot hat <strong>kein GPS</strong> — es können nur <strong>feste Positionen</strong> gesetzt werden
@@ -2147,18 +2771,20 @@ def build_node_settings_html(
   <div class="col-md-4">
     <div class="p-3 rounded border border-secondary-subtle h-100">
       <div class="small text-muted">Verbindung</div>
-      <div>{html.escape(str(settings["iface_type"]).upper())} (Interface {iface_id})</div>
+      <div>{html.escape(str(settings["iface_type"]).upper())}</div>
     </div>
   </div>
   <div class="col-md-4">
     <div class="p-3 rounded border border-secondary-subtle h-100">
-      <div class="small text-muted">LoRa (nur Anzeige)</div>
-      <div class="small">{html.escape(settings["lora_region"])} · {html.escape(settings["lora_modem_preset"])} · Kanal {settings["lora_channel_num"]}</div>
+      <div class="small text-muted">LoRa (Region/Preset nur Anzeige)</div>
+      <div class="small">{html.escape(settings["lora_region"])} · {html.escape(settings["lora_modem_preset"])} · Kanal {settings["lora_channel_num"]}
+        · TX {"an" if settings["lora_tx_enabled"] else "aus"}</div>
     </div>
   </div>
 </div>
 
 <form method="post" class="node-settings-form">
+  <input type="hidden" name="action" value="save_overview">
   <input type="hidden" name="iface_id" value="{iface_id}">
 
   <h5 class="mt-2 mb-3">Knotenname</h5>
@@ -2180,7 +2806,7 @@ def build_node_settings_html(
     <div class="col-md-4">
       <label class="form-label" for="ns-role">Rolle</label>
       <select class="form-select" id="ns-role" name="role">
-        {node_settings_role_options(settings["role"])}
+        {node_settings_role_options(settings["role"], settings.get("role_name"))}
       </select>
     </div>
     <div class="col-md-4">
@@ -2224,6 +2850,8 @@ def build_node_settings_html(
     </div>
   </div>
 
+  {_tx_power_block_html(settings)}
+
   <div class="alert alert-warning small">
     Kürzere Intervalle erhöhen Funklast und Stromverbrauch. Rolle und Rebroadcast beeinflussen das Mesh-Verhalten —
     auf öffentlichen Netzen vorsichtig ändern. GPS bleibt am Gerät ausgeschaltet.
@@ -2232,34 +2860,6 @@ def build_node_settings_html(
   <button type="submit" class="btn btn-primary">Auf Gerät speichern</button>
 </form>
 """
-
-
-def build_node_settings_page_html(
-    settings: Dict[str, Any],
-    channels: Optional[List[Dict[str, Any]]],
-    channels_err: Optional[str],
-    *,
-    iface_id: int,
-    ifaces: List[int],
-    form_action: str,
-) -> str:
-    """Node settings form + channel editor section."""
-    body = build_node_settings_html(
-        settings,
-        iface_id=iface_id,
-        ifaces=ifaces,
-        form_action=form_action,
-    )
-    if channels_err:
-        body += (
-            f'<hr class="my-4"><h5>Mesh-Kanäle</h5>'
-            f'<p class="alert alert-warning">{html.escape(channels_err)}</p>'
-        )
-    elif channels is not None:
-        body += build_channels_settings_html(
-            channels, iface_id=iface_id, form_action=form_action
-        )
-    return body
 
 
 def _bw_node_caption(nid: int) -> Tuple[str, str, str]:

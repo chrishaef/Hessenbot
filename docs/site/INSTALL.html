@@ -1,0 +1,335 @@
+<!DOCTYPE html>
+<html lang="de"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>INSTALL.md</title>
+<style>
+  :root { --bg:#0f1419; --fg:#e7ecf1; --muted:#9aa7b5; --card:#171e26; --accent:#3dd68c; --border:#2a3540; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family:"Segoe UI",system-ui,sans-serif; background:var(--bg); color:var(--fg); line-height:1.55; }
+  .wrap { max-width:980px; margin:0 auto; padding:1.5rem 1.25rem 4rem; }
+  .banner,.nav { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:.85rem 1rem; margin-bottom:1rem; color:var(--muted); font-size:.95rem; }
+  .banner strong,.nav a { color:var(--accent); }
+  .nav a { margin-right:.85rem; text-decoration:none; }
+  .nav a:hover { text-decoration:underline; }
+  h1,h2,h3 { line-height:1.25; }
+  h1 { font-size:2rem; margin-top:0; }
+  h2 { margin-top:2.2rem; padding-bottom:.35rem; border-bottom:1px solid var(--border); }
+  a { color:var(--accent); }
+  table { width:100%; border-collapse:collapse; margin:1rem 0; font-size:.95rem; }
+  th,td { border:1px solid var(--border); padding:.55rem .65rem; vertical-align:top; }
+  th { background:#1c2530; }
+  img { max-width:100%; height:auto; border-radius:10px; border:1px solid var(--border); background:#0a0e12; }
+  code { background:#1c2530; padding:.1rem .35rem; border-radius:4px; font-size:.92em; }
+  pre { background:#1c2530; padding:.9rem 1rem; border-radius:10px; overflow-x:auto; border:1px solid var(--border); }
+  pre code { background:none; padding:0; }
+  pre.mermaid { background:#10161c; text-align:center; }
+  blockquote { margin:1rem 0; padding:.6rem 1rem; border-left:3px solid var(--accent); background:var(--card); color:var(--muted); }
+  hr { border:none; border-top:1px solid var(--border); margin:2rem 0; }
+</style>
+</head><body><div class="wrap">
+<div class="banner"><strong>Dokumentationsvorschau</strong> — verlinkte Markdown-Seiten als HTML.</div>
+
+<div class="nav">
+  <a href="/">README</a>
+  <a href="/docs/betrieb.html">Betrieb</a>
+  <a href="/docs/architektur.html">Architektur</a>
+  <a href="/INSTALL.html">INSTALL</a>
+  <a href="/modules/README.html">Module</a>
+  <a href="/CHANGELOG.html">CHANGELOG</a>
+  <a href="/SECURITY.html">SECURITY</a>
+  <a href="/CONTRIBUTING.html">CONTRIBUTING</a>
+</div>
+<h1 id="installmd">INSTALL.md</h1>
+<h2 id="table-of-contents">Table of Contents</h2>
+<ul>
+<li><a href="#raspberry-pi--rak6421rak13302-native-one-command-install">Raspberry Pi + RAK6421/RAK13302 (native one-command install)</a></li>
+<li><a href="#manual-install">Manual Install</a></li>
+<li><a href="#docker-installation">Docker Installation</a></li>
+<li><a href="#requirements">Requirements</a></li>
+<li><a href="#installsh">install.sh</a></li>
+<li><a href="#purpose">Purpose</a></li>
+<li><a href="#usage">Usage</a></li>
+<li><a href="#what-it-does">What it does</a></li>
+<li><a href="#when-to-use">When to use</a></li>
+<li><a href="#note">Note</a></li>
+<li><a href="#updatesh">update.sh</a></li>
+<li><a href="#purpose-1">Purpose</a></li>
+<li><a href="#usage-1">Usage</a></li>
+<li><a href="#what-it-does-1">What it does</a></li>
+<li><a href="#when-to-use-1">When to use</a></li>
+<li><a href="#note-1">Note</a></li>
+<li><a href="#launchsh">launch.sh</a></li>
+<li><a href="#purpose-2">Purpose</a></li>
+<li><a href="#how-to-use">How to Use</a></li>
+<li><a href="#what-it-does-2">What it does</a></li>
+<li><a href="#note-2">Note</a></li>
+</ul>
+<hr />
+<h2 id="raspberry-pi-rak6421rak13302-native-one-command-install">Raspberry Pi + RAK6421/RAK13302 (native one-command install)</h2>
+<p>Target: Raspberry Pi 4B, Raspberry Pi OS Lite 64-bit (Debian 13 Trixie), RAK6421 HAT with RAK13302 (1 W) in slot 1, SPI, region EU_868. No Docker.</p>
+<pre><code class="language-sh">curl -fsSL https://raw.githubusercontent.com/chrishaef/Hessenbot/main/bootstrap.sh -o /tmp/hb-bootstrap.sh
+sudo bash /tmp/hb-bootstrap.sh
+</code></pre>
+<p>Review the script first if you like; it is safe to pipe (<code>curl ... | sudo bash</code>) because all prompts are read from <code>/dev/tty</code>.</p>
+<p>What happens:</p>
+<ol>
+<li><code>bootstrap.sh</code> installs git/curl, clones or fast-forwards <code>/opt/Hessenbot</code> and starts <code>script/install/wizard.sh</code>.</li>
+<li>Wizard asks: modem preset (default Europe Short Slow), node names, optional <code>HessenTest</code> channel (#2, default no), bot channels, location, web admin, antenna, antenna gain and TX power.</li>
+<li>Phase A: base packages, <code>/boot/firmware/config.txt</code> managed block (<code>dtparam=spi=on</code>, <code>dtoverlay=spi0-0cs</code>, <code>dtparam=i2c_arm=on</code>, <code>dtparam=i2c_vc=on</code>, <code>dtoverlay=i2c0</code> for HAT EEPROM detection, and the <code>i2c-dev</code> module; UART/<code>disable-bt</code> are only needed for GPS, which is not part of this version), <code>/etc/hessenbot/env</code> (0600). Reboot if needed; the install resumes automatically via <code>hessenbot-install-resume.service</code>.</li>
+<li>Phase B: <code>meshtasticd</code> from the OBS repo (<code>Debian_13</code>), the LoRa pin config <code>/etc/meshtasticd/available.d/lora-hat-rak-6421-pi-hat.yaml</code> (see below), Python 3.13 venv, <code>config.ini</code>, node channels (#0 primary, #1 "Mesh Hessen" always, #2 optional), systemd units (<code>meshtasticd</code>, <code>mesh_bot</code>), self-test.</li>
+</ol>
+<p>LoRa hardware config (RAK6421 + RAK13302, Slot 1): the installer writes the pin config from <a href="https://github.com/SMLunchen/rak6421_rpi_hat_meshtastic_1W">SMLunchen/rak6421_rpi_hat_meshtastic_1W</a> plus <code>Enable_Pins</code> and <code>TX_GAIN_LORA</code> from the official <code>lora-RAK6421-13302-slot1.yaml</code> to <code>/etc/meshtasticd/available.d/lora-hat-rak-6421-pi-hat.yaml</code> (the name meshtasticd's HAT autodetection looks for) and links it into <code>config.d</code>; the shipped copy is <code>script/install/radios.d/lora-hat-rak-6421-pi-hat.yaml</code>.</p>
+<pre><code class="language-yaml">Lora:
+  Module: sx1262
+  CS: 8
+  IRQ: 22
+  Reset: 16
+  Busy: 24
+  DIO3_TCXO_VOLTAGE: true
+  DIO2_AS_RF_SWITCH: true
+  spidev: spidev0.0
+  Enable_Pins: [12, 13]
+  TX_GAIN_LORA: [9, 9, 10, 11, 9, 8, 9, 10, 10, 10, 11, 12, 12, 12, 12, 12, 12, 12, 12, 10, 9, 8]
+</code></pre>
+<ul>
+<li><code>CS: 8</code> is required: with <code>spi0-0cs</code> there is no hardware chip select, and the stock <code>lora-RAK6421-13302-slot1.yaml</code> has CS commented out, which ends in <code>SX126x init result -2</code>. The installer therefore does not use the stock preset (an old link to it in <code>config.d</code> is moved to the backup directory).</li>
+<li><code>Enable_Pins: [12, 13]</code> is required: GPIO13 (WisBlock IO3, "ANT_SW" on the RAK13302) drives <code>CSD</code> and <code>CPS</code> of the SKY66122 front end. If it stays low, the front end is in shutdown: no LNA on receive and no PA on transmit, the radio only works through leakage (weak SNR even for close stations). <code>DIO2_AS_RF_SWITCH</code> only switches between TX and RX (<code>CTX</code>). <code>Enable_Pins</code> needs meshtasticd 2.7.20 or newer (older versions ignore the key). Earlier installer versions left it out; re-run the installer or add the line by hand and restart <code>meshtasticd</code>.</li>
+<li>Do <strong>not</strong> set <code>SX126X_MAX_POWER</code>: <code>30</code> causes <code>init result -13</code> (SPI timeout); the SX1262 itself tops out at 22 dBm.</li>
+<li>TX power: <code>TX_GAIN_LORA</code> is the official PA curve, so <code>lora.tx_power</code> is the power at the RAK13302 antenna connector (firmware lowers the SX1262 setting by the PA gain; 0-27 dBm). The antenna gain comes on top; observe the regional limits for your antenna. <em>Full gain</em> (below) is the opt-in for more.</li>
+<li><code>General.MACAddressSource</code> is written to <code>config.d/hessenbot.yaml</code> (<code>end0</code> on Raspberry Pi OS Bookworm/Trixie, <code>eth0</code> on older images) so the node id stays stable.</li>
+<li>The self-test reads <code>SX126x init result</code> from the journal (0 = ok, -2 = check CS/SPI, -13 = remove <code>SX126X_MAX_POWER</code>) and checks that GPIO13 is driven high (<code>pinctrl get 13</code> should show <code>op ... | hi</code>) and that meshtasticd is 2.7.20 or newer.</li>
+</ul>
+<p>Channels and bot: the bot serves only the channels you pick, using the existing <code>ignoreChannels</code>, <code>ignoreDefaultChannel</code> and <code>messagesChannel</code> keys. If you re-run with HessenTest off and channel #2 on the node is still named <code>HessenTest</code>, the installer disables it on the node; a channel #2 with any other name is left alone.</p>
+<p>TX safety: <code>lora.tx_enabled</code> stays <code>false</code> until you confirm an antenna is attached; the installer sets no cap of its own on <code>tx_power</code> (the firmware limits to the region maximum unless HAM mode is on). The installer reads the node back after configuring it and aborts if TX is active without a confirmed antenna; in that case it also stops <code>meshtasticd</code> automatically.</p>
+<p><strong>TX window on first configuration:</strong> the firmware switches TX on when the region is set for the first time, so the installer applies the TX gate (<code>tx_enabled=false</code>) in a second pass right after the first node restart. Until then the node can transmit briefly (for example a NodeInfo broadcast). <strong>Connect the antenna (or a 50 ohm load) to the RAK13302 before running the installer.</strong> If you answer "Antenna: no", the wizard warns and asks for confirmation (default no; unattended: <code>--accept-tx-window</code>), and it keeps <code>tx_power</code> at 1 dBm until you release TX.</p>
+<p><strong>TX power (no cap of its own):</strong> the wizard asks for <code>lora.tx_power</code> in dBm, 0 to 30, default 14; <code>max</code> selects full power (30). The installer does not clamp what you choose, but the firmware does: without HAM mode it limits the value to the region maximum (EU_868: about 27 dBm). <strong><code>0</code> does not mean off:</strong> the firmware then uses the region maximum (EU_868: 27 dBm), so <code>0</code> needs the same confirmation as values above 14 dBm. Unattended: <code>--tx-power 22</code> or <code>--tx-power max</code>. Values above 14 dBm (and 0) can exceed the EU 868 limits (depending on the sub-band 14 or 27 dBm ERP, 1-10 % duty cycle); with the PA curve (<code>TX_GAIN_LORA</code>) the value is the power at the RAK13302 antenna connector, the antenna gain comes on top. For such values the wizard shows this warning and requires confirmation (default no; declining asks again, nothing is clamped silently). With <code>--yes</code> it aborts unless you also pass <code>--accept-tx-power</code>. The antenna gain is only used in the warning. The confirmation is remembered for that exact value only (state file), so changing the value asks again. You are responsible for complying with local regulations.</p>
+<p><strong>Full gain (RAK13302, up to ~33 dBm at the connector):</strong> with the official <code>TX_GAIN_LORA</code> curve (default) <code>lora.tx_power</code> 0-27 is the power at the connector. Full gain disables the curve (<code>TX_GAIN_LORA: [0]</code>), so the firmware no longer lowers the chip power: <code>lora.tx_power</code> 1-22 is the SX1262 output in dBm and the SKY66122 PA adds about 11 dB (20 -&gt; about 31 dBm). Switch it in the web admin (Node Settings, Overview, <em>Sendeleistung</em>: field plus <em>Full gain</em> switch; the warning shows while the box is ticked), or on the Pi with <code>sudo bash /opt/Hessenbot/script/install/fullpower.sh on --accept-high-power</code> (installer: <code>--full-power --accept-high-power</code>; <code>off</code> restores the official curve, <code>status</code> shows the state). The web switch needs the root helper (a systemd path unit plus a root-owned copy of the script, because the bot service runs with <code>NoNewPrivileges</code>): the installer sets it up and <code>update.sh</code> refreshes it; on existing installs run once <code>sudo bash /opt/Hessenbot/script/install/fullpower.sh install-helper</code> (<code>uninstall-helper</code> removes it). No HAM mode (it would switch channel encryption off), no custom <code>meshtasticd</code> build. It survives <code>meshtasticd</code> updates: the marker lives in <code>/var/lib/hessenbot-install/fullpower</code>, and the systemd drop-in <code>/etc/systemd/system/meshtasticd.service.d/hessenbot-fullpower.conf</code> re-applies the curve setting to the LoRa YAML before every start. High chip/connector power is your own responsibility: what counts legally is the power actually radiated (EIRP), so antenna gain raises it and cable, connector and filter losses lower it. Only transmit into an antenna or a 50 ohm load.</p>
+<p><strong>Changing TX power later:</strong> web admin, tab <em>Node Settings</em> (<code>/node-settings</code>), section <em>Sendeleistung (LoRa)</em>. It reads and writes <code>lora.tx_power</code> on the connected node (0-27 dBm with the official curve, 0 = region maximum, not off; 1-22 dBm chip power with <em>Full gain</em>, see below); no extra confirmation for the official range, ticking <em>Full gain</em> shows its warning.</p>
+<p>To release TX later (antenna attached; use the <code>tx_power</code> from the final notes): <code>sudo /opt/Hessenbot/venv/bin/meshtastic --host localhost --set lora.tx_power 14 --set lora.tx_enabled true</code>.</p>
+<p>Re-runs: the wizard remembers your answers (<code>/var/lib/hessenbot-install/state.env</code>, no secrets). If you decline to reuse them you are asked everything again. If a reboot-resume fails, the reason is shown at the next login (<code>/etc/motd.d/50-hessenbot-install</code>). The resume unit is not retried on every boot; start the wizard again (or <code>wizard.sh --resume</code>). The unit stays until the install succeeds; follow it with <code>journalctl -u hessenbot-install-resume -f</code>. When you reuse saved answers without an antenna and the node already has stored settings, you are asked to acknowledge that before <code>meshtasticd</code> starts (skipped once the installer has verified TX off on that node).</p>
+<p>An existing node identity (<code>/var/lib/meshtasticd</code>) must be acknowledged before <code>meshtasticd</code> is started, because its old settings may transmit.</p>
+<p>Hardware: without a RAK6421 HAT EEPROM hit the wizard asks whether the hardware is a RAK6421 + RAK13302 (default no); use <code>--confirm-hardware</code> together with <code>--yes</code>. After the install, the summary lists <code>config.ini</code> overrides the installer applied (channels, web admin). In non-interactive mode set the web admin password via <code>HESSENBOT_WEB_PASSWORD</code>; otherwise use the interactive prompt. The summary prints the node ID; request MeshHessen MQTT access with it in the MQTT web admin.</p>
+<p>Options (<code>sudo bash /opt/Hessenbot/script/install/wizard.sh ...</code>):</p>
+<table>
+<thead>
+<tr>
+<th>Flag</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>--dry-run</code></td>
+<td>Print the plan, change nothing (no root needed via <code>bootstrap.sh --dry-run</code>)</td>
+</tr>
+<tr>
+<td><code>--yes</code>, <code>--non-interactive</code></td>
+<td>Accept defaults / take values from flags (<code>--preset</code>, <code>--long-name</code>, <code>--short-name</code>, <code>--hessentest</code>, <code>--bot-channels</code>, <code>--lat</code>, <code>--lon</code>, <code>--web-admin</code>, <code>--antenna</code>, <code>--antenna-gain</code>, <code>--tx-power</code>)</td>
+</tr>
+<tr>
+<td><code>--meshtasticd-channel beta\|alpha\|daily</code></td>
+<td>OBS repository channel for <code>meshtasticd</code> (default <code>beta</code>; the signing key fingerprint is pinned, a new key needs explicit confirmation)</td>
+</tr>
+<tr>
+<td><code>--install-dir DIR</code></td>
+<td>Bot install directory (default <code>/opt/Hessenbot</code>; the wizard must run from there)</td>
+</tr>
+<tr>
+<td><code>--accept-tx-power</code></td>
+<td>Unattended: confirm a <code>--tx-power</code> above 14 dBm (possible EU 868 limit violation; needed with <code>--yes</code>)</td>
+</tr>
+<tr>
+<td><code>--accept-tx-window</code></td>
+<td>Unattended: accept the short TX window without antenna and start <code>meshtasticd</code> with existing node settings (needed with <code>--yes</code> and <code>--antenna no</code>)</td>
+</tr>
+<tr>
+<td><code>--confirm-hardware</code></td>
+<td>Confirm RAK6421 + RAK13302 (Slot 1) without a HAT EEPROM hit (for <code>--yes</code>)</td>
+</tr>
+<tr>
+<td><code>--revert</code></td>
+<td>Undo changes recorded in <code>/var/lib/hessenbot-install/manifest</code> (files are moved to <code>/var/backups/hessenbot/</code>, apt packages and node identity are kept; add <code>--yes</code> to skip the confirmation)</td>
+</tr>
+<tr>
+<td><code>--resume</code>, <code>--no-reboot</code></td>
+<td>Continue after reboot / do not reboot automatically</td>
+</tr>
+<tr>
+<td><code>--skip-meshtasticd</code>, <code>--skip-node-config</code></td>
+<td>Skip those steps</td>
+</tr>
+</tbody>
+</table>
+<p><code>bootstrap.sh --legacy</code> keeps the previous venv + <code>config.ini</code> behaviour. <code>install.sh --nope</code> removes the bot after a typed <code>yes</code> confirmation and a backup tarball in <code>/var/backups/hessenbot/</code>.</p>
+<p>Log: <code>/var/log/hessenbot-install.log</code> (0600, PSKs and passwords masked). Notes: <code>/opt/Hessenbot/install_notes.txt</code>.</p>
+<h3 id="remote-clients-companion-app-meshhessen-client-meshmonitor-meshtasticd-4403">Remote clients (Companion app, MeshHessen client, MeshMonitor) -&gt; meshtasticd :4403</h3>
+<p><strong>Security first.</strong> The meshtasticd TCP API (<code>4403</code>) has <strong>no authentication and no TLS</strong>. Anyone who can reach the port can read and change the node (channel keys, config, factory reset, TX settings). Never forward it through your router and never expose it to the internet. Use LAN and/or Tailscale only.</p>
+<p>Facts (from the meshtasticd source):</p>
+<ul>
+<li>meshtasticd already listens on <code>0.0.0.0:4403</code> (IPv4 only). There is no bind-address option, so there is nothing to "fix" in <code>config.yaml</code>; the only control is a firewall. The installer does not configure a firewall, and Raspberry Pi OS ships none, so on a fresh install <code>4403</code> is reachable from your whole LAN (and over Tailscale). The Hessenbot bot itself connects via <code>localhost</code> and is unaffected by firewall rules.</li>
+<li>Optional: <code>General: APIPort: &lt;1024-65535&gt;</code> in <code>/etc/meshtasticd/config.d/*.yaml</code> moves the port (then use <code>hostname = localhost:&lt;port&gt;</code> in <code>config.ini</code>). It is not a security measure.</li>
+<li><strong>meshtasticd serves exactly one TCP API client at a time.</strong> A new connection force-closes the previous one. <code>mesh_bot</code> reconnects automatically (watchdog, about 20 to 35 s), so a Companion/MeshMonitor session and the bot will keep kicking each other off. The Meshtastic web UI of meshtasticd (<code>https://&lt;pi&gt;/</code>, port 443 by default) is a separate path and not affected by this single-client rule.</li>
+</ul>
+<p>Restrict the port with UFW (helper, never opens to the world):</p>
+<pre><code class="language-sh">sudo bash /opt/Hessenbot/script/install/remote-access.sh status
+sudo bash /opt/Hessenbot/script/install/remote-access.sh lan --enable          # own subnet, auto-detected (or: lan 192.168.1.0/24)
+sudo bash /opt/Hessenbot/script/install/remote-access.sh tailscale              # tailscale0 only
+sudo bash /opt/Hessenbot/script/install/remote-access.sh close                  # remove these rules again
+</code></pre>
+<p><code>--enable</code> switches UFW on if it is inactive and allows SSH (22/tcp) first. With UFW active everything else incoming is denied, so also allow what you use (for example the web admin: <code>sudo ufw allow from 192.168.1.0/24 to any port 5000 proto tcp</code>). Manual equivalent: <code>sudo ufw allow from 192.168.1.0/24 to any port 4403 proto tcp</code> or <code>sudo ufw allow in on tailscale0 to any port 4403 proto tcp</code>; verify with <code>ss -ltn '( sport = :4403 )'</code> and from the client (<code>meshtastic --host &lt;pi-ip&gt; --info</code>).</p>
+<p>Running several clients at once: native multi-connect is not enough. Either stop the bot while you configure (<code>sudo systemctl stop mesh_bot</code>, then <code>start</code>), or put a multiplexer in front, for example the Virtual Node of MeshMonitor (MeshMonitor is the only direct client on <code>4403</code>; Companion/MeshHessen connect to MeshMonitor's virtual-node port). Virtual nodes block admin messages by default, so settings changes then go through MeshMonitor or a direct, temporary connection.</p>
+<hr />
+<h2 id="manual-install">Manual Install</h2>
+<p>Install all required dependencies using pip:</p>
+<pre><code class="language-sh">pip install -r requirements.txt
+</code></pre>
+<p>Copy the configuration template and edit as needed:</p>
+<pre><code class="language-sh">cp config.template config.ini
+</code></pre>
+<hr />
+<h2 id="docker-installation">Docker Installation</h2>
+<p>See <a href="/script/docker/README.html">script/docker/README.md</a> for Docker-based setup instructions.<br />
+Docker is recommended for Windows or if you want an isolated environment.</p>
+<hr />
+<h2 id="requirements">Requirements</h2>
+<ul>
+<li><strong>Python 3.8 or later</strong> (Python 3.13+ supported in Docker)</li>
+<li>All dependencies are listed in <code>requirements.txt</code> and can be installed with:<br />
+<code>sh
+  pip install -r requirements.txt</code></li>
+<li>To enable emoji in the Debian/Ubuntu console:<br />
+<code>sh
+  sudo apt-get install fonts-noto-color-emoji</code></li>
+<li>For Ollama LLM support, see the prompts during <code>install.sh</code> or visit <a href="https://ollama.com">https://ollama.com</a>.</li>
+</ul>
+<hr />
+<h2 id="installsh">install.sh</h2>
+<h3 id="purpose">Purpose</h3>
+<p><code>install.sh</code> automates installation, configuration, and service setup for <strong>Hessenbot</strong>. It is designed for Linux systems (Debian/Ubuntu/Raspberry Pi and embedded devices).</p>
+<h3 id="usage">Usage</h3>
+<p>Run from the project root directory:</p>
+<pre><code class="language-sh">bash install.sh
+</code></pre>
+<p>To uninstall:</p>
+<pre><code class="language-sh">bash install.sh --nope
+</code></pre>
+<h3 id="what-it-does">What it does</h3>
+<ul>
+<li>Checks for existing installations and permissions.</li>
+<li>Optionally moves the project to <code>/opt/Hessenbot</code>.</li>
+<li>Installs Python and pip if missing (unless on embedded systems).</li>
+<li>Adds the current user (or a dedicated <code>meshbot</code> user) to necessary groups for serial and Bluetooth access.</li>
+<li>Copies and configures systemd service files for running the bot as a service.</li>
+<li>Sets up configuration files, updating latitude/longitude automatically.</li>
+<li>Offers to create and activate a Python virtual environment, or install dependencies system-wide.</li>
+<li>Installs optional components (emoji fonts, Ollama LLM) if desired.</li>
+<li>Sets permissions for log and data directories.</li>
+<li>Optionally installs and enables the bot as a systemd service.</li>
+<li>Provides post-installation notes and commands in <code>install_notes.txt</code>.</li>
+<li>Offers to reboot the system to complete setup.</li>
+</ul>
+<h3 id="when-to-use">When to use</h3>
+<ul>
+<li>For first-time installation of Hessenbot.</li>
+<li>When migrating to a new device or environment.</li>
+<li>After cloning or updating the repository to set up dependencies and services.</li>
+</ul>
+<h3 id="note">Note</h3>
+<ul>
+<li>You may be prompted for input during installation (e.g., for embedded mode, virtual environment, or optional features).</li>
+<li>Review and edit the script if you have custom requirements or are running on a non-standard system.</li>
+</ul>
+<hr />
+<h2 id="updatesh">update.sh</h2>
+<h3 id="purpose_1">Purpose</h3>
+<p><code>update.sh</code> is an update and maintenance script for <strong>Hessenbot</strong>. It automates the process of safely updating your codebase, backing up data, and merging configuration changes.</p>
+<h3 id="usage_1">Usage</h3>
+<p>Run from the project root directory:</p>
+<pre><code class="language-sh">bash update.sh
+</code></pre>
+<p>Or, after making it executable:</p>
+<pre><code class="language-sh">chmod +x update.sh
+./update.sh
+</code></pre>
+<h3 id="what-it-does_1">What it does</h3>
+<ul>
+<li>Stops running Mesh Bot services to prevent conflicts during update.</li>
+<li>Fetches and pulls the latest changes from the GitHub repository (<code>git pull --ff-only</code>, with merge fallback).</li>
+<li>Refreshes root helpers used by the Admin CP (fullpower, host poweroff/reboot, <strong>host update</strong>).</li>
+<li>Updates Python deps in <code>./venv</code> when present.</li>
+<li>Copies a custom scheduler template if not already present.</li>
+<li><strong>Config merge</strong> via <code>script/configMerge.py</code>: additively inserts missing keys/sections from <code>config.template</code> into <code>config.ini</code> (keeps all existing values/comments/custom keys; backup <code>config.ini.bak</code> / timestamped; atomic write; on error leaves <code>config.ini</code> untouched). Also writes <code>config_new.ini</code> as a reference. Skip with <code>./update.sh --no-merge</code>.</li>
+<li>Restarts enabled systemd units (<code>mesh_bot.service</code> only) and removes leftover legacy <code>mesh_bot_reporting.*</code> units if present — no full system reboot.</li>
+<li>Provides status messages and logs for troubleshooting (<code>ini_merge_log.txt</code>).</li>
+</ul>
+<h3 id="admin-cp">Admin CP</h3>
+<p>On Pi installs with systemd, the same <code>update.sh</code> can be started from the Admin overview (<strong>System → Software Update</strong>) when <code>origin/main</code> is ahead of the running checkout. The installer and <code>update.sh</code> install/refresh <code>/usr/local/sbin/hessenbot-hostupdate</code> plus a path unit so the bot process (which runs with <code>NoNewPrivileges</code>) does not have to stop itself mid-request.</p>
+<h3 id="when-to-use_1">When to use</h3>
+<ul>
+<li>To update your Mesh Bot installation to the latest version.</li>
+<li>Before making significant changes or troubleshooting.</li>
+</ul>
+<h3 id="note_1">Note</h3>
+<ul>
+<li>After a merge, check <code>ini_merge_log.txt</code> (and optionally <code>config_new.ini</code>) for added keys.</li>
+<li>Git conflicts still need a manual fix on the host.</li>
+</ul>
+<hr />
+<h2 id="launchsh">launch.sh</h2>
+<h3 id="purpose_2">Purpose</h3>
+<p><code>launch.sh</code> starts Hessenbot (or a small utility) inside the project Python virtual environment. Public statistics and dashboards are served by the <strong>Flask web portal</strong> (<code>[webAdmin]</code>), not by static HTML report scripts.</p>
+<h3 id="how-to-use">How to Use</h3>
+<p>From your project root:</p>
+<ul>
+<li>Launch Hessenbot (<code>mesh_bot.py</code>):<br />
+<code>sh
+  bash launch.sh mesh</code></li>
+<li>Add a favorite node (<code>script/addFav.py</code>):<br />
+<code>sh
+  bash launch.sh add</code></li>
+</ul>
+<h3 id="what-it-does_2">What it does</h3>
+<ul>
+<li>Ensures you are in the project directory.</li>
+<li>Copies <code>config.template</code> to <code>config.ini</code> if no config exists.</li>
+<li>Activates the Python virtual environment (<code>venv</code>).</li>
+<li>Runs the selected script, then deactivates the venv.</li>
+</ul>
+<h3 id="note_2">Note</h3>
+<ul>
+<li>Requires <code>./venv</code> in the project directory.</li>
+<li>Legacy <code>html</code> / <code>html5</code> report modes and <code>mesh_bot_reporting.timer</code> were removed; use the portal instead (<code>enabled = True</code> under <code>[webAdmin]</code>, default port 5000).</li>
+<li>On <code>./update.sh</code>, any leftover reporting systemd units are disabled and deleted.</li>
+</ul>
+<h2 id="troubleshooting">Troubleshooting</h2>
+<h3 id="permissions-issues">Permissions Issues</h3>
+<p>If you encounter errors related to file or directory permissions (e.g., "Permission denied" or services failing to start):</p>
+<ul>
+<li>Ensure you are running installation scripts with sufficient privileges (use <code>sudo</code> if needed).</li>
+<li>The <code>logs</code>, <code>data</code>, and <code>config.ini</code> files must be owned by the user running the bot (often <code>meshbot</code> or your current user).</li>
+<li>You can manually reset permissions using the provided script:</li>
+</ul>
+<p><code>sh
+  sudo bash etc/set-permissions.sh meshbot</code></p>
+<ul>
+<li>
+<p>If you moved the project directory, re-run the permissions script to update ownership.</p>
+</li>
+<li>
+<p>Do <strong>not</strong> run <code>chown -R $USER:$USER /opt/Hessenbot</code> (e.g. to make <code>git pull</code> work as your login user): <code>mesh_bot.service</code> runs as the <code>User=</code> from its unit (native installer: <code>meshbot</code>) and then fails with <code>PermissionError</code> on <code>logs/meshbot.log</code> and <code>data/*.pkl</code>, and the web admin (port 5000) does not come up. Fix it by restoring the service owner:</p>
+</li>
+</ul>
+<p><code>sh
+  SVC_USER="$(systemctl show -p User --value mesh_bot.service)"; SVC_USER="${SVC_USER:-meshbot}"
+  sudo bash /opt/Hessenbot/etc/set-permissions.sh "$SVC_USER" /opt/Hessenbot
+  sudo systemctl restart mesh_bot.service</code></p>
+<p>For git work as your login user, use <code>sudo -u meshbot git -C /opt/Hessenbot pull</code>, or give your user group access instead of changing the owner.</p>
+<ul>
+<li>For systemd service issues, check logs with:<br />
+<code>sh
+  sudo journalctl -u mesh_bot.service</code></li>
+</ul>
+<p>If problems persist, double-check that the user specified in your service files matches the owner of the project files and directories.</p></div>
+<script type="module">
+import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
+mermaid.initialize({ startOnLoad: true, theme: "dark" });
+</script></body></html>

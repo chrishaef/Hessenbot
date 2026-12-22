@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from html import escape as html_escape
-from typing import Callable, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import modules.settings as st
 
@@ -63,7 +63,7 @@ def _sections() -> List[CommandSection]:
                 ),
                 _cmd(
                     f"{p}test",
-                    "Alias für ping.",
+                    "Testantwort: Absender, Standort des Bots, MQTT/Funk mit Hops, SNR/RSSI (nur mit Messwerten).",
                     enabled=lambda: getattr(st, "ping_enabled", True),
                 ),
                 _cmd(
@@ -98,6 +98,11 @@ def _sections() -> List[CommandSection]:
                     enabled=lambda: getattr(st, "ping_enabled", True),
                 ),
                 _cmd(
+                    f"{p}trace status",
+                    "Queue/Runtime und Traces der letzten 24 h (nur Mesh-Admin).",
+                    enabled=lambda: getattr(st, "ping_enabled", True),
+                ),
+                _cmd(
                     f"{p}echo",
                     "Echo-Test: Text nach dem Befehl wird zurückgesendet.",
                     enabled=lambda: getattr(st, "enableEcho", False),
@@ -118,19 +123,19 @@ def _sections() -> List[CommandSection]:
             "Knoten & Position",
             "bi-geo-alt",
             (
-                "Standortdaten kommen aus der Meshtastic-NodeDB (GPS am Gerät) oder der regionalen Mesh-Karte. "
-                "Viele Wetter-/Standort-Befehle akzeptieren auch Ort, Koordinaten oder Maidenhead-Grid "
-                f"(z. B. <code>{p}wx Fulda</code>, <code>{p}wx 50.34 8.76</code>, <code>{p}wx JO40AA</code>).\n\n"
-                "Fehlt die Position und du gibst keinen Ort an, fragt der Bot deine Node kurz per Mesh "
-                "nach GPS (<em>Standort angefragt – kurz warten…</em>) und führt den Befehl danach "
-                "automatisch aus. Kommt keine Position: Hinweis, Ort oder Koordinaten mitzuschicken "
-                "(kein stiller Bot-Standort).\n\n"
-                f"Entfernungen: Mit GPS <code>{p}map &lt;Name&gt;</code> — Richtung und Distanz zu einem "
-                f"gespeicherten Ort. <code>{p}howfar</code> summiert die Strecke seit dem letzten Aufruf "
-                f"(<code>{p}howfar reset</code> setzt zurück).\n\n"
-                f"Orte speichern: <code>{p}map save &lt;Name&gt;</code> (privat) oder "
-                f"<code>{p}map save public &lt;Name&gt;</code>; <code>{p}map list</code> / "
-                f"<code>{p}map delete &lt;Name&gt;</code>."
+                "Die Position kommt aus der Meshtastic-NodeDB (GPS deiner Node) oder der regionalen Mesh-Karte.\n\n"
+                "Wetter- und Standort-Befehle nehmen auch einen Ort, Koordinaten oder ein Maidenhead-Grid: "
+                f"<code>{p}wx Fulda</code>, <code>{p}wx 50.34 8.76</code>, <code>{p}wx JO40AA</code>.\n\n"
+                "Ist deine Position unbekannt und du gibst keinen Ort an, fragt der Bot deine Node per Mesh nach GPS "
+                "(<em>Standort angefragt – kurz warten…</em>) und führt den Befehl danach automatisch aus. "
+                "Kommt keine Position an, bittet er dich, einen Ort oder Koordinaten mitzuschicken – "
+                "einen Bot-Standort nutzt er nicht stillschweigend.\n\n"
+                f"Entfernungen: <code>{p}map &lt;Name&gt;</code> zeigt mit GPS Richtung und Distanz zu einem "
+                f"gespeicherten Ort. <code>{p}howfar</code> summiert die Strecke seit dem letzten Aufruf, "
+                f"<code>{p}howfar reset</code> setzt sie zurück.\n\n"
+                f"Orte speichern: <code>{p}map save &lt;Name&gt;</code> (privat), "
+                f"<code>{p}map save public &lt;Name&gt;</code> (öffentlich), "
+                f"<code>{p}map list</code> und <code>{p}map delete &lt;Name&gt;</code>."
             ),
             (
                 _cmd(
@@ -207,12 +212,15 @@ def _sections() -> List[CommandSection]:
             ),
             section_enabled=lambda: getattr(st, "location_enabled", False)
             or getattr(st, "whoami_enabled", True),
+            intro_html=True,
         ),
         CommandSection(
             "Wetter & Warnungen (DE/EU)",
             "bi-cloud-lightning-rain",
-            "Wetter über Open-Meteo. Warnungen über warnung.bund.de (NINA/Katwarn/DWD). "
-            "Ohne Ort-Angabe: GPS der Node, sonst Positionsanfrage (siehe Abschnitt Knoten & Position). "
+            "Wetter über Open-Meteo. Warnungen über NINA/Katwarn (warnung.bund.de) und DWD WarnWetter. "
+            "<strong>!warning</strong> = Standort der Node bzw. optional Ort/Coords "
+            "(sonst Positionsanfrage). "
+            "<strong>!dealert</strong> = immer ganz Hessen, ohne GPS/Bot-Position. "
             "Blitzwatch: !blitzwatch (Status), !blitzwatch? (Einstellen), "
             "!blitzwatch web / set (Web-Code per DM). "
             'Ausführliche Erklärung: <a href="/mein-blitzwatch#blitzwatch">'
@@ -297,12 +305,24 @@ def _sections() -> List[CommandSection]:
                 ),
                 _cmd(
                     f"{p}warning",
-                    "Aktive NINA-Warnungen. Optional: !warning Friedberg · !warning 50.34 8.76 · !warning JO40AA",
+                    "Kompakte NINA/Katwarn/DWD-Warnungen für deinen Standort (Kreis); per DM mit Kurzdetail. "
+                    "Optional Ort/Coords/Grid: !warning Friedberg · !warning 50.34 8.76 · !warning JO40AA",
+                    enabled=lambda: getattr(st, "enableDEalerts", False),
+                ),
+                _cmd(
+                    f"{p}warning?",
+                    "Kurzhilfe zu !warning (Standort vs. Ort-Angabe).",
                     enabled=lambda: getattr(st, "enableDEalerts", False),
                 ),
                 _cmd(
                     f"{p}dealert",
-                    "Warnungen für konfigurierte Regionen (Broadcast).",
+                    "Aktive NINA/Katwarn/DWD-Warnungen für ganz Hessen (alle Kreise), "
+                    "ohne Node-GPS und ohne Bot-Position. Gleiche Titel werden zusammengefasst.",
+                    enabled=lambda: getattr(st, "enableDEalerts", False),
+                ),
+                _cmd(
+                    f"{p}dealert?",
+                    "Kurzhilfe zu !dealert (Scope: Bundesland Hessen).",
                     enabled=lambda: getattr(st, "enableDEalerts", False),
                 ),
             ),
@@ -443,6 +463,40 @@ def _sections() -> List[CommandSection]:
             section_enabled=lambda: getattr(st, "polls_enabled", False),
         ),
         CommandSection(
+            "Antenne (Reichweiten-Karte)",
+            "bi-broadcast",
+            "Trag Höhe über Grund, Gewinn, Art und Platzierung deiner Antenne ein — der Meshhessen Client "
+            "rechnet daraus, wo deine Node voraussichtlich zu hören ist. "
+            "Ändern geht <strong>nur per DM</strong> an den Bot; der Eintrag gilt für die Node, von der die "
+            "Nachricht kommt. Du schickst nur, was sich ändert. "
+            'Bequemer im Browser: <a href="/antenne">Antenne</a> (Code per <code>ant web</code>).',
+            (
+                _cmd(f"{p}ant", "Zeigt die hinterlegten Antennendaten deiner Node."),
+                _cmd(
+                    f"{p}ant h12 g5,5 o",
+                    "12 m über Grund (nicht über dem Meer), 5,5 dBi Gewinn, Outdoor. "
+                    "i = Indoor. Gewinn in dBd: g6dbd (der Bot rechnet 2,15 dazu).",
+                ),
+                _cmd(
+                    f"{p}ant w60 a270",
+                    "Richtantenne: 60° Öffnungswinkel, Hauptstrahlrichtung 270°. "
+                    "Statt Grad auch aN, aNO, aO, aSO, aS, aSW, aW, aNW.",
+                ),
+                _cmd(f"{p}ant r", "Rundstrahler (löscht Öffnungswinkel und Richtung)."),
+                _cmd(
+                    f"{p}ant z 5 m H155, Hauswand im Norden",
+                    "Zusatzinfo, immer als letztes: Kabeltyp und -länge, Antennentyp, Sichthindernisse. "
+                    "Nichts Persönliches. Allein reicht sie nicht, erst Höhe, Gewinn oder Platzierung eintragen. "
+                    "ant z- leert sie.",
+                ),
+                _cmd(f"{p}ant del", "Löscht die Antennendaten deiner Node."),
+                _cmd(f"{p}ant web", "Schickt den 5-stelligen Code für /antenne (Menü Antenne)."),
+                _cmd(f"{p}ant?", "Kurzhilfe per Funk."),
+            ),
+            section_enabled=lambda: getattr(st, "antenna_enabled", False),
+            intro_html=True,
+        ),
+        CommandSection(
             "Nachrichten & Feeds",
             "bi-newspaper",
             "",
@@ -471,7 +525,7 @@ def _sections() -> List[CommandSection]:
             (
                 _cmd(
                     f"{p}sysinfo",
-                    "Systeminfos zum Bot-Host.",
+                    "Kompakte Systeminfos (ChUtil, Host, Portal-URL).",
                     enabled=lambda: getattr(st, "sitrep_enabled", False),
                 ),
                 _cmd(
@@ -782,6 +836,101 @@ def render_blitzwatch_guide() -> str:
 """
 
 
+def _radio_channels() -> List[Dict[str, Any]]:
+    try:
+        from modules.admin_web_ops import list_radio_channels
+
+        return list_radio_channels()
+    except Exception:
+        return []
+
+
+def _channel_reply_rows(channels: List[Dict[str, Any]]) -> List[Tuple[str, str, str]]:
+    """Per channel (label, action HTML, example HTML) — mirrors mesh_bot channel handling."""
+    public_ch = int(getattr(st, "publicChannel", 0))
+    ignore_default = bool(getattr(st, "ignoreDefaultChannel", False))
+    ignored = {str(c).strip() for c in (getattr(st, "ignoreChannels", None) or []) if str(c).strip()}
+    dm_only = bool(getattr(st, "useDMForResponse", True))
+    anti_spam = bool(getattr(st, "antiSpam", True))
+    test_on = bool(getattr(st, "channel_test_enabled", False))
+    test_channels = {
+        str(c).strip() for c in (getattr(st, "channel_test_channels", None) or []) if str(c).strip()
+    }
+
+    by_num: Dict[int, str] = {}
+    for ch in channels:
+        try:
+            num = int(ch["number"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        by_num.setdefault(num, str(ch.get("label") or f"Kanal {num}").strip())
+    if test_on:
+        for t in test_channels:
+            if t.isdigit():
+                by_num.setdefault(int(t), f"Kanal {t}")
+
+    rows: List[Tuple[str, str, str]] = []
+    for num in sorted(by_num):
+        actions: List[str] = []
+        examples: List[str] = []
+        cmds_on = not (ignore_default and num == public_ch) and str(num) not in ignored
+        if cmds_on:
+            if dm_only or (num == public_ch and anti_spam):
+                actions.append("Befehle mit <strong>!</strong> &rarr; Antwort per <strong>DM</strong>")
+                examples.append("<code>!ping</code> &rarr; Antwort kommt per DM")
+            else:
+                actions.append("Befehle mit <strong>!</strong> &rarr; Antwort im <strong>Kanal</strong>")
+                examples.append("<code>!ping</code> &rarr; Antwort im Kanal")
+        if test_on and str(num) in test_channels:
+            mode, emoji, hops, mqtt_emoji = st.channel_test_mode(num)
+            if mode == "react":
+                funk = html_escape(emoji or st.CHANNEL_TEST_DEFAULT_EMOJI)
+                mqtt = html_escape(mqtt_emoji or st.CHANNEL_TEST_DEFAULT_MQTT_EMOJI)
+                hop_txt = " + Hop-Zahl" if hops else ""
+                actions.append("„test“ &rarr; nur <strong>Emoji-Reaktion</strong>")
+                examples.append(
+                    f"<code>test</code> &rarr; {funk} (Funk) / {mqtt} (MQTT){hop_txt}"
+                )
+            else:
+                actions.append("„test“ &rarr; <strong>Langantwort</strong> im Kanal")
+                examples.append("<code>test</code> &rarr; Antwort mit Signaldaten (SNR/RSSI, Hops)")
+        if not actions:
+            actions.append('<span class="text-muted">nicht überwacht</span>')
+            examples.append('<span class="text-muted">keine Antwort</span>')
+        label = html_escape(by_num[num])
+        rows.append((f"<strong>{label}</strong>", "<br>".join(actions), "<br>".join(examples)))
+    return rows
+
+
+def _render_reply_overview(channels: Optional[List[Dict[str, Any]]] = None) -> str:
+    """'Wo antwortet der Bot?' table for the top of /befehle."""
+    if channels is None:
+        channels = _radio_channels()
+    rows = [
+        (
+            "<strong>Direktnachricht (DM)</strong>",
+            "Befehle mit oder ohne <strong>!</strong> &rarr; Antwort per <strong>DM</strong>",
+            "<code>ping</code> an den Bot &rarr; Antwort per DM",
+        )
+    ]
+    rows.extend(_channel_reply_rows(channels))
+    body = "".join(
+        f'<tr><td class="cmd-help-cmd">{a}</td><td>{b}</td><td class="cmd-help-example">{c}</td></tr>'
+        for a, b, c in rows
+    )
+    return f"""
+<div class="cmd-help-reply mt-3">
+  <h2 class="h6 text-success mb-2"><i class="bi bi-reply me-1"></i>Wo antwortet der Bot?</h2>
+  <div class="table-responsive">
+    <table class="table table-sm cmd-help-table mb-0">
+      <thead><tr><th>Kanal</th><th>Was der Bot tut</th><th>Beispiel</th></tr></thead>
+      <tbody>{body}</tbody>
+    </table>
+  </div>
+</div>
+"""
+
+
 def render_commands_page_body() -> str:
     """HTML body (inside portal wrapper) for /befehle."""
     p = html_escape(_prefix())
@@ -791,8 +940,7 @@ def render_commands_page_body() -> str:
         usage = (
             "Im <strong>Kanal</strong> Befehle mit <strong>!</strong> am Anfang, z. B. <code>!ping</code>. "
             "Per <strong>DM</strong> reicht der Befehl als erstes Wort auch ohne <code>!</code> "
-            "(z. B. <code>ping</code>). "
-            "Nur Nachrichten, die mit einem bekannten Befehl beginnen, werden verarbeitet."
+            "(z. B. <code>ping</code>)."
         )
     elif bang:
         usage = (
@@ -809,6 +957,7 @@ def render_commands_page_body() -> str:
   <p class="text-muted mb-0">{usage}
     Mehr zum Bot: <a href="https://github.com/chrishaef/Hessenbot" target="_blank" rel="noopener noreferrer"><i class="bi bi-github"></i> GitHub</a>.
   </p>
+  {_render_reply_overview()}
 </div>
 """
 
@@ -827,10 +976,15 @@ def render_commands_page_body() -> str:
         icon = html_escape(section.icon)
         sec_intro = ""
         if section.intro:
-            intro_body = (
-                section.intro if section.intro_html else html_escape(section.intro)
+            paragraphs = [x.strip() for x in section.intro.split("\n\n") if x.strip()]
+            sec_intro = (
+                '<div class="cmd-help-section-intro text-muted small mb-3">'
+                + "".join(
+                    f'<p class="mb-2">{x if section.intro_html else html_escape(x)}</p>'
+                    for x in paragraphs
+                )
+                + "</div>"
             )
-            sec_intro = f'<p class="text-muted small mb-3">{intro_body}</p>'
         btn_cls = "" if expanded else " collapsed"
         show_cls = " show" if expanded else ""
         parts.append(

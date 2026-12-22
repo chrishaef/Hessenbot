@@ -222,6 +222,70 @@ class TestBot(unittest.TestCase):
             self.assertIsNone(err)
             self.assertEqual(num, 99)
 
+    def test_message_transport_from_meshbot_and_messages_log(self):
+        import os
+        import tempfile
+        from modules.admin_mesh_chat import collect_messages
+        from modules.web_dashboard import (
+            format_message_transport_badge,
+            split_rx_via_token,
+        )
+
+        cleaned, via = split_rx_via_token(
+            "ReceivedChannel: hi From: Chris Via:MQTT"
+        )
+        self.assertEqual(via, "mqtt")
+        self.assertEqual(cleaned, "ReceivedChannel: hi From: Chris")
+        cleaned, via = split_rx_via_token("Received DM: !ping From: Pete Via:Funk")
+        self.assertEqual(via, "radio")
+        self.assertNotIn("Via:", cleaned)
+        cleaned, via = split_rx_via_token("ReceivedChannel: hi From: Ada Via:Funk+MQTT")
+        self.assertEqual(via, "radio+mqtt")
+        self.assertNotIn("Via:", cleaned)
+        self.assertEqual(split_rx_via_token("no token here")[1], None)
+        mqtt_badge = format_message_transport_badge("mqtt")
+        radio_badge = format_message_transport_badge("radio")
+        both_badge = format_message_transport_badge("radio+mqtt")
+        self.assertIn("mqtt-logo", mqtt_badge)
+        self.assertNotIn("lora-logo", mqtt_badge)
+        self.assertIn("lora-logo", radio_badge)
+        self.assertNotIn("mqtt-logo", radio_badge)
+        self.assertIn("lora-logo", both_badge)
+        self.assertIn("mqtt-logo", both_badge)
+        self.assertIn("mesh-via-logos", both_badge)
+        self.assertEqual(format_message_transport_badge(None), "")
+
+        mesh = (
+            "2026-06-02 10:00:00,100 |     INFO | Device:1 Channel:1|Mesh Hessen "
+            "Ignoring Message: hallo mqtt From: Alice Via:MQTT\n"
+            "2026-06-02 10:00:01,100 |     INFO | Device:1 Channel:0 "
+            "Received DM: !ping From: Bob Via:Funk\n"
+            "2026-06-02 10:00:02,100 |     INFO | Device:1 Channel:1|Mesh Hessen "
+            "Ignoring Message: alt ohne via From: Carol\n"
+            "2026-06-02 10:00:03,100 |     INFO | Device:1 Channel:1|Mesh Hessen "
+            "Ignoring Message: bridged From: Dana Via:Funk+MQTT\n"
+        )
+        msglog = (
+            "2026-06-02 10:00:00,150 | Device:1 Channel:1|Mesh Hessen | "
+            "Alice | hallo mqtt Via:MQTT\n"
+        )
+        with tempfile.TemporaryDirectory() as td:
+            with open(os.path.join(td, "meshbot.log"), "w", encoding="utf-8") as f:
+                f.write(mesh)
+            with open(os.path.join(td, "messages.log"), "w", encoding="utf-8") as f:
+                f.write(msglog)
+            ch_msgs, err = collect_messages(td, kind="channel", channel=1, limit=20)
+            dm_msgs, err_dm = collect_messages(td, kind="dm", limit=20)
+        self.assertIsNone(err)
+        self.assertIsNone(err_dm)
+        by_text = {m.get("text"): m for m in ch_msgs}
+        self.assertEqual(by_text["hallo mqtt"].get("transport"), "mqtt")
+        self.assertIsNone(by_text["alt ohne via"].get("transport"))
+        self.assertEqual(by_text["bridged"].get("transport"), "radio+mqtt")
+        self.assertEqual(len(dm_msgs), 1)
+        self.assertEqual(dm_msgs[0].get("text"), "!ping")
+        self.assertEqual(dm_msgs[0].get("transport"), "radio")
+
     def test_channel_feed_orders_in_before_out_same_second(self):
         import os
         import tempfile
@@ -404,8 +468,10 @@ class TestBot(unittest.TestCase):
         outgoing = [m for m in merged if m.get("dir") == "out"]
         self.assertEqual(len(outgoing), 1)
         self.assertEqual(outgoing[0].get("source"), "web")
-        # Peer identity must stay the remote node, not Web-Admin
+        # Peer identity must stay the remote node, not the web sender label
         self.assertNotEqual(outgoing[0].get("short"), "Web-Admin")
+        self.assertNotEqual(outgoing[0].get("short"), "Hessenbot")
+        self.assertEqual(outgoing[0].get("short"), "Chris")
         with _RING_LOCK:
             _RING.clear()
 
@@ -442,15 +508,15 @@ class TestBot(unittest.TestCase):
                 "channel_label": "Mesh Hessen",
                 "device": 1,
                 "text": "Hallo vom Admin Panel",
-                "short": "Web-Admin",
-                "long": "Hessenbot Web-Admin",
+                "short": "Hessenbot",
+                "long": "Hessenbot",
                 "source": "web",
             }
         )
         merged = _merge_events(msgs, [])
         outgoing = [m for m in merged if m.get("dir") == "out"]
         self.assertEqual(len(outgoing), 1)
-        self.assertEqual(outgoing[0].get("short"), "Web-Admin")
+        self.assertEqual(outgoing[0].get("short"), "Hessenbot")
         self.assertEqual(outgoing[0].get("source"), "web")
         with _RING_LOCK:
             _RING.clear()

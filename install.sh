@@ -3,20 +3,66 @@
 # to uninstall, run with --nope
 
 NOPE=0
+LEGACY=0
+ASSUME_YES=0
 cd "$(dirname "$0")"
 program_path=$(pwd)
 
 for arg in "$@"; do
-    if [[ "$arg" == "--nope" ]]; then
-        NOPE=1
-    fi
+    case "$arg" in
+        --nope) NOPE=1 ;;
+        --legacy) LEGACY=1 ;;
+        --yes|-y) ASSUME_YES=1 ;;
+    esac
 done
+
+# confirm_tty "question": reads from /dev/tty; returns 0 only for an explicit "yes"
+confirm_tty() {
+    local answer=""
+    if [[ $ASSUME_YES -eq 1 ]]; then
+        return 0
+    fi
+    if ! { : </dev/tty; } 2>/dev/null; then
+        echo "No terminal available for confirmation. Re-run with --yes to skip questions."
+        return 1
+    fi
+    printf '%s (type "yes" to continue): ' "$1" >/dev/tty
+    IFS= read -r answer </dev/tty || answer=""
+    [[ "$answer" == "yes" ]]
+}
 
 if [[ $NOPE -eq 1 ]]; then
     echo "----------------------------------------------"
     echo "Uninstalling Hessenbot ..."
     echo "----------------------------------------------"
-    
+    echo "This stops and removes the mesh_bot services, the 'meshbot' user and $program_path"
+    echo "(including config.ini and data/). meshtasticd, /etc/hessenbot and /var/lib/meshtasticd are NOT touched."
+    if ! confirm_tty "Really uninstall Hessenbot?"; then
+        echo "Aborted. Nothing was changed."
+        exit 1
+    fi
+    if ! confirm_tty "Last chance: config.ini and data/ are archived first. Continue?"; then
+        echo "Aborted. Nothing was changed."
+        exit 1
+    fi
+
+    backup_dir="/var/backups/hessenbot"
+    backup_file="$backup_dir/hessenbot-uninstall-$(date +%Y%m%d-%H%M%S).tar.gz"
+    sudo mkdir -p "$backup_dir"
+    sudo chmod 700 "$backup_dir"
+    backup_items=()
+    for item in config.ini data modules/custom_scheduler.py; do
+        [[ -e "$program_path/$item" ]] && backup_items+=("$item")
+    done
+    if [[ ${#backup_items[@]} -gt 0 ]]; then
+        if ! sudo tar czf "$backup_file" -C "$program_path" "${backup_items[@]}"; then
+            echo "Backup failed; aborting uninstall (nothing removed)."
+            exit 1
+        fi
+        sudo chmod 600 "$backup_file"
+        echo "Backup written to $backup_file"
+    fi
+
     sudo systemctl stop mesh_bot || true
     sudo systemctl disable mesh_bot || true
 
@@ -72,6 +118,24 @@ fi
 
 # install.sh — Hessenbot installer
 # Thanks for using Hessenbot!
+
+# Raspberry Pi 4 (+ RAK6421/RAK13302): hand over to the native wizard unless --legacy is given.
+pi_model=$(tr -d '\0' </proc/device-tree/model 2>/dev/null || true)
+if [[ $LEGACY -eq 0 ]]; then
+    echo "Hint: the one-command installer for Raspberry Pi 4 + RAK6421/RAK13302 is bootstrap.sh (see INSTALL.md)."
+    if [[ "$pi_model" == *"Raspberry Pi 4"* && "$program_path" == "/opt/Hessenbot" && -f script/install/wizard.sh ]]; then
+        echo "Raspberry Pi 4 detected - starting the new installer (use --legacy for the old flow)."
+        passthrough=()
+        for arg in "$@"; do
+            [[ "$arg" == "--legacy" ]] || passthrough+=("$arg")
+        done
+        if [[ ${EUID:-$(id -u)} -eq 0 ]]; then
+            exec bash script/install/wizard.sh "${passthrough[@]}"
+        else
+            exec sudo bash script/install/wizard.sh "${passthrough[@]}"
+        fi
+    fi
+fi
 echo "=============================================="
 echo "        Hessenbot Automated Installer         "
 echo "=============================================="
@@ -113,6 +177,11 @@ if ! command -v curl &> /dev/null
 then
     printf "curl not found, trying 'apt-get install curl'\n"
     sudo apt-get install curl
+fi
+if ! command -v sqlite3 &> /dev/null
+then
+    printf "sqlite3 not found, trying 'apt-get install sqlite3'\n"
+    sudo apt-get install sqlite3
 fi
 
 # check if we are in /opt/Hessenbot
@@ -188,12 +257,10 @@ mkdir -p "$program_path/data"
 
 # copy service files
 cp etc/mesh_bot.tmp etc/mesh_bot.service
-cp etc/mesh_bot_reporting.tmp etc/mesh_bot_reporting.service
 
 # set the correct path in the service file
 replace="s|/dir/|$program_path/|g"
 sed -i "$replace" etc/mesh_bot.service
-sed -i "$replace" etc/mesh_bot_reporting.service
 
 # copy modules/custom_scheduler.py template if it does not exist
 if [[ ! -f modules/custom_scheduler.py ]]; then
@@ -326,13 +393,9 @@ echo "----------------------------------------------"
 # set the correct user in the service file
 replace="s|User=pi|User=$bot_user|g"
 sed -i "$replace" etc/mesh_bot.service
-sed -i "$replace" etc/mesh_bot_reporting.service
-sed -i "$replace" etc/mesh_bot_reporting.timer
 # set the correct group in the service file
 replace="s|Group=pi|Group=$bot_user|g"
 sed -i "$replace" etc/mesh_bot.service
-sed -i "$replace" etc/mesh_bot_reporting.service
-sed -i "$replace" etc/mesh_bot_reporting.timer
 printf "\n service files updated\n"
 
 # add user to groups for serial access
@@ -365,17 +428,16 @@ if [[ $(echo "${bot}" | grep -i "^m") ]]; then
     service="mesh_bot"
 fi
 
-# install mesh_bot_reporting timer to run daily at 4:20 am
+# Remove legacy static HTML report timer if an older install left it behind
 echo ""
-echo "Installing mesh_bot_reporting.timer to run mesh_bot_reporting daily at 4:20 am..."
-sudo cp etc/mesh_bot_reporting.service /etc/systemd/system/
-sudo cp etc/mesh_bot_reporting.timer /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo systemctl enable mesh_bot_reporting.timer
-sudo systemctl start mesh_bot_reporting.timer
-echo "mesh_bot_reporting.timer installed and enabled"
-echo "Check timer status with: systemctl status mesh_bot_reporting.timer"
-echo "List all timers with: systemctl list-timers"
+echo "Cleaning up legacy mesh_bot_reporting units (if present)..."
+sudo systemctl disable --now mesh_bot_reporting.timer 2>/dev/null || true
+sudo systemctl disable --now mesh_bot_reporting.service 2>/dev/null || true
+sudo rm -f /etc/systemd/system/mesh_bot_reporting.service /etc/systemd/system/mesh_bot_reporting.timer \
+    /etc/systemd/system/timers.target.wants/mesh_bot_reporting.timer
+sudo systemctl daemon-reload || true
+sudo systemctl reset-failed mesh_bot_reporting.timer mesh_bot_reporting.service 2>/dev/null || true
+echo "Public stats: enable [webAdmin] and open the Flask portal (default :5000)."
 echo ""
 
 echo "----------------------------------------------"
@@ -442,15 +504,9 @@ if [[ $(echo "${embedded}" | grep -i "^n") ]]; then
     printf "sudo systemctl stop %s.service\n" "$service" >> install_notes.txt
     printf "sudo systemctl disable %s.service\n" "$service" >> install_notes.txt
     printf "sudo systemctl disable %s.service\n" "$service" >> install_notes.txt
-    printf "\n older chron statment to run the report generator hourly:\n" >> install_notes.txt
-    #printf "0 * * * * /usr/bin/python3 $program_path/etc/report_generator5.py" >> install_notes.txt
-    #printf "  to edit crontab run 'crontab -e'\n" >> install_notes.txt
-    printf "\nmesh_bot_reporting.timer installed to run daily at 4:20 am\n" >> install_notes.txt
-    printf "Check timer status: systemctl status mesh_bot_reporting.timer\n" >> install_notes.txt
-    printf "List all timers: systemctl list-timers\n" >> install_notes.txt
-    printf "View timer logs: journalctl -u mesh_bot_reporting.timer\n" >> install_notes.txt
+    printf "\nPublic statistics: Flask portal ([webAdmin] enabled = True), default http://<host>:5000/\n" >> install_notes.txt
     printf "*** Stay Up to date using 'bash update.sh' ***\n" >> install_notes.txt
-    printf "sudo ./update.sh && sudo -u meshbot ./launch.sh mesh_bot.py\n" >> install_notes.txt
+    printf "sudo ./update.sh\n" >> install_notes.txt
     
     if [[ $(echo "${venv}" | grep -i "^y") ]]; then
         printf "\nFor running on venv, virtual launch bot with './launch.sh mesh' in path $program_path\n" >> install_notes.txt
@@ -478,14 +534,9 @@ else
     printf "sudo journalctl -u %s.service\n" "$service" >> install_notes.txt
     printf "sudo systemctl stop %s.service\n" "$service" >> install_notes.txt
     printf "sudo systemctl disable %s.service\n" "$service" >> install_notes.txt
-    printf "older crontab to run the report generator hourly:" >> install_notes.txt
-    #printf "0 * * * * /usr/bin/python3 $program_path/etc/report_generator5.py" >> install_notes.txt
-    #printf "  to edit crontab run 'crontab -e'" >> install_notes.txt
-    printf "\nmesh_bot_reporting.timer installed to run daily at 4:20 am\n" >> install_notes.txt
-    printf "Check timer status: systemctl status mesh_bot_reporting.timer\n" >> install_notes.txt
-    printf "List all timers: systemctl list-timers\n" >> install_notes.txt
+    printf "\nPublic statistics: Flask portal ([webAdmin] enabled = True), default http://<host>:5000/\n" >> install_notes.txt
     printf "*** Stay Up to date using 'bash update.sh' ***\n" >> install_notes.txt
-    printf "sudo ./update.sh && sudo -u meshbot ./launch.sh mesh_bot.py\n" >> install_notes.txt
+    printf "sudo ./update.sh\n" >> install_notes.txt
 fi
 
 echo "----------------------------------------------"

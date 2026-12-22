@@ -10,7 +10,7 @@ import re
 import threading
 import glob
 from collections import deque
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
 from modules.web_dashboard import (
@@ -19,11 +19,23 @@ from modules.web_dashboard import (
     _strip_ansi,
     _strip_realm_text_prefix,
     _tail_lines,
+    split_rx_via_token,
 )
 
 _RING: deque = deque(maxlen=300)
 _RING_LOCK = threading.Lock()
 _SEND_LOCK = threading.Lock()
+
+# Absender-Label für Web/Admin-Kanalaussungen (kurz halten).
+_WEB_SENDER_SHORT = "Hessenbot"
+# Ältere optimistic/Ring-Einträge und UI-Erkennung.
+_WEB_SENDER_SHORT_LEGACY = frozenset(
+    {
+        "Web-Admin",
+        "Hessenbot Web-Admin",
+        "Hessenbot (Meshhessen Web-Admin)",
+    }
+)
 
 _SEND_DM_TEXT_RE = re.compile(r"Sending DM:\s*(.+?)\s+To:")
 _RECV_DM_TEXT_RE = re.compile(r"(?:Received|Ignoring) DM:\s*(.+?)\s+From:")
@@ -183,10 +195,16 @@ def _outgoing_channel_fingerprints(ev: Dict[str, Any]) -> List[str]:
     return ["|".join(("ch-out", bucket, device, str(ch), text[:160]))]
 
 
+def _is_legacy_web_sender_label(value: Any) -> bool:
+    s = str(value or "").strip()
+    return bool(s) and s in _WEB_SENDER_SHORT_LEGACY
+
+
 def _is_web_admin_send(ev: Dict[str, Any]) -> bool:
-    return ev.get("source") == "web" or (
-        ev.get("kind") != "dm" and ev.get("short") == "Web-Admin"
-    )
+    if ev.get("source") == "web":
+        return True
+    # Legacy channel outs stored short="Web-Admin" without source=web.
+    return ev.get("kind") != "dm" and _is_legacy_web_sender_label(ev.get("short"))
 
 
 def _dest_peer_fields(dest_node: int, interface: int) -> Dict[str, str]:
@@ -336,6 +354,7 @@ def _parse_meshbot_line(
 ) -> Optional[Dict[str, Any]]:
     from modules.web_dashboard import _parse_channel_from_log
 
+    plain, transport = split_rx_via_token(plain)
     dev_m = re.search(r"Device:(\d+)", plain)
     device = int(dev_m.group(1)) if dev_m else 1
     channel, channel_label = _parse_channel_from_log(plain, device)
@@ -347,6 +366,8 @@ def _parse_meshbot_line(
         "channel_label": channel_label,
         "text": "",
     }
+    if transport:
+        base["transport"] = transport
 
     ns = re.search(r"NodeID:(\d+)\s+ShortName:(\S+)", plain)
     if ns:
@@ -358,6 +379,10 @@ def _parse_meshbot_line(
         peer = _peer_from_log_label(nodes, to_label) if to_label else {}
         text_m = _SEND_DM_TEXT_RE.search(plain)
         text = text_m.group(1).strip() if text_m else ""
+        # BBS deliveries are already shown once via bbs_dm_record_ui_message
+        # (full wire Mail/From/ACK text). Skip the duplicate mesh log line.
+        if text.startswith("Mail:") and " From:" in text:
+            return None
         return _bot_event({**base, "dir": "out", "kind": "dm", "text": text, **peer})
 
     if "SendingChannel:" in plain or "Sending Multi-Chunk Message:" in plain:
@@ -437,18 +462,23 @@ def _merge_events(
             elif (
                 field in ("short", "long")
                 and existing.get("kind") == "dm"
-                and cur_val == "Web-Admin"
-                and ev_val != "Web-Admin"
+                and _is_legacy_web_sender_label(cur_val)
+                and not _is_legacy_web_sender_label(ev_val)
+                and str(ev_val).strip() != _WEB_SENDER_SHORT
             ):
                 # Repair older optimistic rows that stored sender as peer
                 existing[field] = ev_val
+        if ev.get("transport") and not existing.get("transport"):
+            existing["transport"] = ev["transport"]
         if _is_web_admin_send(ev):
             existing["source"] = "web"
-            # DM short/long = remote peer; do not overwrite with sender "Web-Admin"
+            # DM short/long = remote peer; do not overwrite with sender label
             if existing.get("kind") != "dm" and ev.get("kind") != "dm":
-                existing["short"] = "Web-Admin"
+                existing["short"] = _WEB_SENDER_SHORT
                 if ev.get("long"):
                     existing["long"] = ev["long"]
+                elif _is_legacy_web_sender_label(existing.get("long")):
+                    existing["long"] = _WEB_SENDER_SHORT
         elif not _is_web_admin_send(existing) and existing.get("source") == "web" and ev.get("source") == "bot":
             existing["source"] = "bot"
         if (
@@ -551,39 +581,104 @@ def load_public_channel_toplist(
     return list(reversed(filtered[-limit:]))
 
 
+# TimedRotatingFileHandler (when=midnight): live file is ``meshbot.log`` /
+# ``messages.log``; after roll the previous day is ``meshbot.log.YYYY-MM-DD``.
+# Optional ``.<pid>`` suffix comes from older update.sh aside copies.
+_ROTATED_LOG_RE = re.compile(
+    r"^(?P<stem>.+\.log)\.(?P<date>\d{4}-\d{2}-\d{2})(?:\.(?P<pid>\d+))?$"
+)
+
+
 def _resolve_rotated_log_paths(
     log_dir: str, basename: str, *, max_backups: int = 1
 ) -> List[str]:
-    """Current log plus the most recent rotated backup (midnight rotation)."""
+    """Always pair the live log with yesterday's rotation when present.
+
+    Live: ``{basename}`` (meshbot.log / messages.log / …).
+    Vortag: ``{basename}.YYYY-MM-DD`` (TimedRotatingFileHandler midnight).
+    Also scans ``logs/.local_backup/`` for aside copies left by older update.sh.
+
+    Goal: enough material for a rolling ~24h window (heute + gestern).
+    """
     base = os.path.realpath(log_dir)
     paths: List[str] = []
     primary = os.path.join(base, basename)
     if os.path.isfile(primary):
         paths.append(primary)
-    backups = sorted(
-        (p for p in glob.glob(os.path.join(base, f"{basename}.*")) if os.path.isfile(p)),
-        key=os.path.getmtime,
-        reverse=True,
-    )
-    for path in backups[:max_backups]:
+
+    # date -> (prefer_live_dir, mtime, path)
+    by_date: Dict[str, Tuple[int, float, str]] = {}
+    for pattern_dir in (base, os.path.join(base, ".local_backup")):
+        in_live_dir = 1 if pattern_dir == base else 0
+        for path in glob.glob(os.path.join(pattern_dir, f"{basename}.*")):
+            if not os.path.isfile(path):
+                continue
+            m = _ROTATED_LOG_RE.match(os.path.basename(path))
+            if not m or m.group("stem") != basename:
+                continue
+            date = m.group("date")
+            try:
+                mtime = os.path.getmtime(path)
+            except OSError:
+                continue
+            rank = (in_live_dir, mtime, path)
+            prev = by_date.get(date)
+            if prev is None or rank[:2] > prev[:2]:
+                by_date[date] = rank
+
+    if not by_date or max_backups <= 0:
+        return paths
+
+    yesterday = (datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d")
+    chosen_dates: List[str] = []
+    if yesterday in by_date:
+        chosen_dates.append(yesterday)
+    for date in sorted(by_date.keys(), reverse=True):
+        if date in chosen_dates:
+            continue
+        chosen_dates.append(date)
+        if len(chosen_dates) >= int(max_backups):
+            break
+
+    for date in chosen_dates[: int(max_backups)]:
+        path = by_date[date][2]
         if path not in paths:
             paths.append(path)
     return paths
 
 
 def _tail_merged_log_paths(paths: List[str], max_lines: int) -> List[str]:
-    """Tail lines from rotated logs in chronological order (oldest file first)."""
+    """Sample live + Vortag with a fair line budget, then keep the last ~24h.
+
+    Each file gets ``max_lines // n`` lines so a huge DEBUG day-file cannot
+    starve yesterday. Results are sorted by log timestamp; lines older than
+    24h are dropped when a timestamp is parseable.
+    """
     if not paths:
         return []
+    max_lines = max(1, int(max_lines))
     if len(paths) == 1:
         return _tail_lines(paths[0], max_lines)
-    per_file = max(max_lines // len(paths), 400)
-    merged: List[str] = []
-    for path in reversed(paths):
-        merged.extend(_tail_lines(path, per_file))
-    if len(merged) > max_lines:
-        merged = merged[-max_lines:]
-    return merged
+
+    per = max(max_lines // len(paths), 1)
+    bucket: List[str] = []
+    for path in paths:
+        bucket.extend(_tail_lines(path, per))
+
+    from modules.web_dashboard import STATS_WINDOW_HOURS
+
+    cutoff = datetime.now() - timedelta(hours=STATS_WINDOW_HOURS)
+    stamped: List[Tuple[datetime, str]] = []
+    for line in bucket:
+        ts = _parse_ts(line)
+        if ts is not None and ts < cutoff:
+            continue
+        stamped.append((ts or datetime.min, line))
+    stamped.sort(key=lambda item: item[0])
+    lines = [ln for _, ln in stamped]
+    if len(lines) > max_lines:
+        lines = lines[-max_lines:]
+    return lines
 
 
 def _parse_meshbot_tail(
@@ -797,6 +892,7 @@ def send_mesh_message(
     channel: int,
     interface: int,
     dest_node: int = 0,
+    alert_bell: bool = False,
 ) -> Tuple[bool, str]:
     text = (text or "").strip()
     if not text:
@@ -810,7 +906,10 @@ def send_mesh_message(
     if interface not in ifaces:
         return False, f"Interface {interface} ist nicht verbunden."
 
+    from modules.mesh_alert import with_mesh_alert_bell
     import modules.system as sm
+
+    text = with_mesh_alert_bell(text, alert_bell)
 
     if dest_node:
         try:
@@ -843,8 +942,8 @@ def send_mesh_message(
             optimistic.update(
                 {
                     "id": "",
-                    "short": "Web-Admin",
-                    "long": "Hessenbot Web-Admin",
+                    "short": _WEB_SENDER_SHORT,
+                    "long": _WEB_SENDER_SHORT,
                 }
             )
         record_optimistic(optimistic)
@@ -861,9 +960,13 @@ def peer_label(entry: Dict[str, Any]) -> str:
     if (
         entry.get("dir") == "out"
         and entry.get("kind") != "dm"
-        and (short == "Web-Admin" or entry.get("source") == "web")
+        and (
+            entry.get("source") == "web"
+            or _is_legacy_web_sender_label(short)
+            or short == _WEB_SENDER_SHORT
+        )
     ):
-        return "Web-Admin"
+        return _WEB_SENDER_SHORT
     if short and long_name and short != long_name:
         return f"{short} · {long_name}"
     if long_name:

@@ -111,6 +111,8 @@ BEHAVIOR: Dict[TooltipKey, str] = {
     ("bbs", "bbsDmAckMaxAttempts"): "Maximale Zustellversuche für ACK-pflichtige BBS-DMs (Default 5).",
     ("bbs", "bbsDmAckExpireSeconds"): "Nach so vielen Sekunden ohne Nutzer-ACK gilt die DM als abgelaufen (Default 7200 = 2 h).",
     ("bbs", "bbsDmNotifySender"): "True: Absender erhält Status-DMs (eingereiht, Versuch, Node-Empfang, Nutzer-ACK, Ablauf).",
+    ("bbs", "bbsGroupDmMaxRecipients"): "Maximale Empfängerzahl einer Group-DM (Default 20).",
+    ("bbs", "bbsGroupDmSendGapSeconds"): "Pause in Sekunden zwischen den Einzelzustellungen einer Group-DM (Default 5).",
     # ── polls ──
     ("polls", "enabled"): "True: Umfragen mit !poll im Mesh; Ergebnis im Admin unter Umfragen.",
     ("polls", "max_options"): "Maximal so viele Antwortoptionen pro Umfrage.",
@@ -144,9 +146,9 @@ BEHAVIOR: Dict[TooltipKey, str] = {
     ("location", "blitzRadiusKm"): "Umkreis in km um deinen Standort für Live-Blitz-Zählung.",
     ("location", "blitzortungUser"): "Optional: Login von blitzortung.org — sonst nur DMI-Daten.",
     ("location", "blitzortungPassword"): "Passwort zu blitzortungUser; nur lokal in config.ini.",
-    ("location", "enableDEalerts"): "True: !warning und !dealert (NINA/Katwarn/DWD) sind verfügbar.",
-    ("location", "deAlertAutoBroadcast"): "False: Warnungen nur auf Anfrage. True: Bot sendet aktiv in Kanäle.",
-    ("location", "myRegionalKeysDE"): "Regionen für !dealert und Hintergrund-Abfrage (ARS, kommagetrennt).",
+    ("location", "enableDEalerts"): "True: !warning (Standort) und !dealert (ganz Hessen) mit NINA/Katwarn/DWD.",
+    ("location", "deAlertAutoBroadcast"): "False: nur auf Anfrage. True: Hessen-Zusammenfassung periodisch in Kanäle.",
+    ("location", "myRegionalKeysDE"): "Derzeit ungenutzt: !dealert gilt fest für ganz Hessen. !warning nutzt GPS/Ort.",
     ("location", "eAlertBroadcastCh"): "Zusätzliche Kanäle für automatische DE-Warnungen; leer = keine Extra-Kanäle.",
     ("location", "alertDuration"): "Minuten zwischen automatischen NINA-Abfragen im Hintergrund.",
     # ── checklist, inventory, qrz, repeater ──
@@ -175,15 +177,15 @@ BEHAVIOR: Dict[TooltipKey, str] = {
     ("motdBroadcast", "enabled"): "True: MOTD wird automatisch in einen Kanal gesendet (unabhängig vom Scheduler).",
     ("motdBroadcast", "interface"): "Radio für automatischen MOTD-Versand.",
     ("motdBroadcast", "channel"): "Kanal für automatischen MOTD-Versand.",
-    ("motdBroadcast", "mode"): "Rhythmus: day, hour, min oder Wochentag mon…sun.",
+    ("motdBroadcast", "mode"): "Rhythmus: day, hour, min oder Wochentag mon…sun (wie News-Versand).",
     ("motdBroadcast", "interval"): "Alle N Tage/Stunden/Minuten je nach mode.",
-    ("motdBroadcast", "time"): "Uhrzeit für tägliche/Wochentags-Sendung.",
-    ("newsBroadcast", "enabled"): "True: Inhalt von news.txt wird periodisch in einen Kanal gesendet.",
-    ("newsBroadcast", "interface"): "Radio für News-Broadcast.",
-    ("newsBroadcast", "channel"): "Kanal für News-Broadcast.",
-    ("newsBroadcast", "mode"): "Rhythmus des News-Versands (z. B. hour).",
-    ("newsBroadcast", "interval"): "Intervall in Stunden/Minuten je nach mode.",
-    ("newsBroadcast", "time"): "Optional feste Uhrzeit für News-Versand.",
+    ("motdBroadcast", "time"): "Uhrzeit HH:MM für day/Wochentag; mehrere Zeiten kommagetrennt (z. B. 06:00, 18:00).",
+    ("newsBroadcast", "enabled"): "True: Inhalt von news.txt wird periodisch in einen Kanal gesendet (unabhängig vom Scheduler).",
+    ("newsBroadcast", "interface"): "Radio für automatischen News-Versand.",
+    ("newsBroadcast", "channel"): "Kanal für automatischen News-Versand.",
+    ("newsBroadcast", "mode"): "Rhythmus: day, hour, min oder Wochentag mon…sun (wie MOTD-Versand).",
+    ("newsBroadcast", "interval"): "Alle N Tage/Stunden/Minuten je nach mode.",
+    ("newsBroadcast", "time"): "Uhrzeit HH:MM für day/Wochentag; mehrere Zeiten kommagetrennt (z. B. 06:00, 18:00).",
     # ── radioMon ──
     ("radioMon", "dxspotter_enabled"): "True: dx-Befehl für DX-Cluster-Daten.",
     ("radioMon", "sigWatchBroadcastInterface"): "Interface für Funk-Erkennungs-Alerts.",
@@ -248,6 +250,7 @@ BEHAVIOR: Dict[TooltipKey, str] = {
     ("messagingSettings", "maxBuffer"): "Max. Bytes für Puffertest/Auto-Ping-Nachrichtenlänge.",
     ("messagingSettings", "enableHopLogs"): "True: Hop-Metadaten pro Textnachricht als INFO-Zeile „Packet HopDebugger“ ins Log.",
     ("messagingSettings", "mqttHopFallbacks"): "True: Bei MQTT/Gateway-Empfang (ohne lokales Funk) NodeDB/Trace-Fallbacks wenn Hop-Felder leer sind. False = nur Paket-Metadaten. Serial/BLE nutzt immer Paket-Metadaten.",
+    ("messagingSettings", "localStatsPollSec"): "Sekunden zwischen aktiver LocalStats-Abfrage an die eigene Node (TCP/Serial/BLE, kein LoRa). Admin Packetrate LoRa In/Out. 0 = aus (nur passive Phone-LocalStats, oft ~15 min). Default 60.",
     ("messagingSettings", "noisyNodeLogging"): "True: Knoten mit viel Telemetrie werden im Log gemeldet.",
     ("messagingSettings", "noisyTelemetryLimit"): "Ab wie vielen Telemetrie-Paketen ein Knoten „laut“ ist.",
     ("messagingSettings", "logMetaStats"): "True: Metadaten-Statistiken werden geloggt.",
@@ -268,17 +271,63 @@ BEHAVIOR: Dict[TooltipKey, str] = {
     # ── dataPersistence ──
     ("dataPersistence", "enabled"): "True: BBS/Umfragen/Leaderboard werden periodisch auf Disk gesichert.",
     ("dataPersistence", "interval"): "Sekunden zwischen automatischen Speicher-Läufen.",
+    # ── meshStore ──
+    ("meshStore", "enabled"): "True: Mesh-Store-DB und RX-Ingest (Beobachtungen/Nodes/Traceroute/Telemetrie) aktiv. Default False ändert nichts.",
+    ("meshStore", "db"): "Pfad zur Mesh-Store-Datei (relativ zum Repo oder absolut). Nicht committen.",
+    ("meshStore", "maxMb"): "Obergrenze der DB-Größe in MiB (16–32768); bei Überschreitung älteste Zeilen löschen und Speicher freigeben.",
+    ("meshStore", "packetRetainDays"): "Wie viele Tage Paket-Beobachtungen und Traceroutes behalten werden (1–3650).",
+    ("meshStore", "telemetryRetainDays"): "Wie viele Tage Telemetrie-Samples behalten werden (1–3650).",
+    ("meshStore", "telemetryRawRetainHours"): "Roh-Fenster in Stunden für spätere Verdichtung (aktuell nur Config-Reserve).",
+    ("meshStore", "retentionIntervalSeconds"): "Sekunden zwischen Retention/Trim-Läufen (60–604800). Eigener Loop wenn Mesh-Store an; zusätzlich optionaler Tick in der Persistence-Schleife.",
+    ("meshStore", "nodeRetainDays"): "Tage ohne last_heard, danach Node-Zeile löschen (1–3650).",
+    # ── lagebild ──
+    ("lagebild", "enabled"): "True: Menüpunkt und Seite /lagebild. Daten kommen erst bei [meshStore] enabled=True.",
+    ("lagebild", "access"): "public = für alle; users = nur eingeloggt mit Permission Lagebild (Admin immer).",
+    ("lagebild", "radiusKm"): "Standard-Radar-Radius in km (30–180). 135 zeigt ganz Hessen.",
+    ("lagebild", "viewCenter"): "Ansichtszentrum: region = fester Mittelpunkt (viewLat/viewLon), bot = um den Bot.",
+    ("lagebild", "viewLat"): "Breitengrad des Regionszentrums (Default 50.53 = Mitte des kleinsten Kreises um ganz Hessen).",
+    ("lagebild", "viewLon"): "Längengrad des Regionszentrums (Default 9.15 = Mitte des kleinsten Kreises um ganz Hessen).",
+    ("lagebild", "tileUrlLight"): "Upstream-URL helles Portal-Theme mit {z}/{x}/{y}. Leer = für Hell keine Basiskarte. Nur On-Demand über den Proxy; Env HESSENBOT_TILE_URL_LIGHT. Keine URL ins Repo committen.",
+    ("lagebild", "tileUrlDark"): "Upstream-URL dunkles Portal-Theme mit {z}/{x}/{y}. Leer = für Dunkel keine Basiskarte (Fallback Hell falls gesetzt). Env HESSENBOT_TILE_URL_DARK.",
+    ("lagebild", "vectorStyleOsm"): "MapLibre-Style-URL (osm/bright) des Vektordienstes. Leer = kein Vektor; Raster-Fallback wenn tileUrl* gesetzt. Nur config.ini/ACP. Env HESSENBOT_VECTOR_STYLE_OSM.",
+    ("lagebild", "vectorStyleDark"): "MapLibre-Style-URL (dark) des Vektordienstes. Leer = Hell-Style auch für Dunkel. Env HESSENBOT_VECTOR_STYLE_DARK.",
+    ("lagebild", "tileUserAgent"): "User-Agent für Raster- und Vektor-Upstream. Leer = hessenbot-v1.0. ACL erwartet Präfix hessenbot-v + Version (z. B. hessenbot-v1.0; Groß-/Kleinschreibung egal). Wirksamer Wert nur in config.ini/ACP. Env HESSENBOT_TILE_USER_AGENT.",
+    ("lagebild", "tileAttribution"): "Attribution-Text unter der Karte. Leer = © OpenStreetMap contributors (wenn Tiles an).",
+    ("lagebild", "tileCacheMb"): "Max. Größe des lokalen Kachel-Caches in MiB (16–512). Bei Überschreitung älteste Kacheln löschen.",
+    ("lagebild", "tileCacheDir"): "Verzeichnis für gecachte Kacheln (z. B. data/maptiles). Nicht committen.",
+    ("lagebild", "mapOpacityDefault"): "Standard-Kartentransparenz in Prozent (0–100).",
+    # ── mqttListener ──
+    ("mqttListener", "enabled"): "True: Der Bot abonniert den MQTT-Broker selbst (nur lesend) und legt jede gesehene Traceroute im Mesh-Store ab. Nötig, weil der Funk-Node dem Bot nur Broadcasts und Pakete an den Bot weiterreicht. Braucht Mesh-Store an.",
+    ("mqttListener", "fromNode"): "True: Broker, Benutzer, Passwort, TLS und Root-Topic aus dem MQTT-Modul des Funk-Nodes übernehmen, soweit hier nichts eingetragen ist.",
+    ("mqttListener", "host"): "Eigener Broker, z. B. mqtt.example.org oder mqtt.example.org:8883. Leer = vom Funk-Node.",
+    ("mqttListener", "port"): "Broker-Port. Leer = 1883, mit TLS 8883 (oder der Port aus dem Host-Feld).",
+    ("mqttListener", "username"): "Benutzername für den Broker. Der Zugang braucht nur Leserechte auf <Root>/2/e/#.",
+    ("mqttListener", "password"): "Passwort für den Broker. Nur config.ini/ACP, nie ins Repo. Env HESSENBOT_MQTT_LISTENER_PASSWORD.",
+    ("mqttListener", "tls"): "True: verschlüsselte Verbindung zum Broker (Systemzertifikate).",
+    ("mqttListener", "rootTopic"): "Topic-Wurzel vor /2/e/…, z. B. msh/EU_868. Leer = Root des Funk-Nodes.",
+    ("mqttListener", "clientId"): "Feste MQTT-Client-ID. Leer = automatisch (hessenbot-lagebild-…). Nur setzen, wenn der Broker es verlangt.",
+    # ── antenna ──
+    ("antenna", "enabled"): "True: Befehl ant (per DM) und Portalseite /antenne. Node-Besitzer pflegen Höhe, Gewinn, Art und Platzierung ihrer Antenne.",
+    ("antenna", "antenna_db"): "Pfad zur lokalen Antennen-Datenbank (relativ zum Repo oder absolut). Nicht committen.",
+    ("antenna", "apiUrl"): "Basis-URL des Meshhessen-MQTT-Webadmin ohne Pfad, z. B. https://mqtt-request.example.org. Leer = nur lokal speichern. Nur https (http nur im eigenen Netz, das Token geht sonst im Klartext raus). Env HESSENBOT_ANTENNA_API_URL.",
+    ("antenna", "apiToken"): "Bearer-Token für die Annahme-API des Webadmin (dort NODE_ANTENNA_API_TOKEN). Leer = keine Übertragung. Nur config.ini/ACP, nie ins Repo. Env HESSENBOT_ANTENNA_API_TOKEN.",
+    ("antenna", "syncIntervalMin"): "Minuten zwischen Wiederholversuchen für noch nicht übertragene Einträge (1–1440). Neue Einträge gehen sofort raus.",
     # ── webAdmin ──
     ("webAdmin", "enabled"): "True: Web-UI unter /admin (Login); / zeigt öffentliche Statistik.",
     ("webAdmin", "host"): "IP, an die der Webserver bindet (0.0.0.0 = von überall erreichbar).",
     ("webAdmin", "port"): "TCP-Port des Web-Admin (z. B. 5000).",
     ("webAdmin", "secret_key"): "Schlüssel für sichere Browser-Sessions (zufällig, geheim halten).",
     ("webAdmin", "username"): "Benutzername für Admin-Login.",
-    ("webAdmin", "password"): "Passwort für Admin-Login.",
+    ("webAdmin", "password"): "Bootstrap-Passwort (oder Env HESSENBOT_WEB_PASSWORD). In config.ini speichert update.sh einen Hash; Env-Klartext hat Vorrang. Leer lassen = unverändert.",
+    ("webAdmin", "users_db"): "SQLite-Datei für zusätzliche ACP-Benutzer (Rollen Administrator/Manager/Benutzer). Leer = data/web_admin_users.db. Bootstrap-Admin bleibt username/password bzw. Env. Dateirechte 600 (Service-User).",
     ("webAdmin", "alert_file"): "Optional anderer Pfad für alert.txt im Admin-Editor.",
     ("webAdmin", "news_file"): "Optional anderer Pfad für news.txt im Admin-Editor.",
     ("webAdmin", "log_dir"): "Ordner für Log-Anzeige im Admin; leer = logs/ im Bot-Verzeichnis.",
-    ("webAdmin", "publicUrl"): "Öffentliche Basis-URL des Portals ohne Slash (z. B. https://bot.example.de). Wird in !blitzwatch web / set als Link zur Code-Eingabe genannt.",
+    ("webAdmin", "publicUrl"): "Öffentliche Basis-URL des Portals ohne Slash (z. B. https://bot.chrishaef.de). Erscheint in !sysinfo als Portal-Zeile und in !blitzwatch web / set sowie im DM-Hinweis auf /befehle.",
+    ("webAdmin", "hostNetCheckTarget"): "TCP-Ziel host:port für die Host-Kachel Online (Standard 1.1.1.1:443). Kurzer Connect-Test mit Cache; ändert nichts am Mesh.",
+    ("webAdmin", "trustCloudflareHeaders"): "True: CF-Connecting-IP und HTTPS-Hinweise (X-Forwarded-Proto/CF-Visitor) nur nutzen, wenn der TCP-Peer Loopback ist (cloudflared). Für Rate-Limit und Auth-Log.",
+    ("webAdmin", "securityHeaders"): "True: CSP, X-Frame-Options, nosniff, Referrer-Policy; HSTS nur bei HTTPS-Anfragen (z. B. hinter Cloudflare).",
+    ("webAdmin", "authFailLog"): "True: fehlgeschlagene /admin-Logins nach logs/web_auth.log schreiben (fail2ban-lesbar, ohne Passwort).",
     ("webAdmin", "impressumOperator"): "Name bzw. Bezeichnung des Verantwortlichen für das öffentliche Portal (/impressum).",
     ("webAdmin", "impressumAddress"): "Postanschrift für das Impressum (Straße, PLZ Ort).",
     ("webAdmin", "impressumEmail"): "Kontakt-E-Mail für das Impressum.",
@@ -315,6 +364,9 @@ _SECTION_ENABLED: Dict[str, str] = {
     "radioMon": "Funk-Überwachung (Hamlib/VOX/WSJT) ein- oder ausschalten.",
     "fileMon": "Datei-Überwachung und Shell-Befehle ein- oder ausschalten.",
     "dataPersistence": "Automatisches Speichern von Bot-Daten ein- oder ausschalten.",
+    "meshStore": "Gemeinsame Mesh-Beobachtungs-/Telemetrie-Datenbank ein- oder ausschalten.",
+    "mqttListener": "Eigenen lesenden MQTT-Zugang des Bots für Traceroutes im Lagebild ein- oder ausschalten.",
+    "antenna": "Antennenpflege (Befehl ant und Portalseite /antenne) ein- oder ausschalten.",
     "webAdmin": "Web-Admin-Oberfläche ein- oder ausschalten.",
 }
 
@@ -356,8 +408,15 @@ def field_tooltip(section: str, key: str) -> str:
     sk: TooltipKey = (section, key)
     if sk in BEHAVIOR:
         return BEHAVIOR[sk]
+    key_l = key.lower()
+    for (sec, opt), tip in BEHAVIOR.items():
+        if sec == section and opt.lower() == key_l:
+            return tip
     if key == "enabled" and section in _SECTION_ENABLED:
         return _SECTION_ENABLED[section]
     if key in _KEY_BEHAVIOR and key not in {"enabled", "interface", "channel"}:
         return _KEY_BEHAVIOR[key]
+    for opt, tip in _KEY_BEHAVIOR.items():
+        if opt.lower() == key_l and opt not in {"enabled", "interface", "channel"}:
+            return tip
     return _infer_behavior(section, key)

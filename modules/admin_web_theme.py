@@ -8,6 +8,12 @@ from typing import List, Tuple
 
 THEME_SCRIPT = """<script>(function(){var t=localStorage.getItem('theme');var dark=t==='dark'||(t!=='light'&&window.matchMedia('(prefers-color-scheme:dark)').matches);document.documentElement.setAttribute('data-bs-theme',dark?'dark':'light');}());</script>"""
 
+# Legacy bookmarks /#bbs and /#nodedb → real routes (hash is not sent to the server).
+DASH_HASH_REDIRECT = (
+    '<script>(function(){var h=(location.hash||"").replace(/^#/,"");'
+    'if(h==="bbs"||h==="nodedb"){location.replace("/"+h+location.search);}})();</script>'
+)
+
 THEME_TOGGLE_SCRIPT = """
 <script>
 (function () {
@@ -17,9 +23,11 @@ THEME_TOGGLE_SCRIPT = """
   function applyTheme() {
     var stored = getStored();
     var dark = stored === 'dark' || (stored !== 'light' && window.matchMedia('(prefers-color-scheme: dark)').matches);
-    document.documentElement.setAttribute('data-bs-theme', dark ? 'dark' : 'light');
+    var next = dark ? 'dark' : 'light';
+    document.documentElement.setAttribute('data-bs-theme', next);
     var btn = document.getElementById('theme-toggle');
     if (btn) { var icon = btn.querySelector('i'); if (icon) icon.className = 'bi ' + ICONS[stored || 'auto']; btn.title = TITLES[stored || 'auto']; }
+    try { document.dispatchEvent(new CustomEvent('hb-themechange', { detail: { theme: next } })); } catch (e) {}
   }
   window.__themeToggle = function () {
     var cur = getStored();
@@ -35,14 +43,16 @@ THEME_TOGGLE_SCRIPT = """
 """
 
 PORTAL_ASSETS = """
+<link rel="icon" href="/static/portal/lora-favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.css">
-<link rel="stylesheet" href="/static/portal/style.css">
+<link rel="stylesheet" href="/static/portal/style.css?v=43">
 """
 
 ADMIN_TABS: List[Tuple[str, str, str]] = [
     ("home", "Übersicht", "choose"),
     ("dm", "Mesh-DM", "edit_dm"),
+    ("group_dm", "Group-DM", "group_dm_index"),
     ("news", "News", "edit_news"),
     ("messages", "Kanal", "live_messages"),
     ("nodes", "NodeDB", "nodes_list"),
@@ -51,6 +61,7 @@ ADMIN_TABS: List[Tuple[str, str, str]] = [
     ("motd", "MOTD", "motd_edit"),
     ("scheduler", "Scheduler", "scheduler_edit"),
     ("channeltest", "Channel-Test", "channel_test_index"),
+    ("traceroute", "Traceroute", "traceroute_index"),
     ("blitzwatch", "Blitzwatch", "blitzwatch_admin_index"),
     ("bbs", "BBS", "bbs_index"),
     ("polls", "Umfragen", "polls_index"),
@@ -59,6 +70,7 @@ ADMIN_TABS: List[Tuple[str, str, str]] = [
     ("banlist", "Banliste", "banlist_index"),
     ("limits", "Limits", "limits_index"),
     ("logs", "Logs", "logs"),
+    ("users", "Benutzer", "users_index"),
 ]
 
 
@@ -76,25 +88,14 @@ def _dash_nav_link(label: str, icon: str, href: str, *, active: bool = False) ->
         </li>"""
 
 
-def _dash_nav_button(view: str, label: str, icon: str, *, active: bool = False) -> str:
-    active_cls = " dash-view-btn--active" if active else ""
-    pressed = "true" if active else "false"
-    return f"""
-        <li class="nav-item">
-          <button type="button" class="btn btn-sm dash-view-btn{active_cls}"
-                  data-dash-view="{html_escape(view)}" aria-pressed="{pressed}">
-            <i class="bi bi-{html_escape(icon)} me-1"></i>{html_escape(label)}
-          </button>
-        </li>"""
-
-
 def portal_navbar(
     *,
     active: str = "stats",
     admin_href: str | None = None,
     commands_href: str = "/befehle",
     faq_href: str = "/faq",
-    dash_view_tabs: bool = False,
+    show_lagebild: bool = False,
+    show_antenna: bool = False,
 ) -> str:
     admin_btn = ""
     if admin_href:
@@ -104,25 +105,25 @@ def portal_navbar(
         )
     chref = commands_href or "/befehle"
     fhref = faq_href or "/faq"
-    # Öffentlich: Statistik-Seite nutzt Buttons für BBS/NodeDB-Umschaltung; sonst einheitliche Link-Leiste.
-    if dash_view_tabs and active == "stats":
-        nav_primary = f"""
-      <ul class="navbar-nav me-auto align-items-center gap-1 dash-view-nav">
-        {_dash_nav_button("stats", "Statistik", "bar-chart-line", active=True)}
-        {_dash_nav_link("Befehle", "terminal", chref)}
-        {_dash_nav_link("Blitzwatch", "lightning-charge", "/mein-blitzwatch")}
-        {_dash_nav_button("bbs", "BBS", "inboxes")}
-        {_dash_nav_button("nodedb", "NodeDB", "diagram-3")}
-        {_dash_nav_link("FAQ/Hilfe", "life-preserver", fhref)}
-      </ul>"""
-    else:
-        nav_primary = f"""
+    lagebild_link = (
+        _dash_nav_link("Lagebild", "compass", "/lagebild", active=(active == "lagebild"))
+        if show_lagebild
+        else ""
+    )
+    antenna_link = (
+        _dash_nav_link("Antenne", "broadcast", "/antenne", active=(active == "antenna"))
+        if show_antenna
+        else ""
+    )
+    nav_primary = f"""
       <ul class="navbar-nav me-auto align-items-center gap-1 dash-view-nav">
         {_dash_nav_link("Statistik", "bar-chart-line", "/", active=(active == "stats"))}
+        {lagebild_link}
         {_dash_nav_link("Befehle", "terminal", chref, active=(active == "commands"))}
         {_dash_nav_link("Blitzwatch", "lightning-charge", "/mein-blitzwatch", active=(active == "blitzwatch"))}
-        {_dash_nav_link("BBS", "inboxes", "/#bbs")}
-        {_dash_nav_link("NodeDB", "diagram-3", "/#nodedb")}
+        {antenna_link}
+        {_dash_nav_link("BBS", "inboxes", "/bbs", active=(active == "bbs"))}
+        {_dash_nav_link("NodeDB", "diagram-3", "/nodedb", active=(active == "nodedb"))}
         {_dash_nav_link("FAQ/Hilfe", "life-preserver", fhref, active=(active == "faq"))}
       </ul>"""
     return f"""
@@ -183,18 +184,46 @@ def portal_shell_start(
     active_nav: str = "stats",
     admin_href: str | None = None,
     particles: bool = True,
-    dash_view_tabs: bool = False,
+    csrf_token: str | None = None,
+    show_lagebild: bool | None = None,
+    hash_redirect: bool = False,
 ) -> str:
     extra = " particles-page" if particles else ""
     bg = portal_particles_html() if particles else ""
+    if show_lagebild is None:
+        try:
+            from flask_login import current_user
+            from modules.web_lagebild import show_lagebild_nav
+
+            show_lagebild = show_lagebild_nav(current_user=current_user)
+        except Exception:
+            show_lagebild = False
+    try:
+        import modules.settings as _st
+
+        show_antenna = bool(getattr(_st, "antenna_enabled", False))
+    except Exception:
+        show_antenna = False
     nav = portal_navbar(
-        active=active_nav, admin_href=admin_href, dash_view_tabs=dash_view_tabs
+        active=active_nav,
+        admin_href=admin_href,
+        show_lagebild=bool(show_lagebild),
+        show_antenna=show_antenna,
     )
+    csrf_bits = ""
+    if csrf_token:
+        csrf_bits = (
+            f'<meta name="csrf-token" content="{html_escape(csrf_token, quote=True)}">'
+            '<script src="/static/portal/csrf.js?v=1"></script>'
+        )
+    hash_boot = DASH_HASH_REDIRECT if hash_redirect else ""
     return f"""<!DOCTYPE html>
 <html lang="de">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  {csrf_bits}
+  {hash_boot}
   {portal_head(title)}
 </head>
 <body class="{html_escape(body_class)}{extra}">

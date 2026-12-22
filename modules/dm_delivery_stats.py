@@ -165,7 +165,6 @@ def render_dm_delivery_stats_html(stats: Dict[str, Any], *, compact: bool = Fals
     c = stats.get("confirmed", 0)
     fp = stats.get("failed_pki", 0)
     fo = stats.get("failed_other", 0)
-    hours = int(stats.get("hours", 24))
     if compact:
         total = c + fp + fo
         if total > 0:
@@ -176,22 +175,22 @@ def render_dm_delivery_stats_html(stats: Dict[str, Any], *, compact: bool = Fals
             )
         else:
             chart_block = (
-                '<p class="text-muted small mb-0 mt-3 text-center">'
+                '<p class="text-muted small mb-0 dm-delivery-empty">'
                 "Noch keine DM-Zustell-Meldungen im Auswertungszeitraum."
                 "</p>"
             )
         return f"""
 <div class="dm-delivery-stats-compact">
-  <div class="row g-2 text-center mb-0">
-    <div class="col-4">
+  <div class="dm-delivery-metrics">
+    <div class="dm-delivery-metric">
       <div class="metric-label small">Bestätigt</div>
       <div class="metric-value text-success">{c}</div>
     </div>
-    <div class="col-4">
+    <div class="dm-delivery-metric">
       <div class="metric-label small">PKI-Fehler</div>
       <div class="metric-value text-danger">{fp}</div>
     </div>
-    <div class="col-4">
+    <div class="dm-delivery-metric">
       <div class="metric-label small">Sonst. Fehler</div>
       <div class="metric-value text-warning">{fo}</div>
     </div>
@@ -240,8 +239,4 @@ def render_dm_delivery_stats_html(stats: Dict[str, Any], *, compact: bool = Fals
     </div>
   </div>
 </div>
-<p class="small text-muted mb-0 mt-2">
-  Auswertung der letzten {hours} Stunden ({stats.get("lines_scanned", 0):,} Log-Zeilen im Tail).
-  Voraussetzung: <code>wantAckOnDm = True</code>.
-</p>
 {top_html}"""

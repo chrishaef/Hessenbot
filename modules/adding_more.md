@@ -14,8 +14,7 @@ This document explains how to add new modules and commands to your Meshtastic me
 
 ## Overview
 
-For code testing, see `etc/simulator.py` to simulate a bot.  
-You can also use `meshtasticd` (Linux-native) in `noradio` mode with MQTT server and client to emulate a mesh network.
+For local testing without RF hardware, use `meshtasticd` (Linux-native) in `noradio` mode with an MQTT server/client to emulate a mesh network.
 
 ---
 
@@ -115,8 +114,7 @@ This will call the default script located at `script/runShell.sh` and return its
   - *Command Not Responding:* Verify your command is in the trap list and auto_response dictionary.
   - *Configuration Problems:* Double-check `settings.py` and `config.ini` for typos or missing entries.
 - **Testing:**  
-  - Use `etc/simulator.py` for local testing without radio hardware.
-  - Use `meshtasticd` in `noradio` mode for network emulation.
+  - Use `meshtasticd` in `noradio` mode for network emulation without RF hardware.
 - **Python Environment:**  
   - Use a virtual environment (`python3 -m venv venv`) to manage dependencies.
   - Install requirements with `pip install -r requirements.txt`.

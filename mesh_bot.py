@@ -109,7 +109,7 @@ def auto_response(message, snr, rssi, hop, pkiStatus, message_from_id, channel_n
     "warning": lambda: handle_warning(
         message_from_id, deviceID, channel_number, isDM, message=message
     ),
-    "dealert": lambda: handle_dealert(message_from_id, deviceID),
+    "dealert": lambda: handle_dealert(message_from_id, deviceID, message=message),
     "whereami": lambda: handle_whereami(message_from_id, deviceID, channel_number),
     "loc": lambda: handle_loc(message, message_from_id, deviceID, channel_number),
     "whoami": lambda: handle_whoami(message_from_id, deviceID, hop, snr, rssi, pkiStatus),
@@ -139,6 +139,11 @@ def auto_response(message, snr, rssi, hop, pkiStatus, message_from_id, channel_n
     if getattr(my_settings, "polls_enabled", False):
         default_commands["poll"] = lambda: handle_poll_command(
             message, message_from_id, isDM
+        )
+
+    if getattr(my_settings, "antenna_enabled", False):
+        default_commands["ant"] = lambda: handle_antenna(
+            message, message_from_id, deviceID, isDM
         )
 
     # set the command handler
@@ -183,7 +188,8 @@ def handle_ping(message_from_id, deviceID,  message, hop, snr, rssi, isDM, chann
     if  "?" in message and isDM:
         pingHelp = (
             "🤖 Hessenbot · Ping-Hilfe:\n"
-            "🏓 ping / test — gehört-Bestätigung mit Ort, Hops, SNR/RSSI oder MQTT\n"
+            "🏓 ping — gehört-Bestätigung mit Ort, Hops, SNR/RSSI oder MQTT\n"
+            "🎙 test — Absender, Bot-Standort, Funk/MQTT + Hops, SNR/RSSI (nur Funk)\n"
             "🏓 ping <Zahl> — mehrere Pings per DM.\n"
             "🏓 ping @Knoten — Ping als BBS-DM."
         )
@@ -199,7 +205,7 @@ def handle_ping(message_from_id, deviceID,  message, hop, snr, rssi, isDM, chann
         first = first[:-1]
 
     if first == "test":
-        msg = format_ping_qsl_response(message_from_id, deviceID, hop, "test", snr, rssi)
+        msg = format_test_reply(message_from_id, deviceID, hop, snr, rssi)
         type = "🎙TEST"
     elif first == "ping":
         msg = format_ping_qsl_response(message_from_id, deviceID, hop, "ping", snr, rssi)
@@ -395,7 +401,13 @@ def handle_echo(message, message_from_id, deviceID, isDM, channel_number):
             return "Bitte Text angeben. Beispiel: echo Hallo Welt"
     return "🐬echo.."
 
-def handle_dealert(message_from_id, deviceID):
+def handle_dealert(message_from_id, deviceID, message=""):
+    if "?" in (message or ""):
+        return (
+            "🤖 !dealert — aktive NINA/Katwarn/DWD-Warnungen für ganz Hessen.\n"
+            "Kein GPS / keine Bot-Position — immer Bundesland Hessen.\n"
+            "Verwandt: !warning (Warnungen für Standort/Ort)"
+        )
     if my_settings.enableDEalerts:
         return get_nina_alerts()
     return "🤖NINA/Warnung Bund ist in der Konfiguration deaktiviert."
@@ -404,6 +416,12 @@ def handle_blitzwatch(message, message_from_id, deviceID, isDM=True):
     from modules.blitzwatch import handle_blitzwatch_command
 
     return handle_blitzwatch_command(message, message_from_id, deviceID, is_dm=bool(isDM))
+
+
+def handle_antenna(message, message_from_id, deviceID, isDM=True):
+    from modules.antenna import handle_antenna_command
+
+    return handle_antenna_command(message, message_from_id, deviceID, is_dm=bool(isDM))
 
 
 def _resolve_cmd_location(
@@ -521,21 +539,27 @@ def handle_wx_extra(message_from_id, deviceID, cmd: str, message=""):
 
 def handleNews(message_from_id, deviceID, message, isDM):
     """!readnews handler. Reads logs/news (optionally a {source}_news.txt file)."""
-    from modules.filemon import read_news
+    from modules.filemon import parse_readnews_source, read_news
 
+    # auto_response only strips "!" for command matching, not for the message body;
+    # parse_readnews_source strips leading "!" so "!readnews" does not become source "!".
+    parsed = parse_readnews_source(message)
     news = ''
-    if "?" in message.lower():
+    if parsed == "?":
         return "returns the news. Add a source e.g. 📰readnews mesh"
-    elif "readnews" in message.lower():
-        source = message.lower().replace("readnews", "").strip()
-        if source:
+
+    cmd = (message or "").strip()
+    if cmd.startswith("!"):
+        cmd = cmd[1:].lstrip()
+    if "readnews" in cmd.lower():
+        if parsed:
             # if news source is provided pass that to read_news()
             if my_settings.news_block_mode:
-                news = read_news(source=source, news_block_mode=True)
+                news = read_news(source=parsed, news_block_mode=True)
             elif my_settings.news_random_line_only:
-                news = read_news(source=source, random_line_only=True)
+                news = read_news(source=parsed, random_line_only=True)
             else:
-                news = read_news(source=source)
+                news = read_news(source=parsed)
         else:
             # no source provided, use news.txt
             if my_settings.news_block_mode:
@@ -591,8 +615,9 @@ def handle_metar(message_from_id, deviceID, message=""):
 def handle_warning(message_from_id, deviceID, channel_number, isDM, message=""):
     if "?" in (message or ""):
         return (
-            "🤖 !warning — NINA-Warnungen für den Standort.\n"
-            "Optional: !warning Friedberg · !warning 50.34 8.76 · !warning JO40AA"
+            "🤖 !warning — NINA/Katwarn/DWD-Warnungen für den Standort.\n"
+            "Optional: !warning Friedberg · !warning 50.34 8.76 · !warning JO40AA\n"
+            "Verwandt: !dealert (ganz Hessen, kein GPS)"
         )
     if not my_settings.enableDEalerts:
         return "🤖NINA/Warnung Bund ist in der Konfiguration deaktiviert."
@@ -604,11 +629,14 @@ def handle_warning(message_from_id, deviceID, channel_number, isDM, message=""):
         )
         if not parts:
             return WARNING_NONE_MSG
+        # Send chunks in order here; returning only parts[0] after sending the
+        # rest first used to reverse the mesh order (Standort last, etc.).
         dest = message_from_id if my_settings.useDMForResponse or isDM else 0
-        for extra in parts[1:]:
-            time.sleep(my_settings.splitDelay)
-            send_message(extra, channel_number, dest, deviceID)
-        return parts[0]
+        for i, part in enumerate(parts):
+            if i:
+                time.sleep(my_settings.splitDelay)
+            send_message(part, channel_number, dest, deviceID)
+        return ""
 
     resolved = _resolve_cmd_location(
         message, message_from_id, deviceID, ("warning", "dealert"),
@@ -644,6 +672,25 @@ def handle_ack_or_ping(message_from_id, deviceID, message, hop, snr, rssi, isDM,
             is_ack, msg_id = parse_ack_command(message)
             if is_ack:
                 result = bbs_handle_user_ack(message_from_id, msg_id, deviceID)
+                # Fall through to Group-DM when 1:1 has no match / ambiguous pending.
+                try_group = result is None or (
+                    isinstance(result, str)
+                    and (
+                        result.startswith("Keine wartende")
+                        or result.startswith("Mehrere wartende")
+                    )
+                )
+                if try_group:
+                    try:
+                        from modules.bbs_group_dm import group_dm_handle_user_ack
+
+                        g_result = group_dm_handle_user_ack(
+                            message_from_id, msg_id, deviceID
+                        )
+                        if g_result is not None:
+                            result = g_result
+                    except Exception as ge:
+                        logger.debug(f"System: BBS Group-DM user-ACK skipped: {ge}")
                 if result is not None:
                     return result
         except Exception as e:
@@ -838,6 +885,9 @@ def sysinfo(message, message_from_id, deviceID, isDM):
     if "?" in message:
         return "sysinfo — System- und Telemetrie-Infos von Hessenbot."
     else:
+        from modules.system import format_sysinfo_portal_line
+
+        parts = [get_sysinfo(message_from_id, deviceID)]
         if enable_runShellCmd and file_monitor_enabled:
             # get the system information from the shell script
             # this is an example of how to run a shell script and return the data
@@ -846,14 +896,16 @@ def sysinfo(message, message_from_id, deviceID, isDM):
             if shellData == "" or shellData == None:
                 # no data returned from the script
                 shellData = "Shell-Skript lieferte keine Daten"
-            # if not an admin remove any line in the shellData that had 'IP:' in it
+            # Local IP only for admin DMs (Public IP removed; portal URL comes from config)
             if (str(message_from_id) not in bbs_admin_list) or (not isDM):
                 shell_lines = shellData.splitlines()
                 filtered_lines = [line for line in shell_lines if 'IP:' not in line]
                 shellData = "\n".join(filtered_lines)
-            return get_sysinfo(message_from_id, deviceID) + "\n" + shellData.rstrip()
-        else:
-            return get_sysinfo(message_from_id, deviceID)
+            parts.append(shellData.rstrip())
+        portal = format_sysinfo_portal_line()
+        if portal:
+            parts.append(portal)
+        return "\n".join(p for p in parts if p)
 
 def handle_lheard(message, nodeid, deviceID, isDM):
     if  "?" in message and isDM:
@@ -1043,10 +1095,23 @@ def handle_howtall(message, message_from_id, deviceID, isDM):
 
 def handle_trace(message, message_from_id, deviceID, channel_number):
     """!trace — traceroute to sender or named node; result via DM."""
-    from modules.trace import start_traceroute_to_requester, trace_help_text
+    from modules.trace import (
+        format_trace_admin_status,
+        is_bbs_trace_admin,
+        start_traceroute_to_requester,
+        trace_help_text,
+    )
 
     if "?" in (message or ""):
         return trace_help_text()
+
+    words = (message or "").strip().split()
+    if words and words[0].lstrip("!").lower().startswith("trace"):
+        words = words[1:]
+    if words and words[0].lower().rstrip("?") == "status":
+        if not is_bbs_trace_admin(message_from_id):
+            return "Trace-Status nur für Mesh-Admins."
+        return format_trace_admin_status(deviceID)
 
     dest_id, err = resolve_mesh_node_target(message, deviceID, default_id=message_from_id)
     if err:
@@ -1304,7 +1369,7 @@ def handle_boot(mesh=True):
                 logger.debug(f"System: Radio Detection Enabled using rigctld at {my_settings.rigControlServerAddress} broadcasting to channels: {my_settings.sigWatchBroadcastCh}")
             
             if my_settings.file_monitor_enabled:
-                logger.warning(f"System: File Monitor Enabled for {my_settings.file_monitor_file_path}, broadcasting to channels: {my_settings.file_monitor_broadcastCh}")
+                logger.info(f"System: File Monitor Enabled for {my_settings.file_monitor_file_path}, broadcasting to channels: {my_settings.file_monitor_broadcastCh}")
             if my_settings.enable_runShellCmd:
                 logger.debug("System: Shell Command monitor enabled")
                 if my_settings.allowXcmd:
@@ -1314,9 +1379,7 @@ def handle_boot(mesh=True):
             if my_settings.bee_enabled:
                 logger.debug("System: File Monitor Bee Monitor Enabled for 🐝bee.txt")
             if my_settings.enableDEalerts:
-                logger.debug(f"System: NINA Alerts Enabled with counties {my_settings.myRegionalKeysDE}")
-            if my_settings.enableDEalerts:
-                logger.debug(f"System: NINA Alerts Enabled with counties {my_settings.myRegionalKeysDE}")
+                logger.debug("System: NINA/DWD alerts enabled (!warning=Standort, !dealert=Hessen)")
             if my_settings.emergency_responder_enabled:
                 logger.debug(f"System: Emergency Responder Enabled on channels {my_settings.emergency_responder_alert_channel}")
             
@@ -1406,6 +1469,15 @@ def onReceive(packet, interface):
 
     from modules.mesh_sim_tunnel import unwrap_sim_tunnel_packet
     from modules.packet_dedup import should_drop_duplicate_packet
+
+    # Link-status MQTT-In: count every delivery (all portnums, encrypted, undecoded)
+    # before dedup/handlers so rates reflect full MQTT/UDP traffic, not only text.
+    try:
+        from modules.link_status import record_rx
+
+        record_rx(packet, mesh_interface_index(interface))
+    except Exception as e:
+        logger.debug(f"System: link status record failed: {e}")
 
     unwrap_sim_tunnel_packet(packet)
     if should_drop_duplicate_packet(packet):
@@ -1567,11 +1639,52 @@ def onReceive(packet, interface):
                 logger.info(
                     f"System: BBS DM Delivery: to={message_from_id} result={result}"
                 )
+            # One airtime slot per packet: skip Group-DM if 1:1 already transmitted.
+            if not result:
+                from modules.bbs_group_dm import group_dm_try_deliver_for_node
+
+                g_result = group_dm_try_deliver_for_node(
+                    message_from_id, rxNode, channel_number
+                )
+                if g_result:
+                    logger.info(
+                        f"System: BBS Group-DM Delivery: to={message_from_id} "
+                        f"result={g_result}"
+                    )
         except Exception as e:
             logger.error(f"System: BBS DM delivery error: {e}")
 
     # CHECK with ban_hammer() if the node is banned
     if str(message_from_id) in my_settings.bbs_ban_list or str(message_from_id) in my_settings.autoBanlist:
+        # Lagebild: gebannte Nodes trotzdem erfassen (exaktes Abbild); keine Antwort.
+        if my_settings.mesh_store_enabled:
+            try:
+                from modules.mesh_store.ingest import try_ingest_after_dedup
+                from modules.system import messageTrap
+
+                _directed = None
+                _dec = packet.get("decoded") if isinstance(packet.get("decoded"), dict) else {}
+                if str(_dec.get("portnum") or "") == "TEXT_MESSAGE_APP":
+                    _raw = _dec.get("payload", b"")
+                    if isinstance(_raw, bytes):
+                        _txt = _raw.decode("utf-8", errors="replace")
+                    else:
+                        _txt = str(_raw or "")
+                    _bots = [
+                        n
+                        for n in (
+                            myNodeNum1, myNodeNum2, myNodeNum3, myNodeNum4,
+                            myNodeNum5, myNodeNum6, myNodeNum7, myNodeNum8, myNodeNum9,
+                        )
+                        if n
+                    ]
+                    _to = packet.get("to")
+                    _dm = _to in _bots
+                    if messageTrap(_txt, require_bang=not _dm) or _dm:
+                        _directed = 1
+                try_ingest_after_dedup(packet, directed=_directed)
+            except Exception as e:
+                logger.debug(f"System: mesh_store ingest for banned node failed: {e}")
         logger.warning(f"System: Banned Node {message_from_id} tried to send a message. Ignored. Try adding to node firmware-blocklist")
         return
 
@@ -1588,7 +1701,9 @@ def onReceive(packet, interface):
                 return
             message_log_string = message_string.replace('\r', ' ').replace('\n', ' ')
             decoded = packet.get('decoded') or {}
-            via_mqtt = decoded.get('viaMqtt', False)
+            from modules.link_status import packet_crossed_mqtt
+
+            via_mqtt = packet_crossed_mqtt(packet)
             transport_mechanism = (
                 packet.get('transport_mechanism')
                 or packet.get('transportMechanism')
@@ -1598,7 +1713,6 @@ def onReceive(packet, interface):
             )
             rx_time = decoded.get('rxTime', time.time())
 
-            # check if the packet is from us (ignore echo of our own replies; e.g. !metar → "METAR …" retriggers trap)
             _my_nodes = [
                 n for n in (
                     myNodeNum1, myNodeNum2, myNodeNum3, myNodeNum4,
@@ -1606,12 +1720,6 @@ def onReceive(packet, interface):
                 )
                 if n
             ]
-            if message_from_id in _my_nodes:
-                # MQTT/Kanal-Echo eigener Antworten — normal, kein Betriebsfehler
-                logger.debug(
-                    f"System: Packet from self {message_from_id} loop or traffic replay detected"
-                )
-                return
 
             # get the signal strength and snr if available
             if packet.get('rxSnr') or packet.get('rxRssi'):
@@ -1647,7 +1755,7 @@ def onReceive(packet, interface):
             ):
                 wait_for_hop_enrichment(packet)
             decoded = packet.get('decoded') or {}
-            via_mqtt = decoded.get('viaMqtt', False)
+            via_mqtt = packet_crossed_mqtt(packet)
             transport_mechanism = (
                 packet.get('transport_mechanism')
                 or packet.get('transportMechanism')
@@ -1671,6 +1779,9 @@ def onReceive(packet, interface):
             hop = ""
             hop_source = "packet"
             transport_label = transport_label_for_packet(packet, transport_mechanism)
+            from modules.link_status import rx_via_log_token
+
+            via_log = rx_via_log_token(packet)
 
             hop_count, hop_source = resolve_mesh_hop_count(
                 message_from_id, rxNode, hop_away, hop_start, hop_limit, packet, transport_mechanism
@@ -1698,17 +1809,49 @@ def onReceive(packet, interface):
                         transport_mechanism,
                     )
 
+            # Mesh-store: TEXT after hop enrichment (message body not stored).
+            if my_settings.mesh_store_enabled:
+                try:
+                    from modules.mesh_store.ingest import try_ingest_after_dedup
+                    from modules.system import messageTrap
+
+                    _to = packet.get("to")
+                    _is_dm_us = _to in _my_nodes
+                    _broadcast = _to in (None, 0, 0xFFFFFFFF)
+                    _is_cmd = bool(messageTrap(message_string, require_bang=not _is_dm_us))
+                    _from_us = message_from_id in _my_nodes
+                    _directed = 1 if (_is_cmd or _is_dm_us or (_from_us and not _broadcast)) else 0
+                    try_ingest_after_dedup(packet, hop_count=hop_count, directed=_directed)
+                except Exception as e:
+                    logger.debug(f"System: mesh_store text ingest failed: {e}")
+
+            if message_from_id in _my_nodes:
+                # MQTT/Kanal-Echo eigener Antworten — nach TX-Ingest ignorieren (kein Retrigger)
+                logger.debug(
+                    f"System: Packet from self {message_from_id} loop or traffic replay detected"
+                )
+                return
+
             if (
                 hop_start == hop_limit
                 and "lora" in str(transport_mechanism).lower()
                 and (snr != 0 or rssi != 0)
                 and hop_count == 0
+                and transport_label is None
             ):
                 hop = "Direct"
             elif transport_label == "MQTT":
                 hop = f"{hop_count} Hop MQTT" if hop_count == 1 else f"{hop_count} Hops MQTT"
             elif transport_label == "Gateway":
                 hop = f"{hop_count} Hop Gateway" if hop_count == 1 else f"{hop_count} Hops Gateway"
+            elif transport_label == "FunkMQTT":
+                # Last hop LoRa, ViaMQTT bit set (MQTT bridge earlier on the path).
+                if hop_count == 0:
+                    hop = "Direct viaMQTT"
+                elif hop_count == 1:
+                    hop = "1 Hop viaMQTT"
+                else:
+                    hop = f"{hop_count} Hops viaMQTT"
             elif hop_count > 0:
                 hop = f"{hop_count} Hop" if hop_count == 1 else f"{hop_count} Hops"
             else:
@@ -1737,16 +1880,34 @@ def onReceive(packet, interface):
                 # ignore help and welcome messages
                 logger.warning(f"Got Own Welcome/Help header. From: {get_name_from_number(message_from_id, 'long', rxNode)}")
                 return
-        
+
+            # One place for messages.log: every inbound foreign text (DM + Kanal),
+            # including commands — previously only some branches wrote the file.
+            _is_dm_to_us = packet.get('to') in [
+                myNodeNum1, myNodeNum2, myNodeNum3, myNodeNum4, myNodeNum5,
+                myNodeNum6, myNodeNum7, myNodeNum8, myNodeNum9,
+            ]
+            if my_settings.log_messages_to_file:
+                _msg_peer = (
+                    format_dm_peer_for_log(message_from_id, rxNode)
+                    if _is_dm_to_us
+                    else get_name_from_number(message_from_id, "long", rxNode)
+                )
+                _msg_kind = " | DM | " if _is_dm_to_us else " | "
+                msgLogger.info(
+                    f"Device:{rxNode} {format_channel_log(channel_number, rxNode)} | "
+                    f"{_msg_peer}{_msg_kind}{message_log_string}{via_log}"
+                )
+
             # If the packet is a DM (Direct Message) respond to it, otherwise validate its a message for us on the channel
-            if packet.get('to') in [myNodeNum1, myNodeNum2, myNodeNum3, myNodeNum4, myNodeNum5, myNodeNum6, myNodeNum7, myNodeNum8, myNodeNum9]:
+            if _is_dm_to_us:
                 # message is DM to us
                 isDM = True
                 # DMs: accept first-word commands with or without "!"; channels still require bang
                 if messageTrap(message_string, require_bang=False):
                     # log the message to stdout
                     logger.info(f"Device:{rxNode} {format_channel_log(channel_number, rxNode)} " + CustomFormatter.green + f"Received DM: " + CustomFormatter.white + f"{message_log_string} " + CustomFormatter.purple +\
-                                "From: " + CustomFormatter.white + f"{format_dm_peer_for_log(message_from_id, rxNode)}")
+                                "From: " + CustomFormatter.white + f"{format_dm_peer_for_log(message_from_id, rxNode)}{via_log}")
                     # rate limit check
                     _thr = check_command_throttle(
                         message_from_id,
@@ -1768,7 +1929,7 @@ def onReceive(packet, interface):
                         llm = handle_llm(message_from_id, channel_number, rxNode, message_string, publicChannel)
                         send_message(llm, channel_number, message_from_id, rxNode)
                     else:
-                        logger.warning(f"Device:{rxNode} Ignoring DM: {message_log_string} From: {format_dm_peer_for_log(message_from_id, rxNode)}")
+                        logger.warning(f"Device:{rxNode} Ignoring DM: {message_log_string} From: {format_dm_peer_for_log(message_from_id, rxNode)}{via_log}")
                         if not any(node['nodeID'] == message_from_id and node['welcome'] == True for node in seenNodes):
                             send_message(welcome_message, channel_number, message_from_id, rxNode)
                             for node in seenNodes:
@@ -1784,10 +1945,6 @@ def onReceive(packet, interface):
                         # add to the tts_read_queue
                         readMe = f"DM from {get_name_from_number(message_from_id, 'short', rxNode)}: {message_string}"
                         tts_read_queue.append(readMe)
-                        
-                    # log the message to the message log
-                    if log_messages_to_file:
-                        msgLogger.info(f"Device:{rxNode} {format_channel_log(channel_number, rxNode)} | {get_name_from_number(message_from_id, 'long', rxNode)} | DM | " + message_log_string)
             else:
                 # message is on a channel
                 # Channel "test" feature: bare "test"/"Test" (no "!") on a configured
@@ -1806,7 +1963,7 @@ def onReceive(packet, interface):
                     logger.debug(f"System: Ignoring channel test from banned node: {get_name_from_number(message_from_id, 'short', rxNode)}")
                 elif _bare_test:
                     logger.info(f"Device:{rxNode} {format_channel_log(channel_number, rxNode)} " + CustomFormatter.green + "ReceivedChannel: " + CustomFormatter.white + f"{message_log_string} " + CustomFormatter.purple +\
-                                "From: " + CustomFormatter.white + f"{get_name_from_number(message_from_id, 'long', rxNode)}")
+                                "From: " + CustomFormatter.white + f"{get_name_from_number(message_from_id, 'long', rxNode)}{via_log}")
                     _thr = check_command_throttle(message_from_id, command_token="test")
                     if _thr is not None:
                         if _thr:
@@ -1817,12 +1974,14 @@ def onReceive(packet, interface):
                             f"{get_name_from_number(message_from_id, 'short', rxNode)}"
                         )
                     else:
-                        from modules.settings import channel_test_mode
+                        from modules.settings import channel_test_emoji_for, channel_test_mode
 
-                        _ct_mode, _ct_emoji, _ct_hops = channel_test_mode(channel_number)
+                        _ct_mode, _ct_emoji, _ct_hops, _ct_mqtt_emoji = channel_test_mode(channel_number)
                         if _ct_mode == "react":
                             send_emoji_reaction(
-                                _ct_emoji or "👍",
+                                channel_test_emoji_for(
+                                    _ct_emoji, _ct_mqtt_emoji, transport_label is not None
+                                ),
                                 channel_number,
                                 packet_id,
                                 rxNode,
@@ -1839,10 +1998,13 @@ def onReceive(packet, interface):
                                 message_from_id, rxNode, "test", hop, snr, rssi, False, channel_number
                             )
                             send_message(
-                                _test_resp, channel_number, 0, rxNode, reply_id=packet_id
+                                _test_resp,
+                                channel_number,
+                                0,
+                                rxNode,
+                                reply_id=packet_id,
+                                directed_to=message_from_id,
                             )
-                        if my_settings.log_messages_to_file:
-                            msgLogger.info(f"Device:{rxNode} {format_channel_log(channel_number, rxNode)} | {get_name_from_number(message_from_id, 'long', rxNode)} | " + message_log_string)
                 elif messageTrap(message_string, require_bang=True):
                     # message is for us to respond to, or is it...
                     if my_settings.ignoreDefaultChannel and channel_number == my_settings.publicChannel:
@@ -1857,7 +2019,7 @@ def onReceive(packet, interface):
                     else:
                         # message is for bot to respond to, seriously this time..
                         logger.info(f"Device:{rxNode} {format_channel_log(channel_number, rxNode)} " + CustomFormatter.green + "ReceivedChannel: " + CustomFormatter.white + f"{message_log_string} " + CustomFormatter.purple +\
-                                    "From: " + CustomFormatter.white + f"{get_name_from_number(message_from_id, 'long', rxNode)}")
+                                    "From: " + CustomFormatter.white + f"{get_name_from_number(message_from_id, 'long', rxNode)}{via_log}")
                         # rate limit check
                         _thr = check_command_throttle(
                             message_from_id,
@@ -1884,7 +2046,25 @@ def onReceive(packet, interface):
                                 send_message(auto_response(message_string, snr, rssi, hop, pkiStatus, message_from_id, channel_number, rxNode, isDM, reply_id=packet_id), channel_number, message_from_id, rxNode, reply_id=packet_id)
                             else:
                                 # respond to channel message on the channel itself
-                                send_message(auto_response(message_string, snr, rssi, hop, pkiStatus, message_from_id, channel_number, rxNode, isDM, reply_id=packet_id), channel_number, 0, rxNode, reply_id=packet_id)
+                                send_message(
+                                    auto_response(
+                                        message_string,
+                                        snr,
+                                        rssi,
+                                        hop,
+                                        pkiStatus,
+                                        message_from_id,
+                                        channel_number,
+                                        rxNode,
+                                        isDM,
+                                        reply_id=packet_id,
+                                    ),
+                                    channel_number,
+                                    0,
+                                    rxNode,
+                                    reply_id=packet_id,
+                                    directed_to=message_from_id,
+                                )
 
                 else:
                     # message is not for us to respond to
@@ -1913,9 +2093,7 @@ def onReceive(packet, interface):
 
                     # print the message to the log and sdout
                     logger.info(f"Device:{rxNode} {format_channel_log(channel_number, rxNode)} " + CustomFormatter.green + "Ignoring Message:" + CustomFormatter.white +\
-                                f" {message_log_string} " + CustomFormatter.purple + "From:" + CustomFormatter.white + f" {get_name_from_number(message_from_id)}")
-                    if my_settings.log_messages_to_file:
-                        msgLogger.info(f"Device:{rxNode} {format_channel_log(channel_number, rxNode)} | {get_name_from_number(message_from_id, 'long', rxNode)} | " + message_log_string)
+                                f" {message_log_string} " + CustomFormatter.purple + "From:" + CustomFormatter.white + f" {get_name_from_number(message_from_id)}{via_log}")
 
                     # repeat the message on the other device
                     if my_settings.repeater_enabled and my_settings.multiple_interface:
@@ -1953,6 +2131,22 @@ def onReceive(packet, interface):
                         readMe = f"DM from {get_name_from_number(message_from_id, 'short', rxNode)}: {message_string}"
                         tts_read_queue.append(readMe)
         else:
+            # Mesh-store after dedup (NODEINFO/POSITION/TELEMETRY/TRACEROUTE).
+            # MQTT rate counting stays before dedup (record_rx); observations are
+            # logical packets and must not double-insert MQTT+UDP copies.
+            if my_settings.mesh_store_enabled:
+                try:
+                    # Hop-Wait nur wo Hops/RSSI die Observation verbessern (nicht POSITION/TELEMETRY).
+                    from modules.packet_dedup import wait_for_hop_enrichment
+                    from modules.mesh_store.ingest import try_ingest_after_dedup
+
+                    _dec = packet.get("decoded") if isinstance(packet.get("decoded"), dict) else {}
+                    _port = str(_dec.get("portnum") or "")
+                    if _port in ("TRACEROUTE_APP", "NODEINFO_APP"):
+                        wait_for_hop_enrichment(packet)
+                    try_ingest_after_dedup(packet)
+                except Exception as e:
+                    logger.debug(f"System: mesh_store metadata ingest failed: {e}")
             # Evaluate non TEXT_MESSAGE_APP packets
             consumeMetadata(packet, rxNode, channel_number)
     except Exception as e:
@@ -2002,6 +2196,20 @@ async def main():
         if my_settings.web_admin_enabled:
             from modules.admin_web import start_admin_web_background
             start_admin_web_background()
+        if my_settings.mesh_store_enabled:
+            try:
+                from modules.mesh_store.ingest import start_from_settings
+
+                start_from_settings(my_settings)
+            except Exception as e:
+                logger.debug(f"System: mesh_store start failed: {e}")
+            try:
+                # Eigener lesender MQTT-Zugang für Traceroutes (nur wenn [mqttListener] an)
+                from modules import mqtt_listener
+
+                mqtt_listener.start_from_settings(my_settings)
+            except Exception as e:
+                logger.debug(f"System: mqtt_listener start failed: {e}")
         # Create core tasks
         tasks.append(asyncio.create_task(start_rx(), name="mesh_rx"))
         tasks.append(asyncio.create_task(watchdog(), name="watchdog"))
@@ -2009,6 +2217,16 @@ async def main():
         # Add optional tasks
         if my_settings.dataPersistence_enabled:
             tasks.append(asyncio.create_task(dataPersistenceLoop(), name="data_persistence"))
+        if my_settings.mesh_store_enabled:
+            # N4: dedicated cadence; persistence loop also ticks (interval-gated).
+            from modules.mesh_store.ingest import mesh_store_retention_loop
+
+            tasks.append(
+                asyncio.create_task(
+                    mesh_store_retention_loop(my_settings),
+                    name="mesh_store_retention",
+                )
+            )
 
         if my_settings.file_monitor_enabled:
             tasks.append(asyncio.create_task(handleFileWatcher(), name="file_monitor"))

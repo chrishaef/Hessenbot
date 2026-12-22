@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
 # Small Flask admin UI: edit alert/news files, browse logs, live messages.log view.
 # Started in a background thread when [webAdmin] enabled in config.ini.
 
@@ -17,9 +17,11 @@ from modules.admin_web_theme import (
     portal_shell_end,
     portal_shell_start,
 )
+from modules import admin_web_auth as awa
 
 from flask import (
     Flask,
+    abort,
     flash,
     get_flashed_messages,
     jsonify,
@@ -30,16 +32,16 @@ from flask import (
     url_for,
 )
 from flask_limiter import Limiter
-from flask_limiter.util import get_remote_address
 from flask_login import (
     LoginManager,
-    UserMixin,
     current_user,
     login_required,
     login_user,
     logout_user,
 )
 from markupsafe import Markup
+
+from modules import web_security as websec
 
 
 def _abs_path(rel_or_abs: str) -> str:
@@ -109,6 +111,10 @@ def create_app(
     admin_username: str,
     admin_password: str,
     secret_key: str,
+    users_db_path: Optional[str] = None,
+    trust_cloudflare_headers: bool = True,
+    security_headers: bool = True,
+    auth_fail_log: bool = True,
 ):
     app = Flask(
         __name__,
@@ -116,28 +122,83 @@ def create_app(
         static_url_path="/static",
     )
     app.secret_key = secret_key
+    # Lax: session cookie is not sent on cross-site POSTs (CSRF), but links from other sites still log in.
+    app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+    app.config["REMEMBER_COOKIE_SAMESITE"] = "Lax"
+    app.config["SESSION_COOKIE_HTTPONLY"] = True
+    app.config["REMEMBER_COOKIE_HTTPONLY"] = True
+    # Secure is applied per-request when the request is HTTPS (incl. behind cloudflared).
+    app.config["SESSION_COOKIE_SECURE"] = False
+    app.config["REMEMBER_COOKIE_SECURE"] = False
+    app.config["HB_TRUST_CLOUDFLARE_HEADERS"] = bool(trust_cloudflare_headers)
+    app.config["HB_SECURITY_HEADERS"] = bool(security_headers)
+    app.config["HB_AUTH_FAIL_LOG"] = bool(auth_fail_log)
+    app.config["HB_LOG_DIR"] = log_dir
+    app.session_interface = websec.HessenbotSessionInterface(
+        trust_cloudflare=bool(trust_cloudflare_headers)
+    )
 
     dateien = {
         "direktnachricht": alert_path,
         "news": news_path,
     }
+    user_store = awa.WebUserStore(
+        users_db_path or awa.resolve_users_db_path(awa.DEFAULT_USERS_DB)
+    )
+    app.config["ACP_USER_STORE"] = user_store
+    app.config["ACP_BOOTSTRAP_USERNAME"] = admin_username
+
     login_manager = LoginManager()
     login_manager.init_app(app)
     login_manager.login_view = "admin_login"
 
-    class User(UserMixin):
-        def __init__(self, uid):
-            self.id = uid
-
     @login_manager.user_loader
     def load_user(user_id):
-        return User(user_id)
+        return awa.resolve_user_loader(
+            user_id,
+            bootstrap_username=admin_username,
+            store=user_store,
+        )
 
-    limiter = Limiter(get_remote_address, app=app, default_limits=[])
+    def _trust_cf() -> bool:
+        return bool(app.config.get("HB_TRUST_CLOUDFLARE_HEADERS", True))
+
+    def _client_ip() -> str:
+        return websec.client_ip(request, trust_cloudflare=_trust_cf())
+
+    limiter = Limiter(
+        websec.limiter_key_func(trust_cloudflare=bool(trust_cloudflare_headers)),
+        app=app,
+        default_limits=[],
+    )
+
+    @app.before_request
+    def _enforce_acp_capabilities():
+        return awa.enforce_endpoint_access(request.endpoint)
+
+    @app.before_request
+    def _enforce_mutating_csrf():
+        return awa.enforce_mutating_csrf(session, request)
+
+    @app.after_request
+    def _apply_security_headers(response):
+        for key, value in websec.security_headers_for_request(
+            request,
+            enabled=bool(app.config.get("HB_SECURITY_HEADERS", True)),
+            trust_cloudflare=_trust_cf(),
+        ).items():
+            response.headers.setdefault(key, value)
+        return response
 
     def _admin_tabs_html(active: str) -> str:
+        # Effective perms (role preset + per-user overrides); hide tabs without access.
+        if current_user.is_authenticated and hasattr(current_user, "can_access"):
+            visible = awa.tabs_for_user(current_user, ADMIN_TABS)
+        else:
+            role = getattr(current_user, "role", awa.ROLE_ADMINISTRATOR)
+            visible = awa.tabs_for_role(role, ADMIN_TABS)
         parts = ['<nav class="admin-tab-bar" aria-label="Admin-Navigation">']
-        for tab_id, label, endpoint in ADMIN_TABS:
+        for tab_id, label, endpoint in visible:
             cls = "admin-tab admin-tab--active" if active == tab_id else "admin-tab"
             parts.append(
                 f'<a href="{url_for(endpoint)}" class="{cls}">{html_escape(label)}</a>'
@@ -170,6 +231,7 @@ def create_app(
                 title=f"{title} – Hessenbot",
                 particles=False,
                 active_nav="admin",
+                csrf_token=awa.ensure_csrf_token(session),
             )
             + block
             + portal_shell_end()
@@ -374,21 +436,133 @@ def create_app(
         )
         return _render_public_blitzwatch(body)
 
-    @app.route("/")
-    def index_dashboard():
-        from modules.web_dashboard import collect_dashboard, render_dashboard_page
+    ANT_PORTAL_TTL_SEC = 3600
 
+    def _ant_portal_nid():
+        nid = session.get("ant_portal_nid")
+        exp = session.get("ant_portal_exp") or 0
         try:
-            data = collect_dashboard(log_dir)
-            body = render_dashboard_page(data)
-        except Exception as e:
-            body = f'<p class="alert alert-danger">Dashboard: {html_escape(str(e))}</p>'
+            if nid and float(exp) > time.time():
+                return int(nid)
+        except (TypeError, ValueError):
+            pass
+        session.pop("ant_portal_nid", None)
+        session.pop("ant_portal_exp", None)
+        return None
+
+    def _ant_portal_set(nid: int) -> None:
+        session["ant_portal_nid"] = int(nid)
+        session["ant_portal_exp"] = time.time() + ANT_PORTAL_TTL_SEC
+
+    def _ant_portal_clear() -> None:
+        session.pop("ant_portal_nid", None)
+        session.pop("ant_portal_exp", None)
+
+    def _render_public_antenna(body: str):
         return (
             portal_shell_start(
-                title="Statistik – Hessenbot",
-                active_nav="stats",
+                title="Antenne – Hessenbot",
+                active_nav="antenna",
                 particles=True,
-                dash_view_tabs=True,
+                admin_href=url_for(
+                    "choose" if current_user.is_authenticated else "admin_login"
+                ),
+            )
+            + '<div class="portal-wrapper portal-wrapper--stats"><main class="portal-main">'
+            + '<div class="home-content container-fluid py-4">'
+            + _flash_markup()
+            + body
+            + "</div></main></div>"
+            + portal_shell_end()
+        )
+
+    @app.route("/antenne", methods=["GET", "POST"])
+    @limiter.limit("25 per minute", methods=["POST"])
+    def antenna_public():
+        from modules import antenna as ant
+        from modules.web_antenna import build_antenna_public_html
+        import modules.settings as st
+
+        if not getattr(st, "antenna_enabled", False):
+            abort(404)
+
+        if request.method == "POST":
+            # Öffentliche Seite: CSRF auch ohne ACP-Login prüfen (Token liegt in der Session).
+            if not awa.csrf_ok_request(session, request):
+                flash(awa.CSRF_FAIL_MESSAGE, "error")
+                return redirect(url_for("antenna_public"))
+            action = (request.form.get("action") or "").strip()
+            if action == "logout":
+                _ant_portal_clear()
+                flash("Sitzung beendet.", "info")
+                return redirect(url_for("antenna_public"))
+            if action == "unlock":
+                nid, err = ant.consume_web_code(request.form.get("code") or "")
+                if err:
+                    flash(err, "error")
+                else:
+                    _ant_portal_set(int(nid))
+                    flash("Antennendaten geöffnet.", "success")
+                return redirect(url_for("antenna_public"))
+            nid = _ant_portal_nid()
+            if not nid:
+                flash("Bitte zuerst den Code aus der Bot-DM eingeben.", "error")
+                return redirect(url_for("antenna_public"))
+            _ant_portal_set(nid)
+            if action == "delete":
+                if ant.delete_entry(nid):
+                    ant.kick_sync()
+                    flash("Antennendaten gelöscht.", "success")
+                else:
+                    flash("Für diese Node war nichts eingetragen.", "info")
+                return redirect(url_for("antenna_public"))
+            if action != "save":
+                return redirect(url_for("antenna_public"))
+            form = request.form.to_dict()
+            ok, msg = ant.apply_web_form(nid, form)
+            if ok:
+                ant.wait_for_sync(2.0)
+                flash(msg, "success")
+                return redirect(url_for("antenna_public"))
+            # Fehler: Eingaben stehen lassen, nichts gespeichert.
+            flash(msg, "error")
+            return _render_public_antenna(
+                build_antenna_public_html(
+                    node_id=nid,
+                    csrf_token=awa.ensure_csrf_token(session),
+                    form=form,
+                )
+            )
+
+        body = build_antenna_public_html(
+            node_id=_ant_portal_nid(),
+            csrf_token=awa.ensure_csrf_token(session),
+        )
+        return _render_public_antenna(body)
+
+    def _public_dashboard_response(view: str, *, title: str, active_nav: str):
+        from modules.web_dashboard import LIVE_VIEWS, collect_dashboard, render_dashboard_page
+
+        if view not in LIVE_VIEWS:
+            view = "stats"
+        try:
+            data = collect_dashboard(log_dir, view=view)
+            body = render_dashboard_page(data, view=view)
+        except Exception as e:
+            # Prefer Type: msg so KeyError(0) is not shown as bare "Dashboard: 0".
+            from modules.log import logger
+
+            logger.exception("System: Public dashboard render failed (%s)", view)
+            detail = f"{type(e).__name__}: {e}"
+            body = (
+                f'<p class="alert alert-danger">Dashboard: {html_escape(detail)}</p>'
+            )
+        return (
+            portal_shell_start(
+                title=title,
+                active_nav=active_nav,
+                particles=True,
+                hash_redirect=(view == "stats"),
                 admin_href=url_for(
                     "choose" if current_user.is_authenticated else "admin_login"
                 ),
@@ -399,6 +573,279 @@ def create_app(
             + "</div></main></div>"
             + portal_shell_end()
         )
+
+    @app.route("/")
+    def index_dashboard():
+        return _public_dashboard_response(
+            "stats", title="Statistik – Hessenbot", active_nav="stats"
+        )
+
+    @app.route("/bbs")
+    def public_bbs():
+        return _public_dashboard_response(
+            "bbs", title="BBS – Hessenbot", active_nav="bbs"
+        )
+
+    @app.route("/nodedb")
+    def public_nodedb():
+        return _public_dashboard_response(
+            "nodedb", title="NodeDB – Hessenbot", active_nav="nodedb"
+        )
+
+    @app.route("/lagebild")
+    def lagebild_page():
+        from modules.web_lagebild import lagebild_access_allowed, render_lagebild_page
+
+        if not lagebild_access_allowed(current_user=current_user):
+            if current_user.is_authenticated:
+                return ("Forbidden", 403)
+            return redirect(url_for("admin_login", next="/lagebild"))
+        body = render_lagebild_page()
+        return (
+            portal_shell_start(
+                title="Lagebild – Hessenbot",
+                active_nav="lagebild",
+                particles=True,
+                admin_href=url_for(
+                    "choose" if current_user.is_authenticated else "admin_login"
+                ),
+            )
+            + '<div class="portal-wrapper"><main class="portal-main">'
+            + '<div class="home-content container-fluid py-3">'
+            + body
+            + "</div></main></div>"
+            + portal_shell_end()
+        )
+
+    @app.route("/api/public/lagebild")
+    @limiter.limit("60 per minute")
+    def api_public_lagebild():
+        from modules.web_lagebild import collect_lagebild_payload, lagebild_access_allowed
+
+        if not lagebild_access_allowed(current_user=current_user):
+            return jsonify({"error": "forbidden"}), 403
+        window_min_arg = request.args.get("window_min")
+        window_min: int | None = None
+        if window_min_arg is not None and str(window_min_arg).strip() != "":
+            try:
+                window_min = int(window_min_arg)
+            except (TypeError, ValueError):
+                window_min = None
+        try:
+            window_s = int(request.args.get("window_s", "3600"))
+        except (TypeError, ValueError):
+            window_s = 3600
+        try:
+            radius_km = int(request.args.get("radius_km", "75"))
+        except (TypeError, ValueError):
+            radius_km = 75
+        try:
+            detail = int(request.args.get("detail", "100"))
+        except (TypeError, ValueError):
+            detail = 100
+        include_mqtt = request.args.get("include_mqtt", "0") in ("1", "true", "True")
+        center_arg = (request.args.get("center") or "").strip().lower()
+        center_mode = center_arg if center_arg in ("bot", "region") else None
+        try:
+            payload = collect_lagebild_payload(
+                window_s=window_s,
+                window_min=window_min,
+                radius_km=radius_km,
+                include_mqtt=include_mqtt,
+                detail=detail,
+                center_mode=center_mode,
+            )
+        except Exception:
+            from modules.lagebild_radar_geo import parse_window_seconds
+            from modules.log import logger
+            from modules.lagebild_tiles import map_payload_fields
+            from modules.web_lagebild import resolve_bot_center
+
+            logger.exception("System: lagebild API failed")
+            center = resolve_bot_center()
+            window_s = parse_window_seconds(window_min=window_min, window_s=window_s)
+            payload = {
+                "error": "lagebild_unavailable",
+                "ts": __import__("time").time(),
+                "live": True,
+                "window_s": window_s,
+                "window_min": int(round(window_s / 60)),
+                "radius_km": radius_km,
+                "include_mqtt": include_mqtt,
+                "detail": detail,
+                "center": center,
+                "nodes": [],
+                "events": [],
+                "stats": {
+                    "nodes_on_map": 0,
+                    "last_packet_ts": None,
+                    "packets_without_position": 0,
+                    "store_enabled": False,
+                },
+                "map": map_payload_fields(
+                    center=center,
+                    radius_km=radius_km,
+                    detail=detail,
+                    opacity=45,
+                ),
+            }
+        resp = jsonify(payload)
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+
+    @app.route("/api/public/lagebild/tiles/<int:z>/<int:x>/<int:y>.png")
+    @limiter.limit("120 per minute")
+    def api_public_lagebild_tile(z: int, x: int, y: int):
+        """Same-origin tile proxy/cache. Fail-soft 404 → radar grid only."""
+        from flask import Response
+
+        from modules.lagebild_tiles import get_tile_bytes
+        from modules.web_lagebild import lagebild_access_allowed
+
+        if not lagebild_access_allowed(current_user=current_user):
+            return ("Forbidden", 403)
+        # radius_km in der URL wird ignoriert: erlaubt ist immer die feste
+        # Kachel-Region (180 km um Bot oder Regionszentrum, s. tile_anchor).
+        style = (request.args.get("style") or "light").strip().lower()
+        if style != "dark":
+            style = "light"
+        from modules.web_lagebild import TILE_REGION_RADIUS_KM, tile_anchor
+
+        center = tile_anchor(z, x, y)
+        data = get_tile_bytes(
+            z,
+            x,
+            y,
+            lat=float(center.get("lat") or 50.0),
+            lon=float(center.get("lon") or 9.0),
+            radius_km=TILE_REGION_RADIUS_KM,
+            allow_upstream=True,
+            style=style,
+        )
+        if not data:
+            return ("", 404)
+        resp = Response(data, mimetype="image/png")
+        resp.headers["Cache-Control"] = "public, max-age=86400"
+        return resp
+
+    @app.route("/api/public/lagebild/vector/style/<name>")
+    @limiter.limit("60 per minute")
+    def api_public_lagebild_vector_style(name: str):
+        from flask import Response
+
+        from modules.lagebild_vector import get_rewritten_style
+        from modules.web_lagebild import lagebild_access_allowed
+
+        if not lagebild_access_allowed(current_user=current_user):
+            return ("Forbidden", 403)
+        data = get_rewritten_style(name)
+        if not data:
+            return ("", 404)
+        resp = Response(data, mimetype="application/json")
+        resp.headers["Cache-Control"] = "public, max-age=300"
+        return resp
+
+    @app.route("/api/public/lagebild/vector/tiles/<int:z>/<int:x>/<int:y>")
+    @limiter.limit("120 per minute")
+    def api_public_lagebild_vector_tile(z: int, x: int, y: int):
+        from flask import Response
+
+        from modules.lagebild_vector import get_vector_tile_bytes
+        from modules.web_lagebild import lagebild_access_allowed
+
+        if not lagebild_access_allowed(current_user=current_user):
+            return ("Forbidden", 403)
+        from modules.web_lagebild import TILE_REGION_RADIUS_KM, tile_anchor
+
+        center = tile_anchor(z, x, y)
+        radius_km = TILE_REGION_RADIUS_KM
+        data = get_vector_tile_bytes(
+            z,
+            x,
+            y,
+            lat=float(center.get("lat") or 50.0),
+            lon=float(center.get("lon") or 9.0),
+            radius_km=radius_km,
+        )
+        if not data:
+            return ("", 404)
+        resp = Response(data, mimetype="application/x-protobuf")
+        resp.headers["Cache-Control"] = "public, max-age=86400"
+        return resp
+
+    @app.route("/api/public/lagebild/vector/glyphs/<path:fontstack>/<range_id>.pbf")
+    @limiter.limit("120 per minute")
+    def api_public_lagebild_vector_glyphs(fontstack: str, range_id: str):
+        from flask import Response
+
+        from modules.lagebild_vector import get_vector_glyphs
+        from modules.web_lagebild import lagebild_access_allowed
+
+        if not lagebild_access_allowed(current_user=current_user):
+            return ("Forbidden", 403)
+        data = get_vector_glyphs(fontstack, range_id)
+        if not data:
+            return ("", 404)
+        resp = Response(data, mimetype="application/x-protobuf")
+        resp.headers["Cache-Control"] = "public, max-age=86400"
+        return resp
+
+    @app.route("/api/public/lagebild/vector/sprite/<name>@2x.png")
+    @app.route("/api/public/lagebild/vector/sprite/<name>@2x.json")
+    @app.route("/api/public/lagebild/vector/sprite/<name>.png")
+    @app.route("/api/public/lagebild/vector/sprite/<name>.json")
+    @limiter.limit("60 per minute")
+    def api_public_lagebild_vector_sprite(name: str):
+        from flask import Response
+
+        from modules.lagebild_vector import get_vector_sprite
+        from modules.web_lagebild import lagebild_access_allowed
+
+        if not lagebild_access_allowed(current_user=current_user):
+            return ("Forbidden", 403)
+        path = request.path
+        suffix = ".png"
+        if path.endswith("@2x.json"):
+            suffix = "@2x.json"
+        elif path.endswith("@2x.png"):
+            suffix = "@2x.png"
+        elif path.endswith(".json"):
+            suffix = ".json"
+        data = get_vector_sprite(name, suffix)
+        if not data:
+            return ("", 404)
+        mime = "image/png" if suffix.endswith(".png") else "application/json"
+        resp = Response(data, mimetype=mime)
+        resp.headers["Cache-Control"] = "public, max-age=86400"
+        return resp
+
+    @app.route("/api/public/dashboard-live")
+    @limiter.limit("30 per minute")
+    def api_public_dashboard_live():
+        from modules.web_dashboard import collect_live_payload
+
+        view = request.args.get("view", "stats")
+        channel_raw = request.args.get("channel")
+        messages_channel = None
+        if channel_raw is not None and str(channel_raw).strip() != "":
+            try:
+                messages_channel = int(channel_raw)
+            except (TypeError, ValueError):
+                messages_channel = None
+        try:
+            payload = collect_live_payload(
+                log_dir, view, messages_channel=messages_channel
+            )
+        except Exception:
+            from modules.log import logger
+
+            logger.exception("System: dashboard live payload failed")
+            resp = jsonify({"error": "unavailable"})
+            resp.status_code = 503
+        else:
+            resp = jsonify(payload)
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
 
     @app.route("/login")
     @app.route("/admin/login")
@@ -412,12 +859,29 @@ def create_app(
             return redirect(url_for("choose"))
         error = ""
         if request.method == "POST":
-            if (
-                request.form.get("username") == admin_username
-                and request.form.get("password") == admin_password
-            ):
-                login_user(User("admin"))
+            username_attempt = request.form.get("username") or ""
+            ip = _client_ip()
+            denied = websec.is_ip_denied(
+                ip, log_dir=str(app.config.get("HB_LOG_DIR") or log_dir)
+            )
+            user = None
+            if not denied:
+                user = awa.authenticate(
+                    username=username_attempt,
+                    password=request.form.get("password") or "",
+                    bootstrap_username=admin_username,
+                    bootstrap_password=admin_password,
+                    store=user_store,
+                )
+            if user is not None:
+                login_user(user)
                 return redirect(url_for("choose"))
+            websec.log_login_failure(
+                log_dir=str(app.config.get("HB_LOG_DIR") or log_dir),
+                ip=ip,
+                username=username_attempt,
+                enabled=bool(app.config.get("HB_AUTH_FAIL_LOG", True)),
+            )
             error = "Falsche Anmeldedaten."
         err_html = (
             f'<p class="alert alert-danger">{html_escape(error)}</p>' if error else ""
@@ -471,34 +935,176 @@ def create_app(
             render_admin_log_alerts_html,
             render_host_metrics_html,
         )
+        from modules.link_status import (
+            render_link_status_html,
+            render_system_link_controls_html,
+        )
+        from modules import host_power
 
         dash = collect_dashboard(log_dir)
         alerts_html = render_admin_log_alerts_html(dash["log"])
+        can_control = bool(
+            getattr(current_user, "can_write", lambda _t: False)("link_control")
+        )
+        is_admin = bool(getattr(current_user, "is_bootstrap", False)) or (
+            getattr(current_user, "role", "") == awa.ROLE_ADMINISTRATOR
+        )
         dm_admin_block = ""
         if dash.get("want_ack_on_dm") and dash.get("dm_delivery_24h") is not None:
             from modules.dm_delivery_stats import render_dm_delivery_stats_html
 
             dm_admin_block = f"""
-<h3 class="h6 section-title mb-3"><i class="bi bi-envelope-check me-2 text-success"></i>DM-Zustellung (24h)</h3>
+<h3 class="h6 section-title mb-2"><i class="bi bi-envelope-check me-2 text-success"></i>DM-Zustellung (24h)</h3>
 {render_dm_delivery_stats_html(dash["dm_delivery_24h"])}
-<hr class="my-4">
+<hr class="my-3">
 """
+        shutdown_btn = ""
+        shutdown_form = ""
+        update_form = ""
+        can_host_update = bool(getattr(current_user, "can_write", lambda _t: False)("host_update"))
+        can_host_reboot = bool(getattr(current_user, "can_write", lambda _t: False)("host_reboot"))
+        can_host_poweroff = bool(
+            getattr(current_user, "can_write", lambda _t: False)("host_poweroff")
+        )
+        if can_host_update or can_host_reboot or can_host_poweroff:
+            from modules import host_update
+
+            helper_ok = host_power.helper_available()
+            update_helper_ok = host_update.helper_available()
+            shutdown_disabled = "" if helper_ok else " disabled"
+            host_power_csrf = awa.ensure_csrf_token(session)
+            # Always show when right + helper exist. Ahead-check is advisory only:
+            # false negatives (SSH without fetch, unknown remote tip) used to hide
+            # the button permanently (chicken/egg). update.sh is safe if already current.
+            update_ahead = False
+            if can_host_update and update_helper_ok:
+                try:
+                    update_ahead = bool(
+                        host_update.update_available(force=True)
+                        or host_update.update_running()
+                    )
+                except Exception:
+                    update_ahead = True
+            show_update_btn = can_host_update and update_helper_ok
+            update_btn = ""
+            if show_update_btn:
+                tip = (
+                    "Neues Update auf origin/main verfügbar"
+                    if update_ahead
+                    else "Software aktualisieren (prüft origin/main)"
+                )
+                update_btn = (
+                    '<button type="button" '
+                    'class="btn btn-outline-primary btn-sm admin-update-btn"'
+                    f' title="{html_escape(tip, quote=True)}"'
+                    ' data-host-update-open>Software Update</button>'
+                )
+            elif can_host_update and not update_helper_ok:
+                update_btn = (
+                    '<button type="button" '
+                    'class="btn btn-outline-secondary btn-sm admin-update-btn" disabled '
+                    'title="Update-Helper fehlt — einmal manuell: sudo ./update.sh '
+                    'im Bot-Verzeichnis (legt Helper an)">Software Update</button>'
+                )
+            reboot_btn = ""
+            if can_host_reboot:
+                reboot_btn = (
+                    '<button type="button" '
+                    'class="btn btn-outline-danger btn-sm admin-reboot-btn"'
+                    f'{shutdown_disabled} data-host-power-open="reboot">'
+                    "Neustarten…</button>"
+                )
+            poweroff_btn = ""
+            if can_host_poweroff:
+                poweroff_btn = (
+                    '<button type="button" '
+                    'class="btn btn-outline-danger btn-sm admin-shutdown-btn"'
+                    f'{shutdown_disabled} data-host-power-open="poweroff">'
+                    "Herunterfahren…</button>"
+                )
+            if update_btn or reboot_btn or poweroff_btn:
+                shutdown_btn = (
+                    '<div class="admin-host-power-btns" data-host-action-btns>'
+                    f"{update_btn}{reboot_btn}{poweroff_btn}"
+                    "</div>"
+                )
+            if can_host_update and update_helper_ok:
+                update_form = f"""
+<div id="host-update"
+     data-start-api="/api/admin/host-update"
+     data-status-api="/api/admin/host-update/status"
+     data-log-api="/api/admin/host-update/log"
+     data-csrf="{html_escape(host_power_csrf, quote=True)}">
+  <div class="admin-host-action-panel" data-update-panel hidden>
+    <form class="admin-update-form" data-update-form>
+      <label class="form-label small" for="hostUpdatePw">Passwort bestätigen</label>
+      <div class="input-group input-group-sm" style="max-width:360px">
+        <input type="password" class="form-control" id="hostUpdatePw" name="password"
+               autocomplete="current-password" placeholder="Admin-Passwort" required>
+        <button type="submit" class="btn btn-primary btn-sm" data-update-submit>Jetzt aktualisieren</button>
+      </div>
+      <button type="button" class="btn btn-link btn-sm px-0 mt-1" data-update-cancel>Abbrechen</button>
+      <div class="form-text text-danger mb-0 mt-1" data-update-error hidden></div>
+    </form>
+    <pre class="admin-update-log mt-2 mb-0" data-update-log hidden></pre>
+    <div class="small text-body-secondary mt-1" data-update-state hidden></div>
+  </div>
+</div>
+<script src="/static/portal/host-update.js?v=5"></script>
+"""
+            if can_host_reboot or can_host_poweroff:
+                shutdown_form = f"""
+<div id="host-shutdown"
+     data-poweroff-api="/api/admin/host-poweroff"
+     data-reboot-api="/api/admin/host-reboot"
+     data-csrf="{html_escape(host_power_csrf, quote=True)}">
+  <div class="admin-host-action-panel" data-shutdown-panel hidden>
+    <form class="admin-shutdown-form" data-shutdown-form>
+      <label class="form-label small" for="hostShutdownPw">Passwort bestätigen</label>
+      <div class="input-group input-group-sm" style="max-width:360px">
+        <input type="password" class="form-control" id="hostShutdownPw" name="password"
+               autocomplete="current-password" placeholder="Admin-Passwort" required>
+        <button type="submit" class="btn btn-danger btn-sm" data-shutdown-submit>Bestätigen</button>
+      </div>
+      <button type="button" class="btn btn-link btn-sm px-0 mt-1" data-shutdown-cancel>Abbrechen</button>
+      <div class="form-text text-danger mb-0 mt-1" data-shutdown-error hidden></div>
+    </form>
+  </div>
+</div>
+<script src="/static/portal/host-shutdown.js?v=5"></script>
+"""
+        link_controls_html = render_system_link_controls_html(
+            can_control=can_control,
+            control_api="/api/admin/link-control",
+            extra_actions_html=shutdown_btn,
+            action_panels_html=f"{update_form}{shutdown_form}",
+        )
+        system_block = f"""
+<hr class="my-3">
+<h3 class="h6 section-title mb-2"><i class="bi bi-power me-2 text-danger"></i>System</h3>
+{link_controls_html}
+"""
+        host_csrf = awa.ensure_csrf_token(session)
+        host_metrics = render_host_metrics_html(
+            csrf_token=host_csrf,
+            can_reset_net=is_admin,
+        )
         host_block = f"""
+<h3 class="h6 section-title mb-2"><i class="bi bi-activity me-2 text-success"></i>Verbindung</h3>
+{render_link_status_html(can_control=can_control, control_api="/api/admin/link-control")}
+<hr class="my-3">
 {dm_admin_block}
-<h3 class="h6 section-title mb-3"><i class="bi bi-pc-display me-2 text-success"></i>Host</h3>
-{render_host_metrics_html()}
-<hr class="my-4">
-<h3 class="h6 section-title mb-3"><i class="bi bi-exclamation-triangle me-2 text-warning"></i>Log-Warnungen &amp; Fehler</h3>
+<h3 class="h6 section-title mb-2"><i class="bi bi-pc-display me-2 text-success"></i>Host</h3>
+{host_metrics}
+{system_block}
+<hr class="my-3">
+<h3 class="h6 section-title mb-2"><i class="bi bi-exclamation-triangle me-2 text-warning"></i>Log-Warnungen &amp; Fehler</h3>
 {alerts_html}
-<hr class="my-4">
 """
         return _render_admin_template(
             host_block
             + """
-<p class="text-muted small mb-0">
-  DM, Kanal, News, NodeDB, MOTD, Scheduler, BBS, Einstellungen, Banliste und Logs erreichst du über die Tabs oben.
-</p>
-<p class="text-center mt-4 mb-0">
+<p class="text-center mt-3 mb-0">
   <a href="{{ url_for('index_dashboard') }}" class="btn btn-sm btn-link text-muted">
     <i class="bi bi-bar-chart me-1"></i>Öffentliche Statistik
   </a>
@@ -556,7 +1162,7 @@ def create_app(
 {path_line}
 {hint_html}
 <form method="post">
-  <textarea name="text" rows="22" class="form-control font-monospace mb-3">{{ inhalt }}</textarea>
+  <textarea name="text" rows="9" class="form-control font-monospace mb-3 admin-text-editor">{{{{ inhalt }}}}</textarea>
   <button type="submit" class="btn btn-success">Speichern</button>
 </form>
 """,
@@ -579,6 +1185,281 @@ def create_app(
     @login_required
     def edit_dm():
         return _render_mesh_chat_page(kind="dm", active_tab="dm", title="Mesh-DM")
+
+    @app.route("/group-dm")
+    @login_required
+    def group_dm_index():
+        import json
+        import modules.settings as st
+        from modules import admin_mesh_chat as chat
+        from modules import bbs_group_dm as gdm
+        from modules import admin_web_auth as awa
+
+        iface = chat.default_mesh_interface()
+        _err, targets = chat.list_send_targets(iface)
+        ack_on = bool(getattr(st, "bbs_dm_user_ack_enabled", False))
+        max_n = int(getattr(st, "bbs_group_dm_max_recipients", 20) or 20)
+        csrf = awa.ensure_csrf_token(session)
+        cfg = {
+            "apiNodes": url_for("api_mesh_nodes"),
+            "apiSend": url_for("api_group_dm_send"),
+            "apiList": url_for("api_group_dm_list"),
+            "apiPresets": url_for("api_group_dm_presets"),
+            "apiPresetCreate": url_for("api_group_dm_preset_create"),
+            "bbsAckEnabled": ack_on,
+            "maxRecipients": max_n,
+            "maxChars": int(getattr(gdm, "GROUP_DM_MAX_CHARS", 480) or 480),
+            "csrfToken": csrf,
+            "targets": targets[:500],
+            "presets": gdm.list_presets(),
+        }
+        # Escape ``</`` so labels cannot break out of the JSON script block.
+        cfg_json = json.dumps(cfg, ensure_ascii=False).replace("<", "\\u003c")
+        max_chars = int(cfg["maxChars"])
+        inner = f"""
+<div class="mesh-chat-shell mesh-chat-shell--group-dm" id="group-dm-root">
+  <div class="group-dm-layout">
+    <aside class="group-dm-sidebar">
+      <div class="mesh-dm-sidebar-head">
+        <label class="mesh-chat-label" for="group-dm-search">Empfänger</label>
+        <input type="search" id="group-dm-search" class="form-control form-control-sm"
+          placeholder="Name, ID oder Node suchen …" autocomplete="off" spellcheck="false">
+      </div>
+      <div class="group-dm-presets" id="group-dm-presets"></div>
+      <ul id="group-dm-node-list" class="mesh-dm-user-list group-dm-node-list" role="listbox"></ul>
+      <div class="group-dm-preset-form">
+        <input type="text" id="group-dm-preset-name" class="form-control form-control-sm"
+          placeholder="Gruppenname" maxlength="64">
+        <button type="button" id="group-dm-preset-save" class="btn btn-sm btn-outline-success">Speichern</button>
+      </div>
+    </aside>
+    <div class="group-dm-panel">
+      <div class="group-dm-chips" id="group-dm-chips"></div>
+      <form id="group-dm-form" class="mesh-chat-compose">
+        <div class="mesh-chat-compose-bar">
+          <div class="mesh-chat-field mesh-chat-field--grow">
+            <label class="mesh-chat-label" for="group-dm-input">Nachricht</label>
+            <textarea id="group-dm-input" class="form-control mesh-chat-input" rows="3" maxlength="{max_chars}"
+              placeholder="Text eingeben …" required></textarea>
+          </div>
+          <div class="mesh-chat-field mesh-chat-field--actions">
+            <button type="button" id="group-dm-alert" class="btn mesh-chat-alert-btn"
+              aria-label="Alarmglocke" title="Alarmglocke" aria-pressed="false">
+              <i class="bi bi-bell-fill" aria-hidden="true"></i>
+            </button>
+            <button type="submit" id="group-dm-send" class="btn btn-success mesh-chat-send-btn"
+              aria-label="Senden" title="Senden">
+              <i class="bi bi-send-fill" aria-hidden="true"></i>
+            </button>
+          </div>
+        </div>
+        <div class="mesh-chat-bbs-opts">
+          <label class="form-check form-check-inline mb-0">
+            <input type="checkbox" class="form-check-input" id="group-dm-ack" value="1"
+              {"disabled" if not ack_on else ""}>
+            <span class="form-check-label">Lesebestätigung</span>
+          </label>
+          <label class="form-check form-check-inline mb-0">
+            <input type="checkbox" class="form-check-input" id="group-dm-public" value="1" checked>
+            <span class="form-check-label">Öffentlich</span>
+          </label>
+        </div>
+        <div class="mesh-chat-compose-meta">
+          <span id="group-dm-status" class="mesh-chat-status" hidden></span>
+          <span class="small text-muted" id="group-dm-count">0 Empfänger</span>
+        </div>
+      </form>
+      <div class="mesh-chat-feed-head">
+        <span class="mesh-chat-feed-title"><i class="bi bi-people me-1"></i>Verlauf</span>
+      </div>
+      <div id="group-dm-feed" class="mesh-chat-feed group-dm-feed" aria-live="polite"></div>
+    </div>
+  </div>
+</div>
+<script type="application/json" id="group-dm-config">{cfg_json}</script>
+<script src="/static/portal/group-dm.js?v=4"></script>
+"""
+        return _render_admin_template(
+            "{{ body|safe }}",
+            title="Group-DM",
+            active_tab="group_dm",
+            body=Markup(inner),
+        )
+
+    @app.route("/api/admin/group-dm/list")
+    @login_required
+    def api_group_dm_list():
+        from modules import bbs_group_dm as gdm
+
+        items = []
+        for g in gdm.list_group_dms():
+            recs = []
+            for r in g.get("recipients") or []:
+                recs.append(
+                    {
+                        "to": r.get("to"),
+                        "state": r.get("state"),
+                        "label": gdm.recipient_status_label(
+                            str(r.get("state") or ""),
+                            r if isinstance(r, dict) else None,
+                        ),
+                        "status_changed_at": r.get("status_changed_at"),
+                        "msg_id": r.get("msg_id") or "",
+                    }
+                )
+            items.append(
+                {
+                    "id": g.get("id"),
+                    "body": g.get("body"),
+                    "state": g.get("state"),
+                    "public": bool(g.get("public", True)),
+                    "require_user_ack": bool(g.get("require_user_ack")),
+                    "alert_bell": bool(g.get("alert_bell")),
+                    "created_at": g.get("created_at"),
+                    "recipients": recs,
+                }
+            )
+        return jsonify({"ok": True, "groups": items})
+
+    def _group_dm_csrf_or_400():
+        from modules import admin_web_auth as awa
+
+        if not awa.csrf_ok_request(session, request):
+            return jsonify({"ok": False, "message": "CSRF ungültig."}), 400
+        return None
+
+    @app.route("/api/admin/group-dm/send", methods=["POST"])
+    @login_required
+    @limiter.limit("10 per minute")
+    def api_group_dm_send():
+        from modules import bbs_group_dm as gdm
+
+        bad = _group_dm_csrf_or_400()
+        if bad is not None:
+            return bad
+        text = (request.form.get("text") or "").strip()
+        dests_raw = request.form.get("dest_nodes") or "[]"
+        try:
+            import json as _json
+
+            dests = _json.loads(dests_raw)
+        except Exception:
+            dests = []
+        require_ack = (request.form.get("require_user_ack") or "").lower() in (
+            "1",
+            "true",
+            "yes",
+            "on",
+        )
+        public_raw = (request.form.get("public") or "1").strip().lower()
+        is_public = public_raw not in ("0", "false", "no", "off")
+        alert_bell = (request.form.get("alert_bell") or "").lower() in (
+            "1",
+            "true",
+            "yes",
+            "on",
+        )
+        ok, msg, g = gdm.bbs_post_group_dm(
+            dests,
+            text,
+            0,
+            require_user_ack=require_ack,
+            public=is_public,
+            alert_bell=alert_bell,
+        )
+        return jsonify(
+            {"ok": ok, "message": msg, "id": (g or {}).get("id")}
+        ), (200 if ok else 400)
+
+    @app.route("/api/admin/group-dm/presets", methods=["GET"])
+    @login_required
+    def api_group_dm_presets():
+        from modules import bbs_group_dm as gdm
+
+        return jsonify({"ok": True, "presets": gdm.list_presets()})
+
+    @app.route("/api/admin/group-dm/presets", methods=["POST"])
+    @login_required
+    @limiter.limit("20 per minute")
+    def api_group_dm_preset_create():
+        from modules import bbs_group_dm as gdm
+        import json as _json
+
+        bad = _group_dm_csrf_or_400()
+        if bad is not None:
+            return bad
+        name = request.form.get("name") or ""
+        try:
+            nodes = _json.loads(request.form.get("nodes") or "[]")
+        except Exception:
+            nodes = []
+        ok, msg, p = gdm.create_preset(name, nodes)
+        return jsonify({"ok": ok, "message": msg, "preset": p}), (200 if ok else 400)
+
+    @app.route("/api/admin/group-dm/presets/<pid>/rename", methods=["POST"])
+    @login_required
+    @limiter.limit("20 per minute")
+    def api_group_dm_preset_rename(pid):
+        from modules import bbs_group_dm as gdm
+
+        bad = _group_dm_csrf_or_400()
+        if bad is not None:
+            return bad
+        ok, msg = gdm.rename_preset(pid, request.form.get("name") or "")
+        return jsonify({"ok": ok, "message": msg}), (200 if ok else 400)
+
+    @app.route("/api/admin/group-dm/presets/<pid>/nodes", methods=["POST"])
+    @login_required
+    @limiter.limit("20 per minute")
+    def api_group_dm_preset_nodes(pid):
+        from modules import bbs_group_dm as gdm
+        import json as _json
+
+        bad = _group_dm_csrf_or_400()
+        if bad is not None:
+            return bad
+        try:
+            nodes = _json.loads(request.form.get("nodes") or "[]")
+        except Exception:
+            nodes = []
+        ok, msg = gdm.update_preset_nodes(pid, nodes)
+        return jsonify({"ok": ok, "message": msg}), (200 if ok else 400)
+
+    @app.route("/api/admin/group-dm/presets/<pid>/delete", methods=["POST"])
+    @login_required
+    @limiter.limit("20 per minute")
+    def api_group_dm_preset_delete(pid):
+        from modules import bbs_group_dm as gdm
+
+        bad = _group_dm_csrf_or_400()
+        if bad is not None:
+            return bad
+        ok, msg = gdm.delete_preset(pid)
+        return jsonify({"ok": ok, "message": msg}), (200 if ok else 400)
+
+    @app.route("/api/admin/group-dm/<gid>/cancel", methods=["POST"])
+    @login_required
+    @limiter.limit("20 per minute")
+    def api_group_dm_cancel(gid):
+        from modules import bbs_group_dm as gdm
+
+        bad = _group_dm_csrf_or_400()
+        if bad is not None:
+            return bad
+        ok, msg = gdm.cancel_group_dm(gid)
+        return jsonify({"ok": ok, "message": msg}), (200 if ok else 400)
+
+    @app.route("/api/admin/group-dm/<gid>/delete", methods=["POST"])
+    @login_required
+    @limiter.limit("20 per minute")
+    def api_group_dm_delete(gid):
+        from modules import bbs_group_dm as gdm
+
+        bad = _group_dm_csrf_or_400()
+        if bad is not None:
+            return bad
+        ok, msg = gdm.delete_group_dm(gid)
+        return jsonify({"ok": ok, "message": msg}), (200 if ok else 400)
 
     @app.route("/news", methods=["GET", "POST"])
     @login_required
@@ -625,6 +1506,11 @@ def create_app(
                 flash(f"Speichern fehlgeschlagen: {e!s}", "error")
                 return redirect(url_for("edit_news"))
             flash("News und Versandzeit gespeichert.", "success")
+            if enabled:
+                flash(
+                    "Zeitplan ist aktiv und greift sofort (kein Bot-Neustart nötig), solange der Bot läuft.",
+                    "info",
+                )
             return redirect(url_for("edit_news"))
 
         if os.path.isfile(pfad):
@@ -641,22 +1527,19 @@ def create_app(
             interval=st.news_broadcast_interval,
             sched_time=st.news_broadcast_time,
             config_section="newsBroadcast",
-        )
-        path_line = (
-            f'<p class="text-muted small mb-3">Datei: <code>{html_escape(pfad)}</code></p>'
+            show_intro=False,
         )
         return _render_admin_template(
-            f"""
-{path_line}
-<p class="text-muted small mb-3">News-Text für <code>!readnews</code> und automatischen Versand.</p>
+            """
 <form method="post">
   <h2 class="h5 mb-3">News-Text</h2>
-  <textarea name="text" rows="22" class="form-control font-monospace mb-3">{{ inhalt }}</textarea>
+  <textarea name="text" rows="9" class="form-control font-monospace mb-3 admin-text-editor">{{ inhalt }}</textarea>
 """
             + bc_form
             + """
   <button type="submit" class="btn btn-success w-100">Speichern</button>
 </form>
+  <p class="small text-muted mt-3">Text in der News-Datei; Versandzeit in <code>[newsBroadcast]</code> (wie MOTD unter <code>[motdBroadcast]</code>).</p>
 """,
             title="News",
             active_tab="news",
@@ -733,18 +1616,14 @@ def create_app(
 
         channel = chat.default_mesh_channel()
         iface = chat.default_mesh_interface()
-        ifaces = []
         radio_channels: list = []
         try:
             from modules import admin_web_ops as ops
 
-            ifaces = ops.iter_radio_interfaces()
-            # Fresh read from meshtasticd / radio channel table
+            # Fresh read from meshtasticd / radio channel table (single interface).
             radio_channels = ops.list_radio_channels(refresh=True)
         except Exception:
             pass
-        if not ifaces:
-            ifaces = [iface]
         if not radio_channels:
             try:
                 from modules import admin_web_ops as ops
@@ -767,11 +1646,6 @@ def create_app(
                 f"Kanal {channel}",
             )
 
-        iface_opts = "".join(
-            f'<option value="{i}"{" selected" if i == iface else ""}>Interface {i}</option>'
-            for i in ifaces
-        )
-
         channel_opts = "".join(
             f'<option value="{int(c["number"])}"'
             f'{" selected" if int(c["number"]) == int(channel) else ""}>'
@@ -786,11 +1660,6 @@ def create_app(
                 + channel_opts
             )
 
-        if kind == "channel":
-            subtitle = f"Kanäle vom Radio · aktuell #{channel} · {ch_label}"
-        else:
-            subtitle = "Direktnachrichten · empfangen & senden"
-
         channel_field = ""
         if kind == "channel":
             channel_field = f"""
@@ -801,22 +1670,23 @@ def create_app(
         </select>
       </div>"""
 
+        # Single radio interface — no Interface-Auswahl in DM/Kanal compose.
         compose_bar = f"""
     <div class="mesh-chat-compose-bar">
-      <div class="mesh-chat-field mesh-chat-field--iface">
-        <label class="mesh-chat-label" for="mesh-chat-iface">Radio</label>
-        <select id="mesh-chat-iface" class="form-select form-select-sm">{iface_opts}</select>
-      </div>
       {channel_field}
       <div class="mesh-chat-field mesh-chat-field--grow">
         <label class="mesh-chat-label" for="mesh-chat-input">Nachricht</label>
-        <textarea id="mesh-chat-input" class="form-control mesh-chat-input" rows="2" maxlength="500"
+        <textarea id="mesh-chat-input" class="form-control mesh-chat-input" rows="3" maxlength="500"
           placeholder="Text eingeben …" required></textarea>
       </div>
-      <div class="mesh-chat-field mesh-chat-field--send">
-        <span class="mesh-chat-label mesh-chat-label--hidden" aria-hidden="true">&nbsp;</span>
-        <button type="submit" id="mesh-chat-send" class="btn btn-success mesh-chat-send-btn">
-          <i class="bi bi-send-fill"></i><span class="mesh-chat-send-label">Senden</span>
+      <div class="mesh-chat-field mesh-chat-field--actions">
+        <button type="button" id="mesh-chat-alert" class="btn mesh-chat-alert-btn"
+          aria-label="Alarmglocke" title="Alarmglocke" aria-pressed="false">
+          <i class="bi bi-bell-fill" aria-hidden="true"></i>
+        </button>
+        <button type="submit" id="mesh-chat-send" class="btn btn-success mesh-chat-send-btn"
+          aria-label="Senden" title="Senden">
+          <i class="bi bi-send-fill" aria-hidden="true"></i>
         </button>
       </div>
     </div>"""
@@ -836,13 +1706,6 @@ def create_app(
     <p>Noch keine Nachrichten — Feed aktualisiert sich alle 3&nbsp;s.</p>
   </div>"""
 
-        alert_link = (
-            f'<p class="mesh-chat-footnote mb-0">'
-            f'Alert-Text (File-Monitor): <a href="{url_for("edit_alert_text")}">bearbeiten</a></p>'
-            if kind == "dm"
-            else ""
-        )
-
         log_hint = ""
         if not st.syslog_to_file:
             log_hint = (
@@ -850,13 +1713,48 @@ def create_app(
                 "Live-Feed benötigt <code>SyslogToFile = True</code> in config.ini."
                 "</div>"
             )
-        elif not st.log_messages_to_file:
-            log_hint = (
-                '<details class="mesh-chat-hint">'
-                '<summary class="small text-muted">Optional: vollständigere Texte</summary>'
-                '<p class="small text-muted mb-0">'
-                "<code>LogMessagesToFile = True</code> unter [general] ergänzt."
-                "</p></details>"
+
+        # Effective write on BBS (role preset + per-user overrides), not role alone.
+        can_bbs_dm = bool(kind == "dm" and current_user.can_write("bbs"))
+        bbs_ack_enabled = bool(
+            can_bbs_dm and getattr(st, "bbs_dm_user_ack_enabled", False)
+        )
+        bbs_opts = ""
+        if can_bbs_dm:
+            ack_box = ""
+            if bbs_ack_enabled:
+                ack_box = (
+                    '<label class="form-check form-check-inline mb-0 mesh-chat-bbs-ack-wrap" '
+                    'id="mesh-chat-bbs-ack-wrap" hidden>'
+                    '<input type="checkbox" class="form-check-input" id="mesh-chat-bbs-ack" value="1">'
+                    '<span class="form-check-label">'
+                    "Lesebestätigung (erfordert ACK Antwort durch Empfänger)"
+                    "</span>"
+                    "</label>"
+                )
+            else:
+                ack_box = (
+                    '<span class="small text-muted mesh-chat-bbs-ack-hint" id="mesh-chat-bbs-ack-hint" hidden>'
+                    "Ack global aus (<code>bbsDmUserAckEnabled</code>)"
+                    "</span>"
+                )
+            bbs_opts = (
+                '<div class="mesh-chat-bbs-opts" id="mesh-chat-bbs-opts">'
+                '<label class="form-check form-check-inline mb-0">'
+                '<input type="checkbox" class="form-check-input" id="mesh-chat-bbs-dm" value="1">'
+                '<span class="form-check-label">'
+                "als BBS-DM (Zustellung sobald Node erreichbar)"
+                "</span>"
+                "</label>"
+                f"{ack_box}"
+                '<label class="form-check form-check-inline mb-0 mesh-chat-bbs-public-wrap" '
+                'id="mesh-chat-bbs-public-wrap" hidden>'
+                '<input type="checkbox" class="form-check-input" id="mesh-chat-bbs-public" '
+                'value="1" checked>'
+                '<span class="form-check-label">Öffentlich</span>'
+                "</label>"
+                f'<a class="small" href="{url_for("bbs_dm_index")}">BBS-DM-Warteschlange</a>'
+                "</div>"
             )
 
         cfg_json = {
@@ -872,13 +1770,15 @@ def create_app(
             "apiNodes": url_for("api_mesh_nodes"),
             "apiChannels": url_for("api_mesh_channels"),
             "pollMs": 3000,
+            "canBbsDm": can_bbs_dm,
+            "bbsAckEnabled": bbs_ack_enabled,
+            "csrfToken": awa.ensure_csrf_token(session),
         }
         import json
 
         if kind == "dm":
             inner = f"""
 <div class="mesh-chat-shell mesh-chat-shell--dm">
-  <p class="mesh-chat-subtitle" id="mesh-chat-subtitle">{html_escape(subtitle)}</p>
   {log_hint}
   <div class="mesh-dm-layout">
     <aside class="mesh-dm-sidebar">
@@ -898,9 +1798,9 @@ def create_app(
       </div>
       <form id="mesh-chat-form" class="mesh-chat-compose">
         {compose_bar}
+        {bbs_opts}
         <div class="mesh-chat-compose-meta">
-          <span id="mesh-chat-status" class="mesh-chat-status">Lade …</span>
-          {alert_link}
+          <span id="mesh-chat-status" class="mesh-chat-status" hidden></span>
         </div>
       </form>
       {feed_block}
@@ -909,17 +1809,11 @@ def create_app(
 </div>
 <script type="application/json" id="mesh-chat-config">{json.dumps(cfg_json)}</script>
 <script>window.__MESH_CHAT__ = JSON.parse(document.getElementById('mesh-chat-config').textContent);</script>
-<script src="/static/portal/mesh-chat.js?v=15"></script>
+<script src="/static/portal/mesh-chat.js?v=25"></script>
 """
         else:
             inner = f"""
 <div class="mesh-chat-shell">
-  <p class="mesh-chat-subtitle" id="mesh-chat-subtitle">{html_escape(subtitle)}</p>
-  <p class="small text-muted mb-2">
-    Kanalliste kommt von der verbundenen Meshtastic-Instanz
-    (<code>get_channels_with_hash</code> beim Bot-Start / hier aktualisiert).
-    Standard-Feed: <code>messagesChannel</code> (= #{int(channel)}).
-  </p>
   {log_hint}
   <form id="mesh-chat-form" class="mesh-chat-compose">
     {compose_bar}
@@ -931,7 +1825,7 @@ def create_app(
 </div>
 <script type="application/json" id="mesh-chat-config">{json.dumps(cfg_json)}</script>
 <script>window.__MESH_CHAT__ = JSON.parse(document.getElementById('mesh-chat-config').textContent);</script>
-<script src="/static/portal/mesh-chat.js?v=15"></script>
+<script src="/static/portal/mesh-chat.js?v=25"></script>
 """
         return _render_admin_template(
             inner,
@@ -944,7 +1838,192 @@ def create_app(
     def api_admin_host_metrics():
         from modules.web_dashboard import get_host_metrics_payload
 
-        return jsonify(get_host_metrics_payload())
+        is_admin = bool(getattr(current_user, "is_bootstrap", False)) or (
+            getattr(current_user, "role", "") == awa.ROLE_ADMINISTRATOR
+        )
+        payload = get_host_metrics_payload()
+        payload["can_reset_net"] = is_admin
+        payload["csrf_token"] = awa.ensure_csrf_token(session)
+        resp = jsonify(payload)
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+
+    @app.route("/api/admin/host-net-reset", methods=["POST"])
+    @login_required
+    def api_admin_host_net_reset():
+        is_admin = bool(getattr(current_user, "is_bootstrap", False)) or (
+            getattr(current_user, "role", "") == awa.ROLE_ADMINISTRATOR
+        )
+        if not is_admin:
+            return jsonify({"ok": False, "error": "Nur Administrator."}), 403
+        if not awa.csrf_ok_request(session, request):
+            return jsonify({"ok": False, "error": "CSRF ungültig."}), 400
+        from modules import host_telemetry as ht
+
+        try:
+            net = ht.reset_net_total()
+        except Exception as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 400
+        return jsonify({"ok": True, "net": net})
+
+    @app.route("/api/admin/link-status")
+    @login_required
+    def api_admin_link_status():
+        from modules.link_status import collect_link_status
+
+        can_control = bool(
+            getattr(current_user, "can_write", lambda _t: False)("link_control")
+        )
+        payload = collect_link_status(can_control=can_control)
+        payload["csrf_token"] = awa.ensure_csrf_token(session)
+        resp = jsonify(payload)
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+
+    @app.route("/api/admin/link-control", methods=["POST"])
+    @login_required
+    def api_admin_link_control():
+        # ENDPOINT_TAB maps here; keep an explicit write check for the switches.
+        if not bool(getattr(current_user, "can_write", lambda _t: False)("link_control")):
+            return jsonify({"ok": False, "error": "Keine Berechtigung."}), 403
+        denied = awa.check_tab_access("link_control", write=True)
+        if denied is not None:
+            return denied
+        # CSRF also enforced in before_request; keep explicit check for clear API errors.
+        if not awa.csrf_ok_request(session, request):
+            return awa.csrf_failure_response()
+        from modules import admin_link_controls as alc
+
+        payload = request.get_json(silent=True) or {}
+        control = str(payload.get("control") or "").strip()
+        enabled = bool(payload.get("enabled"))
+        if control == "lora_tx":
+            ok, msg = alc.set_lora_tx_enabled(enabled)
+        elif control == "mqtt":
+            ok, msg = alc.set_mqtt_enabled(enabled)
+        else:
+            return jsonify({"ok": False, "error": "Unbekannte Steuerung."}), 400
+        status = 200 if ok else 400
+        return jsonify({"ok": ok, "message": msg, "error": None if ok else msg}), status
+
+    def _host_can_write(tab_id: str) -> bool:
+        return bool(getattr(current_user, "can_write", lambda _t: False)(tab_id))
+
+    def _host_can_access(tab_id: str) -> bool:
+        return bool(getattr(current_user, "can_access", lambda _t: False)(tab_id))
+
+    def _host_power_action(action: str, tab_id: str):
+        # ENDPOINT_TAB also gates these; keep an explicit write check for the action.
+        if not _host_can_write(tab_id):
+            return jsonify({"ok": False, "error": "Keine Berechtigung."}), 403
+        if not awa.csrf_ok_request(session, request):
+            return jsonify({"ok": False, "error": "CSRF ungültig."}), 400
+        from modules import host_power
+        from modules.log import logger
+
+        payload = request.get_json(silent=True) or {}
+        password = str(payload.get("password") or "")
+        username = str(getattr(current_user, "username", "") or "")
+        user = awa.authenticate(
+            username=username,
+            password=password,
+            bootstrap_username=admin_username,
+            bootstrap_password=admin_password,
+            store=user_store,
+        )
+        if user is None:
+            return jsonify({"ok": False, "error": "Passwort ungültig."}), 403
+        ok, msg = host_power.request_action(action)
+        if ok:
+            logger.warning(
+                "System: Host %s requested by ACP user %s", action, username
+            )
+        status = 200 if ok else 400
+        return jsonify({"ok": ok, "message": msg, "error": None if ok else msg}), status
+
+    @app.route("/api/admin/host-poweroff", methods=["POST"])
+    @login_required
+    @limiter.limit("5 per minute")
+    def api_admin_host_poweroff():
+        return _host_power_action("poweroff", "host_poweroff")
+
+    @app.route("/api/admin/host-reboot", methods=["POST"])
+    @login_required
+    @limiter.limit("5 per minute")
+    def api_admin_host_reboot():
+        return _host_power_action("reboot", "host_reboot")
+
+    @app.route("/api/admin/host-update", methods=["POST"])
+    @login_required
+    @limiter.limit("3 per minute")
+    def api_admin_host_update():
+        if not _host_can_write("host_update"):
+            return jsonify({"ok": False, "error": "Keine Berechtigung."}), 403
+        if not awa.csrf_ok_request(session, request):
+            return jsonify({"ok": False, "error": "CSRF ungültig."}), 400
+        from modules import host_update
+        from modules.log import logger
+
+        payload = request.get_json(silent=True) or {}
+        password = str(payload.get("password") or "")
+        username = str(getattr(current_user, "username", "") or "")
+        user = awa.authenticate(
+            username=username,
+            password=password,
+            bootstrap_username=admin_username,
+            bootstrap_password=admin_password,
+            store=user_store,
+        )
+        if user is None:
+            return jsonify({"ok": False, "error": "Passwort ungültig."}), 403
+        ok, msg, nonce = host_update.request_update()
+        if ok:
+            logger.warning(
+                "System: Host update requested by ACP user %s nonce=%s",
+                username,
+                nonce or "-",
+            )
+        status = 200 if ok else 400
+        return jsonify(
+            {
+                "ok": ok,
+                "message": msg,
+                "error": None if ok else msg,
+                "nonce": nonce,
+            }
+        ), status
+
+    @app.route("/api/admin/host-update/status")
+    @login_required
+    @limiter.limit("60 per minute")
+    def api_admin_host_update_status():
+        if not _host_can_access("host_update"):
+            return jsonify({"ok": False, "error": "Keine Berechtigung."}), 403
+        from modules import host_update
+
+        st = host_update.read_status() or {}
+        host_update.maybe_invalidate_available_cache(st)
+        return jsonify(
+            {
+                "ok": True,
+                "status": st,
+                "update_available": host_update.update_available(),
+                "update_running": host_update.update_running(),
+                "helper_available": host_update.helper_available(),
+            }
+        )
+
+    @app.route("/api/admin/host-update/log")
+    @login_required
+    @limiter.limit("60 per minute")
+    def api_admin_host_update_log():
+        if not _host_can_access("host_update"):
+            return jsonify({"ok": False, "error": "Keine Berechtigung."}), 403
+        from modules import host_update
+
+        offset = request.args.get("offset", 0, type=int) or 0
+        chunk = host_update.read_log(offset=offset)
+        return jsonify({"ok": True, **chunk})
 
     @app.route("/api/admin/mesh/messages")
     @login_required
@@ -980,6 +2059,16 @@ def create_app(
                 "source": m.get("source", "bot"),
                 "peer": chat.peer_label(m),
             }
+            if m.get("bbs_dm"):
+                row["bbs_dm"] = True
+            if m.get("bbs_stage"):
+                row["bbs_stage"] = True
+            tone = str(m.get("bbs_stage_tone") or "").strip().lower()
+            if tone in ("pending", "ok", "info"):
+                row["bbs_stage_tone"] = tone
+            transport = m.get("transport")
+            if transport in ("mqtt", "radio", "radio+mqtt"):
+                row["transport"] = transport
             if m.get("kind") == "dm":
                 row["peer_id"] = chat.dm_peer_id(m)
                 row["peer_short"] = m.get("short") or ""
@@ -996,13 +2085,38 @@ def create_app(
     def api_mesh_send():
         from modules import admin_mesh_chat as chat
 
+        if not awa.csrf_ok_request(session, request):
+            return awa.csrf_failure_response()
+
         text = request.form.get("text", "")
         channel = request.form.get("channel", chat.default_mesh_channel(), type=int)
-        interface = request.form.get("interface", chat.default_mesh_interface(), type=int)
+        # Bot runs with a single radio interface — ignore any client-supplied value.
+        interface = chat.default_mesh_interface()
         kind = (request.form.get("kind") or "").strip().lower()
         dest_raw = (request.form.get("dest_node") or "").strip()
+        as_bbs_dm = (request.form.get("bbs_dm") or "").strip().lower() in (
+            "1",
+            "true",
+            "yes",
+            "on",
+        )
+        require_user_ack = (request.form.get("require_user_ack") or "").strip().lower() in (
+            "1",
+            "true",
+            "yes",
+            "on",
+        )
+        # Opt-out: missing/empty → public. Only explicit 0/false/off hides from portal.
+        public_raw = (request.form.get("public") or "1").strip().lower()
+        is_public = public_raw not in ("0", "false", "no", "off")
+        alert_bell = (request.form.get("alert_bell") or "").strip().lower() in (
+            "1",
+            "true",
+            "yes",
+            "on",
+        )
 
-        if kind == "dm" or dest_raw:
+        if kind == "dm" or dest_raw or as_bbs_dm:
             dest_node, resolve_err = chat.resolve_dest_node(dest_raw, interface)
             if resolve_err or not dest_node:
                 return jsonify({
@@ -1012,11 +2126,38 @@ def create_app(
         else:
             dest_node = 0
 
+        # BBS-DM (bbspost): same queue as /bbs/dm/new via bbstools.bbs_post_dm
+        if as_bbs_dm:
+            denied = awa.check_tab_access("bbs", write=True)
+            if denied is not None:
+                return denied
+            body = (text or "").strip()
+            if not body:
+                return jsonify({"ok": False, "message": "Nachricht darf nicht leer sein."}), 400
+            import modules.bbstools as bbs
+
+            try:
+                reply = bbs.bbs_post_dm(
+                    dest_node,
+                    body,
+                    0,
+                    require_user_ack=require_user_ack,
+                    public=is_public,
+                    alert_bell=alert_bell,
+                )
+            except Exception as e:
+                return jsonify({"ok": False, "message": f"Speichern fehlgeschlagen: {e!s}"}), 400
+            soft_fail = reply.startswith("Lesebestätigung ist deaktiviert") or reply.startswith(
+                "Nachricht zu lang"
+            )
+            return jsonify({"ok": not soft_fail, "message": reply}), (400 if soft_fail else 200)
+
         ok, msg = chat.send_mesh_message(
             text,
             channel=channel,
             interface=interface,
             dest_node=dest_node,
+            alert_bell=alert_bell,
         )
         return jsonify({"ok": ok, "message": msg}), (200 if ok else 400)
 
@@ -1046,7 +2187,7 @@ def create_app(
     # ── Service-API (Token statt Browser-Login): DM-Versand für externe Dienste ──
     # Verwaltung: Admin-Tab „API“. Auth über modules.service_api (Hash / Env).
     def _service_api_client_ip() -> str:
-        return (request.headers.get("X-Forwarded-For") or request.remote_addr or "").split(",")[0].strip()
+        return _client_ip()
 
     def _service_api_authorize():
         """Returns (service_api_module, None) or (None, (response, status, error_code))."""
@@ -1429,17 +2570,24 @@ def create_app(
             if err:
                 body = f'<p class="alert alert-danger">{err}</p>'
             else:
-                tab_parts = []
-                for i in ifaces:
-                    cls = "btn-light" if i == iface_id else "btn-outline-secondary"
-                    tab_parts.append(
-                        f'<a class="btn btn-sm {cls}" href="{url_for("nodes_list", iface=i)}">IF {i}</a>'
-                    )
-                tabs = " ".join(tab_parts)
+                from modules import admin_node_config as node_cfg
+
+                rows = ops.sort_rows_favorites_first(rows)
+                role_hint = ops.local_device_role_hint(ops._system_mod().__dict__.get(f"interface{iface_id}"))
+                role_hint_html = (
+                    f'<p class="alert alert-warning small py-2 mb-2">{html_escape(role_hint)}</p>'
+                    if role_hint
+                    else ""
+                )
+                csrf_token = html_escape(node_cfg.ensure_csrf_token(session), quote=True)
+                can_write_nodes = current_user.can_write("nodes")
+                th = ops.nodedb_sortable_th
                 rows_html = []
                 for r in rows:
                     del_btn = ""
-                    if not r["is_self"]:
+                    if not can_write_nodes:
+                        del_btn = ""
+                    elif not r["is_self"]:
                         del_btn = (
                             f'<form method="post" action="{url_for("nodes_remove")}" style="display:inline" '
                             f'onsubmit="return confirm(\'Knoten {r["num"]} wirklich aus der NodeDB entfernen?\');">'
@@ -1449,31 +2597,78 @@ def create_app(
                         )
                     else:
                         del_btn = '<span class="text-muted">(lokal)</span>'
+                    is_fav = bool(r.get("favorite"))
+                    if not can_write_nodes:
+                        fav_btn = (
+                            f'<span class="{"text-warning" if is_fav else "text-muted"}" '
+                            f'title="Nur Lesen">{"★" if is_fav else "☆"}</span>'
+                        )
+                    else:
+                        fav_btn = (
+                            f'<form method="post" action="{url_for("nodes_favorite")}" class="d-inline">'
+                            f'<input type="hidden" name="csrf_token" value="{csrf_token}">'
+                            f'<input type="hidden" name="iface_id" value="{iface_id}">'
+                            f'<input type="hidden" name="node_num" value="{r["num"]}">'
+                            f'<input type="hidden" name="favorite" value="{0 if is_fav else 1}">'
+                            f'<button type="submit" class="btn btn-sm btn-link p-0 '
+                            f'{"text-warning" if is_fav else "text-muted"}" '
+                            f'title="{"Favorit entfernen" if is_fav else "Als Favorit markieren"}" '
+                            f'aria-label="{"Favorit entfernen" if is_fav else "Als Favorit markieren"}" '
+                            f'aria-pressed="{"true" if is_fav else "false"}">'
+                            f'{"★" if is_fav else "☆"}</button></form>'
+                        )
+                    if r["is_self"]:
+                        fav_btn = '<span class="text-muted" title="Eigene Node">—</span>'
                     rows_html.append(
-                        f"<tr{ops.nodedb_row_search_attr(r)}>"
-                        f"<td><code>{r['num']}</code></td>"
-                        f"<td><code>{r['node_id']}</code></td>"
-                        f"<td>{r['shortName']}</td>"
-                        f"<td>{r['longName']}</td>"
-                        f"<td>{r['location_html']}</td>"
-                        f"<td>{r.get('blitzwatch_html', '—')}</td>"
-                        f"<td>{r['lastHeard']}</td>"
-                        f"<td>{html_escape(str(r['snr']))}</td>"
-                        f"<td>{del_btn}</td>"
+                        f'<tr id="node-{r["num"]}"{ops.nodedb_row_attrs(r)}>'
+                        f'<td class="cell-fav text-center">{fav_btn}</td>'
+                        f'<td class="cell-num"><code>{r["num"]}</code></td>'
+                        f'<td class="cell-node-id"><code>{r["node_id"]}</code></td>'
+                        f'<td class="cell-short">{r["shortName"]}</td>'
+                        f'<td class="cell-name"><span class="cell-value">{r["longName"]}</span></td>'
+                        f'<td class="cell-location"><span class="cell-value">{r["location_html"]}</span></td>'
+                        f'<td class="cell-bw"><span class="cell-value">{r.get("blitzwatch_html", "—")}</span></td>'
+                        f'<td class="cell-heard">{r["lastHeard"]}</td>'
+                        f'<td class="cell-hops">{r["hops_html"]}</td>'
+                        f'<td class="cell-transport">{r["transport_html"]}</td>'
+                        f'<td class="cell-snr">{html_escape(str(r["snr"]))}</td>'
+                        f'<td class="cell-actions">{del_btn}</td>'
                         "</tr>"
                     )
+                fav_hint = (
+                    '<p class="small text-muted mb-1">★ = Favorit setzen · Spaltenkopf klicken zum Sortieren '
+                    "(ohne Sortierung: Favoriten oben)</p>"
+                    if can_write_nodes
+                    else '<p class="small text-muted mb-1">Nur Lesen — Favoriten und Entfernen gesperrt. '
+                    "Spaltenkopf klicken zum Sortieren.</p>"
+                )
+                head = (
+                    "<tr>"
+                    + th("★", "fav", sort_type="num", title="Favoriten stehen oben, solange keine Spalte sortiert ist")
+                    + th("Nr.", "num", sort_type="num")
+                    + th("Node ID", "id", sort_type="text")
+                    + th("Kurz", "short", sort_type="text")
+                    + th("Lang", "long", sort_type="text")
+                    + th("Standort", "loc", sort_type="text")
+                    + th("Blitzwatch", "bw", sort_type="num")
+                    + th("Zuletzt", "heard", sort_type="num")
+                    + th("Hops", "hops", sort_type="num", title="Hops bis zum Knoten (NodeInfo hopsAway)")
+                    + th("Weg", "transport", sort_type="text", title="Letzter Empfangsweg: MQTT oder Funk (LoRa)")
+                    + th("SNR", "snr", sort_type="num")
+                    + "<th></th></tr>"
+                )
                 body = f"""
-<p class="small text-muted mb-2">Schnittstelle: {tabs}</p>
-<p class="small">Entfernen sendet einen Admin-Befehl an dein lokales Gerät (wie meshtastic --remove-node).</p>
+{role_hint_html}{fav_hint}
 <div class="nodedb-search-block">
 {ops.nodedb_search_toolbar_html()}
-<div class="table-scroll"><table class="nodes-table table-dark table-bordered">
-<thead><tr><th>Nr.</th><th>Node ID</th><th>Kurz</th><th>Lang</th><th>Standort</th><th>Blitzwatch</th><th>Zuletzt</th><th>SNR</th><th></th></tr></thead>
+<div class="table-scroll"><table class="nodes-table table-dark table-bordered" data-nodedb-table="admin-nodes">
+<thead>{head}</thead>
 <tbody>{"".join(rows_html)}
-<tr class="nodedb-search-empty" hidden><td colspan="9" class="text-muted small">Keine Treffer für die Suche.</td></tr>
+<tr class="nodedb-search-empty" hidden><td colspan="12" class="text-muted small">Keine Treffer für die Suche.</td></tr>
 </tbody></table></div>
 </div>
-<script src="/static/portal/nodedb-search.js"></script>"""
+<script src="/static/portal/nodedb-search.js"></script>
+<script src="/static/portal/nodedb-sort.js"></script>"""
 
         return _render_admin_template("""
   {{ body }}
@@ -1482,6 +2677,30 @@ def create_app(
             active_tab="nodes",
             body=Markup(body),
         )
+
+    @app.route("/nodes/favorite", methods=["POST"])
+    @login_required
+    @limiter.limit("60 per minute")
+    def nodes_favorite():
+        from modules import admin_node_config as node_cfg
+        from modules import admin_web_ops as ops
+
+        try:
+            iface_id = int(request.form.get("iface_id", "1"))
+            node_num = int(request.form.get("node_num", "0"))
+        except ValueError:
+            flash("Ungültige Parameter.", "error")
+            return redirect(url_for("nodes_list"))
+        if iface_id < 1 or iface_id > 9 or node_num <= 0:
+            flash("Ungültige Parameter.", "error")
+            return redirect(url_for("nodes_list", iface=iface_id))
+        if not node_cfg.csrf_ok(session, request.form):
+            flash("Sicherheits-Token fehlt oder ist abgelaufen — bitte die Seite neu laden.", "error")
+            return redirect(url_for("nodes_list", iface=iface_id))
+        want = request.form.get("favorite") == "1"
+        ok, msg = ops.set_node_favorite_on_radio(iface_id, node_num, want)
+        flash(msg, "success" if ok else "error")
+        return redirect(url_for("nodes_list", iface=iface_id) + f"#node-{node_num}")
 
     @app.route("/nodes/remove", methods=["POST"])
     @login_required
@@ -1498,6 +2717,9 @@ def create_app(
         if iface_id < 1 or iface_id > 9 or node_num <= 0:
             flash("Ungültige Parameter.", "error")
             return redirect(url_for("nodes_list", iface=iface_id))
+        if not awa.csrf_ok(session, request.form):
+            flash(awa.CSRF_FAIL_MESSAGE, "error")
+            return redirect(url_for("nodes_list", iface=iface_id))
         msg = ops.remove_node_from_radio(iface_id, node_num)
         if msg.startswith("Fehler") or msg.startswith("Der eigene") or msg.startswith("Interface"):
             flash(msg, "error")
@@ -1509,6 +2731,7 @@ def create_app(
     @login_required
     @limiter.limit("20 per minute", methods=["POST"])
     def node_settings_index():
+        from modules import admin_node_config as node_cfg
         from modules import admin_web_ops as ops
 
         try:
@@ -1533,27 +2756,14 @@ def create_app(
                 "(Bot läuft ohne Radio oder noch nicht verbunden).</p>"
             )
         else:
-            try:
-                q = request.args.get("iface", type=int)
-            except Exception:
-                q = None
-            iface_id = q if q in ifaces else ifaces[0]
-            redirect_kw["iface"] = iface_id
+            iface_id = ifaces[0]
+            tab = node_cfg.tab_by_key(request.args.get("tab")).key
+            if tab != node_cfg.DEFAULT_TAB:
+                redirect_kw["tab"] = tab
 
             if request.method == "POST":
                 try:
-                    post_iface = int(request.form.get("iface_id") or "0")
-                except (TypeError, ValueError):
-                    post_iface = 0
-                if post_iface in ifaces:
-                    iface_id = post_iface
-                    redirect_kw["iface"] = iface_id
-                action = (request.form.get("action") or "").strip()
-                try:
-                    if action == "save_channel":
-                        ok, msg = ops.apply_local_channel_settings(iface_id, request.form)
-                    else:
-                        ok, msg = ops.apply_local_node_settings(iface_id, request.form)
+                    ok, msg = node_cfg.dispatch_post(iface_id, request.form, session)
                 except Exception as e:
                     from modules.log import logger
 
@@ -1563,19 +2773,14 @@ def create_app(
                 return redirect(url_for("node_settings_index", **redirect_kw))
 
             try:
-                err, settings = ops.fetch_local_node_settings(iface_id)
-                if err or not settings:
-                    body = f'<p class="alert alert-danger">{html_escape(err or "Unbekannter Fehler")}</p>'
-                else:
-                    ch_err, channels = ops.fetch_local_channels(iface_id)
-                    body = ops.build_node_settings_page_html(
-                        settings,
-                        channels,
-                        ch_err,
-                        iface_id=iface_id,
-                        ifaces=ifaces,
-                        form_action=url_for("node_settings_index"),
-                    )
+                body = node_cfg.build_node_settings_tab_page(
+                    tab,
+                    iface_id=iface_id,
+                    base_url=url_for("node_settings_index"),
+                    csrf_token=node_cfg.ensure_csrf_token(session),
+                    refresh=request.args.get("refresh") == "1",
+                    read_strings=request.args.get("read") == "1",
+                )
             except Exception as e:
                 from modules.log import logger
 
@@ -1731,19 +2936,19 @@ def create_app(
                         )
                     node_rows.append(
                         f"<tr{ops.nodedb_row_search_attr(r)}>"
-                        f"<td><code>{r['num']}</code></td>"
-                        f"<td><code>{r['node_id']}</code></td>"
-                        f"<td>{r['shortName']}</td>"
-                        f"<td>{r['longName']}</td>"
-                        f"<td>{r['location_html']}</td>"
-                        f"<td>{admin_cell}</td>"
+                        f'<td class="cell-num"><code>{r["num"]}</code></td>'
+                        f'<td class="cell-node-id"><code>{r["node_id"]}</code></td>'
+                        f'<td class="cell-short">{r["shortName"]}</td>'
+                        f'<td class="cell-name"><span class="cell-value">{r["longName"]}</span></td>'
+                        f'<td class="cell-location"><span class="cell-value">{r["location_html"]}</span></td>'
+                        f'<td class="cell-actions">{admin_cell}</td>'
                         "</tr>"
                     )
                 nodedb_block = f"""
 <p class="small text-muted mb-2">Aus NodeDB (Schnittstelle): {tabs}</p>
 <div class="nodedb-search-block">
 {ops.nodedb_search_toolbar_html()}
-<div class="table-scroll"><table class="nodes-table table-dark table-bordered">
+<div class="table-scroll"><table class="nodes-table table-dark table-bordered" data-nodedb-table="admin-meshadmin-nodes">
 <thead><tr><th>Nr.</th><th>Node ID</th><th>Kurz</th><th>Lang</th><th>Standort</th><th>Admin</th></tr></thead>
 <tbody>{"".join(node_rows) if node_rows else '<tr><td colspan="6">Keine Knoten in der NodeDB.</td></tr>'}
 <tr class="nodedb-search-empty" hidden><td colspan="6" class="text-muted small">Keine Treffer für die Suche.</td></tr>
@@ -1964,6 +3169,7 @@ def create_app(
         import modules.settings as st
 
         ban_path = ops.ban_list_file_path()
+        can_write_ban = current_user.can_write("banlist")
 
         if request.method == "POST":
             action = (request.form.get("action") or "").strip()
@@ -2032,17 +3238,22 @@ def create_app(
                 hex_h = html_escape(f"!{int(nid):08x}")
             except (TypeError, ValueError):
                 hex_h = html_escape(nid)
+            action_cell = "—"
+            if can_write_ban:
+                action_cell = (
+                    f'<form method="post" style="display:inline" '
+                    f'onsubmit="return confirm(\'Knoten {html_escape(nid)} von der Banliste entfernen?\');">'
+                    f'<input type="hidden" name="action" value="remove">'
+                    f'<input type="hidden" name="node_id" value="{html_escape(nid)}">'
+                    '<button type="submit" class="btn btn-sm btn-danger">Entfernen</button>'
+                    "</form>"
+                )
             rows_html.append(
                 "<tr>"
-                f"<td><code>{html_escape(nid)}</code></td>"
-                f"<td><code>{hex_h}</code></td>"
-                f"<td>{label}</td>"
-                f'<td><form method="post" style="display:inline" '
-                f'onsubmit="return confirm(\'Knoten {html_escape(nid)} von der Banliste entfernen?\');">'
-                f'<input type="hidden" name="action" value="remove">'
-                f'<input type="hidden" name="node_id" value="{html_escape(nid)}">'
-                '<button type="submit" class="btn btn-sm btn-danger">Entfernen</button>'
-                "</form></td>"
+                f'<td class="cell-num"><code>{html_escape(nid)}</code></td>'
+                f'<td class="cell-node-id"><code>{hex_h}</code></td>'
+                f'<td class="cell-name"><span class="cell-value">{label}</span></td>'
+                f'<td class="cell-actions">{action_cell}</td>'
                 "</tr>"
             )
         table = (
@@ -2068,41 +3279,62 @@ def create_app(
             )
 
         list_text = "\n".join(banned)
+        ro_note = (
+            ""
+            if can_write_ban
+            else '<p class="alert alert-info small">Nur Lesen — Änderungen sind für Manager gesperrt.</p>'
+        )
+        write_forms = ""
+        if can_write_ban:
+            write_forms = (
+                '<form method="post" class="row g-2 align-items-end mb-3">'
+                '<input type="hidden" name="action" value="add">'
+                '<div class="col-md-8">'
+                '<label class="form-label small">Knoten sperren</label>'
+                '<input type="text" name="node_id" class="form-control" '
+                'placeholder="Dezimal-ID oder !a1b2c3d4" required>'
+                "</div>"
+                '<div class="col-md-4">'
+                '<button type="submit" class="btn btn-danger w-100">Hinzufügen</button>'
+                "</div></form>"
+            )
+        if can_write_ban:
+            edit_block = (
+                '<form method="post" class="mt-3">'
+                '<input type="hidden" name="action" value="save">'
+                '<label class="form-label small">Banliste bearbeiten (eine Node-ID pro Zeile)</label>'
+                f'<textarea name="ban_list_text" rows="8" class="form-control font-monospace mb-2">'
+                f"{html_escape(list_text)}</textarea>"
+                '<div class="d-flex flex-wrap gap-2">'
+                '<button type="submit" class="btn btn-success">Speichern</button>'
+                "</div></form>"
+                '<form method="post" class="d-inline ms-2">'
+                '<input type="hidden" name="action" value="reload">'
+                '<button type="submit" class="btn btn-outline-secondary">Von Datei neu laden</button>'
+                "</form>"
+            )
+        else:
+            edit_block = (
+                '<label class="form-label small mt-3">Banliste (nur Anzeige)</label>'
+                f'<textarea rows="8" class="form-control font-monospace mb-2" readonly>'
+                f"{html_escape(list_text)}</textarea>"
+            )
         body = (
+            f"{ro_note}"
             f'<p class="small text-muted">Datei: <code>{html_escape(ban_path)}</code> · '
             f"Config: <code>[bbs] bbs_ban_list</code> · "
             f"{len(banned)} Eintrag/Einträge</p>"
-            '<form method="post" class="row g-2 align-items-end mb-3">'
-            '<input type="hidden" name="action" value="add">'
-            '<div class="col-md-8">'
-            '<label class="form-label small">Knoten sperren</label>'
-            '<input type="text" name="node_id" class="form-control" '
-            'placeholder="Dezimal-ID oder !a1b2c3d4" required>'
-            "</div>"
-            '<div class="col-md-4">'
-            '<button type="submit" class="btn btn-danger w-100">Hinzufügen</button>'
-            "</div></form>"
-            '<div class="table-scroll"><table class="nodes-table table-dark table-bordered">'
+            f"{write_forms}"
+            '<div class="table-scroll"><table class="nodes-table table-dark table-bordered" '
+            'data-nodedb-table="admin-banlist">'
             "<thead><tr><th>Node-ID</th><th>Hex</th><th>Anzeige</th><th></th></tr></thead>"
             f"<tbody>{table}</tbody></table></div>"
-            '<form method="post" class="mt-3">'
-            '<input type="hidden" name="action" value="save">'
-            '<label class="form-label small">Banliste bearbeiten (eine Node-ID pro Zeile)</label>'
-            f'<textarea name="ban_list_text" rows="8" class="form-control font-monospace mb-2">'
-            f"{html_escape(list_text)}</textarea>"
-            '<div class="d-flex flex-wrap gap-2">'
-            '<button type="submit" class="btn btn-success">Speichern</button>'
-            "</div></form>"
-            '<form method="post" class="d-inline ms-2">'
-            '<input type="hidden" name="action" value="reload">'
-            '<button type="submit" class="btn btn-outline-secondary">Von Datei neu laden</button>'
-            "</form>"
+            f"{edit_block}"
             '<p class="small text-muted mt-2 mb-0">'
             "Gesperrte Knoten können keine BBS-Beiträge mehr posten. "
             "Im Mesh: <code>bannode add/remove/list</code> (nur per DM, Admin).</p>"
             f"{auto_html}"
         )
-
         return _render_admin_template(
             """
   {{ body|safe }}
@@ -2117,6 +3349,8 @@ def create_app(
     def limits_index():
         from modules import admin_web_ops as ops
         import modules.settings as st
+
+        can_write_limits = current_user.can_write("limits")
 
         if request.method == "POST" and (request.form.get("action") or "") == "save_limits":
             try:
@@ -2169,6 +3403,53 @@ def create_app(
             expensive_commands=list(cmds) if isinstance(cmds, (list, tuple)) else [],
             form_action=url_for("limits_index"),
         )
+        if not can_write_limits:
+            settings_html = (
+                '<p class="alert alert-info small">Nur Lesen — Limit-Einstellungen und Reset gesperrt.</p>'
+                + settings_html.replace("<form ", '<form onsubmit="return false;" ')
+                .replace('type="submit"', 'type="button" disabled')
+                .replace("<input ", "<input disabled ")
+                .replace("<textarea ", "<textarea disabled ")
+            )
+
+        if can_write_limits:
+            reset_all_btn = (
+                '<button type="button" id="limits-reset-all" class="btn btn-sm btn-outline-danger">'
+                "Alle Zähler zurücksetzen</button>"
+            )
+            reset_col_header = "<th></th>"
+            reset_handlers = """
+  function resetNode(nodeId) {
+    const body = new URLSearchParams();
+    body.set("node_id", nodeId || "*");
+    fetch(apiReset, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
+      body: body.toString(),
+    })
+      .then(function (r) { return r.json(); })
+      .then(function (data) {
+        if (statusEl) statusEl.textContent = data.message || "Zurückgesetzt";
+        load();
+      })
+      .catch(function (e) {
+        if (statusEl) statusEl.textContent = "Reset fehlgeschlagen: " + e.message;
+      });
+  }
+  document.getElementById("limits-reset-all").addEventListener("click", function () {
+    if (confirm("Alle Rate-Limit-Zähler zurücksetzen?")) resetNode("*");
+  });
+  tbody.addEventListener("click", function (ev) {
+    const btn = ev.target.closest(".limits-reset-one");
+    if (!btn) return;
+    resetNode(btn.getAttribute("data-node"));
+  });
+"""
+        else:
+            reset_all_btn = ""
+            reset_col_header = ""
+            reset_handlers = ""
 
         body = f"""
 {settings_html}
@@ -2180,7 +3461,7 @@ def create_app(
     </div>
     <div class="d-flex flex-wrap gap-2 align-items-center">
       <button type="button" id="limits-refresh" class="btn btn-sm btn-outline-secondary">Aktualisieren</button>
-      <button type="button" id="limits-reset-all" class="btn btn-sm btn-outline-danger">Alle Zähler zurücksetzen</button>
+      {reset_all_btn}
     </div>
   </div>
   <span id="limits-status" class="small text-muted d-block mb-2"></span>
@@ -2188,7 +3469,7 @@ def create_app(
     <table class="nodes-table table-dark table-bordered" id="limits-table">
       <thead>
         <tr>
-          <th>Node</th><th>Hex</th><th>Befehle</th><th>Status</th><th>Teure Cooldowns</th><th></th>
+          <th>Node</th><th>Hex</th><th>Befehle</th><th>Status</th><th>Teure Cooldowns</th>{reset_col_header}
         </tr>
       </thead>
       <tbody id="limits-tbody">
@@ -2203,6 +3484,7 @@ def create_app(
   const statusEl = document.getElementById("limits-status");
   const apiGet = {json.dumps(url_for("api_admin_rate_limits"))};
   const apiReset = {json.dumps(url_for("api_admin_rate_limits_reset"))};
+  const canWrite = {json.dumps(bool(can_write_limits))};
 
   function esc(s) {{
     const d = document.createElement("div");
@@ -2222,14 +3504,17 @@ def create_app(
       const exp = (r.expensive || []).map(function (e) {{
         return "!" + esc(e.cmd) + " (" + esc(e.remaining_sec) + "s)";
       }}).join(", ") || "—";
+      const resetTd = canWrite
+        ? ('<td><button type="button" class="btn btn-sm btn-outline-warning limits-reset-one" data-node="'
+           + esc(r.node_id) + '">Reset</button></td>')
+        : "";
       return "<tr>"
         + "<td>" + label + "<br><code class=\\"small\\">" + esc(r.node_id) + "</code></td>"
         + "<td><code>" + esc(r.hex) + "</code></td>"
         + "<td>" + esc(r.cmds_in_window) + " / " + esc(r.limit_max) + "</td>"
         + "<td>" + esc(r.status) + "</td>"
         + "<td class=\\"small\\">" + exp + "</td>"
-        + '<td><button type="button" class="btn btn-sm btn-outline-warning limits-reset-one" data-node="'
-        + esc(r.node_id) + '">Reset</button></td>'
+        + resetTd
         + "</tr>";
     }}).join("");
   }}
@@ -2246,34 +3531,8 @@ def create_app(
       }});
   }}
 
-  function resetNode(nodeId) {{
-    const body = new URLSearchParams();
-    body.set("node_id", nodeId || "*");
-    fetch(apiReset, {{
-      method: "POST",
-      credentials: "same-origin",
-      headers: {{ "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" }},
-      body: body.toString(),
-    }})
-      .then(function (r) {{ return r.json(); }})
-      .then(function (data) {{
-        if (statusEl) statusEl.textContent = data.message || "Zurückgesetzt";
-        load();
-      }})
-      .catch(function (e) {{
-        if (statusEl) statusEl.textContent = "Reset fehlgeschlagen: " + e.message;
-      }});
-  }}
-
+{reset_handlers}
   document.getElementById("limits-refresh").addEventListener("click", load);
-  document.getElementById("limits-reset-all").addEventListener("click", function () {{
-    if (confirm("Alle Rate-Limit-Zähler zurücksetzen?")) resetNode("*");
-  }});
-  tbody.addEventListener("click", function (ev) {{
-    const btn = ev.target.closest(".limits-reset-one");
-    if (!btn) return;
-    resetNode(btn.getAttribute("data-node"));
-  }});
   load();
   setInterval(load, 5000);
 }})();
@@ -2309,7 +3568,7 @@ def create_app(
             msg = f"Zähler für {node_id} zurückgesetzt." if n else f"Keine Daten für {node_id}."
         return jsonify({"ok": True, "cleared": n, "message": msg})
 
-    @app.route("/bbs")
+    @app.route("/bbs/posts")
     @login_required
     def bbs_index():
         import modules.bbstools as bbs
@@ -2325,12 +3584,13 @@ def create_app(
 
         rows_html = []
         for m in bbs.bbs_messages:
-            mid = m[0]
-            subj = html_escape(str(m[1]))
-            raw_body = m[2] if len(m) > 2 else ""
+            row = bbs.normalize_bbs_public_entry(m)
+            mid = row[0]
+            subj = html_escape(str(row[1]))
+            raw_body = row[2] if len(row) > 2 else ""
             preview = html_escape(raw_body[:120] + ("…" if len(raw_body) > 120 else ""))
-            fn = m[3] if len(m) > 3 else 0
-            when = html_escape(str(m[4])) if len(m) > 4 else ""
+            fn = row[3] if len(row) > 3 else 0
+            when = html_escape(bbs.format_bbs_timestamp_display(row[4] if len(row) > 4 else ""))
             fn_h = html_escape(bbs.bbs_party_display_label(fn))
             del_form = (
                 f'<form method="post" action="{url_for("bbs_delete", mid=mid)}" style="display:inline" '
@@ -2349,14 +3609,83 @@ def create_app(
             )
         table = "".join(rows_html) if rows_html else '<tr><td colspan="6">Keine Nachrichten.</td></tr>'
 
+        # Compact BBS-DM section on the same Admin BBS page (with delete).
+        dm_rows: list[str] = []
+        for idx, dm in enumerate(bbs.bbs_dm):
+            if idx == 0 or bbs.is_placeholder_dm(dm, idx):
+                continue
+            to_h = html_escape(bbs.bbs_party_display_label(bbs.dm_to(dm)))
+            from_h = html_escape(bbs.bbs_party_display_label(bbs.dm_from(dm)))
+            body_txt = bbs.dm_body(dm)
+            preview = html_escape(body_txt[:80] + ("…" if len(body_txt) > 80 else ""))
+            status = html_escape(bbs.bbs_dm_status_label(dm))
+            want_ack = "ja" if bbs.dm_require_user_ack(dm) else "nein"
+            del_dm = (
+                f'<form method="post" action="{url_for("bbs_dm_delete", idx=idx)}" style="display:inline" '
+                f'onsubmit="return confirm(\'BBS-DM #{idx} wirklich löschen?\');">'
+                '<button type="submit" class="btn btn-sm btn-danger">Löschen</button></form>'
+            )
+            dm_rows.append(
+                "<tr>"
+                f"<td><code>{idx}</code></td>"
+                f"<td><code>{from_h}</code></td>"
+                f"<td><code>{to_h}</code></td>"
+                f"<td>{status}</td>"
+                f"<td>{want_ack}</td>"
+                f'<td class="cell-dm-text">{preview}</td>'
+                f"<td>{del_dm}</td>"
+                "</tr>"
+            )
+        dm_table = (
+            "".join(dm_rows) if dm_rows else '<tr><td colspan="7">Keine BBS-DMs in der Warteschlange.</td></tr>'
+        )
+
+        from modules import bbs_group_dm as gdm
+
+        g_rows: list[str] = []
+        for g in gdm.list_group_dms():
+            gid = html_escape(str(g.get("id") or ""))
+            preview = html_escape(str(g.get("body") or "")[:80])
+            agg = html_escape(gdm.parent_aggregate_label(g))
+            n_rec = len(g.get("recipients") or [])
+            pub = "ja" if g.get("public", True) else "nein"
+            created = html_escape(gdm.format_status_changed_display(g.get("created_at")))
+            g_rows.append(
+                "<tr>"
+                f"<td><code>{gid}</code></td>"
+                f"<td>{n_rec}</td>"
+                f"<td>{agg}</td>"
+                f"<td>{pub}</td>"
+                f"<td>{created}</td>"
+                f'<td class="cell-dm-text">{preview}</td>'
+                f'<td><a class="btn btn-sm btn-outline-info" href="{url_for("bbs_group_dm_detail", gid=g.get("id"))}">'
+                "Details</a></td>"
+                "</tr>"
+            )
+        g_table = (
+            "".join(g_rows) if g_rows else '<tr><td colspan="7">Keine Group-DMs.</td></tr>'
+        )
+
         body = (
             hint
-            + f'<p><a class="btn btn-success mb-3" href="{url_for("bbs_new")}">Neue Nachricht</a></p>'
-            + '<div class="table-scroll"><table class="nodes-table table-dark table-bordered">'
+            + f'<p><a class="btn btn-success mb-3" href="{url_for("bbs_new")}">Neue Nachricht</a> '
+            + f'<a class="btn btn-outline-success mb-3" href="{url_for("bbs_dm_new")}">Neue BBS-DM</a> '
+            + f'<a class="btn btn-outline-success mb-3" href="{url_for("group_dm_index")}">Group-DM</a> '
+            + f'<a class="btn btn-outline-secondary mb-3" href="{url_for("bbs_dm_index")}">BBS-DM Details</a></p>'
+            + '<h3 class="h6 section-title mb-2"><i class="bi bi-inboxes me-2 text-success"></i>Öffentliche BBS-Nachrichten</h3>'
+            + '<div class="table-scroll mb-4"><table class="nodes-table table-dark table-bordered">'
             + "<thead><tr><th>#</th><th>Betreff</th><th>Vorschau</th><th>Von (Node)</th><th>Zeit</th><th></th></tr></thead>"
             + f"<tbody>{table}</tbody></table></div>"
-            + f'<p class="small text-muted">Speicher: <code>{html_escape(st.bbsdb)}</code> · '
-            + f'<a href="{url_for("bbs_dm_index")}">BBS-DMs verwalten</a></p>'
+            + '<h3 class="h6 section-title mb-2"><i class="bi bi-envelope-paper me-2 text-success"></i>BBS-DMs (Warteschlange)</h3>'
+            + '<div class="table-scroll mb-4"><table class="nodes-table table-dark table-bordered table-bbs-dm">'
+            + "<thead><tr><th>#</th><th>Von</th><th>An</th><th>Status</th><th>ACK</th><th>Text</th><th></th></tr></thead>"
+            + f"<tbody>{dm_table}</tbody></table></div>"
+            + '<h3 class="h6 section-title mb-2"><i class="bi bi-people me-2 text-success"></i>Group-DM</h3>'
+            + '<div class="table-scroll"><table class="nodes-table table-dark table-bordered">'
+            + "<thead><tr><th>ID</th><th>Empfänger</th><th>Status</th><th>Öffentlich</th><th>Erstellt</th><th>Text</th><th></th></tr></thead>"
+            + f"<tbody>{g_table}</tbody></table></div>"
+            + f'<p class="small text-muted mt-2">Speicher: <code>{html_escape(st.bbsdb)}</code> · '
+            + f'DMs: <code>data/bbsdm.pkl</code> · Group: <code>data/bbs_group_dm.pkl</code></p>'
         )
 
         return _render_admin_template("""
@@ -2368,6 +3697,130 @@ def create_app(
             body=Markup(body),
         )
 
+    @app.route("/bbs/group-dm/<gid>")
+    @login_required
+    def bbs_group_dm_detail(gid):
+        from modules import bbs_group_dm as gdm
+        import modules.bbstools as bbs
+
+        g = gdm.get_group_dm(gid)
+        if not g:
+            flash("Group-DM nicht gefunden.", "error")
+            return redirect(url_for("bbs_index"))
+        rows = []
+        for r in g.get("recipients") or []:
+            to_n = int(r.get("to") or 0)
+            node_h = html_escape(bbs.bbs_party_display_label(to_n))
+            st_l = html_escape(gdm.recipient_status_label(str(r.get("state") or ""), r))
+            changed = html_escape(gdm.format_status_changed_display(r.get("status_changed_at")))
+            rows.append(
+                "<tr>"
+                f"<td><code>{node_h}</code></td>"
+                f"<td>{st_l}</td>"
+                f"<td>{changed}</td>"
+                f'<td><a class="btn btn-sm btn-outline-info" '
+                f'href="{url_for("bbs_group_dm_node_detail", gid=gid, node_id=to_n)}">'
+                "Details</a></td>"
+                "</tr>"
+            )
+        table = "".join(rows) if rows else '<tr><td colspan="4">Keine Empfänger.</td></tr>'
+        body_txt = html_escape(str(g.get("body") or ""))
+        actions = (
+            f'<form method="post" action="{url_for("bbs_group_dm_cancel", gid=gid)}" style="display:inline" '
+            f'onsubmit="return confirm(\'Group-DM abbrechen?\');">'
+            '<button type="submit" class="btn btn-sm btn-warning">Abbrechen</button></form> '
+            f'<form method="post" action="{url_for("bbs_group_dm_delete", gid=gid)}" style="display:inline" '
+            f'onsubmit="return confirm(\'Group-DM löschen?\');">'
+            '<button type="submit" class="btn btn-sm btn-danger">Löschen</button></form>'
+        )
+        return _render_admin_template(
+            f"""
+  <p class="small text-muted">ID <code>{html_escape(str(gid))}</code> ·
+  Status <code>{html_escape(str(g.get("state") or ""))}</code> ·
+  Öffentlich: {"ja" if g.get("public", True) else "nein"} ·
+  ACK: {"ja" if g.get("require_user_ack") else "nein"}</p>
+  <pre class="admin-pre">{body_txt}</pre>
+  <div class="mb-3">{actions}</div>
+  <div class="table-scroll"><table class="nodes-table table-dark table-bordered">
+  <thead><tr><th>Node</th><th>Status</th><th>Letzter Statuswechsel</th><th></th></tr></thead>
+  <tbody>{table}</tbody></table></div>
+  <div class="text-center mt-3">
+    <a href="{{{{ url_for('bbs_index') }}}}" class="btn btn-outline-secondary btn-sm">Zurück</a>
+  </div>
+""",
+            title="Group-DM Details",
+            active_tab="bbs",
+        )
+
+    @app.route("/bbs/group-dm/<gid>/node/<int:node_id>")
+    @login_required
+    def bbs_group_dm_node_detail(gid, node_id):
+        from modules import bbs_group_dm as gdm
+        import modules.bbstools as bbs
+
+        g = gdm.get_group_dm(gid)
+        if not g:
+            flash("Group-DM nicht gefunden.", "error")
+            return redirect(url_for("bbs_index"))
+        rec = None
+        for r in g.get("recipients") or []:
+            try:
+                if int(r.get("to") or 0) == int(node_id):
+                    rec = r
+                    break
+            except (TypeError, ValueError):
+                continue
+        if not rec:
+            flash("Empfänger nicht gefunden.", "error")
+            return redirect(url_for("bbs_group_dm_detail", gid=gid))
+        node_h = html_escape(bbs.bbs_party_display_label(node_id))
+        st_l = html_escape(gdm.recipient_status_label(str(rec.get("state") or ""), rec))
+        changed = html_escape(gdm.format_status_changed_display(rec.get("status_changed_at")))
+        hist_rows = []
+        for h in reversed(list(rec.get("history") or [])):
+            at_h = html_escape(gdm.format_status_changed_display(h.get("at")))
+            state_h = html_escape(gdm.recipient_status_label(str(h.get("state") or "")))
+            note_h = html_escape(str(h.get("note") or "") or "—")
+            hist_rows.append(
+                f"<tr><td>{at_h}</td><td>{state_h}</td><td class=\"small\">{note_h}</td></tr>"
+            )
+        hist_table = (
+            "".join(hist_rows) if hist_rows else '<tr><td colspan="3">Kein Verlauf.</td></tr>'
+        )
+        return _render_admin_template(
+            f"""
+  <p class="small text-muted">Group <code>{html_escape(str(gid))}</code> ·
+  Node <code>{node_h}</code> · Status <code>{st_l}</code> ·
+  Letzter Wechsel {changed}</p>
+  <div class="table-scroll"><table class="nodes-table table-dark table-bordered">
+  <thead><tr><th>Zeit</th><th>Status</th><th>Details</th></tr></thead>
+  <tbody>{hist_table}</tbody></table></div>
+  <div class="text-center mt-3">
+    <a href="{url_for("bbs_group_dm_detail", gid=gid)}" class="btn btn-outline-secondary btn-sm">Zurück</a>
+  </div>
+""",
+            title="Group-DM Empfänger",
+            active_tab="bbs",
+        )
+
+    @app.route("/bbs/group-dm/<gid>/cancel", methods=["POST"])
+    @login_required
+    def bbs_group_dm_cancel(gid):
+        from modules import bbs_group_dm as gdm
+
+        ok, msg = gdm.cancel_group_dm(gid)
+        flash(msg, "success" if ok else "error")
+        return redirect(url_for("bbs_group_dm_detail", gid=gid))
+
+    @app.route("/bbs/group-dm/<gid>/delete", methods=["POST"])
+    @login_required
+    def bbs_group_dm_delete(gid):
+        from modules import bbs_group_dm as gdm
+
+        ok, msg = gdm.delete_group_dm(gid)
+        flash(msg, "success" if ok else "error")
+        return redirect(url_for("bbs_index"))
+
     @app.route("/bbs/read/<int:mid>")
     @login_required
     def bbs_read(mid):
@@ -2376,20 +3829,20 @@ def create_app(
         if mid < 1 or mid > len(bbs.bbs_messages):
             flash("Nachricht nicht gefunden.", "error")
             return redirect(url_for("bbs_index"))
-        m = bbs.bbs_messages[mid - 1]
-        subj = html_escape(str(m[1]))
-        raw_body = m[2] if len(m) > 2 else ""
+        row = bbs.normalize_bbs_public_entry(bbs.bbs_messages[mid - 1])
+        subj = html_escape(str(row[1]))
+        raw_body = row[2] if len(row) > 2 else ""
         body_esc = html_escape(raw_body)
-        fn = m[3] if len(m) > 3 else 0
+        fn = row[3] if len(row) > 3 else 0
         fn_h = html_escape(bbs.bbs_party_display_label(fn))
-        when = html_escape(str(m[4])) if len(m) > 4 else ""
+        when = html_escape(bbs.format_bbs_timestamp_display(row[4] if len(row) > 4 else ""))
         return _render_admin_template(
             f"""
   <p><strong>Betreff:</strong> {subj}</p>
   <p><strong>Von:</strong> {fn_h} &nbsp; <strong>Zeit:</strong> {when}</p>
   <pre class="admin-pre">{body_esc}</pre>
   <div class="text-center mt-3">
-    <a href="{{ url_for('bbs_index') }}" class="btn btn-outline-secondary btn-sm">Zurück</a>
+    <a href="{url_for('bbs_index')}" class="btn btn-outline-secondary btn-sm">Zurück</a>
   </div>
 """,
             title=f"BBS #{mid}",
@@ -2528,7 +3981,11 @@ def create_app(
         body = (
             hint
             + f'<p><a class="btn btn-success mb-3" href="{url_for("bbs_dm_new")}">Neue DM</a> '
-            + f'<a class="btn btn-outline-secondary mb-3" href="{url_for("bbs_index")}">Öffentliches BBS</a></p>'
+            + f'<a class="btn btn-outline-secondary mb-3" href="{url_for("bbs_index")}">BBS-Beiträge</a> '
+            + f'<a class="btn btn-outline-secondary mb-3" href="/bbs">Öffentliches BBS</a> '
+            + f'<a class="btn btn-outline-secondary mb-3" href="{url_for("edit_dm")}">Mesh-DM-Tab</a></p>'
+            + '<p class="small text-muted">Im Mesh-DM-Tab kannst du beim Senden „als BBS-DM“ '
+            "(optional mit Ack) wählen — gleiche Warteschlange.</p>"
             + '<div class="table-scroll"><table class="nodes-table table-dark table-bordered table-bbs-dm">'
             + "<thead><tr><th>#</th><th>An</th><th>Von</th><th>Status</th><th>ACK?</th>"
             + "<th>ID</th><th>Versuche</th><th>Node-ACK</th><th>Nutzer-ACK</th>"
@@ -2595,6 +4052,9 @@ def create_app(
             body_txt = request.form.get("body") or ""
             raw_from = (request.form.get("from_node") or "").strip() or "0"
             require_ack = request.form.get("require_user_ack") == "1"
+            # HTML checkbox: absent when unchecked → private.
+            is_public = request.form.get("public") == "1"
+            alert_bell = request.form.get("alert_bell") == "1"
 
             to_node = 0
             if raw_to.startswith("!") and len(raw_to) >= 2:
@@ -2625,6 +4085,8 @@ def create_app(
                             body_txt.strip(),
                             from_node,
                             require_user_ack=require_ack,
+                            public=is_public,
+                            alert_bell=alert_bell,
                         ),
                         "success",
                     )
@@ -2650,7 +4112,8 @@ def create_app(
 
         return _render_admin_template(
             f"""
-  <p class="small text-muted">Wie <code>bbspost @Ziel #Text</code>: Ziel als Dezimal-Node-ID oder Meshtastic-<code>!hex</code>.</p>
+  <p class="small text-muted">Wie <code>bbspost @Ziel #Text</code>: Ziel als Dezimal-Node-ID oder Meshtastic-<code>!hex</code>.
+  Alternativ im <a href="{{{{ url_for('edit_dm') }}}}">Mesh-DM-Tab</a> Empfänger wählen und „als BBS-DM“ anhaken.</p>
   <form method="post">
     <label>Ziel-Node</label>
     <input type="text" name="to_node" class="form-control mb-2" placeholder="z.B. 2813308004 oder !a1b2c3d4" required>
@@ -2659,6 +4122,14 @@ def create_app(
     <label>Nachricht</label>
     <textarea name="body" rows="10" class="form-control mb-3" required></textarea>
     {ack_box}
+    <div class="form-check mb-2">
+      <input class="form-check-input" type="checkbox" name="public" value="1" id="bbs_dm_public" checked>
+      <label class="form-check-label" for="bbs_dm_public">Öffentlich</label>
+    </div>
+    <div class="form-check mb-3">
+      <input class="form-check-input" type="checkbox" name="alert_bell" value="1" id="bbs_dm_alert">
+      <label class="form-check-label" for="bbs_dm_alert">Alarmglocke</label>
+    </div>
     <input type="submit" value="Absenden" class="btn btn-success w-100">
   </form>
   <div class="text-center mt-3">
@@ -2741,8 +4212,9 @@ def create_app(
                     wrote = True
             if wrote:
                 try:
-                    with open(st.config_file, "w", encoding="utf-8") as fh:
-                        st.config.write(fh)
+                    from modules.admin_config import write_config_file
+
+                    write_config_file(st.config, st.config_file)
                 except OSError:
                     pass
             if not hasattr(st, "web_admin_public_url"):
@@ -2770,7 +4242,8 @@ def create_app(
                 if c.isdigit() and c not in seen:
                     seen.append(c)
             modes = {}
-            default_em = getattr(st, "CHANNEL_TEST_DEFAULT_EMOJI", "👍")
+            default_em = getattr(st, "CHANNEL_TEST_DEFAULT_EMOJI", "📡")
+            default_mqtt_em = getattr(st, "CHANNEL_TEST_DEFAULT_MQTT_EMOJI", "☁️")
             choices = set(getattr(st, "CHANNEL_TEST_EMOJI_CHOICES", (default_em,)))
             for ch in seen:
                 mode = (request.form.get(f"mode_{ch}") or "long").strip().lower()
@@ -2778,10 +4251,13 @@ def create_app(
                     emoji = (request.form.get(f"emoji_{ch}") or default_em).strip()
                     if emoji not in choices:
                         emoji = default_em
+                    mqtt_emoji = (request.form.get(f"emojimqtt_{ch}") or default_mqtt_em).strip()
+                    if mqtt_emoji not in choices:
+                        mqtt_emoji = default_mqtt_em
                     hops = request.form.get(f"hops_{ch}") in ("1", "on", "true", "True")
-                    modes[ch] = ("react", emoji, hops)
+                    modes[ch] = ("react", emoji, hops, mqtt_emoji)
                 else:
-                    modes[ch] = ("long", "", False)
+                    modes[ch] = ("long", "", False, "")
             # Modes for newly typed manual channels not yet in form selects → long
             try:
                 ops.save_channel_test_to_config(enabled, seen, modes)
@@ -2809,6 +4285,213 @@ def create_app(
             title="Channel-Test",
             active_tab="channeltest",
         )
+
+    @app.route("/traceroute")
+    @login_required
+    def traceroute_index():
+        import json
+        from modules import admin_mesh_chat as chat
+        from modules import admin_web_auth as awa
+        from modules import admin_web_ops as ops
+
+        iface = chat.default_mesh_interface()
+        channel = chat.default_mesh_channel()
+        try:
+            radio_channels = ops.list_radio_channels(iface, refresh=False)
+        except Exception:
+            radio_channels = [{"number": channel, "label": f"Kanal {channel}"}]
+        can_write = bool(current_user.can_write("traceroute"))
+        csrf = awa.ensure_csrf_token(session)
+        cfg = {
+            "apiStatus": url_for("api_traceroute_status"),
+            "apiHistory": url_for("api_traceroute_history"),
+            "apiStart": url_for("api_traceroute_start"),
+            "apiNodes": url_for("api_mesh_nodes"),
+            "apiChannels": url_for("api_mesh_channels"),
+            "csrfToken": csrf,
+            "canWrite": can_write,
+            "defaultIface": iface,
+            "defaultChannel": channel,
+            "channels": [
+                {
+                    "number": int(c.get("number") or 0),
+                    "label": str(c.get("label") or f"Kanal {c.get('number')}"),
+                }
+                for c in radio_channels
+            ],
+        }
+        cfg_json = json.dumps(cfg, ensure_ascii=False).replace("<", "\\u003c")
+        write_block = ""
+        if can_write:
+            write_block = """
+    <div class="col-lg-5 col-xl-4">
+      <section class="section-card tr-launch h-100">
+        <h2 class="h6 mb-3">Auslösen</h2>
+        <form id="tr-form" class="tr-form">
+          <div class="tr-form-field">
+            <label class="form-label" for="tr-dest-search">Ziel</label>
+            <div class="tr-dest-picker">
+              <input type="search" id="tr-dest-search" class="form-control form-control-sm"
+                placeholder="Name, ID oder Node suchen …" autocomplete="off" spellcheck="false"
+                aria-autocomplete="list" aria-controls="tr-dest-list" aria-expanded="false">
+              <input type="hidden" id="tr-dest" value="">
+              <ul id="tr-dest-list" class="mesh-dm-user-list tr-dest-list" role="listbox" hidden></ul>
+            </div>
+          </div>
+          <div class="tr-form-field">
+            <label class="form-label" for="tr-channel">Kanal</label>
+            <select id="tr-channel" class="form-select form-select-sm tr-channel-select"></select>
+          </div>
+          <div class="tr-form-actions">
+            <button type="submit" id="tr-start" class="btn btn-success btn-sm">Start</button>
+          </div>
+        </form>
+        <p id="tr-ack" class="small mt-2 mb-0" hidden></p>
+      </section>
+    </div>
+"""
+        status_col = "col-12" if not can_write else "col-lg-7 col-xl-8"
+        inner = f"""
+<div id="traceroute-root" class="traceroute-admin">
+  <div class="row g-3 align-items-stretch tr-top mb-3">
+{write_block}
+    <div class="{status_col}">
+      <section class="section-card tr-status-panel h-100">
+        <h2 class="h6 mb-3">Status</h2>
+        <div id="tr-status" class="tr-status-grid" aria-live="polite">…</div>
+        <div id="tr-live" class="tr-live mt-3" aria-live="polite">—</div>
+      </section>
+    </div>
+  </div>
+  <section class="section-card tr-history-panel mb-2">
+    <h2 class="h6 mb-3">Historie</h2>
+    <div class="table-responsive">
+      <table class="table table-sm table-striped align-middle mb-0">
+        <thead>
+          <tr>
+            <th>Zeit</th>
+            <th>Status</th>
+            <th>Ziel</th>
+            <th>Pfad</th>
+            <th>Von</th>
+            <th>Reason</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody id="tr-history"></tbody>
+      </table>
+    </div>
+    <div id="tr-detail" class="tr-detail mt-3 small" hidden></div>
+  </section>
+</div>
+<script type="application/json" id="traceroute-config">{cfg_json}</script>
+<script src="/static/portal/traceroute.js?v=6"></script>
+"""
+        return _render_admin_template(
+            "{{ body|safe }}",
+            title="Traceroute",
+            active_tab="traceroute",
+            body=Markup(inner),
+        )
+
+    @app.route("/api/admin/traceroute/status")
+    @login_required
+    def api_traceroute_status():
+        from modules import trace as tr
+
+        return jsonify({"ok": True, "stats": tr.get_trace_runtime_stats()})
+
+    @app.route("/api/admin/traceroute/history")
+    @login_required
+    def api_traceroute_history():
+        from modules import trace as tr
+        from modules.system import decimal_to_hex, get_name_from_number
+
+        rows = tr.list_trace_job_history(days=30, limit=200)
+        acp_names: dict[int, str] = {}
+        try:
+            store = app.config.get("ACP_USER_STORE")
+            if store is not None:
+                for u in store.list_users():
+                    try:
+                        acp_names[int(u["id"])] = str(u.get("username") or "")
+                    except (TypeError, ValueError, KeyError):
+                        continue
+        except Exception:
+            acp_names = {}
+        items = []
+        for r in rows:
+            dest = int(r.get("dest_id") or 0)
+            node_int = int(r.get("node_int") or 1)
+            short = get_name_from_number(dest, "short", node_int) or "?"
+            rid = r.get("requester_id")
+            acp_user = None
+            db_id = tr.acp_db_id_from_requester(int(rid)) if rid is not None else None
+            if db_id is not None:
+                acp_user = acp_names.get(db_id) or None
+            items.append(
+                {
+                    "id": r.get("id"),
+                    "ts_enqueued": r.get("ts_enqueued"),
+                    "ts_started": r.get("ts_started"),
+                    "ts_finished": r.get("ts_finished"),
+                    "status": r.get("status"),
+                    "dest_id": dest,
+                    "dest_label": f"{short} {decimal_to_hex(dest)}",
+                    "requester_id": rid,
+                    "requester_label": tr.requester_label_for_job(
+                        requester_id=rid,
+                        source=r.get("source"),
+                        node_int=node_int,
+                        acp_username=acp_user,
+                    ),
+                    "node_int": node_int,
+                    "channel": r.get("channel"),
+                    "source": r.get("source"),
+                    "fail_reason": r.get("fail_reason"),
+                    "result_text": r.get("result_text"),
+                    "path_id": r.get("path_id"),
+                }
+            )
+        items = tr.enrich_trace_jobs_for_acp(items)
+        return jsonify({"ok": True, "jobs": items})
+
+    @app.route("/api/admin/traceroute/start", methods=["POST"])
+    @login_required
+    @limiter.limit("10 per minute")
+    def api_traceroute_start():
+        from modules import admin_mesh_chat as chat
+        from modules import admin_web_auth as awa
+        from modules import trace as tr
+
+        if not current_user.can_write("traceroute"):
+            return jsonify({"ok": False, "message": "Keine Schreibrechte."}), 403
+        if not awa.csrf_ok_request(session, request):
+            return jsonify({"ok": False, "message": "CSRF ungültig."}), 400
+
+        dest_raw = (request.form.get("dest") or "").strip()
+        # Single radio interface per Hessenbot process — ignore any client iface.
+        node_int = chat.default_mesh_interface()
+        try:
+            channel = int(request.form.get("channel") or chat.default_mesh_channel())
+        except (TypeError, ValueError):
+            channel = chat.default_mesh_channel()
+
+        dest_id, err = chat.resolve_dest_node(dest_raw, node_int)
+        if err or not dest_id:
+            return jsonify({"ok": False, "message": err or "Ziel ungültig."}), 400
+
+        requester = tr.acp_requester_id_for_user(
+            db_id=getattr(current_user, "db_id", None),
+            username=str(getattr(current_user, "username", "") or "admin"),
+        )
+        ack = tr.start_traceroute_from_acp(
+            int(dest_id),
+            requester_id=requester,
+            node_int=node_int,
+            channel=channel,
+        )
+        return jsonify({"ok": True, "message": ack})
 
     @app.route("/blitzwatch", methods=["GET", "POST"])
     @login_required
@@ -3040,6 +4723,367 @@ def create_app(
         ok, txt = polls.delete_poll(poll_id)
         flash(txt, "success" if ok else "error")
         return redirect(url_for("polls_index"))
+
+    def _users_role_options(selected: str) -> str:
+        parts = []
+        for role in awa.ROLES:
+            sel = " selected" if role == selected else ""
+            parts.append(
+                f'<option value="{html_escape(role)}"{sel}>'
+                f"{html_escape(awa.ROLE_LABELS_DE[role])}</option>"
+            )
+        return "".join(parts)
+
+    def _users_permissions_fieldset(
+        *,
+        role: str,
+        overrides: Optional[dict] = None,
+        disabled: bool = False,
+    ) -> str:
+        """Checkbox matrix: Zugang + nur lesen per delegable tab."""
+        matrix = awa.effective_matrix_for_display(role, overrides or {})
+        admin_locked = disabled or role == awa.ROLE_ADMINISTRATOR
+        dis_attr = " disabled" if admin_locked else ""
+        rows_html = []
+        for tab_id in awa.DELEGABLE_TABS:
+            level = matrix.get(tab_id)
+            access_chk = " checked" if level is not None else ""
+            ro_chk = " checked" if level == awa.ACCESS_RO else ""
+            label = awa.TAB_LABELS_DE.get(tab_id, tab_id)
+            rows_html.append(
+                "<tr>"
+                f"<td>{html_escape(label)}</td>"
+                "<td class=\"text-center\">"
+                f'<input class="form-check-input perm-access" type="checkbox" '
+                f'name="perm_access_{html_escape(tab_id)}" value="1" '
+                f'id="perm_access_{html_escape(tab_id)}"{access_chk}{dis_attr}>'
+                "</td>"
+                "<td class=\"text-center\">"
+                f'<input class="form-check-input perm-ro" type="checkbox" '
+                f'name="perm_ro_{html_escape(tab_id)}" value="1" '
+                f'id="perm_ro_{html_escape(tab_id)}"{ro_chk}{dis_attr}>'
+                "</td>"
+                "</tr>"
+            )
+        hint = (
+            '<p class="small text-muted mb-2">Administratoren haben immer vollen Zugriff '
+            "(nicht änderbar). Tab <strong>Benutzer</strong> bleibt administrator-only und "
+            "ist nicht delegierbar. Rolle = Vorgabe; abweichende Häkchen werden als Override gespeichert.</p>"
+        )
+        if admin_locked:
+            hint += (
+                '<p class="small text-muted mb-2"><em>Rechte für diese Rolle sind fest '
+                "und nicht editierbar.</em></p>"
+            )
+        presets = html_escape(awa.role_presets_json_for_ui(), quote=True)
+        return f"""
+<div class="mt-2" id="permMatrix" data-role-presets="{presets}">
+  <h2 class="h6">Rechte pro Bereich</h2>
+  {hint}
+  <div class="table-scroll">
+  <table class="nodes-table table-dark table-bordered" style="max-width:640px">
+    <thead><tr><th>Bereich</th><th>Zugang</th><th>nur lesen</th></tr></thead>
+    <tbody>{"".join(rows_html)}</tbody>
+  </table>
+  </div>
+</div>
+<script>
+(function(){{
+  var box = document.getElementById('permMatrix');
+  if (!box) return;
+  var presets = {{}};
+  try {{ presets = JSON.parse(box.getAttribute('data-role-presets') || '{{}}'); }} catch (e) {{}}
+  var roleSel = document.querySelector('select[name="role"]');
+  function applyPreset(role) {{
+    var map = presets[role] || {{}};
+    var locked = role === 'administrator';
+    Object.keys(map).forEach(function(tab) {{
+      var level = map[tab];
+      var a = document.getElementById('perm_access_' + tab);
+      var r = document.getElementById('perm_ro_' + tab);
+      if (!a || !r) return;
+      a.checked = level !== 'none';
+      r.checked = level === 'ro';
+      a.disabled = locked;
+      r.disabled = locked;
+    }});
+  }}
+  if (roleSel) {{
+    roleSel.addEventListener('change', function() {{ applyPreset(roleSel.value); }});
+  }}
+  box.querySelectorAll('.perm-access').forEach(function(a) {{
+    a.addEventListener('change', function() {{
+      if (!a.checked) {{
+        var id = a.id.replace('perm_access_', 'perm_ro_');
+        var r = document.getElementById(id);
+        if (r) r.checked = false;
+      }}
+    }});
+  }});
+}})();
+</script>
+"""
+
+    @app.route("/admin/users")
+    @login_required
+    def users_index():
+        csrf = awa.ensure_csrf_token(session)
+        boot = awa.make_bootstrap_user(admin_username)
+        rows = [
+            "<tr>"
+            f"<td><code>{html_escape(boot.username)}</code> "
+            '<span class="badge text-bg-secondary">Bootstrap</span></td>'
+            f"<td>{html_escape(boot.role_label)}</td>"
+            "<td>aktiv</td>"
+            "<td class=\"small text-muted\">config.ini / Env</td>"
+            "<td class=\"small text-muted\">Passwort nur via Config/Env · immer voller Zugriff</td>"
+            "</tr>"
+        ]
+        for u in user_store.list_users():
+            uid = int(u["id"])
+            status = "aktiv" if int(u["enabled"]) else "gesperrt"
+            role_label = awa.ROLE_LABELS_DE.get(u["role"], u["role"])
+            ov = u.get("permissions") or {}
+            rights_hint = "Rollen-Standard" if not ov else f"{len(ov)} Override(s)"
+            rows.append(
+                "<tr>"
+                f"<td><code>{html_escape(str(u['username']))}</code></td>"
+                f"<td>{html_escape(role_label)}</td>"
+                f"<td>{html_escape(status)}</td>"
+                f"<td class=\"small text-muted\">{html_escape(str(u.get('created_at') or ''))}</td>"
+                "<td class=\"text-nowrap\">"
+                f'<span class="small text-muted me-2">{html_escape(rights_hint)}</span>'
+                f'<a class="btn btn-sm btn-outline-secondary" href="{url_for("users_edit", user_id=uid)}">'
+                "Bearbeiten</a> "
+                f'<form method="post" action="{url_for("users_delete", user_id=uid)}" class="d-inline" '
+                f'onsubmit="return confirm(\'Benutzer {html_escape(str(u["username"]))} wirklich löschen?\');">'
+                f'<input type="hidden" name="csrf_token" value="{html_escape(csrf, quote=True)}">'
+                '<button type="submit" class="btn btn-sm btn-danger">Löschen</button>'
+                "</form></td>"
+                "</tr>"
+            )
+        body = f"""
+<p class="small text-muted mb-3">
+  Zusätzliche ACP-Logins (SQLite). Der Bootstrap-Admin aus
+  <code>[webAdmin]</code> / Env bleibt unverändert, nicht löschbar und nie eingeschränkt.
+  Pro Benutzer können Bereichsrechte die Rollen-Vorgabe überschreiben.
+  Mesh-<code>bbs_admin_list</code> ist davon getrennt.
+</p>
+<p><a class="btn btn-success" href="{url_for("users_new")}">Neuer Benutzer</a></p>
+<div class="table-scroll">
+<table class="nodes-table table-dark table-bordered">
+<thead><tr><th>Benutzername</th><th>Rolle</th><th>Status</th><th>Erstellt</th><th></th></tr></thead>
+<tbody>{"".join(rows)}</tbody>
+</table>
+</div>
+"""
+        return _render_admin_template(
+            "{{ body|safe }}",
+            title="Benutzer",
+            active_tab="users",
+            body=Markup(body),
+        )
+
+    @app.route("/admin/users/new", methods=["GET", "POST"])
+    @login_required
+    def users_new():
+        csrf = awa.ensure_csrf_token(session)
+        if request.method == "POST":
+            if not awa.csrf_ok(session, request.form):
+                flash("Sicherheits-Token fehlt oder ist abgelaufen — bitte die Seite neu laden.", "error")
+                return redirect(url_for("users_new"))
+            role = request.form.get("role") or awa.ROLE_USER
+            enabled = request.form.get("enabled") in ("1", "on", "true", "True")
+            pw = request.form.get("password") or ""
+            pw2 = request.form.get("password_confirm") or ""
+            if pw != pw2:
+                flash("Passwort-Bestätigung stimmt nicht überein.", "error")
+                return redirect(url_for("users_new"))
+            absolute = awa.parse_permissions_from_form(request.form)
+            deltas = awa.permissions_deltas_from_absolute(role, absolute)
+            ok, msg, _uid = user_store.create_user(
+                username=request.form.get("username") or "",
+                password=pw,
+                role=role,
+                enabled=enabled,
+                reserved_usernames=[admin_username],
+                permissions=deltas,
+            )
+            flash(msg, "success" if ok else "error")
+            if ok:
+                return redirect(url_for("users_index"))
+            return redirect(url_for("users_new"))
+
+        perms = _users_permissions_fieldset(role=awa.ROLE_USER, overrides={})
+        body = f"""
+<form method="post" class="vstack gap-3" style="max-width:720px">
+  <input type="hidden" name="csrf_token" value="{html_escape(csrf, quote=True)}">
+  <div style="max-width:480px">
+    <label class="form-label">Benutzername</label>
+    <input type="text" name="username" class="form-control" required maxlength="64"
+           autocomplete="off">
+  </div>
+  <div style="max-width:480px">
+    <label class="form-label">Passwort</label>
+    <input type="password" name="password" class="form-control" required minlength="8"
+           autocomplete="new-password">
+  </div>
+  <div style="max-width:480px">
+    <label class="form-label">Passwort bestätigen</label>
+    <input type="password" name="password_confirm" class="form-control" required minlength="8"
+           autocomplete="new-password">
+  </div>
+  <div style="max-width:480px">
+    <label class="form-label">Rolle</label>
+    <select name="role" class="form-select" id="usrRoleNew">{_users_role_options(awa.ROLE_USER)}</select>
+  </div>
+  <div class="form-check">
+    <input class="form-check-input" type="checkbox" name="enabled" value="1" id="usrEnabled" checked>
+    <label class="form-check-label" for="usrEnabled">Aktiv</label>
+  </div>
+  {perms}
+  <div class="d-flex gap-2">
+    <button type="submit" class="btn btn-success">Anlegen</button>
+    <a href="{url_for("users_index")}" class="btn btn-outline-secondary">Abbrechen</a>
+  </div>
+</form>
+"""
+        return _render_admin_template(
+            "{{ body|safe }}",
+            title="Benutzer anlegen",
+            active_tab="users",
+            body=Markup(body),
+        )
+
+    @app.route("/admin/users/<int:user_id>/edit", methods=["GET", "POST"])
+    @login_required
+    def users_edit(user_id: int):
+        row = user_store.get_by_id(user_id)
+        if not row:
+            flash("Benutzer nicht gefunden.", "error")
+            return redirect(url_for("users_index"))
+        csrf = awa.ensure_csrf_token(session)
+        if request.method == "POST":
+            if not awa.csrf_ok(session, request.form):
+                flash("Sicherheits-Token fehlt oder ist abgelaufen — bitte die Seite neu laden.", "error")
+                return redirect(url_for("users_edit", user_id=user_id))
+            role = request.form.get("role") or row["role"]
+            enabled = request.form.get("enabled") in ("1", "on", "true", "True")
+            pw = request.form.get("password") or ""
+            pw2 = request.form.get("password_confirm") or ""
+            if pw or pw2:
+                if pw != pw2:
+                    flash("Passwort-Bestätigung stimmt nicht überein.", "error")
+                    return redirect(url_for("users_edit", user_id=user_id))
+            absolute = awa.parse_permissions_from_form(request.form)
+            deltas = awa.permissions_deltas_from_absolute(role, absolute)
+            ok, msg = user_store.update_user(
+                user_id,
+                role=role,
+                enabled=enabled,
+                password=pw if pw else None,
+                permissions=deltas,
+                update_permissions=True,
+            )
+            flash(msg, "success" if ok else "error")
+            return redirect(url_for("users_index") if ok else url_for("users_edit", user_id=user_id))
+
+        en_chk = " checked" if int(row["enabled"]) else ""
+        role = str(row["role"])
+        overrides = row.get("permissions") or {}
+        perms = _users_permissions_fieldset(role=role, overrides=overrides)
+        reset_form = ""
+        if role != awa.ROLE_ADMINISTRATOR:
+            reset_form = f"""
+<form method="post" action="{url_for("users_reset_permissions", user_id=user_id)}" class="d-inline"
+      onsubmit="return confirm('Rechte auf Rollen-Standard zurücksetzen?');">
+  <input type="hidden" name="csrf_token" value="{html_escape(csrf, quote=True)}">
+  <button type="submit" class="btn btn-outline-warning">Auf Rollen-Standard zurücksetzen</button>
+</form>
+"""
+        body = f"""
+<form method="post" class="vstack gap-3" style="max-width:720px">
+  <input type="hidden" name="csrf_token" value="{html_escape(csrf, quote=True)}">
+  <div style="max-width:480px">
+    <label class="form-label">Benutzername</label>
+    <input type="text" class="form-control" value="{html_escape(str(row['username']))}" disabled>
+  </div>
+  <div style="max-width:480px">
+    <label class="form-label">Neues Passwort (leer = unverändert)</label>
+    <input type="password" name="password" class="form-control" minlength="8"
+           autocomplete="new-password">
+  </div>
+  <div style="max-width:480px">
+    <label class="form-label">Passwort bestätigen</label>
+    <input type="password" name="password_confirm" class="form-control" minlength="8"
+           autocomplete="new-password">
+  </div>
+  <div style="max-width:480px">
+    <label class="form-label">Rolle</label>
+    <select name="role" class="form-select" id="usrRoleEdit">{_users_role_options(role)}</select>
+  </div>
+  <div class="form-check">
+    <input class="form-check-input" type="checkbox" name="enabled" value="1" id="usrEnabledEdit"{en_chk}>
+    <label class="form-check-label" for="usrEnabledEdit">Aktiv</label>
+  </div>
+  {perms}
+  <div class="d-flex flex-wrap gap-2">
+    <button type="submit" class="btn btn-success">Speichern</button>
+    <a href="{url_for("users_index")}" class="btn btn-outline-secondary">Abbrechen</a>
+  </div>
+</form>
+<div class="mt-3">{reset_form}</div>
+"""
+        return _render_admin_template(
+            "{{ body|safe }}",
+            title="Benutzer bearbeiten",
+            active_tab="users",
+            body=Markup(body),
+        )
+
+    @app.route("/admin/users/<int:user_id>/reset-permissions", methods=["POST"])
+    @login_required
+    def users_reset_permissions(user_id: int):
+        if not awa.csrf_ok(session, request.form):
+            flash("Sicherheits-Token fehlt oder ist abgelaufen — bitte die Seite neu laden.", "error")
+            return redirect(url_for("users_edit", user_id=user_id))
+        row = user_store.get_by_id(user_id)
+        if not row:
+            flash("Benutzer nicht gefunden.", "error")
+            return redirect(url_for("users_index"))
+        ok, _msg = user_store.reset_permissions(user_id)
+        flash(
+            "Rechte auf Rollen-Standard zurückgesetzt." if ok else "Zurücksetzen fehlgeschlagen.",
+            "success" if ok else "error",
+        )
+        return redirect(url_for("users_edit", user_id=user_id))
+
+    @app.route("/admin/users/<int:user_id>/delete", methods=["POST"])
+    @login_required
+    def users_delete(user_id: int):
+        if not awa.csrf_ok(session, request.form):
+            flash("Sicherheits-Token fehlt oder ist abgelaufen — bitte die Seite neu laden.", "error")
+            return redirect(url_for("users_index"))
+        row = user_store.get_by_id(user_id)
+        if not row:
+            flash("Benutzer nicht gefunden.", "error")
+            return redirect(url_for("users_index"))
+        # Prevent deleting the currently logged-in DB user.
+        if getattr(current_user, "db_id", None) == user_id:
+            flash("Eigenen Account nicht löschen — bitte einen anderen Admin nutzen.", "error")
+            return redirect(url_for("users_index"))
+        if (
+            row["role"] == awa.ROLE_ADMINISTRATOR
+            and int(row["enabled"]) == 1
+            and user_store.count_enabled_admins() <= 1
+        ):
+            flash(
+                "Hinweis: letzter DB-Administrator wird gelöscht; Config-/Env-Admin bleibt verfügbar.",
+                "info",
+            )
+        ok, msg = user_store.delete_user(user_id)
+        flash(msg, "success" if ok else "error")
+        return redirect(url_for("users_index"))
 
     @app.route("/logout")
     @login_required
@@ -3371,6 +5415,7 @@ def start_admin_web_background():
         log_dir=log_d,
     )
 
+    users_db = getattr(my_settings, "web_admin_users_db", "") or awa.DEFAULT_USERS_DB
     app = create_app(
         alert_path=alert_p,
         news_path=news_p,
@@ -3378,6 +5423,12 @@ def start_admin_web_background():
         admin_username=my_settings.web_admin_username,
         admin_password=pw,
         secret_key=sk,
+        users_db_path=awa.resolve_users_db_path(users_db),
+        trust_cloudflare_headers=bool(
+            getattr(my_settings, "web_admin_trust_cloudflare_headers", True)
+        ),
+        security_headers=bool(getattr(my_settings, "web_admin_security_headers", True)),
+        auth_fail_log=bool(getattr(my_settings, "web_admin_auth_fail_log", True)),
     )
 
     host = my_settings.web_admin_host

@@ -214,6 +214,10 @@ bbsDmAckMaxAttempts = 5
 bbsDmAckExpireSeconds = 7200
 # Status-DMs an Absender bei Queue/Versuch/Node-ACK/Nutzer-ACK/Ablauf
 bbsDmNotifySender = True
+# Group-DM: max. Empfänger pro Nachricht (Hard-Cap)
+bbsGroupDmMaxRecipients = 20
+# Group-DM: Pause zwischen Einzelzustellungen in Sekunden (Airtime)
+bbsGroupDmSendGapSeconds = 5
 
 [polls]
 # Einfache Umfragen: !poll im Mesh, Verwaltung im Admin-Backend (/umfragen)
@@ -275,16 +279,15 @@ blitzWatchPollMin = 5
 blitzWatchChannel =
 blitzwatch_db = data/blitzwatch.db
 
-# Use Germany/DE Alert Broadcast Data (NINA/Katwarn/DWD via warnung.bund.de)
+# Use Germany/DE Alert Broadcast Data (NINA/Katwarn via warnung.bund.de + DWD WarnWetter)
 enableDEalerts = True
 # True = Bot sendet NINA/Katwarn/DWD periodisch in Kanäle; False = nur !warning / !dealert auf Anfrage
 deAlertAutoBroadcast = False
-# Comma-separated Amtlicher Regionalschlüssel (ARS) for NINA/Warnung Bund (dealert broadcast).
-# Mesh command !warning uses the requesting node's GPS to query NINA/Katwarn/DWD for that Kreis.
-# !loc shows a node's last GPS from the NodeDB (!loc, !loc <name>, !loc !hex).
-# Keys are normalized to Kreisebene (last 7 digits -> 0000000); Gemeinde-IDs are OK.
-# Lookup: https://www.xrepository.de/api/xrepository/urn:de:bund:destatis:bevoelkerungsstatistik:schluessel:rs_2021-07-31/download/Regionalschl_ssel_2021-07-31.json
-myRegionalKeysDE = 066310009009,066310008008,066110000000,064120000000 
+# Legacy / unused for !dealert (kept for config-merge compatibility).
+# !dealert always covers Bundesland Hessen (all Kreise, ARS 06…); !warning uses GPS/Ort/Coords.
+# Sources: NINA Kreis-dashboard (Katwarn/MoWaS/…) plus DWD WarnWetter cells
+# (https://dwd.api.bund.dev/ CDN warnings.json) when the NINA dashboard omits weather alerts.
+myRegionalKeysDE = 066310009009,066310008008,066110000000,064120000000
 
 # Alerts are sent to the emergency_handler interface and channel duplicate messages are send here if set
 eAlertBroadcastCh = 
@@ -324,8 +327,11 @@ training = False
 enabled = False
 # comma separated channel numbers, e.g. 0,2
 channels =
-# optional modes: 1=long,2=react:👍,3=react:✅:hops  (default per channel = long)
-# :hops = second reaction with hop-count digit emoji (0–9)
+# optional modes per channel (default = long):
+#   1=long                          long test message (sender, place, MQTT/Funk + hops, SNR/RSSI if available)
+#   2=react:📡:mqtt=☁️             reaction: 📡 for Funk (LoRa), ☁️ for MQTT/Gateway
+#   3=react:📡:mqtt=☁️:hops        same + second reaction with hop-count digit (0-9)
+# allowed emoji: 📡 ☁️ 👍 ✅ 🌐 🛜 📶 (legacy "react:👍" keeps 👍 for Funk, MQTT uses ☁️)
 modes =
 
 [repeater]
@@ -364,16 +370,20 @@ channel = 2
 mode = day
 # interval: bei hour/min = Stunden/Minuten; bei day = alle N Tage (1 = täglich)
 interval = 1
-# time = HH:MM bei day und Wochentagen (mode mon…sun)
+# time = HH:MM bei day und Wochentagen (mode mon…sun); mehrere Zeiten kommagetrennt (z. B. 06:00, 18:00)
 time = 09:00
 
-# Automatischer News-Versand aus news.txt (Web-Admin → News)
+# Automatischer News-Versand aus news.txt (Web-Admin → News; unabhängig vom Scheduler oben)
+# Gleiche Zeitplan-Felder wie [motdBroadcast] (Wann/wie oft im ACP unter News).
 [newsBroadcast]
 enabled = False
 interface = 1
 channel = 2
+# mode: day, hour, min, mon, tue, wed, thu, fri, sat, sun
 mode = hour
+# interval: bei hour/min = Stunden/Minuten; bei day = alle N Tage (1 = täglich)
 interval = 6
+# time = HH:MM bei day und Wochentagen (mode mon…sun); mehrere Zeiten kommagetrennt (z. B. 06:00, 18:00)
 time =
 
 [radioMon]
@@ -501,6 +511,10 @@ maxBuffer = 200
 enableHopLogs = True
 # Tunneled RX (MQTT/Gateway/TCP meshtasticd): use NodeDB/trace fallbacks when hop metadata is 0. Off = packet fields only. Local serial/BLE always uses packet metadata.
 mqttHopFallbacks = True
+# Admin Packetrate LoRa: actively request LocalStats from the *own* node via TCP/Serial/BLE API
+# (destination = self → firmware Router::sendLocal/isToUs, no LoRa TX). Seconds between requests;
+# 0 = disable (passive phone LocalStats only, typically every 15 min). Default 60.
+localStatsPollSec = 60
 # Noisy Node Telemetry Logging and packet threshold
 noisyNodeLogging = False
 noisyTelemetryLimit = 5
@@ -536,6 +550,98 @@ enabled = True
 # Interval in seconds for the persistence loop (how often to save data)
 interval = 300
 
+[meshStore]
+# Shared SQLite store for mesh observations / traceroute paths / telemetry
+# (Lagebild + later monitoring). False = no DB/ingest (default: no behaviour change).
+enabled = False
+# Path under the repo (or absolute). Created on first start() when enabled; do not commit.
+db = data/mesh_store.db
+# Soft size cap in MiB (clamped 16–32768); retention deletes oldest rows and reclaims space.
+maxMb = 512
+# Keep packet observations / traceroute paths this many days (clamped 1–3650).
+packetRetainDays = 30
+# Keep telemetry samples this many days (clamped 1–3650; raw-hours reserved for later downsampling).
+telemetryRetainDays = 90
+telemetryRawRetainHours = 72
+# How often to enqueue retention/trim while the bot runs (seconds, clamped 60–604800).
+retentionIntervalSeconds = 3600
+# Drop nodes not heard for this many days (clamped 1–3650).
+nodeRetainDays = 30
+
+[mqttListener]
+# Eigener, rein lesender MQTT-Zugang des Bots für Traceroutes im Lagebild.
+# Hintergrund: Der Funk-Node reicht dem Bot nur Broadcasts und Pakete an den Bot weiter.
+# Traceroutes zwischen fremden Nodes sieht der Bot nur, wenn er den Broker selbst abonniert.
+# Braucht [meshStore] enabled = True. Der Bot sendet darüber nichts.
+enabled = False
+# True: Broker, Zugang und Root-Topic vom Funk-Node übernehmen (dessen MQTT-Modul),
+# soweit die Felder unten leer sind.
+fromNode = True
+# Eigene Angaben (leer = vom Funk-Node). Echte Zugangsdaten nur in config.ini / ACP.
+host =
+port =
+username =
+# Env HESSENBOT_MQTT_LISTENER_PASSWORD überschreibt das Passwort.
+password =
+tls = False
+# Topic-Wurzel vor /2/e/…, z. B. msh/EU_868
+rootTopic =
+# Leer = automatisch. Nur setzen, wenn der Broker eine bestimmte Client-ID verlangt.
+clientId =
+
+[lagebild]
+# Portal Lagebild page + API. True shows Nav/Route (empty until meshStore enabled).
+enabled = True
+# public = everyone; users = login + Permission „Lagebild“ (Administrator immer).
+access = public
+# Default radar radius in km (clamped 30–180). 135 zeigt ganz Hessen um das Regionszentrum
+# (kleinster Kreis um die Landesgrenze: 128 km um 50.53 / 9.15).
+radiusKm = 135
+# Ansichtszentrum: region = fester Mittelpunkt (viewLat/viewLon, Default Hessen-Mitte),
+# bot = Radar um den Bot. Der Bot wird immer an seiner echten Position als Funkturm gezeichnet.
+viewCenter = region
+viewLat = 50.53
+viewLon = 9.15
+# Upstream tile templates with {z}/{x}/{y}. Empty = radar only for that portal theme.
+# Set separately for light and dark basemap (portal theme switches the layer at runtime).
+# Leave empty in the repo; put real URLs only in local config.ini / ACP (never commit them).
+# Env: HESSENBOT_TILE_URL_LIGHT / HESSENBOT_TILE_URL_DARK
+tileUrlLight =
+tileUrlDark =
+# MapLibre style URLs (osm / dark). Empty = no vector basemap (raster fallback if tileUrl* set, else radar only).
+# Leave empty in the repo; put real URLs only in local config.ini / ACP (never commit them).
+# Env: HESSENBOT_VECTOR_STYLE_OSM / HESSENBOT_VECTOR_STYLE_DARK
+vectorStyleOsm =
+vectorStyleDark =
+# User-Agent for upstream fetches (raster + vector). Empty → "hessenbot-v1.0".
+# Upstream ACL: must start with "hessenbot-v" + version (e.g. hessenbot-v1.0); case-insensitive.
+# Set a custom UA only in config.ini/ACP. Env: HESSENBOT_TILE_USER_AGENT
+tileUserAgent =
+# Optional attribution override (default © OpenStreetMap contributors when tiles enabled).
+tileAttribution =
+# Soft tile-cache budget in MiB under tileCacheDir (clamped 16–512); LRU trim when exceeded.
+tileCacheMb = 100
+# Local tile cache directory (relative to repo or absolute). Not committed; chmod via set-permissions.
+tileCacheDir = data/maptiles
+# Default basemap opacity percent (0–100).
+mapOpacityDefault = 45
+
+[antenna]
+# Antennenpflege: Node-Besitzer tragen Höhe über Grund, Gewinn, Art und Platzierung ihrer
+# Antenne ein — per DM (ant h12 g5,5 o) oder im Portal unter /antenne (Code per "ant web").
+# Der Meshhessen Client rechnet daraus, wo eine Node voraussichtlich zu hören ist.
+enabled = False
+# Lokale Datenbank (relativ zum Repo oder absolut). Nicht committen.
+antenna_db = data/antenna.db
+# Übertragung an den Meshhessen-MQTT-Webadmin (PUT /api/v1/node-antennas/<node>).
+# Leave empty in the repo; put the real URL/token only in local config.ini / ACP (never commit them).
+# apiUrl = Basis-URL ohne Pfad; apiToken = NODE_ANTENNA_API_TOKEN des Webadmin.
+# Beide leer = Einträge bleiben nur lokal. Env: HESSENBOT_ANTENNA_API_URL / HESSENBOT_ANTENNA_API_TOKEN.
+apiUrl =
+apiToken =
+# Minuten zwischen Wiederholversuchen für noch nicht übertragene Einträge (1–1440)
+syncIntervalMin = 5
+
 [webAdmin]
 # Flask UI: http://<host>:<port>/ = Statistik (öffentlich), /admin = Login-Backend; /login → /admin
 enabled = False
@@ -545,16 +651,30 @@ port = 5000
 secret_key =
 username = admin
 # Passwort leer lassen und Env HESSENBOT_WEB_PASSWORD setzen, oder hier ein starkes Passwort eintragen.
-# Niemals ein öffentliches Default-Passwort verwenden — ohne Passwort startet der Admin-Login nicht.
+# update.sh hasht Klartext in config.ini idempotent zu einem Werkzeug-Hash (scrypt/pbkdf2/argon2).
+# Env HESSENBOT_WEB_PASSWORD bleibt unangetastet und hat Vorrang. Niemals ein öffentliches Default-Passwort.
 password =
+# SQLite for additional ACP users (roles administrator/manager/user). Bootstrap admin stays in username/password above.
+# Empty = data/web_admin_users.db under the repo. File is created on first use; do not commit it.
+users_db = data/web_admin_users.db
 # Optional path overrides (project-relative if not absolute). Empty = use [fileMon] file_path / news_file_path and logs/
 alert_file =
 news_file =
 # empty = logs/ under repo root (/opt/Hessenbot/logs); absolute path also allowed
 log_dir =
-# Öffentliche Basis-URL des Portals (ohne Slash), z. B. https://bot.example.de
-# erscheint im DM-Text von !blitzwatch web / set
+# Öffentliche Basis-URL des Portals (ohne Slash), z. B. https://bot.chrishaef.de
+# erscheint in !sysinfo, !blitzwatch web / set und im DM-Hinweis auf /befehle
 publicUrl =
+# TCP-Ziel für Host-Kachel „Online“ (host:port). Default 1.1.1.1:443; Timeout/Cache im Bot.
+hostNetCheckTarget = 1.1.1.1:443
+# CF-Connecting-IP / X-Forwarded-Proto / CF-Visitor nur vertrauen, wenn der TCP-Peer Loopback ist (cloudflared).
+# Spoofing von LAN/Tailscale aus wird ignoriert. False = immer request.remote_addr.
+trustCloudflareHeaders = True
+# Security-Header (CSP, X-Frame-Options DENY, nosniff, Referrer-Policy; HSTS nur bei HTTPS-Anfragen).
+securityHeaders = True
+# Fehlgeschlagene /admin-Logins nach logs/web_auth.log (fail2ban-lesbar). Keine Passwörter.
+authFailLog = True
+
 # Impressum für die öffentliche Webseite (/impressum) — Pflichtangaben des Betreibers
 impressumOperator =
 impressumAddress =

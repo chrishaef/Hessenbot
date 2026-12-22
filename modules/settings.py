@@ -152,6 +152,7 @@ if 'webAdmin' not in config:
         'secret_key': '',
         'username': 'admin',
         'password': '',
+        'users_db': 'data/web_admin_users.db',
         'alert_file': '',
         'news_file': '',
         'log_dir': '',
@@ -165,12 +166,35 @@ if 'webAdmin' not in config:
         'api_enabled': 'False',
         'api_token_hash': '',
         'api_token': '',
+        'hostNetCheckTarget': '1.1.1.1:443',
+        'trustCloudflareHeaders': 'True',
+        'securityHeaders': 'True',
+        'authFailLog': 'True',
     }
     config.write(open(config_file, 'w', encoding='utf-8'))
-elif 'publicUrl' not in config['webAdmin']:
-    # Bestehende Installationen: Feld für !blitzwatch set / Admin-Einstellungen nachziehen
-    config['webAdmin']['publicUrl'] = ''
-    config.write(open(config_file, 'w', encoding='utf-8'))
+else:
+    _wa_wrote = False
+    if 'publicUrl' not in config['webAdmin']:
+        # Bestehende Installationen: Feld für !blitzwatch set / Admin-Einstellungen nachziehen
+        config['webAdmin']['publicUrl'] = ''
+        _wa_wrote = True
+    if 'users_db' not in config['webAdmin']:
+        config['webAdmin']['users_db'] = 'data/web_admin_users.db'
+        _wa_wrote = True
+    if 'hostNetCheckTarget' not in config['webAdmin']:
+        config['webAdmin']['hostNetCheckTarget'] = '1.1.1.1:443'
+        _wa_wrote = True
+    if 'trustCloudflareHeaders' not in config['webAdmin']:
+        config['webAdmin']['trustCloudflareHeaders'] = 'True'
+        _wa_wrote = True
+    if 'securityHeaders' not in config['webAdmin']:
+        config['webAdmin']['securityHeaders'] = 'True'
+        _wa_wrote = True
+    if 'authFailLog' not in config['webAdmin']:
+        config['webAdmin']['authFailLog'] = 'True'
+        _wa_wrote = True
+    if _wa_wrote:
+        config.write(open(config_file, 'w', encoding='utf-8'))
 
 _IMPRESSUM_KEYS = (
     'impressumOperator',
@@ -291,7 +315,60 @@ else:
 multiple_interface = False
 if interface2_enabled or interface3_enabled or interface4_enabled or interface5_enabled or interface6_enabled or interface7_enabled or interface8_enabled or interface9_enabled:
     multiple_interface = True
-    
+
+
+def read_mqtt_listener_settings(cfg) -> dict:
+    """[mqttListener] aus der Config lesen (Attributname → Wert).
+
+    Bot-eigener, rein lesender MQTT-Zugang für Traceroutes im Lagebild. Leere Felder
+    übernimmt der Mithörer vom Funk-Node (fromNode). Env überschreibt das Passwort.
+    """
+    port_raw = (cfg.get('mqttListener', 'port', fallback='') or '').strip()
+    try:
+        port = max(0, min(65535, int(port_raw))) if port_raw else 0
+    except ValueError:
+        port = 0
+    return {
+        'mqtt_listener_enabled': cfg.getboolean('mqttListener', 'enabled', fallback=False),
+        'mqtt_listener_from_node': cfg.getboolean('mqttListener', 'fromNode', fallback=True),
+        'mqtt_listener_host': (cfg.get('mqttListener', 'host', fallback='') or '').strip(),
+        'mqtt_listener_port': port,
+        'mqtt_listener_username': (cfg.get('mqttListener', 'username', fallback='') or '').strip(),
+        'mqtt_listener_password': (
+            os.environ.get('HESSENBOT_MQTT_LISTENER_PASSWORD', '')
+            or (cfg.get('mqttListener', 'password', fallback='') or '')
+        ),
+        'mqtt_listener_tls': cfg.getboolean('mqttListener', 'tls', fallback=False),
+        'mqtt_listener_root': (cfg.get('mqttListener', 'rootTopic', fallback='') or '').strip(),
+        'mqtt_listener_client_id': (cfg.get('mqttListener', 'clientId', fallback='') or '').strip(),
+    }
+
+
+def read_antenna_settings(cfg) -> dict:
+    """[antenna] aus der Config lesen (Attributname → Wert).
+
+    Eigene Funktion, weil der ACP-Fallback ohne Modul-Reload (admin_web_ops) dieselben Werte
+    braucht: Schlüssel wie ``enabled`` oder ``apiUrl`` sind nur zusammen mit der Sektion eindeutig.
+    apiUrl/apiToken leer = nur lokal speichern. Env überschreibt die Config.
+    """
+    sync_min = cfg.getint('antenna', 'syncIntervalMin', fallback=5)
+    sync_min = max(1, min(1440, sync_min))
+    return {
+        'antenna_enabled': cfg.getboolean('antenna', 'enabled', fallback=False),
+        'antenna_db': (
+            cfg.get('antenna', 'antenna_db', fallback='data/antenna.db') or 'data/antenna.db'
+        ).strip() or 'data/antenna.db',
+        'antenna_api_url': (
+            os.environ.get('HESSENBOT_ANTENNA_API_URL', '').strip()
+            or (cfg.get('antenna', 'apiUrl', fallback='') or '').strip()
+        ).rstrip('/'),
+        'antenna_api_token': (
+            os.environ.get('HESSENBOT_ANTENNA_API_TOKEN', '').strip()
+            or (cfg.get('antenna', 'apiToken', fallback='') or '').strip()
+        ),
+        'antenna_sync_interval_sec': sync_min * 60,
+    }
+
 
 # variables from the config.ini file
 try:
@@ -498,6 +575,8 @@ try:
     bbs_dm_ack_max_attempts = config['bbs'].getint('bbsDmAckMaxAttempts', 5)
     bbs_dm_ack_expire_seconds = config['bbs'].getint('bbsDmAckExpireSeconds', 7200)
     bbs_dm_notify_sender = config['bbs'].getboolean('bbsDmNotifySender', True)
+    bbs_group_dm_max_recipients = config['bbs'].getint('bbsGroupDmMaxRecipients', 20)
+    bbs_group_dm_send_gap_seconds = config['bbs'].getint('bbsGroupDmSendGapSeconds', 5)
 
     # Umfragen
     polls_enabled = config['polls'].getboolean('enabled', True)
@@ -625,10 +704,19 @@ try:
     web_admin_secret_key = os.environ.get('HESSENBOT_WEB_SECRET', config['webAdmin'].get('secret_key', ''))
     web_admin_username = config['webAdmin'].get('username', 'admin')
     web_admin_password = os.environ.get('HESSENBOT_WEB_PASSWORD', config['webAdmin'].get('password', ''))
+    web_admin_users_db = config['webAdmin'].get('users_db', 'data/web_admin_users.db').strip() or 'data/web_admin_users.db'
     web_admin_alert_file = config['webAdmin'].get('alert_file', '').strip()
     web_admin_news_file = config['webAdmin'].get('news_file', '').strip()
     web_admin_log_dir = config['webAdmin'].get('log_dir', '').strip()
     web_admin_public_url = config['webAdmin'].get('publicUrl', '').strip()
+    web_admin_host_net_check_target = (
+        config['webAdmin'].get('hostNetCheckTarget', '1.1.1.1:443').strip() or '1.1.1.1:443'
+    )
+    web_admin_trust_cloudflare_headers = config['webAdmin'].getboolean(
+        'trustCloudflareHeaders', True
+    )
+    web_admin_security_headers = config['webAdmin'].getboolean('securityHeaders', True)
+    web_admin_auth_fail_log = config['webAdmin'].getboolean('authFailLog', True)
     # Service-API: Schalter + SHA-256-Hash (Klartext nur einmal im Admin-Tab „API“).
     # Env HESSENBOT_API_TOKEN (Klartext) überschreibt den Config-Hash zur Laufzeit.
     web_admin_api_enabled = config['webAdmin'].getboolean('api_enabled', False)
@@ -651,6 +739,8 @@ try:
     maxBuffer = config['messagingSettings'].getint('maxBuffer', 200) # default 200 bytes
     enableHopLogs = config['messagingSettings'].getboolean('enableHopLogs', False) # default False
     mqtt_hop_fallbacks = config['messagingSettings'].getboolean('mqttHopFallbacks', True) # tunneled RX only
+    # Admin LoRa packetrate: poll own-node LocalStats over the API (no LoRa); 0 = off
+    local_stats_poll_sec = config['messagingSettings'].getint('localStatsPollSec', 60)
     debugMetadata = config['messagingSettings'].getboolean('debugMetadata', False) # default False
     metadataFilter = config['messagingSettings'].get('metadataFilter', '').split(',') # default empty
     DEBUGpacket = config['messagingSettings'].getboolean('DEBUGpacket', False) # default False
@@ -678,6 +768,139 @@ try:
     # data persistence settings
     dataPersistence_enabled = config.getboolean('dataPersistence', 'enabled', fallback=True) # default True
     dataPersistence_interval = config.getint('dataPersistence', 'interval', fallback=300) # default 300 seconds (5 minutes)
+
+    # Shared mesh observation / telemetry SQLite store (Lagebild + ingest).
+    # Default enabled=False: no DB file / no RX ingest (no silent behaviour change).
+    mesh_store_enabled = config.getboolean('meshStore', 'enabled', fallback=False)
+    mesh_store_db = (
+        config.get('meshStore', 'db', fallback='data/mesh_store.db') or 'data/mesh_store.db'
+    ).strip()
+    mesh_store_max_mb = config.getint('meshStore', 'maxMb', fallback=512)
+    if mesh_store_max_mb < 16:
+        mesh_store_max_mb = 16
+    if mesh_store_max_mb > 32768:
+        mesh_store_max_mb = 32768
+    mesh_store_packet_retain_days = config.getint('meshStore', 'packetRetainDays', fallback=30)
+    if mesh_store_packet_retain_days < 1:
+        mesh_store_packet_retain_days = 1
+    if mesh_store_packet_retain_days > 3650:
+        mesh_store_packet_retain_days = 3650
+    mesh_store_telemetry_retain_days = config.getint(
+        'meshStore', 'telemetryRetainDays', fallback=90
+    )
+    if mesh_store_telemetry_retain_days < 1:
+        mesh_store_telemetry_retain_days = 1
+    if mesh_store_telemetry_retain_days > 3650:
+        mesh_store_telemetry_retain_days = 3650
+    mesh_store_telemetry_raw_retain_hours = config.getint(
+        'meshStore', 'telemetryRawRetainHours', fallback=72
+    )
+    if mesh_store_telemetry_raw_retain_hours < 1:
+        mesh_store_telemetry_raw_retain_hours = 1
+    if mesh_store_telemetry_raw_retain_hours > 87600:
+        mesh_store_telemetry_raw_retain_hours = 87600
+    mesh_store_retention_interval_seconds = config.getint(
+        'meshStore', 'retentionIntervalSeconds', fallback=3600
+    )
+    if mesh_store_retention_interval_seconds < 60:
+        mesh_store_retention_interval_seconds = 60
+    if mesh_store_retention_interval_seconds > 604800:
+        mesh_store_retention_interval_seconds = 604800
+    mesh_store_node_retain_days = config.getint('meshStore', 'nodeRetainDays', fallback=30)
+    if mesh_store_node_retain_days < 1:
+        mesh_store_node_retain_days = 1
+    if mesh_store_node_retain_days > 3650:
+        mesh_store_node_retain_days = 3650
+
+    # Public Lagebild radar (UI). Default access=public — no silent lock-down.
+    lagebild_enabled = config.getboolean('lagebild', 'enabled', fallback=True)
+    lagebild_access = (
+        config.get('lagebild', 'access', fallback='public') or 'public'
+    ).strip().lower()
+    if lagebild_access not in ('public', 'users'):
+        lagebild_access = 'public'
+    lagebild_radius_km = config.getint('lagebild', 'radiusKm', fallback=135)
+    if lagebild_radius_km < 30:
+        lagebild_radius_km = 30
+    if lagebild_radius_km > 180:
+        lagebild_radius_km = 180
+    # View center of the radar. Default = centre of Hessen so the whole state
+    # fills the scope; the bot is drawn at its real position (tower marker).
+    # viewCenter = region | bot
+    lagebild_view_center = (
+        config.get('lagebild', 'viewCenter', fallback='region') or 'region'
+    ).strip().lower()
+    if lagebild_view_center not in ('region', 'bot'):
+        lagebild_view_center = 'region'
+    lagebild_view_lat = config.getfloat('lagebild', 'viewLat', fallback=50.53)
+    lagebild_view_lon = config.getfloat('lagebild', 'viewLon', fallback=9.15)
+    if not (-90.0 <= lagebild_view_lat <= 90.0):
+        lagebild_view_lat = 50.53
+    if not (-180.0 <= lagebild_view_lon <= 180.0):
+        lagebild_view_lon = 9.15
+    # Empty light/dark URLs = radar only (no silent default upstream). Env overrides.
+    # Legacy tileUrl (pre light/dark split) feeds light only when tileUrlLight is empty.
+    _legacy_tile_url = (config.get('lagebild', 'tileUrl', fallback='') or '').strip()
+    lagebild_tile_url_light = (
+        os.environ.get('HESSENBOT_TILE_URL_LIGHT', '').strip()
+        or (config.get('lagebild', 'tileUrlLight', fallback='') or '').strip()
+        or _legacy_tile_url
+    )
+    lagebild_tile_url_dark = (
+        os.environ.get('HESSENBOT_TILE_URL_DARK', '').strip()
+        or (config.get('lagebild', 'tileUrlDark', fallback='') or '').strip()
+    )
+    # Empty → runtime default "hessenbot-v1.0". Env HESSENBOT_TILE_USER_AGENT overrides.
+    lagebild_tile_user_agent = (
+        os.environ.get('HESSENBOT_TILE_USER_AGENT', '').strip()
+        or (config.get('lagebild', 'tileUserAgent', fallback='') or '').strip()
+    )
+    lagebild_vector_style_osm = (
+        os.environ.get('HESSENBOT_VECTOR_STYLE_OSM', '').strip()
+        or (config.get('lagebild', 'vectorStyleOsm', fallback='') or '').strip()
+    )
+    lagebild_vector_style_dark = (
+        os.environ.get('HESSENBOT_VECTOR_STYLE_DARK', '').strip()
+        or (config.get('lagebild', 'vectorStyleDark', fallback='') or '').strip()
+    )
+    lagebild_tile_attribution = (
+        config.get('lagebild', 'tileAttribution', fallback='') or ''
+    ).strip()
+    lagebild_tile_cache_mb = config.getint('lagebild', 'tileCacheMb', fallback=100)
+    if lagebild_tile_cache_mb < 16:
+        lagebild_tile_cache_mb = 16
+    if lagebild_tile_cache_mb > 512:
+        lagebild_tile_cache_mb = 512
+    lagebild_tile_cache_dir = (
+        config.get('lagebild', 'tileCacheDir', fallback='data/maptiles') or 'data/maptiles'
+    ).strip() or 'data/maptiles'
+    lagebild_map_opacity_default = config.getint(
+        'lagebild', 'mapOpacityDefault', fallback=45
+    )
+    if lagebild_map_opacity_default < 0:
+        lagebild_map_opacity_default = 0
+    if lagebild_map_opacity_default > 100:
+        lagebild_map_opacity_default = 100
+
+    # Antennenpflege (ant / Portal /antenne) + Übertragung an den Meshhessen-MQTT-Webadmin.
+    _antenna_cfg = read_antenna_settings(config)
+    antenna_enabled = _antenna_cfg['antenna_enabled']
+    antenna_db = _antenna_cfg['antenna_db']
+    antenna_api_url = _antenna_cfg['antenna_api_url']
+    antenna_api_token = _antenna_cfg['antenna_api_token']
+    antenna_sync_interval_sec = _antenna_cfg['antenna_sync_interval_sec']
+
+    # MQTT-Mithörer fürs Lagebild (eigener lesender Broker-Zugang des Bots, nur Traceroutes).
+    _mqtt_listener_cfg = read_mqtt_listener_settings(config)
+    mqtt_listener_enabled = _mqtt_listener_cfg['mqtt_listener_enabled']
+    mqtt_listener_from_node = _mqtt_listener_cfg['mqtt_listener_from_node']
+    mqtt_listener_host = _mqtt_listener_cfg['mqtt_listener_host']
+    mqtt_listener_port = _mqtt_listener_cfg['mqtt_listener_port']
+    mqtt_listener_username = _mqtt_listener_cfg['mqtt_listener_username']
+    mqtt_listener_password = _mqtt_listener_cfg['mqtt_listener_password']
+    mqtt_listener_tls = _mqtt_listener_cfg['mqtt_listener_tls']
+    mqtt_listener_root = _mqtt_listener_cfg['mqtt_listener_root']
+    mqtt_listener_client_id = _mqtt_listener_cfg['mqtt_listener_client_id']
 except Exception as e:
     print(f"System: Error reading config file: {e}")
     print("System: Check the config.ini against config.template file for missing sections or values.")
@@ -728,14 +951,22 @@ cluster_mqtt_check_enabled = os.environ.get(
 ).lower() in ("1", "true", "yes")
 
 
-CHANNEL_TEST_DEFAULT_EMOJI = "👍"
-CHANNEL_TEST_EMOJI_CHOICES = ("👍", "✅")
+CHANNEL_TEST_DEFAULT_EMOJI = "📡"
+CHANNEL_TEST_DEFAULT_MQTT_EMOJI = "☁️"
+CHANNEL_TEST_EMOJI_CHOICES = ("📡", "☁️", "👍", "✅", "🌐", "🛜", "📶")
+CHANNEL_TEST_MQTT_TOKEN = "mqtt="
+
+
+def _channel_test_pick(emoji: str, default: str) -> str:
+    return emoji if emoji in CHANNEL_TEST_EMOJI_CHOICES else default
 
 
 def parse_channel_test_modes(raw: str) -> dict:
-    """Parse modes string → {channel: (mode, emoji, hops)}.
+    """Parse modes string → {channel: (mode, emoji, hops, mqtt_emoji)}.
 
-    Examples: ``1=long``, ``2=react:👍``, ``3=react:✅:hops``.
+    ``emoji`` is used for Funk (LoRa), ``mqtt_emoji`` for MQTT/Gateway.
+    Examples: ``1=long``, ``2=react:📡``, ``3=react:📡:mqtt=☁️:hops``.
+    Legacy ``2=react:👍`` keeps 👍 for Funk; MQTT falls back to the default ☁️.
     """
     out = {}
     for part in str(raw or "").split(","):
@@ -750,63 +981,69 @@ def parse_channel_test_modes(raw: str) -> dict:
         if not rest:
             continue
         hops = False
+        emoji = CHANNEL_TEST_DEFAULT_EMOJI
+        mqtt_emoji = CHANNEL_TEST_DEFAULT_MQTT_EMOJI
         if ":" in rest:
             mode, rem = rest.split(":", 1)
             mode = mode.strip().lower()
-            bits = [b.strip() for b in rem.split(":") if b.strip()]
-            emoji = CHANNEL_TEST_DEFAULT_EMOJI
-            for bit in bits:
+            for bit in (b.strip() for b in rem.split(":")):
+                if not bit:
+                    continue
                 if bit.lower() == "hops":
                     hops = True
-                elif bit in CHANNEL_TEST_EMOJI_CHOICES:
-                    emoji = bit
-                elif bit:  # unknown token — treat as emoji if plausible
+                elif bit.lower().startswith(CHANNEL_TEST_MQTT_TOKEN):
+                    mqtt_emoji = bit[len(CHANNEL_TEST_MQTT_TOKEN):].strip()
+                else:
                     emoji = bit
         else:
             mode = rest.lower()
-            emoji = CHANNEL_TEST_DEFAULT_EMOJI
         if mode not in ("long", "react"):
             mode = "long"
         if mode == "long":
-            emoji = ""
-            hops = False
-        elif emoji not in CHANNEL_TEST_EMOJI_CHOICES:
-            emoji = CHANNEL_TEST_DEFAULT_EMOJI
-        out[ch] = (mode, emoji, hops)
+            out[ch] = ("long", "", False, "")
+            continue
+        out[ch] = (
+            "react",
+            _channel_test_pick(emoji, CHANNEL_TEST_DEFAULT_EMOJI),
+            hops,
+            _channel_test_pick(mqtt_emoji, CHANNEL_TEST_DEFAULT_MQTT_EMOJI),
+        )
     return out
 
 
 def serialize_channel_test_modes(modes: dict) -> str:
-    """Serialize {ch: (mode, emoji[, hops])} → config string."""
+    """Serialize {ch: (mode, emoji[, hops[, mqtt_emoji]])} → config string."""
     parts = []
     for ch in sorted(modes.keys(), key=lambda x: (len(str(x)), str(x))):
-        entry = modes[ch]
-        if len(entry) >= 3:
-            mode, emoji, hops = entry[0], entry[1], bool(entry[2])
-        else:
-            mode, emoji, hops = entry[0], entry[1], False
-        mode = str(mode or "long").lower()
-        if mode == "react":
-            em = emoji or CHANNEL_TEST_DEFAULT_EMOJI
-            s = f"{ch}=react:{em}"
-            if hops:
-                s += ":hops"
-            parts.append(s)
-        else:
+        entry = tuple(modes[ch])
+        mode = str(entry[0] or "long").lower()
+        if mode != "react":
             parts.append(f"{ch}=long")
+            continue
+        emoji = _channel_test_pick(entry[1] if len(entry) > 1 else "", CHANNEL_TEST_DEFAULT_EMOJI)
+        hops = bool(entry[2]) if len(entry) > 2 else False
+        mqtt_emoji = _channel_test_pick(
+            entry[3] if len(entry) > 3 else "", CHANNEL_TEST_DEFAULT_MQTT_EMOJI
+        )
+        s = f"{ch}=react:{emoji}:{CHANNEL_TEST_MQTT_TOKEN}{mqtt_emoji}"
+        if hops:
+            s += ":hops"
+        parts.append(s)
     return ",".join(parts)
 
 
 def channel_test_mode(channel_number) -> tuple:
-    """Return (mode, emoji, hops_enabled). Default (\"long\", \"\", False)."""
+    """Return (mode, emoji, hops_enabled, mqtt_emoji). Default (\"long\", \"\", False, \"\")."""
     try:
         ch = str(int(channel_number))
     except (TypeError, ValueError):
         ch = str(channel_number).strip()
     modes = parse_channel_test_modes(globals().get("channel_test_modes", ""))
-    if ch not in modes:
-        return "long", "", False
-    entry = modes[ch]
-    if len(entry) >= 3:
-        return entry[0], entry[1], bool(entry[2])
-    return entry[0], entry[1], False
+    return modes.get(ch, ("long", "", False, ""))
+
+
+def channel_test_emoji_for(emoji: str, mqtt_emoji: str, via_tunnel: bool) -> str:
+    """Reaction emoji: MQTT/Gateway packets use ``mqtt_emoji``, LoRa uses ``emoji``."""
+    if via_tunnel:
+        return mqtt_emoji or CHANNEL_TEST_DEFAULT_MQTT_EMOJI
+    return emoji or CHANNEL_TEST_DEFAULT_EMOJI

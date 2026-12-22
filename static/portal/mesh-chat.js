@@ -12,14 +12,54 @@
   const form = document.getElementById("mesh-chat-form");
   const input = document.getElementById("mesh-chat-input");
   const statusEl = document.getElementById("mesh-chat-status");
-  const ifaceSelect = document.getElementById("mesh-chat-iface");
   const channelSelect = document.getElementById("mesh-chat-channel");
-  const subtitleEl = document.getElementById("mesh-chat-subtitle");
   const sendBtn = document.getElementById("mesh-chat-send");
+  const alertBtn = document.getElementById("mesh-chat-alert");
+  const bbsDmEl = document.getElementById("mesh-chat-bbs-dm");
+  const bbsAckEl = document.getElementById("mesh-chat-bbs-ack");
+  const bbsAckWrapEl = document.getElementById("mesh-chat-bbs-ack-wrap");
+  const bbsAckHintEl = document.getElementById("mesh-chat-bbs-ack-hint");
+  const bbsPublicEl = document.getElementById("mesh-chat-bbs-public");
+  const bbsPublicWrapEl = document.getElementById("mesh-chat-bbs-public-wrap");
 
   const userListEl = document.getElementById("mesh-dm-user-list");
   const userSearchEl = document.getElementById("mesh-dm-user-search");
   const activeLabelEl = document.getElementById("mesh-dm-active-label");
+
+  function alertBellOn() {
+    return !!(alertBtn && alertBtn.getAttribute("aria-pressed") === "true");
+  }
+
+  function setAlertBell(on) {
+    if (!alertBtn) return;
+    alertBtn.setAttribute("aria-pressed", on ? "true" : "false");
+    alertBtn.classList.toggle("is-active", !!on);
+  }
+
+  if (alertBtn) {
+    alertBtn.addEventListener("click", function () {
+      setAlertBell(!alertBellOn());
+    });
+  }
+
+  /** Show ASCII BEL (\x07) as a bell glyph in the feed. */
+  function displayMeshText(t) {
+    return String(t || "").replace(/\u0007/g, "🔔");
+  }
+
+  function syncBbsAckVisibility() {
+    const on = !!(bbsDmEl && bbsDmEl.checked);
+    if (bbsAckWrapEl) bbsAckWrapEl.hidden = !on;
+    if (bbsAckHintEl) bbsAckHintEl.hidden = !on;
+    if (bbsPublicWrapEl) bbsPublicWrapEl.hidden = !on;
+    if (!on && bbsAckEl) bbsAckEl.checked = false;
+    if (!on && bbsPublicEl) bbsPublicEl.checked = true;
+  }
+
+  if (bbsDmEl) {
+    bbsDmEl.addEventListener("change", syncBbsAckVisibility);
+    syncBbsAckVisibility();
+  }
 
   let lastIso = "";
   let known = new Set();
@@ -43,8 +83,13 @@
 
   function setStatus(msg, isErr) {
     if (!statusEl) return;
-    statusEl.textContent = msg;
+    const text = msg || "";
+    statusEl.textContent = text;
     statusEl.classList.toggle("mesh-chat-status--err", !!isErr);
+    // Mesh-DM: no "Aktualisiert …" line — only show errors / send feedback.
+    if (isDm) {
+      statusEl.hidden = !text;
+    }
   }
 
   function updateCount(n) {
@@ -92,7 +137,12 @@
     return div;
   }
 
+  function isBbsStatus(m) {
+    return m.dir === "sys" || m.source === "bbs-status";
+  }
+
   function isBotAutoReply(m) {
+    if (isBbsStatus(m)) return false;
     return m.dir === "out" && m.source !== "web";
   }
 
@@ -100,10 +150,9 @@
     return !(hideBotReplies && isBotAutoReply(m));
   }
 
-  function outSenderLabel(m, peer) {
-    if (m.source === "web" || peer.short === "Web-Admin") {
-      return "Web-Admin";
-    }
+  function outSenderLabel(_m, _peer) {
+    // Web/Admin und Bot-Aussendungen: kurzer Absender "Hessenbot"
+    // (ältere Einträge hatten "Web-Admin" / "Hessenbot (Meshhessen Web-Admin)").
     return cfg.botName || "Hessenbot";
   }
 
@@ -184,16 +233,94 @@
     return m.peer || "?";
   }
 
+  /** Inline LoRa/MQTT logos (same KPI assets); radio+mqtt shows both. */
+  function transportLogoBadge(kind, title) {
+    const el = document.createElement("span");
+    el.className = "mesh-via-logo mesh-via-logo--" + kind;
+    el.title = title;
+    ["", "-dark"].forEach(function (suffix) {
+      const img = document.createElement("img");
+      img.className =
+        "mesh-via-logo-img mesh-via-logo-img--" +
+        (suffix ? "dark" : "light");
+      img.src = "/static/portal/" + kind + "-logo" + suffix + ".png?v=" + (kind === "lora" ? "2" : "1");
+      img.alt = "";
+      img.decoding = "async";
+      el.appendChild(img);
+    });
+    return el;
+  }
+
+  function transportLogoBadges(transport) {
+    if (transport === "mqtt") {
+      return transportLogoBadge("mqtt", "Empfangen über MQTT");
+    }
+    if (transport === "radio") {
+      return transportLogoBadge("lora", "Empfangen über Funk (LoRa)");
+    }
+    const wrap = document.createElement("span");
+    wrap.className = "mesh-via-logos";
+    wrap.title = "Letzter Hop Funk; ViaMQTT auf dem Pfad";
+    wrap.appendChild(transportLogoBadge("lora", "Funk (LoRa)"));
+    wrap.appendChild(transportLogoBadge("mqtt", "MQTT auf dem Pfad"));
+    return wrap;
+  }
+
+  function renderSysLine(m) {
+    const text = (m.text || "").trim() || "—";
+    const time = m.time_short || "";
+    const stage = !!m.bbs_stage;
+    let tone = String(m.bbs_stage_tone || "").toLowerCase();
+    if (stage && !tone) {
+      // Backward-compatible: detect pending ACK wording.
+      tone = /noch nicht bestätigt/i.test(text) ? "pending" : "ok";
+    }
+    const line = document.createElement("div");
+    let cls = "mesh-sys-line";
+    if (stage) {
+      cls += " mesh-sys-line--stage";
+      if (tone === "pending") cls += " mesh-sys-line--pending";
+      else cls += " mesh-sys-line--ok";
+    }
+    line.className = cls;
+    line.dataset.mid = m.mid || "";
+    line.setAttribute("role", "status");
+
+    const timeEl = document.createElement("time");
+    timeEl.className = "mesh-sys-line-time";
+    timeEl.textContent = time;
+
+    const badgeEl = document.createElement("span");
+    let badgeCls = "mesh-sys-line-badge";
+    if (stage && tone === "pending") badgeCls += " mesh-sys-line-badge--pending";
+    else if (stage) badgeCls += " mesh-sys-line-badge--stage";
+    badgeEl.className = badgeCls;
+    badgeEl.textContent = stage ? "Status" : "System";
+
+    const textEl = document.createElement("span");
+    textEl.className = "mesh-sys-line-text";
+    textEl.textContent = displayMeshText(text);
+
+    line.appendChild(timeEl);
+    line.appendChild(badgeEl);
+    line.appendChild(textEl);
+    return line;
+  }
+
   function renderMessage(m) {
+    const sys = isBbsStatus(m);
+    if (sys) {
+      return renderSysLine(m);
+    }
     const out = m.dir === "out";
     const kind = m.kind || "channel";
     const peer = splitPeer(m.peer);
-    const text = (m.text || "").trim();
+    const text = displayMeshText((m.text || "").trim());
     const time = m.time_short || "";
 
     const badge = out ? "Gesendet" : "Empfangen";
     const badgeClass = out ? "mesh-msg-badge--out" : "mesh-msg-badge--in";
-    let who = "";
+    let who;
     if (out) {
       who = outSenderLabel(m, peer);
     } else {
@@ -202,7 +329,7 @@
 
     let tag = "";
     if (kind === "dm") {
-      tag = "DM";
+      tag = m.bbs_dm ? "BBS-DM" : "DM";
     } else if (m.channel_label) {
       tag = m.channel_label;
       if (cfg.filterChannel != null && m.channel != null && Number(m.channel) !== Number(cfg.filterChannel)) {
@@ -233,6 +360,14 @@
 
     head.appendChild(badgeEl);
     head.appendChild(whoEl);
+    if (
+      !out &&
+      (m.transport === "mqtt" ||
+        m.transport === "radio" ||
+        m.transport === "radio+mqtt")
+    ) {
+      head.appendChild(transportLogoBadges(m.transport));
+    }
     if (out && kind === "dm" && m.source !== "web") {
       const toName = dmPartnerLabel(m);
       if (toName && toName !== "?") {
@@ -299,8 +434,13 @@
     if (a.time !== b.time) {
       return a.time > b.time ? 1 : -1;
     }
-    const ar = a.dir === "in" ? 0 : 1;
-    const br = b.dir === "in" ? 0 : 1;
+    function dirRank(d) {
+      if (d === "in") return 0;
+      if (d === "sys") return 2;
+      return 1;
+    }
+    const ar = dirRank(a.dir);
+    const br = dirRank(b.dir);
     if (ar !== br) return ar - br;
     return String(a.mid || "").localeCompare(String(b.mid || ""));
   }
@@ -403,7 +543,7 @@
           label: label.indexOf("web-admin") !== -1 && nodeNum ? "#" + nodeNum : label,
           time: m.time || "",
           timeShort: m.time_short || "",
-          preview: (m.text || "").trim().slice(0, 72),
+          preview: displayMeshText((m.text || "").trim()).slice(0, 72),
           source: "chat",
         };
       } else if (m.peer_num && !cur.nodeNum) {
@@ -482,7 +622,7 @@
 
   function loadNodedbPeers() {
     if (!isDm || !cfg.apiNodes) return;
-    const iface = ifaceSelect ? ifaceSelect.value : String(cfg.interface || 1);
+    const iface = String(cfg.interface || 1);
     fetch(cfg.apiNodes + "?iface=" + encodeURIComponent(iface), {
       credentials: "same-origin",
       headers: { Accept: "application/json" },
@@ -533,6 +673,7 @@
 
     let list;
     if (!q) {
+      // Existing DM threads only — never the full NodeDB under an empty search.
       list = chats.slice();
     } else {
       list = chats.filter(function (u) {
@@ -540,9 +681,13 @@
           .toLowerCase()
           .indexOf(q) !== -1;
       });
+      let nodedbHits = 0;
+      const NODEDB_HIT_CAP = 40;
       nodedbPeers.forEach(function (n) {
+        if (nodedbHits >= NODEDB_HIT_CAP) return;
         if (chatNums[n.nodeNum]) return;
         if (n.search.indexOf(q) === -1) return;
+        nodedbHits += 1;
         list.push({
           id: n.id,
           nodeNum: n.nodeNum,
@@ -743,7 +888,12 @@
       })
       .then(function (data) {
         if (data.error) setStatus(data.error, true);
-        else setStatus("Aktualisiert " + new Date().toLocaleTimeString("de-DE"), false);
+        else if (isDm) {
+          // Clear prior poll/send errors only; keep "Gesendet" and never show Aktualisiert.
+          if (statusEl && statusEl.classList.contains("mesh-chat-status--err")) {
+            setStatus("", false);
+          }
+        } else setStatus("Aktualisiert " + new Date().toLocaleTimeString("de-DE"), false);
         if (isDm) {
           ingestDmMessages(data.messages || [], !!initial);
         } else {
@@ -768,7 +918,7 @@
       const body = new URLSearchParams();
       body.set("text", text);
       body.set("channel", String(cfg.sendChannel != null ? cfg.sendChannel : 1));
-      body.set("interface", ifaceSelect ? ifaceSelect.value : String(cfg.interface));
+      body.set("interface", String(cfg.interface || 1));
       if (isDm) {
         body.set("kind", "dm");
         let destNode = selectedPeerNodeNum || "";
@@ -803,13 +953,29 @@
           selectedPeerId = selectedPeerNodeNum;
         }
         body.set("dest_node", destNode);
+        if (bbsDmEl && bbsDmEl.checked && cfg.canBbsDm) {
+          body.set("bbs_dm", "1");
+          if (bbsAckEl && bbsAckEl.checked && cfg.bbsAckEnabled) {
+            body.set("require_user_ack", "1");
+          }
+          body.set("public", bbsPublicEl && !bbsPublicEl.checked ? "0" : "1");
+        }
       }
+      if (alertBellOn()) {
+        body.set("alert_bell", "1");
+      }
+      var csrf =
+        (cfg && cfg.csrfToken) ||
+        (window.hbCsrf && window.hbCsrf.getToken && window.hbCsrf.getToken()) ||
+        "";
+      if (csrf) body.set("csrf_token", csrf);
       fetch(cfg.apiSend, {
         method: "POST",
         credentials: "same-origin",
         headers: {
           "Content-Type": "application/x-www-form-urlencoded",
           Accept: "application/json",
+          "X-CSRF-Token": csrf || "",
         },
         body: body.toString(),
       })
@@ -823,7 +989,14 @@
             if (isDm) forceDmScrollOnce = true;
             poll(false);
           } else {
-            setStatus(data.message || "Fehler beim Senden", true);
+            setStatus(
+              data.message ||
+                data.error ||
+                (data.csrf_required
+                  ? "Sicherheits-Token abgelaufen — Seite neu laden."
+                  : "Fehler beim Senden"),
+              true
+            );
           }
         })
         .catch(function (e) {
@@ -865,19 +1038,12 @@
     return label + " (#" + ch.number + ")";
   }
 
-  function updateChannelSubtitle(num, label) {
-    if (!subtitleEl || isDm) return;
-    subtitleEl.textContent =
-      "Kanäle vom Radio · aktuell #" + num + " · " + (label || ("Kanal " + num));
-  }
-
   function switchChannel(num, label) {
     const n = parseInt(num, 10);
     if (isNaN(n)) return;
     cfg.filterChannel = n;
     cfg.sendChannel = n;
     cfg.channelLabel = label || ("Kanal " + n);
-    updateChannelSubtitle(n, cfg.channelLabel);
     // Reset feed for the new channel
     allChannelMessages = [];
     known.clear();
@@ -908,40 +1074,6 @@
     if (!channelSelect.value && channels && channels.length) {
       channelSelect.selectedIndex = 0;
     }
-  }
-
-  if (ifaceSelect && cfg.apiChannels && !isDm) {
-    ifaceSelect.addEventListener("change", function () {
-      const iface = ifaceSelect.value;
-      const url =
-        cfg.apiChannels +
-        "?iface=" +
-        encodeURIComponent(iface) +
-        "&refresh=1";
-      fetch(url, { credentials: "same-origin", headers: { Accept: "application/json" } })
-        .then(function (r) {
-          return r.json();
-        })
-        .then(function (data) {
-          if (data.channels && data.channels.length) {
-            fillChannelSelect(data.channels, cfg.filterChannel);
-            const opt = channelSelect.options[channelSelect.selectedIndex];
-            const label = opt
-              ? opt.textContent.replace(/\s*\(#\d+\)\s*$/, "").trim()
-              : cfg.channelLabel;
-            switchChannel(channelSelect.value, label);
-          }
-        })
-        .catch(function () {
-          /* keep existing channel list */
-        });
-    });
-  }
-
-  if (ifaceSelect && isDm) {
-    ifaceSelect.addEventListener("change", function () {
-      loadNodedbPeers();
-    });
   }
 
   if (isDm) {

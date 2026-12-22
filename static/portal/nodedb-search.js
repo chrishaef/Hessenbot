@@ -6,9 +6,10 @@
 
   function initBlock(block) {
     var input = block.querySelector(".nodedb-search-input");
-    if (!input) {
+    if (!input || block.getAttribute("data-nodedb-search-init")) {
       return;
     }
+    block.setAttribute("data-nodedb-search-init", "1");
     var countEl = block.querySelector(".nodedb-search-count");
     var rows = block.querySelectorAll("tbody tr[data-search]");
     var emptyRows = block.querySelectorAll("tr.nodedb-search-empty");
@@ -48,12 +49,16 @@
     filter();
   }
 
-  function boot() {
-    document.querySelectorAll(".nodedb-search-block").forEach(initBlock);
+  function boot(root) {
+    (root || document).querySelectorAll(".nodedb-search-block").forEach(initBlock);
   }
 
+  window.hessenbotNodedbSearchInit = boot;
+
   if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", boot);
+    document.addEventListener("DOMContentLoaded", function () {
+      boot();
+    });
   } else {
     boot();
   }

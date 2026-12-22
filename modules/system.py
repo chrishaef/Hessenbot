@@ -4,6 +4,8 @@
 import meshtastic.serial_interface #pip install meshtastic or use launch.sh for venv
 import meshtastic.tcp_interface
 import meshtastic.ble_interface
+import os
+import pickle
 import time
 import json
 import asyncio
@@ -18,6 +20,7 @@ import io # for suppressing output on watchdog
 # homebrew 'modules'
 from modules.settings import *
 from modules.log import logger, getPrettyTime, CustomFormatter
+from modules.channel_test_reply import build_test_reply, hop_count_label as _hop_count_label, parse_hop_info as _parse_hop_info
 from modules.paths import ensure_parent_dir, path_in_repo
 import modules.nodedb as _ndb
 
@@ -35,6 +38,9 @@ asyncLoop = asyncio.new_event_loop()
 multiPingList = [{'message_from_id': 0, 'count': 0, 'type': '', 'deviceID': 0, 'channel_number': 0, 'startCount': 0}]
 interface_retry_count = 3
 _interface_reconnecting: set[int] = set()
+# Set True in exit_handler before closing interfaces so connection.lost
+# from an orderly SIGINT/shutdown does not schedule reconnect or log WARNING.
+bot_shutting_down: bool = False
 
 # Ping Configuration
 if ping_enabled:
@@ -77,6 +83,14 @@ if whoami_enabled:
     trap_list_whoami = ("whoami", "📍", "whois")
     trap_list = trap_list + trap_list_whoami
     help_message = help_message + ", whoami"
+
+# Antennenpflege (ant): Node-Besitzer pflegen Antennendaten; Übertragung an den MQTT-Webadmin
+if antenna_enabled:
+    from modules.antenna import initialize_antenna_database, trap_list_antenna
+
+    trap_list = trap_list + trap_list_antenna
+    help_message = help_message + ", ant"
+    initialize_antenna_database()
 
 # Solar Conditions Configuration
 if solar_conditions_enabled:
@@ -262,6 +276,9 @@ def mesh_interface_index(iface) -> int | None:
 
 
 def mark_interface_for_retry(iface_num: int, reason: str = "") -> None:
+    """Queue interface for watchdog reconnect. No-op during orderly shutdown."""
+    if bot_shutting_down:
+        return
     if 1 <= iface_num <= 9 and globals().get(f"interface{iface_num}_enabled"):
         globals()[f"retry_int{iface_num}"] = True
         if reason:
@@ -931,26 +948,37 @@ def interface_has_local_rf(node_int: int = 1) -> bool:
 
 
 def is_tunneled_mesh_packet(packet: dict, transport_mechanism: str) -> bool:
-    """Packet reached us via MQTT broker or LAN gateway — not direct local LoRa RX."""
-    decoded = packet.get("decoded") if isinstance(packet.get("decoded"), dict) else {}
+    """Packet's last hop into *this* node was MQTT/UDP — not local LoRa RX.
+
+    Do not treat MeshPacket.via_mqtt alone as tunneled: that flag means MQTT
+    appeared somewhere on the path and can still be set on TRANSPORT_LORA receives.
+    """
     tm = str(transport_mechanism or "").lower()
-    if decoded.get("viaMqtt"):
-        return True
     if "mqtt" in tm:
         return True
     if "udp" in tm:
         return True
+    # Legacy / incomplete packets without transport_mechanism: via_mqtt is the only hint.
+    if not tm or tm in ("unknown", "internal", "transport_internal", "0"):
+        from modules.link_status import packet_crossed_mqtt
+
+        return packet_crossed_mqtt(packet)
     return False
 
 
 def transport_label_for_packet(packet: dict, transport_mechanism: str) -> str | None:
-    """Display label for QSL hop line: MQTT, Gateway, or None (= LoRa/direct)."""
-    if not is_tunneled_mesh_packet(packet, transport_mechanism):
-        return None
+    """Display label for QSL hop line: MQTT, Gateway, FunkMQTT, or None (= pure LoRa)."""
     tm = str(transport_mechanism or "").lower()
     if "udp" in tm:
         return "Gateway"
-    return "MQTT"
+    if is_tunneled_mesh_packet(packet, transport_mechanism):
+        return "MQTT"
+    from modules.link_status import packet_crossed_mqtt
+
+    # Last hop Funk, but ViaMQTT bit set → path crossed an MQTT bridge earlier.
+    if packet_crossed_mqtt(packet):
+        return "FunkMQTT"
+    return None
 
 
 def resolve_mesh_hop_count(
@@ -1043,31 +1071,6 @@ def mesh_hops_for_mqtt_sender(
     return hop_count
 
 
-def _hop_count_label(hop_n: int | None) -> str:
-    if hop_n is None:
-        return "? Hops"
-    if hop_n == 1:
-        return "1 Hop"
-    return f"{hop_n} Hops"
-
-
-def _parse_hop_info(hop: str) -> tuple[int | None, str]:
-    """Hop-Anzahl und Verbindungstyp (LoRa / MQTT) aus der Paket-Hop-Zeichenkette."""
-    hop_s = (hop or "").strip()
-    m = re.search(r"(\d+)\s*Hop", hop_s, re.I)
-    hop_n = int(m.group(1)) if m else None
-    upper = hop_s.upper()
-    if "MQTT" in upper:
-        return (hop_n if hop_n is not None else 0), "MQTT"
-    if "GATEWAY" in upper or hop_s.startswith("Gateway"):
-        return (hop_n if hop_n is not None else 0), "MQTT"
-    if hop_s == "Direct" or hop_s.startswith("Direct"):
-        return 0, "LoRa"
-    if hop_n is not None:
-        return hop_n, "LoRa"
-    return None, "LoRa"
-
-
 def bot_place_name() -> str:
     if location_enabled:
         try:
@@ -1091,7 +1094,6 @@ def bot_maidenhead() -> str:
 
 
 _PING_TITLE = {
-    "test": ("🎙", "Test"),
     "ping": ("🏓", "Ping"),
     "ack": ("✋", "ACK"),
     "cq": ("📡", "CQ"),
@@ -1118,20 +1120,25 @@ def _fmt_rf_signal(snr, rssi) -> str:
     return " · ".join(parts)
 
 
+def format_test_reply(message_from_id, deviceID, hop: str, snr=None, rssi=None) -> str:
+    """`test` reply: sender, bot place + Maidenhead, MQTT/Funk + hops, optional SNR/RSSI."""
+    long_name = get_name_from_number(message_from_id, "long", deviceID)
+    if not long_name or str(long_name).startswith("!"):
+        long_name = get_name_from_number(message_from_id, "short", deviceID)
+    return build_test_reply(long_name, bot_place_name(), bot_maidenhead(), hop, snr, rssi)
+
+
 def _ping_signal_line(hop: str, snr=None, rssi=None) -> str:
-    hop_n, _link = _parse_hop_info(hop)
-    hop_s = (hop or "").strip()
-    upper = hop_s.upper()
-    if "GATEWAY" in upper or hop_s.startswith("Gateway"):
-        via = "Gateway"
-    elif "MQTT" in upper:
-        via = "MQTT"
-    else:
-        via = None
-    if via:
+    hop_n, link = _parse_hop_info(hop)
+    if link == "MQTT":
         if hop_n is None or hop_n == 0:
-            return f"☁️ über {via}"
-        return f"☁️ über {via} · {_hop_count_label(hop_n)}"
+            return "☁️ über MQTT"
+        return f"☁️ über MQTT · {_hop_count_label(hop_n)}"
+    hop_s = (hop or "").strip()
+    if "GATEWAY" in hop_s.upper() or hop_s.startswith("Gateway"):
+        if hop_n is None or hop_n == 0:
+            return "☁️ über Gateway"
+        return f"☁️ über Gateway · {_hop_count_label(hop_n)}"
     if hop_n is None:
         hop_txt = "? Hops"
     elif hop_n == 0:
@@ -1139,16 +1146,17 @@ def _ping_signal_line(hop: str, snr=None, rssi=None) -> str:
     else:
         hop_txt = _hop_count_label(hop_n)
     sig = _fmt_rf_signal(snr, rssi)
+    path = f"{hop_txt} · 📡 Funk & ☁️ MQTT" if link == "LoRa+MQTT" else hop_txt
     if sig:
-        return f"📶 {sig} · {hop_txt}"
-    return f"📶 {hop_txt}"
+        return f"📶 {sig} · {path}"
+    return f"📶 {path}"
 
 
 def format_ping_qsl_response(
     message_from_id,
     deviceID,
     hop: str,
-    keyword: str = "test",
+    keyword: str = "ping",
     snr=None,
     rssi=None,
 ) -> str:
@@ -1156,8 +1164,8 @@ def format_ping_qsl_response(
     long_name = get_name_from_number(message_from_id, "long", deviceID)
     if not long_name or str(long_name).startswith("!"):
         long_name = get_name_from_number(message_from_id, "short", deviceID)
-    key = (keyword or "test").strip().lower()
-    emoji, title = _PING_TITLE.get(key, ("🎙", (keyword or "Test").strip() or "Test"))
+    key = (keyword or "ping").strip().lower()
+    emoji, title = _PING_TITLE.get(key, ("🏓", (keyword or "Ping").strip() or "Ping"))
     place = bot_place_name()
     grid = bot_maidenhead()
     loc = f"{place} {grid}".strip() if grid else place
@@ -1185,24 +1193,37 @@ def get_name_from_number(number, type='long', nodeInt=1):
                         break
             if node is not None:
                 user = node.get('user') or {}
-                long_n = user.get('longName', '')
-                short_n = user.get('shortName', '')
-                # opportunistically keep nodeDB warm
+                long_n = (user.get('longName') or '').strip()
+                short_n = (user.get('shortName') or '').strip()
+                # opportunistically keep nodeDB warm (never clear known names
+                # with empty stub user blocks after a text-only packet)
                 _ndb.update_node(number,
                                  long_name=long_n or None,
                                  short_name=short_n or None,
                                  public_key=user.get('publicKey') or None)
-                return long_n if type == 'long' else short_n
+                live = long_n if type == 'long' else short_n
+                if live:
+                    return live
+                # Live NodeDB stub without names → fall through to persistent DB
         except Exception:
             pass
 
-    # interface missing or node not in interface.nodes — try persistent nodeDB
+    # interface missing, node absent, or live names empty — try persistent nodeDB
+    _ndb._ensure_nodedb_loaded()
     if type == 'long':
         cached = _ndb.get_node_long_name(number)
     else:
         cached = _ndb.get_node_short_name(number)
     if cached:
         return cached
+    # Prefer the other name field before hex fallback
+    alt = (
+        _ndb.get_node_short_name(number)
+        if type == 'long'
+        else _ndb.get_node_long_name(number)
+    )
+    if alt:
+        return alt
 
     return str(decimal_to_hex(number))
 
@@ -1857,13 +1878,16 @@ def _request_nodeinfo_exchange(dest_node: int, device_id: int) -> None:
         interface = globals().get(f'interface{device_id}')
         if interface is None:
             return
-        # portNum 67 = NODEINFO_APP; wantResponse=True tells the target to reply with its NodeInfo
-        interface.sendData(
+        # portNum 4 = NODEINFO_APP; wantResponse=True tells the target to reply with its NodeInfo
+        sent = interface.sendData(
             b'',
             destinationId=dest_node,
-            portNum=67,
+            portNum=4,
             wantAck=False,
             wantResponse=True,
+        )
+        _ingest_own_tx_after_send(
+            sent, nodeInt=device_id, nodeid=dest_node, port="NODEINFO", want_response=1
         )
         logger.info(
             f"System: NodeInfo exchange triggered for Node:{dest_node} via Device:{device_id} "
@@ -1915,12 +1939,34 @@ def _log_dm_delivery_result(packet, dest_node, device_id):
             f"System: DM delivery confirmed Device:{device_id} To:{dest_name} Node:{dest_node} "
             f"RequestId:{request_id}"
         )
+    # Lagebild: ACK-Ergebnis an die TX-Observation im mesh_store heften
+    try:
+        from modules.mesh_store.ingest import record_ack_outcome
+
+        record_ack_outcome(
+            request_id,
+            ok=mesh_ok,
+            pki=(not mesh_ok) and str(error_reason).startswith('PKI_'),
+        )
+    except Exception as e:
+        logger.debug(f"System: mesh_store ack hook failed: {e}")
     # BBS-DM Nutzer-ACK path: Node-Empfang vs. Nutzer bestätigt getrennt melden
     try:
         if bbs_enabled:
             from modules.bbstools import bbs_on_mesh_delivery_result
 
             bbs_on_mesh_delivery_result(dest_node, mesh_ok, device_id, request_id=request_id)
+            try:
+                from modules.bbs_group_dm import group_dm_on_mesh_delivery_result
+
+                group_dm_on_mesh_delivery_result(
+                    dest_node,
+                    mesh_ok,
+                    device_id,
+                    request_id=request_id,
+                )
+            except Exception as ge:
+                logger.debug(f"System: BBS Group-DM mesh-ACK hook failed: {ge}")
     except Exception as e:
         logger.debug(f"System: BBS mesh-ACK hook failed: {e}")
 
@@ -1929,6 +1975,40 @@ def _dm_delivery_ack_callback(dest_node, device_id):
     def _on_dm_routing_response(packet):
         _log_dm_delivery_result(packet, dest_node, device_id)
     return _on_dm_routing_response
+
+
+def _ingest_own_tx_after_send(
+    sent,
+    *,
+    nodeInt,
+    nodeid=0,
+    port="TEXT_MESSAGE",
+    traceroute=None,
+    want_response=None,
+    directed_to=None,
+):
+    """Fail-soft TX observation after radio accepted the packet (send* return)."""
+    try:
+        from modules.mesh_store.ingest import ingest_own_tx
+
+        from_id = globals().get(f"myNodeNum{nodeInt}")
+        if not from_id:
+            return
+        peer = directed_to if directed_to else nodeid
+        to_id = peer if peer else 0xFFFFFFFF
+        directed = 1 if directed_to else None
+        ingest_own_tx(
+            from_id=int(from_id),
+            to_id=int(to_id),
+            port=port,
+            packet_id=_extract_mesh_packet_id(sent),
+            node_int=int(nodeInt),
+            traceroute=traceroute,
+            want_response=want_response,
+            directed=directed,
+        )
+    except Exception as e:
+        logger.debug(f"System: mesh_store TX ingest skipped: {e}")
 
 
 def _extract_mesh_packet_id(packet):
@@ -1947,7 +2027,16 @@ def _extract_mesh_packet_id(packet):
         return None
 
 
-def send_message(message, ch, nodeid=0, nodeInt=1, bypassChuncking=False, reply_id=None, packet_ids_out=None):
+def send_message(
+    message,
+    ch,
+    nodeid=0,
+    nodeInt=1,
+    bypassChuncking=False,
+    reply_id=None,
+    packet_ids_out=None,
+    directed_to=None,
+):
     # Send a message to a channel or DM
     interface = globals()[f'interface{nodeInt}']
     # Check if the message is empty
@@ -2020,6 +2109,15 @@ def send_message(message, ch, nodeid=0, nodeInt=1, bypassChuncking=False, reply_
                         f"{format_dm_peer_for_log(nodeid, nodeInt)}"
                     )
                 sent = _send_with_reply(**send_kwargs)
+                try:
+                    from modules.link_status import record_outbound
+
+                    record_outbound(nodeInt)
+                except Exception:
+                    pass
+                _ingest_own_tx_after_send(
+                    sent, nodeInt=nodeInt, nodeid=nodeid, directed_to=directed_to
+                )
                 if packet_ids_out is not None:
                     pid = _extract_mesh_packet_id(sent)
                     if pid is not None:
@@ -2051,6 +2149,15 @@ def send_message(message, ch, nodeid=0, nodeInt=1, bypassChuncking=False, reply_
                     f"{format_dm_peer_for_log(nodeid, nodeInt)}"
                 )
             sent = _send_with_reply(**send_kwargs)
+            try:
+                from modules.link_status import record_outbound
+
+                record_outbound(nodeInt)
+            except Exception:
+                pass
+            _ingest_own_tx_after_send(
+                sent, nodeInt=nodeInt, nodeid=nodeid, directed_to=directed_to
+            )
             if packet_ids_out is not None:
                 pid = _extract_mesh_packet_id(sent)
                 if pid is not None:
@@ -2101,9 +2208,9 @@ def send_emoji_reaction(emoji: str, channel: int, reply_to_id, nodeInt: int = 1)
     except (TypeError, ValueError):
         logger.warning(f"System: send_emoji_reaction — invalid reply_to_id={reply_to_id!r}")
         return False
-    text = (emoji or getattr(st, "CHANNEL_TEST_DEFAULT_EMOJI", "👍") or "👍").strip()
+    text = (emoji or getattr(st, "CHANNEL_TEST_DEFAULT_EMOJI", "📡") or "📡").strip()
     if not text:
-        text = "👍"
+        text = "📡"
     try:
         from meshtastic import mesh_pb2
         from meshtastic import portnums_pb2
@@ -2116,6 +2223,12 @@ def send_emoji_reaction(emoji: str, channel: int, reply_to_id, nodeInt: int = 1)
         mesh_packet.decoded.emoji = 1
         mesh_packet.id = interface._generatePacketId()
         interface._sendPacket(mesh_packet, "^all", wantAck=False)
+        try:
+            from modules.link_status import record_outbound
+
+            record_outbound(nodeInt)
+        except Exception:
+            pass
         logger.info(
             f"Device:{nodeInt} {format_channel_log(channel, nodeInt)} "
             f"SendingReaction: {CustomFormatter.white}{text} "
@@ -2139,14 +2252,29 @@ def send_raw_bytes(nodeid, raw_bytes, nodeInt=1, channel=0, portnum=256, want_ac
             'channelIndex': channel,
             'wantAck': want_ack,
         }
+        sent = None
         if reply_id is not None:
             try:
-                interface.sendData(raw_bytes, replyId=reply_id, **send_kwargs)
+                sent = interface.sendData(raw_bytes, replyId=reply_id, **send_kwargs)
             except TypeError:
                 logger.debug("System: replyId/replyID unsupported for sendData; sending without threaded reply")
-                interface.sendData(raw_bytes, **send_kwargs)
+                sent = interface.sendData(raw_bytes, **send_kwargs)
         else:
-            interface.sendData(raw_bytes, **send_kwargs)
+            sent = interface.sendData(raw_bytes, **send_kwargs)
+        try:
+            from modules.link_status import record_outbound
+
+            record_outbound(nodeInt)
+        except Exception:
+            pass
+        _raw_port = {
+            1: "TEXT_MESSAGE",
+            3: "POSITION",
+            4: "NODEINFO",
+            70: "TRACEROUTE",
+        }.get(int(portnum) if portnum is not None else -1)
+        if _raw_port:
+            _ingest_own_tx_after_send(sent, nodeInt=nodeInt, nodeid=nodeid, port=_raw_port)
         # Throttle the message sending to prevent spamming the device
         logger.debug(f"System: Sent raw bytes to {nodeid} on portnum {portnum} via Device{nodeInt}")
         time.sleep(responseDelay)
@@ -2632,9 +2760,20 @@ def handleAlertBroadcast(deviceID=1):
         logger.error(f"System: Error in handleAlertBroadcast: {e}")
     return False
 
-def onDisconnect(interface):
-    """meshtastic.connection.lost — queue watchdog reconnect (TCP/meshtasticd idle drops)."""
+def onDisconnect(interface) -> None:
+    """meshtastic.connection.lost — queue watchdog reconnect (TCP/meshtasticd idle drops).
+
+    Orderly shutdown (SIGINT via systemd / update.sh) closes interfaces in
+    exit_handler, which also publishes connection.lost. That path must not
+    warn or schedule reconnect; unexpected drops while running still do.
+    """
     idx = mesh_interface_index(interface)
+    if bot_shutting_down:
+        logger.info(
+            "System: Meshtastic connection closed during shutdown"
+            + (f" (interface{idx})" if idx else "")
+        )
+        return
     logger.warning(
         f"System: Meshtastic connection lost"
         + (f" (interface{idx})" if idx else "")
@@ -2704,7 +2843,7 @@ def compileFavoriteList(getInterfaceIDs=True):
                                 logger.debug(f"System:compileFavoriteList Favorite Node {fav}")
     return fav_list
 
-def displayNodeTelemetry(nodeID=0, rxNode=0, userRequested=False):
+def displayNodeTelemetry(nodeID=0, rxNode=0, userRequested=False, include_packets=True):
     interface = globals()[f'interface{rxNode}']
     myNodeNum = globals().get(f'myNodeNum{rxNode}')
     global localTelemetryData
@@ -2739,8 +2878,12 @@ def displayNodeTelemetry(nodeID=0, rxNode=0, userRequested=False):
     
     dataResponse = f"Telemetry:{rxNode}"
 
-    # packet info telemetry
-    dataResponse += f" numPacketsRx:{numPacketsRx} numPacketsRxErr:{numPacketsRxErr} numPacketsTx:{numPacketsTx} numPacketsTxErr:{numPacketsTxErr}"
+    # packet counters stay in internal logs; mesh !sysinfo omits them
+    if include_packets:
+        dataResponse += (
+            f" numPacketsRx:{numPacketsRx} numPacketsRxErr:{numPacketsRxErr}"
+            f" numPacketsTx:{numPacketsTx} numPacketsTxErr:{numPacketsTxErr}"
+        )
 
     # Channel utilization and airUtilTx
     dataResponse += " ChUtil%:" + str(round(chutil, 2)) + " AirTx%:" + str(round(airUtilTx, 2))
@@ -3462,15 +3605,32 @@ def consumeMetadata(packet, rxNode=0, channel=-1):
                     f"System: TELEMETRY_APP iaq error: Device: {rxNode} Channel: {channel} {e} packet {packet}"
                 )
 
-        # Update localStats in telemetryData
-        if telemetry_packet.get('localStats'):
-            localStats = telemetry_packet['localStats']
+        # Update localStats in telemetryData (own node only — Remote LocalStats is another radio).
+        local_stats_raw = telemetry_packet.get("localStats") or telemetry_packet.get(
+            "local_stats"
+        )
+        if local_stats_raw and isinstance(local_stats_raw, dict):
+            my_num = globals().get(f"myNodeNum{rxNode}")
+            is_local = False
             try:
-                # Only store keys where value is not 0
-                filtered_stats = {k: v for k, v in localStats.items() if v != 0}
-                localTelemetryData[rxNode].update(filtered_stats)
-            except Exception as e:
-                logger.debug(f"System: TELEMETRY_APP localStats error: Device: {rxNode} Channel: {channel} {e} packet {packet}")
+                is_local = my_num is not None and int(nodeID) == int(my_num)
+            except (TypeError, ValueError):
+                is_local = False
+            if is_local:
+                try:
+                    # Keep zeros too (counters can be 0 right after reboot).
+                    localTelemetryData[rxNode].update(local_stats_raw)
+                except Exception as e:
+                    logger.debug(
+                        f"System: TELEMETRY_APP localStats error: Device: {rxNode} "
+                        f"Channel: {channel} {e} packet {packet}"
+                    )
+                try:
+                    from modules.link_status import observe_local_stats
+
+                    observe_local_stats(rxNode, local_stats_raw)
+                except Exception as e:
+                    logger.debug(f"System: link_status localStats observe failed: {e}")
 
     #POSITION_APP packets
     if packet_type == 'POSITION_APP':
@@ -3481,6 +3641,8 @@ def consumeMetadata(packet, rxNode=0, channel=-1):
             position_data = packet['decoded']['position']
             if nodeID not in positionMetadata:
                 positionMetadata[nodeID] = {}
+            # Capture prior altitude before overwrite — used to filter GPS spikes for highfly.
+            _prev_hf_alt = positionMetadata[nodeID].get('altitude')
             for key in position_stats_keys:
                 positionMetadata[nodeID][key] = position_data.get(key, 0)
  
@@ -3536,42 +3698,96 @@ def consumeMetadata(packet, rxNode=0, channel=-1):
                             )
             # if altitude is over highfly_altitude send a log and message for high-flying nodes and not in highfly_ignoreList
             if position_data.get('altitude', 0) > highfly_altitude and highfly_enabled and str(nodeID) not in highfly_ignoreList and not isNodeBanned(nodeID):
-                logger.info(f"System: High Altitude {position_data['altitude']}m on Device: {rxNode} Channel: {channel} NodeID:{nodeID} Lat:{position_data.get('latitude', 0)} Lon:{position_data.get('longitude', 0)}")
-                altFeet = round(position_data['altitude'] * 3.28084, 2)
-                msg = f"🚀 High Altitude Detected! NodeID:{nodeID} Alt:{altFeet:,.0f}ft/{position_data['altitude']:,.0f}m"
-                
-                # throttle sending alerts for the same node more than once every 30 minutes
-                last_alert_time = positionMetadata[nodeID].get('lastHighFlyAlert', 0)
-                current_time = time.time()
-                if current_time - last_alert_time < 1800:
-                    return False # less than 30 minutes since last alert
-                positionMetadata[nodeID]['lastHighFlyAlert'] = current_time
-                # OpenSky lookup is a blocking HTTP call; run the lookup and the
-                # alert send on a background thread so the packet handler returns
-                # immediately (the 30-min throttle above prevents thread spam).
+                hf_alt_now = position_data.get('altitude', 0)
                 hf_lat = position_data.get('latitude')
                 hf_lon = position_data.get('longitude')
-                hf_alt = position_data.get('altitude')
+                # Skip absurd GPS altitudes and single-packet spikes from near-ground.
+                _hf_skip = False
+                try:
+                    if float(hf_alt_now) > 25000:
+                        logger.debug(
+                            f"System: Highfly skip absurd altitude {hf_alt_now}m NodeID:{nodeID}"
+                        )
+                        _hf_skip = True
+                    elif (
+                        _prev_hf_alt is not None
+                        and float(_prev_hf_alt) < (highfly_altitude - 200)
+                        and (float(hf_alt_now) - float(_prev_hf_alt)) > 2000
+                    ):
+                        logger.debug(
+                            f"System: Highfly skip altitude spike "
+                            f"{_prev_hf_alt}m→{hf_alt_now}m NodeID:{nodeID}"
+                        )
+                        _hf_skip = True
+                except (TypeError, ValueError):
+                    pass
+                if not _hf_skip and (hf_lat is None or hf_lon is None):
+                    logger.debug(f"System: Highfly skip missing lat/lon NodeID:{nodeID}")
+                    _hf_skip = True
 
-                def _highfly_alert(base_msg=msg, lat=hf_lat, lon=hf_lon, alt=hf_alt):
-                    try:
-                        out_msg = base_msg
-                        if highfly_check_openskynetwork and lat is not None and lon is not None and alt is not None:
-                            flight_info = get_openskynetwork(lat, lon, node_altitude=alt)
-                            if flight_info and isinstance(flight_info, dict):
-                                out_msg += (
-                                    f"\n✈️Detected near:\n"
-                                    f"{flight_info.get('callsign', 'N/A')} "
-                                    f"Alt:{int(flight_info.get('geo_altitude', 0)) if flight_info.get('geo_altitude') else 'N/A'}m "
-                                    f"Vel:{int(flight_info.get('velocity', 0)) if flight_info.get('velocity') else 'N/A'}m/s "
-                                    f"Heading:{int(flight_info.get('true_track', 0)) if flight_info.get('true_track') else 'N/A'}°\n"
-                                    f"From:{flight_info.get('origin_country', 'N/A')}"
+                last_alert_time = positionMetadata[nodeID].get('lastHighFlyAlert', 0)
+                current_time = time.time()
+                # Throttle same-node alerts (30 min); do not return early — still update packetCount.
+                if not _hf_skip and current_time - last_alert_time < 1800:
+                    _hf_skip = True
+
+                if not _hf_skip:
+                    logger.info(
+                        f"System: High Altitude {hf_alt_now}m on Device: {rxNode} "
+                        f"Channel: {channel} NodeID:{nodeID} Lat:{hf_lat} Lon:{hf_lon}"
+                    )
+                    positionMetadata[nodeID]['lastHighFlyAlert'] = current_time
+                    prefer_icao = positionMetadata[nodeID].get('lastHighFlyIcao24')
+                    short_n = get_name_from_number(nodeID, 'short', rxNode)
+                    hex_n = decimal_to_hex(nodeID)
+
+                    # OpenSky lookup is a blocking HTTP call; run on a background thread.
+                    def _highfly_alert(
+                        lat=hf_lat,
+                        lon=hf_lon,
+                        alt=hf_alt_now,
+                        short_name=short_n,
+                        hex_id=hex_n,
+                        prefer=prefer_icao,
+                        meta_node=nodeID,
+                    ):
+                        try:
+                            from modules.locationdata import (
+                                enrich_highfly_flight_info,
+                                format_highfly_alert,
+                                get_openskynetwork,
+                            )
+
+                            flight_info = None
+                            if (
+                                highfly_check_openskynetwork
+                                and lat is not None
+                                and lon is not None
+                                and alt is not None
+                            ):
+                                flight_info = get_openskynetwork(
+                                    lat, lon, node_altitude=alt, prefer_icao24=prefer
                                 )
-                        send_message(out_msg, highfly_channel, 0, highfly_interface)
-                    except Exception as e:
-                        logger.debug(f"System: Highfly: error: {e}")
+                                if flight_info and isinstance(flight_info, dict):
+                                    icao = (flight_info.get("icao24") or "").strip().lower()
+                                    if icao and icao != "n/a":
+                                        try:
+                                            positionMetadata[meta_node]['lastHighFlyIcao24'] = icao
+                                        except Exception:
+                                            pass
+                                    # adsbdb typical route for alert text only (not stored).
+                                    flight_info = enrich_highfly_flight_info(flight_info)
+                            out_msg = format_highfly_alert(
+                                short_name,
+                                hex_id,
+                                alt,
+                                flight_info if isinstance(flight_info, dict) else None,
+                            )
+                            send_message(out_msg, highfly_channel, 0, highfly_interface)
+                        except Exception as e:
+                            logger.debug(f"System: Highfly: error: {e}")
 
-                threading.Thread(target=_highfly_alert, daemon=True).start()
+                    threading.Thread(target=_highfly_alert, daemon=True).start()
             # Keep the positionMetadata dictionary at a maximum size
             if len(positionMetadata) > MAX_SEEN_NODES:
                 # Remove the oldest entry
@@ -3814,32 +4030,67 @@ def noisyTelemetryCheck():
             positionMetadata[nodeID]['packetCount'] = 0
 
 def saveLeaderboard():
-    # save the meshLeaderboard to a pickle file
+    # Atomic write: tmp + replace, so a crash never leaves an empty/truncated pickle.
     global meshLeaderboard
     path = _mesh_leaderboard_pkl_path()
+    tmp_path = f"{path}.tmp"
     try:
         ensure_parent_dir(path)
-        with open(path, "wb") as f:
+        with open(tmp_path, "wb") as f:
             pickle.dump(meshLeaderboard, f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_path, path)
         if logMetaStats:
             logger.debug(f"System: Mesh Leaderboard saved to {path}")
         return True
     except OSError as e:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
         logger.warning(
             f"System: Error saving Mesh Leaderboard to {path}: {e}. "
             "Prüfe Schreibrechte auf data/ (z. B. sudo chown -R <bot-user>:<bot-user> data/ oder etc/set-permissions.sh)."
         )
         return False
     except Exception as e:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
         logger.warning(f"System: Error saving Mesh Leaderboard to {path}: {e}")
         return False
 
 def loadLeaderboard():
     global meshLeaderboard
     path = _mesh_leaderboard_pkl_path()
+
+    def _fresh() -> None:
+        initializeMeshLeaderboard()
+        sync_leaderboard_from_nodedb()
+
     try:
+        if os.path.getsize(path) == 0:
+            # Truncated/empty file (e.g. crash mid-write before atomic save).
+            logger.info(
+                f"System: Mesh Leaderboard empty at {path}, starting fresh"
+            )
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+            _fresh()
+            return
         with open(path, "rb") as f:
             loaded = pickle.load(f)
+        if not isinstance(loaded, dict):
+            logger.warning(
+                f"System: Mesh Leaderboard at {path} has unexpected type "
+                f"{type(loaded).__name__}, starting fresh"
+            )
+            _fresh()
+            return
         # Merge with current default structure to add any new keys
         initializeMeshLeaderboard()  # sets meshLeaderboard to default structure
         for k, v in loaded.items():
@@ -3850,12 +4101,20 @@ def loadLeaderboard():
     except FileNotFoundError:
         if logMetaStats:
             logger.debug(f"System: No existing Mesh Leaderboard at {path}, starting fresh")
-        initializeMeshLeaderboard()
-        sync_leaderboard_from_nodedb()
+        _fresh()
+    except (EOFError, pickle.UnpicklingError) as e:
+        # "Ran out of input" / corrupt pickle — recover quietly, rewrite on next save.
+        logger.info(
+            f"System: Mesh Leaderboard unreadable at {path} ({e}), starting fresh"
+        )
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+        _fresh()
     except Exception as e:
         logger.warning(f"System: Error loading Mesh Leaderboard: {e}")
-        initializeMeshLeaderboard()
-        sync_leaderboard_from_nodedb()
+        _fresh()
 
 def get_mesh_leaderboard(msg, fromID, deviceID):
     """Get formatted leaderboard of extreme mesh metrics"""
@@ -4014,14 +4273,28 @@ def get_mesh_leaderboard(msg, fromID, deviceID):
 
 def get_sysinfo(nodeID=0, deviceID=1):
     # Get the system telemetry data for return on the sysinfo command
-    sysinfo = ''
-    stats = str(displayNodeTelemetry(nodeID, deviceID, userRequested=True)) + " 🤖👀" + str(len(seenNodes))
-    if "numPacketsTx:0" in stats or stats == -1:
+    raw = displayNodeTelemetry(
+        nodeID, deviceID, userRequested=True, include_packets=False
+    )
+    if raw == -1:
         return "Telemetrie wird gesammelt — bitte gleich erneut versuchen ⏳"
-    # replace Telemetry with Int in string
-    stats = stats.replace("Telemetry", "Int")
-    sysinfo += f"📊{stats}"
-    return sysinfo
+    # No LocalStats yet → same wait message as before (was keyed off numPacketsTx:0).
+    if int(localTelemetryData[deviceID].get("numPacketsTx", 0) or 0) == 0:
+        return "Telemetrie wird gesammelt — bitte gleich erneut versuchen ⏳"
+    stats = str(raw).replace("Telemetry", "Int") + " 🤖👀" + str(len(seenNodes))
+    return f"📊{stats}"
+
+
+def format_sysinfo_portal_line() -> str:
+    """Optional Portal line for !sysinfo from [webAdmin] publicUrl."""
+    try:
+        import modules.settings as st
+    except Exception:
+        return ""
+    base = (getattr(st, "web_admin_public_url", "") or "").strip().rstrip("/")
+    if not base:
+        return ""
+    return f"Portal: {base}"
 
 async def handleSignalWatcher():
     from modules.radio import signalWatcher
@@ -4195,6 +4468,12 @@ async def retry_interface(nodeID):
             host_hint = f" @ {h}:{p}"
         logger.info(f"System: Interface{nodeID} reconnected{host_hint}")
         _ndb.populate_from_interface(globals().get(f"interface{nodeID}"))
+        try:
+            from modules import mqtt_listener
+
+            mqtt_listener.retry_after_interface_reconnect()
+        except Exception as e:
+            logger.debug(f"System: mqtt_listener reconnect retry failed: {e}")
     except Exception as e:
         logger.error(f"System: Error reopening interface{nodeID}: {e}")
         globals()[f"retry_int{nodeID}"] = True
@@ -4306,7 +4585,23 @@ async def watchdog():
         await asyncio.sleep(20)
         now = datetime.now()
 
-                    
+        # Local bot ChUtil%/AirTx% for the activity chart (node cache read, no mesh TX).
+        try:
+            from modules.local_util import sample_local_util
+
+            sample_local_util()
+        except Exception as e:
+            logger.debug(f"System: local util sample skipped: {e}")
+
+        # LoRa In/Out from LocalStats deltas (cache + active own-node API poll, no LoRa TX).
+        try:
+            from modules.link_status import request_local_stats_poll, sample_lora_tx_from_system
+
+            sample_lora_tx_from_system()
+            request_local_stats_poll()
+        except Exception as e:
+            logger.debug(f"System: lora tx sample skipped: {e}")
+
         if now.minute % 20 == 0 and now.minute != wd_last_logged_minute:
             # perform memory cleanup every 10 minutes
             cleanup_memory()
@@ -4358,6 +4653,16 @@ async def watchdog():
                     logger.debug(intData + f" Firmware:{firmware}")
                     localTelemetryData[0][f'lastAlert{i}'] = intData
         
+        # Antennenpflege: offene Übertragungen an den Webadmin erneut versuchen
+        # (eigener Takt + Hintergrund-Thread, blockiert die Schleife nicht)
+        if antenna_enabled:
+            try:
+                from modules.antenna import sync_tick
+
+                sync_tick()
+            except Exception as e:
+                logger.error(f"System: Antenna sync error: {e}")
+
         # check for noisy telemetry
         if noisyNodeLogging:
             noisyTelemetryCheck()
@@ -4375,8 +4680,10 @@ async def watchdog():
         if bbs_enabled:
             try:
                 from modules.bbstools import bbs_ack_maintenance_tick
+                from modules.bbs_group_dm import group_dm_maintenance_tick
 
                 bbs_ack_maintenance_tick(1)
+                group_dm_maintenance_tick(1)
             except Exception as e:
                 logger.debug(f"System: BBS ACK maintenance tick failed: {e}")
 
@@ -4420,9 +4727,25 @@ async def dataPersistenceLoop():
     while True:
         await asyncio.sleep(dataPersistence_interval)
         saveAllData()
+        # Mesh-store retention (N4): same loop; interval gated inside retention_tick.
+        try:
+            from modules import settings as _settings
 
-def exit_handler():
-    # Close the interface and save all data
+            if getattr(_settings, "mesh_store_enabled", False):
+                from modules.mesh_store.ingest import retention_tick
+
+                retention_tick(_settings)
+        except Exception as e:
+            logger.debug(f"Persistence: mesh_store retention tick failed: {e}")
+
+def exit_handler() -> None:
+    """Orderly shutdown: close interfaces, persist data, stop the event loop.
+
+    Sets bot_shutting_down first so meshtastic.connection.lost from close()
+    does not queue reconnect or emit WARNING (update.sh / systemd SIGINT).
+    """
+    global bot_shutting_down
+    bot_shutting_down = True
     logger.debug(f"System: Closing Autoresponder")
     try:
         if interface1 is not None:
@@ -4439,6 +4762,18 @@ def exit_handler():
         logger.error(f"System: closing: {e}")
 
     saveAllData()
+    try:
+        from modules import mqtt_listener
+
+        mqtt_listener.stop()
+    except Exception as e:
+        logger.debug(f"System: mqtt_listener stop failed: {e}")
+    try:
+        from modules.mesh_store.ingest import stop_bound_store
+
+        stop_bound_store(timeout=10.0)
+    except Exception as e:
+        logger.debug(f"System: mesh_store shutdown stop failed: {e}")
 
     logger.debug(f"System: Exiting")
     asyncLoop.stop()

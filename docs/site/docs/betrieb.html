@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="de"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>betrieb.md</title>
+<style>
+  :root { --bg:#0f1419; --fg:#e7ecf1; --muted:#9aa7b5; --card:#171e26; --accent:#3dd68c; --border:#2a3540; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family:"Segoe UI",system-ui,sans-serif; background:var(--bg); color:var(--fg); line-height:1.55; }
+  .wrap { max-width:980px; margin:0 auto; padding:1.5rem 1.25rem 4rem; }
+  .banner,.nav { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:.85rem 1rem; margin-bottom:1rem; color:var(--muted); font-size:.95rem; }
+  .banner strong,.nav a { color:var(--accent); }
+  .nav a { margin-right:.85rem; text-decoration:none; }
+  .nav a:hover { text-decoration:underline; }
+  h1,h2,h3 { line-height:1.25; }
+  h1 { font-size:2rem; margin-top:0; }
+  h2 { margin-top:2.2rem; padding-bottom:.35rem; border-bottom:1px solid var(--border); }
+  a { color:var(--accent); }
+  table { width:100%; border-collapse:collapse; margin:1rem 0; font-size:.95rem; }
+  th,td { border:1px solid var(--border); padding:.55rem .65rem; vertical-align:top; }
+  th { background:#1c2530; }
+  img { max-width:100%; height:auto; border-radius:10px; border:1px solid var(--border); background:#0a0e12; }
+  code { background:#1c2530; padding:.1rem .35rem; border-radius:4px; font-size:.92em; }
+  pre { background:#1c2530; padding:.9rem 1rem; border-radius:10px; overflow-x:auto; border:1px solid var(--border); }
+  pre code { background:none; padding:0; }
+  pre.mermaid { background:#10161c; text-align:center; }
+  blockquote { margin:1rem 0; padding:.6rem 1rem; border-left:3px solid var(--accent); background:var(--card); color:var(--muted); }
+  hr { border:none; border-top:1px solid var(--border); margin:2rem 0; }
+</style>
+</head><body><div class="wrap">
+<div class="banner"><strong>Dokumentationsvorschau</strong> — verlinkte Markdown-Seiten als HTML.</div>
+
+<div class="nav">
+  <a href="/">README</a>
+  <a href="/docs/betrieb.html">Betrieb</a>
+  <a href="/docs/architektur.html">Architektur</a>
+  <a href="/INSTALL.html">INSTALL</a>
+  <a href="/modules/README.html">Module</a>
+  <a href="/CHANGELOG.html">CHANGELOG</a>
+  <a href="/SECURITY.html">SECURITY</a>
+  <a href="/CONTRIBUTING.html">CONTRIBUTING</a>
+</div>
+<h1 id="voraussetzungen-hardware-deployment">Voraussetzungen, Hardware &amp; Deployment</h1>
+<p>Ergänzung zur <a href="/index.html">README</a> — Kapitel 2 im Detail. Installer-Feinheiten und TX-Sicherheit: <a href="/INSTALL.html">INSTALL.md</a>.</p>
+<h2 id="empfohlene-hardware-meshhessen-referenz">Empfohlene Hardware (Meshhessen-Referenz)</h2>
+<table>
+<thead>
+<tr>
+<th>Teil</th>
+<th>Spezifikation</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Rechner</td>
+<td>Raspberry Pi 4B, Raspberry Pi OS Lite 64-bit (Debian 13 Trixie)</td>
+</tr>
+<tr>
+<td>LoRa-HAT</td>
+<td>RAK6421 Pi HAT</td>
+</tr>
+<tr>
+<td>Modem</td>
+<td>RAK13302 (1 W) in Slot 1, SX1262, SPI</td>
+</tr>
+<tr>
+<td>Region</td>
+<td>EU_868</td>
+</tr>
+<tr>
+<td>Antenne</td>
+<td>Passend zu 868 MHz — <strong>vor dem Einschalten von TX</strong> anschließen (oder 50 Ω-Last)</td>
+</tr>
+</tbody>
+</table>
+<p>Pin-Konfiguration (Auszug aus <code>script/install/radios.d/lora-hat-rak-6421-pi-hat.yaml</code>):</p>
+<ul>
+<li>SPI: <code>spidev0.0</code>, CS GPIO 8, IRQ 22, Reset 16, Busy 24  </li>
+<li><code>Enable_Pins: [12, 13]</code> — GPIO13 muss HIGH sein (SKY66122 Frontend; sonst kein sinnvolles RX/TX)  </li>
+<li><code>TX_GAIN_LORA</code> — offizielle PA-Kurve; <code>lora.tx_power</code> gilt am Antennenanschluss  </li>
+<li><code>meshtasticd</code> ≥ 2.7.20 für <code>Enable_Pins</code></li>
+</ul>
+<p>Andere Setups (USB-Dongle, TCP zu remote <code>meshtasticd</code>, Docker) sind möglich — siehe <code>config.template</code> <code>[interface]</code>.</p>
+<pre class="mermaid">flowchart TB
+  Ant[&quot;Antenne 868 MHz&quot;] --&gt; RAK[&quot;RAK13302\nSX1262 + PA&quot;]
+  RAK --&gt; HAT[&quot;RAK6421 HAT\nSPI / Enable_Pins&quot;]
+  HAT --&gt; Pi[&quot;Raspberry Pi 4\nmeshtasticd + Hessenbot&quot;]
+  Pi --&gt; Net[&quot;LAN / WLAN\nPortal :5000&quot;]
+  Pi -. MQTT .-&gt; Meshhessen[&quot;Meshhessen MQTT&quot;]
+</pre>
+<p>Hardware-Grafiken: <a href="/images/hardware-pi-rak-overview.png"><code>images/hardware-pi-rak-overview.png</code></a>, <a href="/images/hardware-rak13302.png"><code>images/hardware-rak13302.png</code></a>.</p>
+<h2 id="software-voraussetzungen">Software-Voraussetzungen</h2>
+<ul>
+<li><strong>Linux</strong> (empfohlen); Python <strong>3.8+</strong> mit venv  </li>
+<li>Pakete aus <a href="../requirements.txt"><code>requirements.txt</code></a>  </li>
+<li>Für Funkbetrieb: <strong>meshtasticd</strong> (oder Serial/TCP zu einem Mesh-Gerät)  </li>
+<li>Optional: systemd (Installer), Docker/Compose, Reverse-Proxy + TLS fürs Portal  </li>
+<li><code>config.ini</code> muss <strong>UTF-8</strong> sein  </li>
+</ul>
+<h2 id="umgebungsvariablen-secrets">Umgebungsvariablen (Secrets)</h2>
+<table>
+<thead>
+<tr>
+<th>Variable</th>
+<th>Zweck</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>HESSENBOT_WEB_PASSWORD</code></td>
+<td>Admin-Passwort (statt Klartext in <code>config.ini</code>)</td>
+</tr>
+<tr>
+<td><code>HESSENBOT_WEB_SECRET</code></td>
+<td>Flask-Session-Secret</td>
+</tr>
+<tr>
+<td><code>HESSENBOT_API_TOKEN</code></td>
+<td>Optionaler Klartext-Token für Service-API</td>
+</tr>
+<tr>
+<td><code>HESSENBOT_REPO</code> / <code>HESSENBOT_REF</code></td>
+<td>Bootstrap: Repo-URL / Branch</td>
+</tr>
+<tr>
+<td><code>/etc/hessenbot/env</code></td>
+<td>Vom Installer angelegt (0600), enthält Web-Secrets</td>
+</tr>
+</tbody>
+</table>
+<p>Weitere Host-Helper-Pfade (<code>HB_HOSTUPDATE_*</code>, <code>HB_HOSTPOWER_*</code>, …) nur für Admin-Buttons auf dem Pi.</p>
+<h2 id="installation-empfohlen-ein-befehl">Installation — empfohlen (ein Befehl)</h2>
+<pre><code class="language-sh">curl -fsSL https://raw.githubusercontent.com/chrishaef/Hessenbot/main/bootstrap.sh -o /tmp/hb-bootstrap.sh
+sudo bash /tmp/hb-bootstrap.sh
+</code></pre>
+<p>Der Wizard klont nach <code>/opt/Hessenbot</code>, richtet SPI/<code>meshtasticd</code>/venv/systemd ein und fragt Preset, Kanäle, Standort und Web-Admin ab. <strong>TX bleibt aus</strong>, bis eine Antenne bestätigt ist.</p>
+<p>Optionen: <code>--dry-run</code>, <code>--yes</code>, Details in <a href="/INSTALL.html">INSTALL.md</a>.</p>
+<h2 id="installation-manuell">Installation — manuell</h2>
+<pre><code class="language-sh">git clone https://github.com/chrishaef/Hessenbot.git
+cd Hessenbot
+python3 -m venv venv
+./venv/bin/pip install -r requirements.txt
+cp config.template config.ini
+# config.ini UTF-8 anpassen: [interface], [general], [webAdmin], …
+./launch.sh mesh
+</code></pre>
+<p>Oder <code>./bootstrap.sh --legacy</code> / <code>./install.sh</code> — siehe INSTALL.md.</p>
+<h3 id="meshhessen-kanale-typisch">Meshhessen-Kanäle (typisch)</h3>
+<pre><code class="language-ini">[general]
+defaultChannel = 0
+ignoreDefaultChannel = True
+messagesChannel = 1
+cmdBang = True
+
+[webAdmin]
+enabled = True
+publicUrl = https://bot.example.de
+</code></pre>
+<p>Befehle im <strong>regionalen Kanal 1</strong> (<code>#1MeshHessen</code>) oder per <strong>DM</strong>. Der öffentliche ShortSlow-Kanal wird meist ignoriert.</p>
+<h2 id="update">Update</h2>
+<p>Auf dem Pi (mit Root-Helper auch aus dem Admin-UI):</p>
+<pre><code class="language-sh">sudo ./update.sh
+</code></pre>
+<p>Zieht Git-Updates, merged fehlende Config-Keys additiv (<code>script/configMerge.py</code>), startet Dienste neu. Logs bleiben erhalten.</p>
+<h2 id="docker-optional">Docker (optional)</h2>
+<pre><code class="language-sh">docker network create hessenbot-network
+docker compose build hessenbot
+# config.ini anpassen, dann:
+docker compose run meshtasticd
+docker compose run hessenbot
+</code></pre>
+<p>Siehe <a href="/script/docker/README.html">script/docker/README.md</a>. Host-Update/Shutdown-Buttons brauchen systemd-Helper und greifen im Container typischerweise nicht.</p>
+<h2 id="betrieb-prufen">Betrieb prüfen</h2>
+<pre><code class="language-sh">sudo systemctl status meshtasticd mesh_bot
+journalctl -u mesh_bot -f
+# Portal: http://&lt;host&gt;:5000/   Admin: http://&lt;host&gt;:5000/admin
+</code></pre>
+<p>Tests:</p>
+<pre><code class="language-sh">python3 modules/test_bot.py
+</code></pre></div>
+<script type="module">
+import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
+mermaid.initialize({ startOnLoad: true, theme: "dark" });
+</script></body></html>

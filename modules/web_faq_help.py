@@ -101,7 +101,7 @@ def _sections() -> List[FaqSection]:
                     "Channel-Test: nacktes „test“",
                     (
                         "Auf manchen Kanälen antwortet der Bot auf <code>test</code> / <code>Test</code> "
-                        "<strong>ohne</strong> <code>!</code> direkt im Kanal (lange Antwort oder Emoji-Reaction). "
+                        "<strong>ohne</strong> <code>!</code> direkt im Kanal (lange Antwort oder Emoji-Reaction: 📡 bei Funk, ☁️ bei MQTT). "
                         "Alle anderen Befehle brauchen im Kanal weiterhin <code>!</code>."
                     ),
                 ),
@@ -151,6 +151,17 @@ def _sections() -> List[FaqSection]:
                         '<a href="/mein-blitzwatch#blitzwatch">so funktioniert’s</a>.'
                     ),
                 ),
+                FaqEntry(
+                    "!warning vs. !dealert",
+                    (
+                        "<code>!warning</code> zeigt NINA/Katwarn/DWD für "
+                        "<strong>deinen Standort</strong> (Node-GPS oder Ort/Coords in der Nachricht), "
+                        "z. B. <code>!warning Fulda</code>. "
+                        "<code>!dealert</code> fasst aktive Warnungen für "
+                        "<strong>ganz Hessen</strong> zusammen — ohne GPS und ohne Bot-Position. "
+                        "Details: <a href=\"/befehle\">Befehle</a>."
+                    ),
+                ),
             ),
         ),
         FaqSection(
@@ -172,6 +183,14 @@ def _sections() -> List[FaqSection]:
                         "Öffentliche Beiträge liegen auf dem jeweiligen Bot. "
                         "Andere Bots zeigen sie nur, wenn euer Netz einen <strong>BBS-Link</strong> zwischen den Bots nutzt — "
                         "das richtet der Betreiber ein. Sonst nur lokal auf dem Bot, an den du geschickt hast."
+                    ),
+                ),
+                FaqEntry(
+                    "Was ist Group-DM im Admin?",
+                    (
+                        "Im Admin-Tab <strong>Group-DM</strong> kannst du eine Nachricht an mehrere Nodes schicken "
+                        "(BBS-Zustellung, optional Lesebestätigung). Öffentliche Group-DMs erscheinen unter Statistik → BBS "
+                        "mit Empfängerliste (Kurzname und Status je Node)."
                     ),
                 ),
             ),

@@ -1,0 +1,348 @@
+<!DOCTYPE html>
+<html lang="de"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>architektur.md</title>
+<style>
+  :root { --bg:#0f1419; --fg:#e7ecf1; --muted:#9aa7b5; --card:#171e26; --accent:#3dd68c; --border:#2a3540; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family:"Segoe UI",system-ui,sans-serif; background:var(--bg); color:var(--fg); line-height:1.55; }
+  .wrap { max-width:980px; margin:0 auto; padding:1.5rem 1.25rem 4rem; }
+  .banner,.nav { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:.85rem 1rem; margin-bottom:1rem; color:var(--muted); font-size:.95rem; }
+  .banner strong,.nav a { color:var(--accent); }
+  .nav a { margin-right:.85rem; text-decoration:none; }
+  .nav a:hover { text-decoration:underline; }
+  h1,h2,h3 { line-height:1.25; }
+  h1 { font-size:2rem; margin-top:0; }
+  h2 { margin-top:2.2rem; padding-bottom:.35rem; border-bottom:1px solid var(--border); }
+  a { color:var(--accent); }
+  table { width:100%; border-collapse:collapse; margin:1rem 0; font-size:.95rem; }
+  th,td { border:1px solid var(--border); padding:.55rem .65rem; vertical-align:top; }
+  th { background:#1c2530; }
+  img { max-width:100%; height:auto; border-radius:10px; border:1px solid var(--border); background:#0a0e12; }
+  code { background:#1c2530; padding:.1rem .35rem; border-radius:4px; font-size:.92em; }
+  pre { background:#1c2530; padding:.9rem 1rem; border-radius:10px; overflow-x:auto; border:1px solid var(--border); }
+  pre code { background:none; padding:0; }
+  pre.mermaid { background:#10161c; text-align:center; }
+  blockquote { margin:1rem 0; padding:.6rem 1rem; border-left:3px solid var(--accent); background:var(--card); color:var(--muted); }
+  hr { border:none; border-top:1px solid var(--border); margin:2rem 0; }
+</style>
+</head><body><div class="wrap">
+<div class="banner"><strong>Dokumentationsvorschau</strong> — verlinkte Markdown-Seiten als HTML.</div>
+
+<div class="nav">
+  <a href="/">README</a>
+  <a href="/docs/betrieb.html">Betrieb</a>
+  <a href="/docs/architektur.html">Architektur</a>
+  <a href="/INSTALL.html">INSTALL</a>
+  <a href="/modules/README.html">Module</a>
+  <a href="/CHANGELOG.html">CHANGELOG</a>
+  <a href="/SECURITY.html">SECURITY</a>
+  <a href="/CONTRIBUTING.html">CONTRIBUTING</a>
+</div>
+<h1 id="technische-architektur-deep-dive">Technische Architektur (Deep Dive)</h1>
+<p>Ergänzung zur <a href="/index.html">README</a> — Kapitel 3 im Detail. Alles aus dem aktuellen Code abgeleitet.</p>
+<h2 id="systemuberblick">Systemüberblick</h2>
+<pre class="mermaid">flowchart TB
+  subgraph Nutzer
+    MeshUser[&quot;Mesh-Nutzer\nApp / Windows-Client&quot;]
+    Browser[&quot;Browser\nPortal / Admin&quot;]
+    Ext[&quot;Externe Dienste\nz. B. Watchcat&quot;]
+  end
+
+  subgraph Funk
+    Nodes[&quot;Meshtastic-Nodes\nLoRa EU868&quot;]
+    GW[&quot;MQTT-Gateway\nMeshhessen&quot;]
+  end
+
+  subgraph Host[&quot;Bot-Host (typ. Raspberry Pi)&quot;]
+    MD[&quot;meshtasticd\nTCP :4403&quot;]
+    Bot[&quot;mesh_bot.py\nasyncio + Threads&quot;]
+    Flask[&quot;Flask-Portal\nstatic/portal/&quot;]
+    Data[&quot;data/ · logs/\nSQLite ACP-User&quot;]
+  end
+
+  subgraph Extern
+    NINA[&quot;warnung.bund.de\nNINA/MoWaS/Katwarn&quot;]
+    DWD[&quot;DWD WarnWetter CDN&quot;]
+    OM[&quot;Open-Meteo / DMI&quot;]
+    Map[&quot;map.meshhessen.de&quot;]
+  end
+
+  MeshUser &lt;--&gt; Nodes
+  Nodes &lt;--&gt; GW
+  GW &lt;--&gt; MD
+  Nodes &lt;-. optional SPI .-&gt; MD
+  MD &lt;--&gt; Bot
+  Bot --&gt; Flask
+  Bot &lt;--&gt; Data
+  Flask --&gt; Browser
+  Ext --&gt;|Bearer Token| Flask
+  Bot --&gt; NINA
+  Bot --&gt; DWD
+  Bot --&gt; OM
+  Bot --&gt; Map
+</pre>
+<h2 id="laufzeitpfad">Laufzeitpfad</h2>
+<ol>
+<li><code>./launch.sh mesh</code> bzw. systemd <code>mesh_bot.service</code> startet <code>mesh_bot.py</code>.</li>
+<li><code>modules/settings.py</code> liest <code>config.ini</code> (UTF-8) und Env-Overrides.</li>
+<li><code>modules/system.py</code> öffnet bis zu 9 Meshtastic-Interfaces (TCP/Serial/BLE).</li>
+<li>Empfangene Pakete laufen über Dedup (<code>packet_dedup.py</code>), Traps/Befehle, BBS, Scheduler.</li>
+<li>Bei <code>[webAdmin] enabled = True</code> startet Flask im Hintergrund (<code>admin_web.start_admin_web_background</code>).</li>
+</ol>
+<p>Es gibt <strong>keinen</strong> eigenen MQTT-Client im Bot: MQTT-Anbindung läuft über <code>meshtasticd</code> bzw. Firmware-MQTT-Modul.</p>
+<h2 id="verzeichnisstruktur-wichtigste-pfade">Verzeichnisstruktur (wichtigste Pfade)</h2>
+<table>
+<thead>
+<tr>
+<th>Pfad</th>
+<th>Rolle</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>mesh_bot.py</code></td>
+<td>Einstieg: Befehls-Dispatch, Mesh-Handler</td>
+</tr>
+<tr>
+<td><code>modules/</code></td>
+<td>Python-Module (Mesh, Web, Wetter, BBS, Tests)</td>
+</tr>
+<tr>
+<td><code>modules/admin_web.py</code></td>
+<td>Flask-App (öffentlich + <code>/admin</code> + Service-API)</td>
+</tr>
+<tr>
+<td><code>modules/system.py</code></td>
+<td>Interfaces, Senden, Telemetrie, Sysinfo</td>
+</tr>
+<tr>
+<td><code>modules/globalalert.py</code></td>
+<td>NINA/Katwarn/DWD — <code>!warning</code> / <code>!dealert</code></td>
+</tr>
+<tr>
+<td><code>static/portal/</code></td>
+<td>CSS/JS/Logos fürs Web-UI</td>
+</tr>
+<tr>
+<td><code>config.template</code> → <code>config.ini</code></td>
+<td>Laufzeitkonfiguration (nicht committen)</td>
+</tr>
+<tr>
+<td><code>data/</code></td>
+<td>Persistenz (NodeDB, BBS, News, ACP-SQLite, …)</td>
+</tr>
+<tr>
+<td><code>logs/</code></td>
+<td><code>meshbot.log</code>, <code>messages.log</code>, <code>service_api.log</code></td>
+</tr>
+<tr>
+<td><code>script/install/</code></td>
+<td>Pi-Installer, Wizard, LoRa-YAML, Host-Helper</td>
+</tr>
+<tr>
+<td><code>script/sysEnv.sh</code></td>
+<td>Host-Zeile für <code>!sysinfo</code></td>
+</tr>
+<tr>
+<td><code>docs/images/</code></td>
+<td>Screenshots für die README</td>
+</tr>
+<tr>
+<td><code>bootstrap.sh</code> / <code>install.sh</code> / <code>update.sh</code> / <code>launch.sh</code></td>
+<td>Betriebsskripte</td>
+</tr>
+</tbody>
+</table>
+<p>Vollständige Modul-Tabelle: <a href="/modules/README.html">modules/README.md</a>.</p>
+<h2 id="tech-stack">Tech-Stack</h2>
+<table>
+<thead>
+<tr>
+<th>Komponente</th>
+<th>Paket / Tool</th>
+<th>Hinweis</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Sprache</td>
+<td>Python 3.8+ (Installer: 3.13 venv)</td>
+<td></td>
+</tr>
+<tr>
+<td>Mesh-API</td>
+<td><code>meshtastic</code></td>
+<td>z. B. 2.7.x im Dev-Env</td>
+</tr>
+<tr>
+<td>Pub/Sub</td>
+<td><code>PyPubSub</code></td>
+<td>Meshtastic-Events</td>
+</tr>
+<tr>
+<td>Web</td>
+<td><code>flask</code> ≥ 3.1.3, <code>flask-login</code>, <code>Flask-Limiter</code></td>
+<td>Portal + Admin</td>
+</tr>
+<tr>
+<td>HTTP/Geo</td>
+<td><code>requests</code>, <code>beautifulsoup4</code>, <code>geopy</code>, <code>maidenhead</code></td>
+<td>Wetter, NINA, Orte</td>
+</tr>
+<tr>
+<td>Astronomie</td>
+<td><code>ephem</code></td>
+<td>Sonne/Mond/<code>!howtall</code></td>
+</tr>
+<tr>
+<td>Scheduler</td>
+<td><code>schedule</code></td>
+<td>Intervall-Jobs</td>
+</tr>
+<tr>
+<td>Radio-Daemon</td>
+<td><code>meshtasticd</code></td>
+<td>OBS Debian, TCP 4403</td>
+</tr>
+<tr>
+<td>ACP-User</td>
+<td>SQLite</td>
+<td><code>data/web_admin_users.db</code></td>
+</tr>
+<tr>
+<td>Container</td>
+<td>Docker / Compose</td>
+<td>optional, siehe <code>Dockerfile</code></td>
+</tr>
+</tbody>
+</table>
+<p>Abhängigkeiten: <a href="../requirements.txt"><code>requirements.txt</code></a>. Pinning erfolgt über die installierte Umgebung, nicht über Lockfile.</p>
+<h2 id="offentliche-admin-http-routen-auswahl">Öffentliche &amp; Admin-HTTP-Routen (Auswahl)</h2>
+<table>
+<thead>
+<tr>
+<th>Methode / Pfad</th>
+<th>Zweck</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>GET /</code></td>
+<td>Statistik-Dashboard</td>
+</tr>
+<tr>
+<td><code>GET /befehle</code></td>
+<td>Befehlshilfe</td>
+</tr>
+<tr>
+<td><code>GET/POST /mein-blitzwatch</code></td>
+<td>Blitzwatch per DM-Code</td>
+</tr>
+<tr>
+<td><code>GET /faq</code>, <code>POST /faq/pki-check</code></td>
+<td>FAQ / PKI</td>
+</tr>
+<tr>
+<td><code>GET /bbs</code>, <code>/nodedb</code>, <code>/impressum</code>, <code>/datenschutz</code></td>
+<td>Öffentliche Seiten</td>
+</tr>
+<tr>
+<td><code>GET/POST /admin</code></td>
+<td>ACP-Login / Übersicht</td>
+</tr>
+<tr>
+<td><code>GET /dm</code>, <code>/group-dm</code>, <code>/node-settings</code>, …</td>
+<td>Admin-Tabs</td>
+</tr>
+<tr>
+<td><code>GET /api/public/dashboard-live</code></td>
+<td>Live-Metriken Dashboard</td>
+</tr>
+<tr>
+<td><code>POST /api/v1/dm</code></td>
+<td>Service-API: Text-DM</td>
+</tr>
+<tr>
+<td><code>GET /api/v1/whoami</code></td>
+<td>Service-API: Bot-Node-IDs</td>
+</tr>
+</tbody>
+</table>
+<p>Auth Service-API: <code>Authorization: Bearer &lt;token&gt;</code> oder <code>X-Api-Token</code>. Rate-Limit 30/min. Token-Hash in Config; Klartext nur einmal im Admin oder via <code>HESSENBOT_API_TOKEN</code>.</p>
+<h2 id="daten-persistenz">Daten &amp; Persistenz</h2>
+<table>
+<thead>
+<tr>
+<th>Ablage</th>
+<th>Inhalt</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>data/</code> Pickles/Dateien</td>
+<td>BBS, Group-DM, Blitzwatch-Prefs, NodeDB-Snapshots, News/MOTD</td>
+</tr>
+<tr>
+<td><code>data/web_admin_users.db</code></td>
+<td>ACP-Benutzer, Rollen, Rechte-Overrides</td>
+</tr>
+<tr>
+<td><code>logs/meshbot.log</code></td>
+<td>Bot-Log inkl. Befehle</td>
+</tr>
+<tr>
+<td><code>logs/messages.log</code></td>
+<td>Mesh-Nachrichten (Dashboard)</td>
+</tr>
+<tr>
+<td><code>logs/service_api.log</code></td>
+<td>API-Audit</td>
+</tr>
+<tr>
+<td>Node-Firmware</td>
+<td>Kanäle, LoRa, Schlüssel — über Admin Node Settings</td>
+</tr>
+</tbody>
+</table>
+<h2 id="externe-warn-wetterquellen">Externe Warn-/Wetterquellen</h2>
+<table>
+<thead>
+<tr>
+<th>Quelle</th>
+<th>Nutzung</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>https://warnung.bund.de/api31</code></td>
+<td>NINA-Dashboard je Kreis-ARS (MoWaS, Katwarn, BIWAPP, LHP, …)</td>
+</tr>
+<tr>
+<td>DWD WarnWetter CDN (+ Fallback JSONP)</td>
+<td>Wetterwarnungen, wenn NINA sie weglässt</td>
+</tr>
+<tr>
+<td>Open-Meteo</td>
+<td><code>!wx</code>, UV, Regen, Blitz-Vorhersage</td>
+</tr>
+<tr>
+<td>DMI / optional Blitzortung</td>
+<td>Live-Blitze (<code>!blitz</code>, Blitzwatch)</td>
+</tr>
+<tr>
+<td><code>map.meshhessen.de/nodes.json</code></td>
+<td>Positions-/Leaderboard-Anreicherung</td>
+</tr>
+</tbody>
+</table>
+<h2 id="mesh-kommunikation">Mesh-Kommunikation</h2>
+<ul>
+<li>Befehle im Kanal typisch mit <code>!</code> (<code>cmdBang</code>); per DM oft ohne <code>!</code>, wenn erstes Wort.</li>
+<li>Antworten werden in ~160-Zeichen-Chunks gesendet (<code>splitDelay</code>).</li>
+<li>DM-Zustellung: optional <code>wantAckOnDm</code>; BBS-DM mit Lesebestätigung und Mesh-ACK-Tracking.</li>
+<li>Traceroute: globale Warteschlange, Ergebnis per DM.</li>
+</ul></div>
+<script type="module">
+import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
+mermaid.initialize({ startOnLoad: true, theme: "dark" });
+</script></body></html>

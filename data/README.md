@@ -1,3 +1,7 @@
-database admin tool is in [./etc/db_admin.py](../etc/db_admin.py)
-this folder is populated with install.sh
-to manually populate ` cp etc/data/* data/. `
+This folder is populated by `install.sh` (and the Pi wizard).
+
+To manually seed templates:
+
+```sh
+cp etc/data/* data/.
+```

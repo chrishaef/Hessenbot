@@ -1,26 +1,62 @@
+# Dependabot: weekly updates for Actions, pip, and Docker.
+# Labels omitted — repo has no `dependencies` label; Dependabot cannot create labels without write access.
 version: 2
 updates:
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
       interval: "weekly"
+      day: "monday"
+      timezone: "Europe/Berlin"
+    open-pull-requests-limit: 10
     assignees:
       - "chrishaef"
-    labels:
-      - "dependencies"
+    commit-message:
+      prefix: "deps"
+    groups:
+      # Bundle non-breaking Action bumps into one PR; majors stay separate for review.
+      github-actions-minor:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
+
   - package-ecosystem: "pip"
     directory: "/"
     schedule:
       interval: "weekly"
+      day: "monday"
+      timezone: "Europe/Berlin"
+    open-pull-requests-limit: 10
     assignees:
       - "chrishaef"
-    labels:
-      - "dependencies"
+    commit-message:
+      prefix: "deps"
+    groups:
+      # Bundle minor/patch Python deps; majors (e.g. Flask-Limiter) stay individual PRs.
+      pip-minor:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
+
   - package-ecosystem: "docker"
     directory: "/"
     schedule:
       interval: "weekly"
+      day: "monday"
+      timezone: "Europe/Berlin"
+    open-pull-requests-limit: 5
     assignees:
       - "chrishaef"
-    labels:
-      - "dependencies"
+    commit-message:
+      prefix: "deps"
+    ignore:
+      # Dockerfile uses python:3.14-slim; meshtastic requires Python <3.15.
+      # Ignore major/minor base bumps (e.g. 3.14 → 3.15); allow 3.14.x patch/digest updates.
+      - dependency-name: "python"
+        update-types:
+          - "version-update:semver-major"
+          - "version-update:semver-minor"

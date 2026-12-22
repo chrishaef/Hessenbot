@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="de"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>CONTRIBUTING.md</title>
+<style>
+  :root { --bg:#0f1419; --fg:#e7ecf1; --muted:#9aa7b5; --card:#171e26; --accent:#3dd68c; --border:#2a3540; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family:"Segoe UI",system-ui,sans-serif; background:var(--bg); color:var(--fg); line-height:1.55; }
+  .wrap { max-width:980px; margin:0 auto; padding:1.5rem 1.25rem 4rem; }
+  .banner,.nav { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:.85rem 1rem; margin-bottom:1rem; color:var(--muted); font-size:.95rem; }
+  .banner strong,.nav a { color:var(--accent); }
+  .nav a { margin-right:.85rem; text-decoration:none; }
+  .nav a:hover { text-decoration:underline; }
+  h1,h2,h3 { line-height:1.25; }
+  h1 { font-size:2rem; margin-top:0; }
+  h2 { margin-top:2.2rem; padding-bottom:.35rem; border-bottom:1px solid var(--border); }
+  a { color:var(--accent); }
+  table { width:100%; border-collapse:collapse; margin:1rem 0; font-size:.95rem; }
+  th,td { border:1px solid var(--border); padding:.55rem .65rem; vertical-align:top; }
+  th { background:#1c2530; }
+  img { max-width:100%; height:auto; border-radius:10px; border:1px solid var(--border); background:#0a0e12; }
+  code { background:#1c2530; padding:.1rem .35rem; border-radius:4px; font-size:.92em; }
+  pre { background:#1c2530; padding:.9rem 1rem; border-radius:10px; overflow-x:auto; border:1px solid var(--border); }
+  pre code { background:none; padding:0; }
+  pre.mermaid { background:#10161c; text-align:center; }
+  blockquote { margin:1rem 0; padding:.6rem 1rem; border-left:3px solid var(--accent); background:var(--card); color:var(--muted); }
+  hr { border:none; border-top:1px solid var(--border); margin:2rem 0; }
+</style>
+</head><body><div class="wrap">
+<div class="banner"><strong>Dokumentationsvorschau</strong> — verlinkte Markdown-Seiten als HTML.</div>
+
+<div class="nav">
+  <a href="/">README</a>
+  <a href="/docs/betrieb.html">Betrieb</a>
+  <a href="/docs/architektur.html">Architektur</a>
+  <a href="/INSTALL.html">INSTALL</a>
+  <a href="/modules/README.html">Module</a>
+  <a href="/CHANGELOG.html">CHANGELOG</a>
+  <a href="/SECURITY.html">SECURITY</a>
+  <a href="/CONTRIBUTING.html">CONTRIBUTING</a>
+</div>
+<h1 id="contributing-to-hessenbot">Contributing to Hessenbot</h1>
+<p>Thanks for helping improve Hessenbot (Meshhessen Meshtastic bot).</p>
+<h2 id="how-we-work">How we work</h2>
+<ul>
+<li>Development is <strong>rolling</strong> on <code>main</code> — small, focused pull requests are preferred.</li>
+<li>This project is a fork of <a href="https://github.com/SpudGunMan/meshing-around">SpudGunMan/meshing-around</a>; Meshhessen / DE-EU behaviour lives mainly under <code>modules/</code> and the Flask portal.</li>
+</ul>
+<h2 id="before-you-start">Before you start</h2>
+<ol>
+<li>Read <a href="/index.html">README.md</a> and <a href="/INSTALL.html">INSTALL.md</a>.</li>
+<li>Copy <code>config.template</code> → <code>config.ini</code> (UTF-8). <strong>Never commit</strong> <code>config.ini</code>, passwords, API keys, or private data.</li>
+<li>See <a href="/modules/README.html">modules/README.md</a> for module layout.</li>
+</ol>
+<h2 id="development-setup">Development setup</h2>
+<pre><code class="language-sh">git clone https://github.com/chrishaef/Hessenbot.git
+cd Hessenbot
+python3 -m venv .venv
+source .venv/bin/activate   # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+cp config.template config.ini
+</code></pre>
+<p>Run relevant tests:</p>
+<pre><code class="language-sh">python3 -m pytest modules/test_blitzwatch.py modules/test_location_args.py -q
+python3 modules/test_bot.py
+</code></pre>
+<p>On GitHub, the <strong>Tests</strong> workflow runs the pytest suite automatically on every push/PR to <code>main</code> (see <code>.github/workflows/tests.yml</code>).</p>
+<h2 id="pull-requests">Pull requests</h2>
+<ol>
+<li>Fork the repo and create a branch from <code>main</code>.</li>
+<li>Keep changes scoped (one topic per PR).</li>
+<li>Match existing code style (German UI strings where the portal already uses German).</li>
+<li>Update docs (<code>README.md</code>, <code>config.template</code>, tooltips) when behaviour or config keys change.</li>
+<li>Open a PR against <code>chrishaef/Hessenbot</code> <code>main</code> with a short summary and how you tested.</li>
+</ol>
+<h2 id="reporting-bugs-ideas">Reporting bugs / ideas</h2>
+<ul>
+<li>Use GitHub Issues (bug / feature templates if available).</li>
+<li>For <strong>security</strong> issues, see <a href="/SECURITY.html">SECURITY.md</a> — do not post exploits publicly.</li>
+</ul>
+<h2 id="code-of-conduct">Code of conduct</h2>
+<p>Please follow <a href="CODE_OF_CONDUCT.md">CODE_OF_CONDUCT.md</a>.</p></div>
+<script type="module">
+import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
+mermaid.initialize({ startOnLoad: true, theme: "dark" });
+</script></body></html>
