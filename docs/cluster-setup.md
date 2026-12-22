@@ -1,6 +1,6 @@
 # Hessenbot-Cluster einrichten
 
-Diese Anleitung beschreibt, wie ein Master und ein oder mehrere Slaves des Hessenbot aufgesetzt werden. Sie gilt für den Branch `clusterbot`. Hardware und Funkgerät-Einstellungen stehen in [cluster-hardware.md](cluster-hardware.md).
+Diese Anleitung beschreibt, wie ein Master und ein oder mehrere Slaves des Hessenbot aufgesetzt werden. Sie gilt für den Branch `clusterbot`. Wozu der Cluster dient und wie er arbeitet, steht in [cluster-konzept.md](cluster-konzept.md), Hardware und Funkgerät-Einstellungen in [cluster-hardware.md](cluster-hardware.md).
 
 ## 1. Was der Cluster kann
 
@@ -50,12 +50,15 @@ Das Lagebild zeigt, was der eigene Bot empfängt: jedes Paket mit Signalstärke 
 
 Alle Standorte halten dieselben Warteschlangen und Einstellungen. Damit nichts doppelt gesendet wird, handelt immer nur ein Bot:
 
-- Im Normalbetrieb der Master. Er stellt BBS-DMs und Group-DMs zu, übernimmt Wiederholungen und das Ablaufen von DMs mit Lesebestätigung und sendet die Blitzwatch-Alarme. Slaves nehmen DMs an und reichen sie weiter.
+- Im Normalbetrieb der Master. Er stellt BBS-DMs und Group-DMs zu, übernimmt Wiederholungen und das Ablaufen von DMs mit Lesebestätigung, sendet die Blitzwatch-Alarme und beantwortet Befehle in den Kanälen. Slaves nehmen DMs an und reichen sie weiter; Befehle in Kanälen übergehen sie.
 - Im Standalone-Modus der Slave. Kommt der Master zurück, übernimmt er den Stand der Slaves und sendet bereits Zugestelltes nicht noch einmal. Die Blitzwatch-Wartezeit nach einem Alarm gilt über den Wechsel hinweg.
 
-Zwei Folgen dieser Regel:
+Eine DM, die ein Nutzer direkt an einen Slave schickt, beantwortet dieser Slave immer selbst.
+
+Folgen dieser Regel:
 
 - Der Master muss den Empfänger erreichen, über Funk oder über MQTT. Eine DM an einen Node, den nur ein Slave per Funk hört, wird im Normalbetrieb nicht zugestellt.
+- Der Master muss die Kanäle hören, in denen Befehle gestellt werden. Einen Befehl in einem Kanal, den nur ein Slave per Funk hört, beantwortet im Normalbetrieb niemand.
 - Fällt der Master aus, erreichen sich auch die Slaves nicht mehr, weil die Replikation über ihn läuft. Hören mehrere Slaves denselben Empfänger, kann jeder von ihnen zustellen.
 
 ### DMs an den Master bei einem Ausfall
@@ -98,8 +101,8 @@ Für den Weg über den Broker muss dieser von den Slave-Standorten aus erreichba
 
 ### Was nicht geht
 
-- **Antworten im Kanal.** Master und Slaves antworten unabhängig voneinander. Hören mehrere Bots denselben Befehl in einem Kanal, antwortet jeder von ihnen.
 - **Gemeinsames Lagebild.** Bewusst nicht Teil des Clusters, siehe oben.
+- **Eigene Aussendungen je Standort.** Zeitgesteuerte Aussendungen wie MOTD, News und Warnmeldungen richten sich nach der `config.ini` des Standorts. Sie laufen an jedem Standort, an dem sie eingeschaltet sind.
 
 Geprüft wurden Datenabgleich, Zustellregel und Schlüsselübergabe mit einem Master, zwei Slaves und drei CouchDB-3.3-Containern. Die Entschlüsselung ist gegen den Testvektor aus den Tests der Firmware geprüft. Das Lesen der Trace-Datei ist mit nachgebildeten Zeilen im Format der Firmware getestet. Heartbeat und Cluster-Seite laufen in automatischen Tests. Nicht geprüft ist alles, was ein echtes Funkgerät braucht: der vollständige Compose-Stack, das Auslesen des Schlüssels aus dem Funkgerät und die Übernahme einer DM aus der Trace-Datei eines echten `meshtasticd` oder über einen echten Broker.
 
@@ -115,12 +118,16 @@ Standort Master                          Standort Slave
 └──────────────────────────┘             └──────────────────────────┘
 ```
 
-Es gibt zwei Netzwerkverbindungen, beide laufen unverschlüsselt über HTTP:
+Zwischen den Standorten gibt es zwei direkte Verbindungen, beide laufen unverschlüsselt über HTTP:
 
 | Von | Nach | Port | Zweck |
 |---|---|---|---|
 | Slave-Bot | Master, Web-Admin | 8421 | Heartbeat alle 30 Sekunden |
 | Master-CouchDB | Slave-CouchDB | 5984 | Replikation in beide Richtungen |
+
+Dazu kommt ein zweiter Heartbeat über den MQTT-Broker: Der Master meldet sich alle 30 Sekunden auf einem eigenen Topic, signiert mit dem Cluster-Token. Ein Slave übernimmt erst, wenn beide Heartbeats ausbleiben. Fällt nur die direkte Verbindung aus, etwa das VPN, läuft der Master weiter und der Slave bleibt im Normalbetrieb. Der Datenabgleich ruht in dieser Zeit und holt danach auf.
+
+Für den zweiten Heartbeat muss an Master und Slaves der MQTT-Mithörer eingeschaltet sein (`[mqttListener]` in `config.ini`), und das verwendete Konto muss am Broker auf `<Root-Topic>/hessenbot/cluster` senden und lesen dürfen. Ohne das gilt nur der direkte Heartbeat.
 
 Der Master baut die Replikation auf, nicht der Slave. Der Master muss deshalb die CouchDB jedes Slaves erreichen können. Ein Slave hinter einem Heimrouter braucht dafür ein VPN.
 
@@ -267,6 +274,13 @@ Cluster: heartbeat started — interval=30s threshold=3
 
 Solange der Master erreichbar ist, bleibt das Log danach ruhig. Meldungen wie `Cluster: master nicht erreichbar (1/3)` zeigen ein Problem mit Adresse, Port oder Token.
 
+An Master und Slaves den MQTT-Mithörer einschalten, damit der zweite Heartbeat läuft (Abschnitt 2):
+
+```ini
+[mqttListener]
+enabled = True
+```
+
 ## 7. Slave am Master eintragen und Replikation starten
 
 1. Im Web-Admin des Masters als Administrator anmelden.
@@ -400,11 +414,11 @@ Cluster: master nicht erreichbar (3/3)
 Cluster: mode change normal → standalone_active
 ```
 
-Das dauert anderthalb bis zwei Minuten. Im Ansage-Kanal sendet der Slave:
+Das dauert anderthalb bis zwei Minuten. Wird statt des Bots nur die Verbindung zwischen den Standorten getrennt, bleibt der Wechsel aus, solange der Heartbeat über MQTT ankommt; im Log steht dann `Master per HTTP nicht erreichbar, sein Heartbeat kommt aber über MQTT — keine Übernahme`. Im Ansage-Kanal sendet der Slave:
 
 > 📡 Hessenbot FFM läuft im Standalone-Modus (Master nicht erreichbar). Ich beantworte Anfragen stellvertretend.
 
-Ab jetzt stellt der Slave wartende BBS-DMs selbst zu.
+Ab jetzt stellt der Slave wartende DMs selbst zu, sendet Blitzwatch-Alarme und beantwortet Befehle in den Kanälen.
 
 Master wieder starten:
 
@@ -450,6 +464,8 @@ Auf Slaves entsprechend mit `docker-compose.slave.yml` und `.env.slave`. Alle St
 |---|---|---|
 | Slave meldet dauerhaft `master nicht erreichbar` | Adresse, Port oder Token falsch. Ein falsches Token sieht im Log genauso aus wie ein Ausfall. | Den `curl`-Aufruf aus Abschnitt 5 vom Slave-Rechner ausführen. Antwort 401 heißt falsches Token. |
 | Slave meldet `MQTT ausgefallen` | Der Master-Bot hat keine Verbindung zu seinem Funkgerät oder zu seinem MQTT-Broker. | Funkgerät, `[interface]` und `[mqttListener]` am Master prüfen. |
+| Slave übernimmt, obwohl nur das VPN ausgefallen ist | Der zweite Heartbeat über MQTT kommt nicht an | `[mqttListener]` an Master und Slave prüfen; am Broker das Topic `<Root-Topic>/hessenbot/cluster` für das Konto freigeben; das Token muss an beiden Standorten gleich sein |
+| Slave antwortet nicht auf Befehle im Kanal | Im Normalbetrieb antwortet nur der Master | Abschnitt 1, „Wer zustellt und alarmiert“ |
 | `curl` auf `/cluster/ping` bekommt keine Verbindung | Web-Admin am Master aus, falscher Port oder kein Passwort gesetzt | `[webAdmin]` in `config.ini` und `HESSENBOT_WEB_PASSWORD` prüfen, Log nach `Web admin:` durchsuchen |
 | `ClusterStore: CouchDB not reachable` | CouchDB-Container läuft nicht oder Passwort passt nicht | `docker compose … ps` und `COUCHDB_PASS` prüfen |
 | `ClusterStore: … sync failed` | Der Bot erreicht seine CouchDB nicht oder ein lokaler Datenbestand ist nicht lesbar. Die Meldung erscheint einmal je Fehler, nicht jede Minute. | Text der Meldung lesen, CouchDB-Container prüfen |
@@ -500,6 +516,7 @@ Auf Slaves entsprechend mit `docker-compose.slave.yml` und `.env.slave`. Alle St
 | `HESSENBOT_SERVICE_CHECK_TTL` | Slave | `60` | Sekunden, für die der Dienststatus der Cluster-Seite zwischengespeichert wird |
 | `HESSENBOT_MQTT_CHECK` | Slave | `false` | zusätzliche Prüfung des MQTT-Brokers |
 | `HESSENBOT_MQTT_BROKER_URL` | Slave | leer | Adresse des Brokers für diese Prüfung |
+| `HESSENBOT_MQTT_HEARTBEAT_TOPIC` | beide | `{root}/hessenbot/cluster` | Topic für den zweiten Heartbeat. `{root}` steht für das Root-Topic des Mesh. An allen Standorten gleich. |
 | `HESSENBOT_RADIO_TRACE_FILE` | Slave | leer | Trace-Datei von `meshtasticd`, aus Sicht des Bots. Leer = dieser Empfangsweg ist aus. |
 | `RADIO_TRACE_DIR` | Slave | `./data/radio-trace` | Verzeichnis der Trace-Datei auf dem Pi; wird als `/radio-trace` in den Container eingebunden |
 | `HESSENBOT_WEB_PASSWORD` | beide | leer | Passwort des Web-Admin, hat Vorrang vor `config.ini` |
