@@ -547,6 +547,142 @@ class MasterDmTakeoverTests(unittest.TestCase):
         boom.assert_called_once()
 
 
+class MqttHeartbeatTests(unittest.TestCase):
+    """Zweiter Heartbeat-Weg: Der Master meldet sich signiert über MQTT."""
+
+    def setUp(self):
+        self._saved = (cluster.config, cluster.mode, dict(cluster._mqtt_heartbeat),
+                       cluster._master_via_mqtt_only)
+        cluster._mqtt_heartbeat.update(at=0.0, ts=0.0, link_ok=True)
+        cluster._master_via_mqtt_only = False
+        self.listener = types.ModuleType("modules.mqtt_listener")
+        self.listener.root_topic = lambda: "msh/EU_868"
+        self.listener.status = lambda: {"enabled": True, "running": True, "connected": True}
+        self.published = []
+        self.listener.publish = lambda topic, payload: self.published.append((topic, payload)) or True
+        patcher = mock.patch.dict(sys.modules, {
+            "modules.mqtt_listener": self.listener,
+            "modules.system": _fake_system(_iface(node_num=MASTER_ID)),
+        })
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def tearDown(self):
+        cluster.config, cluster.mode, saved, cluster._master_via_mqtt_only = self._saved
+        cluster._mqtt_heartbeat.update(saved)
+
+    def _master(self, token="geheimes-token"):
+        cluster.config = cluster.ClusterConfig(
+            role=cluster.ClusterRole.MASTER, api_token=token, node_name="Master"
+        )
+
+    def _slave(self, token="geheimes-token", master_id=MASTER_ID):
+        cluster.config = cluster.ClusterConfig(
+            role=cluster.ClusterRole.SLAVE, api_token=token, master_node_id=master_id,
+            heartbeat_interval=30,
+        )
+
+    def _heartbeat(self, now=1000.0, token="geheimes-token"):
+        self._master(token)
+        return cluster.build_mqtt_heartbeat(now)
+
+    def test_master_publishes_on_its_own_topic(self):
+        self._master()
+        self.assertTrue(cluster.publish_mqtt_heartbeat())
+        topic, payload = self.published[0]
+        self.assertEqual(topic, "msh/EU_868/hessenbot/cluster")
+        # Nicht unter den Mesh-Topics, die Funkgeräte abonnieren
+        self.assertNotIn("/2/e/", topic)
+        import json
+
+        msg = json.loads(payload)
+        self.assertEqual(msg["node"], f"!{MASTER_ID:08x}")
+        self.assertIs(msg["link_ok"], True)
+
+    def test_nothing_is_published_without_token_or_connection(self):
+        self._master(token="")
+        self.assertFalse(cluster.publish_mqtt_heartbeat())
+        self._master()
+        self.listener.root_topic = lambda: ""          # Mithörer läuft nicht
+        self.assertFalse(cluster.publish_mqtt_heartbeat())
+        self.assertEqual(self.published, [])
+
+    def test_slave_accepts_only_a_fresh_heartbeat_signed_with_the_cluster_token(self):
+        import json
+
+        good = self._heartbeat(now=1000.0)
+        self._slave()
+        self.assertTrue(cluster.accept_mqtt_heartbeat(good, now=1001.0))
+        self.assertFalse(cluster.accept_mqtt_heartbeat(good, now=1002.0))       # Wiederholung
+        forged = json.loads(self._heartbeat(now=1010.0))
+        forged["link_ok"] = not forged["link_ok"]                               # verändert
+        self._slave()
+        self.assertFalse(cluster.accept_mqtt_heartbeat(json.dumps(forged).encode(), now=1011.0))
+        other = self._heartbeat(now=1020.0, token="anderes-token")
+        self._slave()
+        self.assertFalse(cluster.accept_mqtt_heartbeat(other, now=1021.0))
+        old = self._heartbeat(now=1030.0)
+        self._slave()
+        self.assertFalse(cluster.accept_mqtt_heartbeat(old, now=1030.0 + 301))  # zu alt
+        self.assertFalse(cluster.accept_mqtt_heartbeat(b"kein json", now=1031.0))
+        late = self._heartbeat(now=1040.0)
+        self._slave(master_id=MASTER_ID + 1)                                    # fremder Master
+        self.assertFalse(cluster.accept_mqtt_heartbeat(late, now=1041.0))
+
+    def test_heartbeat_goes_stale_after_two_and_a_half_intervals(self):
+        payload = self._heartbeat(now=1000.0)
+        self._slave()
+        self.assertIsNone(cluster.mqtt_heartbeat_fresh(now=1000.0))
+        cluster.accept_mqtt_heartbeat(payload, now=1000.0)
+        self.assertIs(cluster.mqtt_heartbeat_fresh(now=1000.0 + 74), True)
+        self.assertIsNone(cluster.mqtt_heartbeat_fresh(now=1000.0 + 76))
+
+    def test_no_takeover_while_the_master_is_still_heard_over_mqtt(self):
+        now = time.time()
+        payload = self._heartbeat(now=now)
+        self._slave()
+        with mock.patch.object(cluster.requests, "get", side_effect=OSError("VPN weg")):
+            self.assertEqual(cluster._ping_master(), (False, True))             # ohne MQTT: Ausfall
+            self.assertTrue(cluster.handle_mqtt_message("msh/EU_868/hessenbot/cluster", payload) is False)
+            with self.assertLogs(cluster.logger, level="WARNING") as logs:
+                self.assertEqual(cluster._ping_master(), (True, True))
+            self.assertIn("keine Übernahme", logs.output[0])
+            # Meldet der Master seine Funkanbindung als gestört, zählt das als Ausfall
+            cluster._mqtt_heartbeat["link_ok"] = False
+            self.assertEqual(cluster._ping_master(), (True, False))
+
+    def test_heartbeat_on_other_topics_is_ignored(self):
+        payload = self._heartbeat(now=time.time())
+        self._slave()
+        cluster.handle_mqtt_message("msh/EU_868/2/e/LongFast/!aa", payload)
+        self.assertIsNone(cluster.mqtt_heartbeat_fresh())
+
+    def test_listener_subscribes_extra_topics_and_publishes_only_when_connected(self):
+        import importlib
+
+        with mock.patch.dict(sys.modules):
+            sys.modules.pop("modules.mqtt_listener", None)
+            real = importlib.import_module("modules.mqtt_listener")
+            listener = real.MqttTracerouteListener({"root": "msh/EU_868", "host": "h", "port": 1883})
+            client = mock.Mock()
+            with mock.patch.object(real, "extra_topics", ["{root}/hessenbot/cluster"]):
+                listener._on_connect(client, None, None, 0)
+            topics = [call.args[0] for call in client.subscribe.call_args_list]
+            self.assertEqual(topics, ["msh/EU_868/2/e/#", "msh/EU_868/hessenbot/cluster"])
+            listener._client = client
+            with mock.patch.object(real, "_listener", listener):
+                self.assertEqual(real.root_topic(), "msh/EU_868")
+                self.assertTrue(real.publish("msh/EU_868/hessenbot/cluster", b"x"))
+                client.publish.assert_called_once_with(
+                    "msh/EU_868/hessenbot/cluster", b"x", qos=0, retain=False
+                )
+                listener.stats["connected"] = False
+                self.assertFalse(real.publish("t", b"x"))
+            with mock.patch.object(real, "_listener", None):
+                self.assertEqual(real.root_topic(), "")
+                self.assertFalse(real.publish("t", b"x"))
+
+
 class MasterKeyTransferTests(unittest.TestCase):
     def setUp(self):
         self._saved = (cluster.config, cluster.mode)

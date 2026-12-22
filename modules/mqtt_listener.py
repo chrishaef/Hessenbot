@@ -32,6 +32,9 @@ from modules.log import logger
 # Weitere Abnehmer jeder MQTT-Nachricht: Funktionen (topic, payload). Der
 # Cluster hängt sich hier ein, um DMs an den Master zu lesen.
 message_hooks: List[Any] = []
+# Zusätzliche Abos neben dem Mesh-Verkehr; "{root}" wird durch das Root-Topic
+# ersetzt. Der Cluster hört hier den Heartbeat des Masters.
+extra_topics: List[str] = []
 
 TRACEROUTE_PORTNUM = 70
 BROADCAST_NUM = 0xFFFFFFFF
@@ -515,6 +518,11 @@ class MqttTracerouteListener:
             return
         topic = f"{self.cfg['root']}/2/e/#"
         client.subscribe(topic, qos=0)
+        for extra in list(extra_topics):
+            try:
+                client.subscribe(extra.format(root=self.cfg["root"]), qos=0)
+            except Exception as e:
+                logger.debug(f"MQTT-Mithörer: Zusatz-Abo {extra} fehlgeschlagen: {e}")
         self.stats["connected"] = True
         self.stats["connected_ts"] = time.time()
         self.stats["last_error"] = ""
@@ -587,6 +595,31 @@ class MqttTracerouteListener:
             client.disconnect()
         except Exception:
             pass
+
+
+def root_topic() -> str:
+    """Root-Topic der laufenden Verbindung, sonst leer."""
+    listener = _listener
+    return str(listener.cfg.get("root") or "") if listener is not None else ""
+
+
+def publish(topic: str, payload: bytes) -> bool:
+    """Eine Nachricht über die Verbindung des Mithörers senden.
+
+    Für Meldungen des Bots selbst (Cluster-Heartbeat) auf einem eigenen
+    Topic — nie in die Mesh-Topics, die Funkgeräte abonnieren. False, wenn
+    keine Verbindung steht.
+    """
+    listener = _listener
+    client = getattr(listener, "_client", None)
+    if client is None or not listener.stats.get("connected"):
+        return False
+    try:
+        client.publish(topic, payload, qos=0, retain=False)
+        return True
+    except Exception as e:
+        logger.debug(f"MQTT-Mithörer: Senden auf {topic} fehlgeschlagen: {e}")
+        return False
 
 
 def start_from_settings(settings: Any = None) -> Optional[MqttTracerouteListener]:

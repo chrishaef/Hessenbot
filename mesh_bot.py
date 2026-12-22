@@ -1963,7 +1963,16 @@ def onReceive(packet, interface):
                     and message_string.strip().lower() == "test"
                     and str(int(channel_number)) in _ct_channels
                 )
-                if _bare_test and str(message_from_id) in my_settings.bbs_ban_list:
+                # Cluster: Befehle im Kanal beantwortet im Normalbetrieb nur der
+                # Master; ein Slave erst im Standalone-Modus. DMs an den Slave
+                # selbst sind davon nicht betroffen.
+                _cluster_standby = my_settings.cluster_enabled and not _cluster.is_acting_node()
+                if _cluster_standby and (_bare_test or messageTrap(message_string, require_bang=True)):
+                    logger.debug(
+                        f"Cluster: Kanalbefehl von {get_name_from_number(message_from_id, 'short', rxNode)} "
+                        f"übergangen — im Normalbetrieb antwortet der Master"
+                    )
+                elif _bare_test and str(message_from_id) in my_settings.bbs_ban_list:
                     logger.debug(f"System: Ignoring channel test from banned node: {get_name_from_number(message_from_id, 'short', rxNode)}")
                 elif _bare_test:
                     logger.info(f"Device:{rxNode} {format_channel_log(channel_number, rxNode)} " + CustomFormatter.green + "ReceivedChannel: " + CustomFormatter.white + f"{message_log_string} " + CustomFormatter.purple +\

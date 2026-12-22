@@ -34,6 +34,8 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import hmac
+import json
 import os
 import sys
 import threading
@@ -113,6 +115,10 @@ class ClusterConfig:
     # DMs to the master from it, see cluster_trace.py
     radio_trace_file: str = ""
 
+    # Second heartbeat channel: the master also announces itself on MQTT.
+    # "{root}" is the mesh root topic of the bot's MQTT connection.
+    mqtt_heartbeat_topic: str = "{root}/hessenbot/cluster"
+
     @classmethod
     def from_env(cls) -> "ClusterConfig":
         cfg = cls()
@@ -155,6 +161,10 @@ class ClusterConfig:
             "HESSENBOT_MQTT_CHECK", "false"
         ).lower() in ("1", "true", "yes")
         cfg.radio_trace_file = os.environ.get("HESSENBOT_RADIO_TRACE_FILE", "").strip()
+        cfg.mqtt_heartbeat_topic = (
+            os.environ.get("HESSENBOT_MQTT_HEARTBEAT_TOPIC", "").strip()
+            or cfg.mqtt_heartbeat_topic
+        )
         return cfg
 
     @property
@@ -188,6 +198,9 @@ _send_fn: Optional[Callable] = None              # injected from mesh_bot
 _master_dm_fn: Optional[Callable] = None         # injected from mesh_bot
 _seen_master_dms: "OrderedDict[tuple, float]" = OrderedDict()
 _seen_master_dms_lock = threading.Lock()
+# Slave: last valid heartbeat of the master received over MQTT
+_mqtt_heartbeat: Dict[str, Any] = {"at": 0.0, "ts": 0.0, "link_ok": True}
+_master_via_mqtt_only = False
 _slave_registry: Dict[str, Dict] = {}            # master side: node_id → info
 _lock = threading.Lock()
 
@@ -289,6 +302,7 @@ def init(
 
     if config.role == ClusterRole.MASTER:
         _load_slave_registry()
+        _start_mqtt_heartbeat()
 
     _start_key_announce()
 
@@ -338,13 +352,108 @@ def _heartbeat_loop() -> None:
                 _switch_mode(ClusterMode.STANDALONE_ACTIVE)
 
 
+# ---------------------------------------------------------------------------
+# Heartbeat over MQTT — second channel next to the HTTP ping
+# ---------------------------------------------------------------------------
+# The HTTP ping runs over the link between the sites (VPN). When only that
+# link breaks, the master is still alive and acting. So the master also
+# announces itself on the MQTT broker; a slave that still hears it there
+# does not take over. The message is signed with the cluster token.
+
+def _mqtt_heartbeat_topic() -> str:
+    listener = sys.modules.get("modules.mqtt_listener")
+    root_fn = getattr(listener, "root_topic", None)
+    root = root_fn() if callable(root_fn) else ""
+    topic = config.mqtt_heartbeat_topic
+    if "{root}" in topic:
+        return topic.format(root=root) if root else ""
+    return topic
+
+
+def _heartbeat_signature(node: str, ts: float, link_ok: bool) -> str:
+    message = f"{node}|{ts!r}|{int(bool(link_ok))}".encode("utf-8")
+    return hmac.new(config.api_token.encode("utf-8"), message, hashlib.sha256).hexdigest()
+
+
+def build_mqtt_heartbeat(now: Optional[float] = None) -> Optional[bytes]:
+    """Master: its signed heartbeat message, or None without token or node id."""
+    num = local_node_num()
+    if not config.api_token or not num:
+        return None
+    ts = time.time() if now is None else float(now)
+    node, link_ok = f"!{num:08x}", local_link_ok()
+    return json.dumps({
+        "v": 1, "node": node, "name": config.node_name, "ts": ts, "link_ok": link_ok,
+        "sig": _heartbeat_signature(node, ts, link_ok),
+    }).encode("utf-8")
+
+
+def publish_mqtt_heartbeat() -> bool:
+    listener = sys.modules.get("modules.mqtt_listener")
+    publish = getattr(listener, "publish", None)
+    topic = _mqtt_heartbeat_topic()
+    payload = build_mqtt_heartbeat()
+    if not (callable(publish) and topic and payload):
+        return False
+    return bool(publish(topic, payload))
+
+
+def _start_mqtt_heartbeat() -> None:
+    def loop() -> None:
+        while True:
+            time.sleep(max(config.heartbeat_interval, 5))
+            try:
+                publish_mqtt_heartbeat()
+            except Exception as e:
+                logger.debug(f"Cluster: MQTT heartbeat failed: {e}")
+
+    threading.Thread(target=loop, daemon=True, name="cluster-mqtt-heartbeat").start()
+
+
+def accept_mqtt_heartbeat(payload: bytes, now: Optional[float] = None) -> bool:
+    """Slave: check and note a heartbeat message. True when it was valid.
+
+    Rejected: wrong signature, a timestamp that is not newer than the last
+    one (replay) or far from this node's clock, a master other than the
+    configured one.
+    """
+    if not config.api_token:
+        return False
+    now = time.time() if now is None else float(now)
+    try:
+        msg = json.loads(payload)
+        node, ts, link_ok = str(msg["node"]), float(msg["ts"]), bool(msg["link_ok"])
+        expected = _heartbeat_signature(node, ts, link_ok)
+        if not hmac.compare_digest(expected, str(msg.get("sig", ""))):
+            return False
+    except (ValueError, KeyError, TypeError):
+        return False
+    if config.master_node_id and normalize_node_id(node) != f"!{config.master_node_id:08x}":
+        return False
+    if ts <= _mqtt_heartbeat["ts"] or abs(now - ts) > 300:
+        return False
+    _mqtt_heartbeat.update(at=now, ts=ts, link_ok=link_ok)
+    return True
+
+
+def mqtt_heartbeat_fresh(now: Optional[float] = None) -> Optional[bool]:
+    """Slave: the master's link state from a recent MQTT heartbeat, or None
+    when none arrived within two and a half intervals."""
+    now = time.time() if now is None else float(now)
+    if not _mqtt_heartbeat["at"] or now - _mqtt_heartbeat["at"] > 2.5 * config.heartbeat_interval:
+        return None
+    return bool(_mqtt_heartbeat["link_ok"])
+
+
 def _ping_master() -> tuple[bool, bool]:
     """
     Returns (master_reachable, mqtt_ok).
-    master_reachable: REST API ping succeeded.
+    master_reachable: REST API ping succeeded, or the master's heartbeat
+        still arrives over MQTT.
     mqtt_ok: master reports MQTT up, or slave's own MQTT probe passes.
     If MQTT monitoring is disabled, mqtt_ok is always True.
     """
+    global _master_via_mqtt_only
     master_ok = False
     mqtt_ok = True  # assume ok unless we can check
 
@@ -366,6 +475,20 @@ def _ping_master() -> tuple[bool, bool]:
                 pass
     except Exception:
         master_ok = False
+
+    # The link between the sites may be down while the master is alive
+    via_mqtt = None if master_ok else mqtt_heartbeat_fresh()
+    if via_mqtt is not None:
+        master_ok, mqtt_ok = True, via_mqtt
+    if (via_mqtt is not None) != _master_via_mqtt_only:
+        _master_via_mqtt_only = via_mqtt is not None
+        if _master_via_mqtt_only:
+            logger.warning(
+                "Cluster: Master per HTTP nicht erreichbar, sein Heartbeat kommt aber "
+                "über MQTT — keine Übernahme"
+            )
+        elif master_ok:
+            logger.info("Cluster: Master wieder per HTTP erreichbar")
 
     # Independent MQTT probe on slave side (optional)
     if config.mqtt_check_enabled and config.mqtt_broker_url:
@@ -435,8 +558,8 @@ def is_standalone_active() -> bool:
 
 
 def is_acting_node() -> bool:
-    """Whether this node acts on the shared data: delivers queued DMs and
-    group DMs, sends Blitzwatch alerts.
+    """Whether this node acts for the cluster: delivers queued DMs and
+    group DMs, sends Blitzwatch alerts, answers commands in channels.
 
     All nodes hold the same queues and settings. While the master is up it
     alone acts; a slave takes over when it runs in standalone-active mode.
@@ -737,6 +860,9 @@ def handle_mqtt_message(topic: str, payload: bytes) -> bool:
     Gateways upload encrypted DMs between other nodes to MQTT (channel
     "PKI"); see handle_raw_packet().
     """
+    if config.role == ClusterRole.SLAVE and topic and topic == _mqtt_heartbeat_topic():
+        accept_mqtt_heartbeat(payload)
+        return False
     if not _takeover_armed():
         return False
     try:
@@ -764,6 +890,8 @@ def _register_mqtt_hook() -> None:
 
         if handle_mqtt_message not in mqtt_listener.message_hooks:
             mqtt_listener.message_hooks.append(handle_mqtt_message)
+        if config.mqtt_heartbeat_topic not in mqtt_listener.extra_topics:
+            mqtt_listener.extra_topics.append(config.mqtt_heartbeat_topic)
     except Exception as e:
         logger.debug(f"Cluster: MQTT hook not registered: {e}")
 
