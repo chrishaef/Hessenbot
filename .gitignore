@@ -33,6 +33,10 @@ data/maptiles/
 # modules/custom_scheduler.py
 modules/custom_scheduler.py
 
+# Cluster: Zugangsdaten je Standort (Vorlagen: .env.*.template)
+.env.master
+.env.slave
+
 # virtualenv
 venv/
 

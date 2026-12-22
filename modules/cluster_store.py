@@ -137,19 +137,27 @@ class CouchDB:
 
     def setup_replication(
         self,
-        source: str,
-        target: str,
+        source: Any,
+        target: Any,
         rep_id: str,
         continuous: bool = True,
+        selector: Optional[Dict] = None,
     ) -> bool:
-        """Create a replication document in _replicator."""
-        doc = {
+        """Create a replication document in _replicator.
+
+        source/target are endpoint objects from replication_endpoint().
+        CouchDB 3 rejects bare local database names
+        ("local_endpoints_not_supported").
+        """
+        doc: Dict[str, Any] = {
             "_id": rep_id,
             "source": source,
             "target": target,
             "continuous": continuous,
             "create_target": True,
         }
+        if selector:
+            doc["selector"] = selector
         return self.put("_replicator", rep_id, doc)
 
 
@@ -162,6 +170,10 @@ _lock = threading.Lock()
 _bbs_lock = threading.Lock()   # serialises pkl reads/writes vs sync bridge
 _SYNC_INTERVAL = 60  # seconds between bridge sync cycles
 _sync_thread: Optional[threading.Thread] = None
+
+# CouchDB system databases a single node does not create on its own. The
+# replicator needs _replicator, authentication needs _users.
+_SYSTEM_DBS = ["_users", "_replicator"]
 
 _DBS = [
     "hessenbot_bbs",
@@ -195,7 +207,7 @@ def init_databases() -> bool:
     if not client.ping():
         logger.error("ClusterStore: CouchDB not reachable")
         return False
-    for db in _DBS:
+    for db in _SYSTEM_DBS + _DBS:
         client.ensure_db(db)
     logger.info("ClusterStore: databases ready")
     return True
@@ -294,6 +306,23 @@ def push_outbox() -> int:
 # Replication setup
 # ---------------------------------------------------------------------------
 
+# The replicator runs inside the master's CouchDB and reaches its own
+# databases under this address (CouchDB's port inside its container).
+_REPLICATOR_LOCAL_URL = "http://127.0.0.1:5984"
+
+
+def replication_endpoint(base_url: str, db: str, user: str, password: str) -> Dict:
+    """Endpoint object for a replication document (CouchDB >= 3.2).
+
+    Credentials go into the auth object, not into the URL, so passwords with
+    special characters need no escaping.
+    """
+    return {
+        "url": f"{base_url.rstrip('/')}/{db}",
+        "auth": {"basic": {"username": user, "password": password}},
+    }
+
+
 def setup_slave_replication(
     slave_couch_url: str,
     slave_user: str,
@@ -304,6 +333,9 @@ def setup_slave_replication(
     """
     Called on master: set up continuous bidirectional replication
     for the given slave's CouchDB instance.
+
+    slave_couch_url must be reachable from the master's CouchDB.
+    Raises RuntimeError when CouchDB rejects a replication document.
     """
     if replicate_dbs is None:
         replicate_dbs = [
@@ -315,32 +347,43 @@ def setup_slave_replication(
         ]
 
     client = _get_client()
-    creds = f"{slave_user}:{slave_pass}@"
-    base = slave_couch_url.replace("://", f"://{creds}")
+    from modules.cluster import config as cluster_cfg
+
+    def local(db: str) -> Dict:
+        return replication_endpoint(
+            _REPLICATOR_LOCAL_URL, db, cluster_cfg.couch_user, cluster_cfg.couch_pass
+        )
+
+    def remote(db: str) -> Dict:
+        return replication_endpoint(slave_couch_url, db, slave_user, slave_pass)
 
     safe_id = slave_node_id.replace("!", "").replace(".", "_")
+    failed: List[str] = []
     for db in replicate_dbs:
-        slave_url = f"{base}/{db}"
-
-        # Master → Slave  (source is local db name, not a path)
-        client.setup_replication(
-            source=db,
-            target=slave_url,
-            rep_id=f"push_{safe_id}_{db}",
-        )
+        # Master → Slave
+        if not client.setup_replication(
+            source=local(db), target=remote(db), rep_id=f"push_{safe_id}_{db}"
+        ):
+            failed.append(f"push_{safe_id}_{db}")
         # Slave → Master
-        client.setup_replication(
-            source=slave_url,
-            target=db,
-            rep_id=f"pull_{safe_id}_{db}",
-        )
+        if not client.setup_replication(
+            source=remote(db), target=local(db), rep_id=f"pull_{safe_id}_{db}"
+        ):
+            failed.append(f"pull_{safe_id}_{db}")
 
-    # Keys DB: push only master → slave
-    client.setup_replication(
-        source="hessenbot_keys",
-        target=f"{base}/hessenbot_keys",
+    # Keys DB: push only master → slave, and only this slave's key document
+    if not client.setup_replication(
+        source=local("hessenbot_keys"),
+        target=remote("hessenbot_keys"),
         rep_id=f"keys_{safe_id}",
-    )
+        selector={"target_slave": slave_node_id},
+    ):
+        failed.append(f"keys_{safe_id}")
+
+    if failed:
+        raise RuntimeError(
+            "CouchDB hat Replikationsdokumente abgelehnt: " + ", ".join(failed)
+        )
     logger.info(
         f"ClusterStore: replication configured for slave {slave_node_id}"
     )
@@ -804,10 +847,8 @@ def db_delete(collection: str, doc_id: str) -> bool:
 
 def _my_node_id() -> str:
     try:
-        import modules.settings as st
-        iface = getattr(st, "interface1", None)
-        if iface:
-            return str(getattr(iface, "localNode", {}).nodeNum or "")
+        from modules.cluster import local_node_num
+        return str(local_node_num() or "")
     except Exception:
         pass
     return ""

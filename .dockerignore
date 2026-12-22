@@ -1,0 +1,4 @@
+# Zugangsdaten gehören nicht ins Image (COPY . /app im Dockerfile)
+.env.master
+.env.slave
+config.ini

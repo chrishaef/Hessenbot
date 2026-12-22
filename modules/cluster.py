@@ -21,11 +21,20 @@ Standalone-Active mode (slave failover)
   • On reconnect: pushes offline changes to master → returns to SLAVE mode.
 
 All configuration is ENV-driven (see .env.*.template).
+
+Status
+------
+  Setup and the current state of each feature: docs/cluster-setup.md.
+  The DM interception described above does not work: the radio hands only
+  broadcasts and packets addressed to its own node to the client API, and
+  decrypt_master_packet() does not match the firmware's PKI scheme
+  (X25519 + SHA-256 + AES-CCM).
 """
 from __future__ import annotations
 
 import base64
 import os
+import sys
 import threading
 import time
 from dataclasses import dataclass
@@ -171,6 +180,46 @@ _mode_change_callbacks: List[Callable[[ClusterMode], None]] = []
 _send_fn: Optional[Callable] = None              # injected from mesh_bot
 _slave_registry: Dict[str, Dict] = {}            # master side: node_id → info
 _lock = threading.Lock()
+
+
+# ---------------------------------------------------------------------------
+# Local radio interface
+# ---------------------------------------------------------------------------
+
+def local_interface() -> Any:
+    """Radio interface 1 of the running bot, or None.
+
+    The interfaces are globals of modules.system. That module opens the radio
+    connections on import, so it is only looked up when the bot has already
+    loaded it — never imported from here (tests, tools).
+    """
+    system = sys.modules.get("modules.system")
+    return getattr(system, "interface1", None) if system is not None else None
+
+
+def local_link_ok() -> bool:
+    """True when interface 1 exists and its connection is up.
+
+    Reported by the master as ``mqtt_ok`` in /cluster/ping: the radio is the
+    master's gateway to the mesh and to MQTT.
+    """
+    iface = local_interface()
+    if iface is None:
+        return False
+    connected = getattr(iface, "isConnected", None)
+    is_set = getattr(connected, "is_set", None)
+    if callable(is_set):
+        return bool(is_set())
+    return True
+
+
+def local_node_num() -> int:
+    """Node number of interface 1, or 0 when unknown."""
+    iface = local_interface()
+    try:
+        return int(getattr(getattr(iface, "localNode", None), "nodeNum", 0) or 0)
+    except (TypeError, ValueError):
+        return 0
 
 
 # ---------------------------------------------------------------------------
@@ -390,6 +439,9 @@ def _send(msg: str, channel: int = 0) -> None:
 
 def _start_key_announce() -> None:
     global _key_announce_thread
+    if config.key_announce_interval <= 0:
+        logger.info("Cluster: key announce disabled (interval 0)")
+        return
     _key_announce_thread = threading.Thread(
         target=_key_announce_loop, daemon=True, name="cluster-key-announce"
     )
@@ -406,10 +458,11 @@ def _key_announce_loop() -> None:
 
 def _do_key_announce() -> None:
     try:
-        from modules.system import get_my_node_info
-        info = get_my_node_info()
-        pub_key_b64 = info.get("publicKey", "")
+        iface = local_interface()
+        info = iface.getMyNodeInfo() if iface is not None else None
+        pub_key_b64 = ((info or {}).get("user") or {}).get("publicKey", "")
         if not pub_key_b64:
+            logger.debug("Cluster: key announce skipped (own public key unknown)")
             return
         msg = (
             f"🔑 {config.node_name} · PublicKey: {pub_key_b64[:24]}…"
@@ -502,21 +555,15 @@ def decrypt_master_packet(packet: Dict[str, Any]) -> Optional[str]:
 
 def _get_node_public_key(node_id: int) -> Optional[str]:
     try:
-        from modules.system import get_name_from_number
-        # Try nodedb first
-        try:
-            from modules.nodedb import get_node_info
-            info = get_node_info(node_id)
-            if info:
-                return info.get("publicKey")
-        except ImportError:
-            pass
-        # Fallback: interface nodes dict
-        import modules.settings as st
-        iface = getattr(st, "interface1", None)
-        if iface and hasattr(iface, "nodesByNum"):
-            node = iface.nodesByNum.get(node_id, {})
-            return node.get("user", {}).get("publicKey")
+        # Persistent NodeDB first
+        from modules.nodedb import get_node_pubkey
+        key = get_node_pubkey(node_id)
+        if key:
+            return key
+        # Fallback: node list of the radio
+        nodes = getattr(local_interface(), "nodesByNum", None) or {}
+        node = nodes.get(int(node_id)) or {}
+        return (node.get("user") or {}).get("publicKey") or None
     except Exception:
         pass
     return None

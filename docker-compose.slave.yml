@@ -21,8 +21,11 @@ services:
       COUCHDB_PASSWORD: "${COUCHDB_PASS}"
     volumes:
       - couchdb_data:/opt/couchdb/data
-      - ./etc/couchdb/local.ini:/opt/couchdb/etc/local.d/local.ini:ro
-    # CouchDB ist lokal; kein Port-Expose nach außen
+    ports:
+      # Der Master richtet die Replikation ein und verbindet sich dazu mit
+      # dieser CouchDB. Standard: nur lokal erreichbar. Für den Master über
+      # COUCHDB_BIND freigeben (VPN-Adresse) — nie offen ins Internet.
+      - "${COUCHDB_BIND:-127.0.0.1}:${COUCHDB_PORT:-5984}:5984"
     healthcheck:
       test: ["CMD", "curl", "-sf", "http://localhost:5984/"]
       interval: 15s
@@ -34,7 +37,9 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    container_name: "hessenbot-slave-${HESSENBOT_NODE_NAME:-slave}"
+    # Fester Name: HESSENBOT_NODE_NAME darf Leerzeichen enthalten, ein
+    # Containername nicht.
+    container_name: hessenbot-slave
     restart: unless-stopped
     depends_on:
       couchdb:
@@ -44,7 +49,9 @@ services:
       HESSENBOT_ROLE: "slave"
       COUCHDB_URL: "http://couchdb:5984"
     volumes:
-      - ./config.ini:/app/config.ini:ro
+      # Schreibbar: der Bot trägt beim Start fehlende Schlüssel nach und das
+      # Web-Admin speichert Einstellungen in diese Datei.
+      - ./config.ini:/app/config.ini
       - ./data:/app/data
       - ./logs:/app/logs
     ports:

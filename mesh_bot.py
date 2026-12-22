@@ -1504,7 +1504,7 @@ def onReceive(packet, interface):
             )
             if response:
                 proxy_msg = _cluster.proxy_response(response, from_id)
-                send_message(proxy_msg, 0, from_id, interface)
+                send_message(proxy_msg, 0, from_id, iface_index)
         return  # do not process further — packet was for master
     # ─────────────────────────────────────────────────────────────────────────
 
@@ -2183,7 +2183,8 @@ async def main():
                 start_sync_bridge()
 
             def _cluster_send(msg: str, channel: int = 0) -> None:
-                send_message(msg, channel, 0, interface1)
+                # send_message erwartet die Interface-Nummer, nicht das Objekt
+                send_message(msg, channel, 0, 1)
 
             _cluster.init(send_message_fn=_cluster_send)
 

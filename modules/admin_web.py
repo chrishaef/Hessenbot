@@ -5295,13 +5295,10 @@ def create_app(
             )
             return resp, code
 
-        # Report MQTT status (from settings — the MQTT interface connection state)
-        mqtt_ok = True
-        try:
-            iface = __import__("modules.settings", fromlist=["interface1"]).interface1
-            mqtt_ok = iface is not None
-        except Exception:
-            mqtt_ok = False
+        # Zustand der Funkanbindung des Masters (Interface 1). Slaves werten
+        # False als Ausfall und schalten nach der Schwelle in den Standalone-Modus.
+        import modules.cluster as cluster
+        mqtt_ok = cluster.local_link_ok()
 
         return {
             "status": "ok",
