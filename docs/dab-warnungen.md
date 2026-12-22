@@ -1,8 +1,10 @@
-# Warnspeicher und DAB+-Warnungen
+# Warnspeicher: DAB+ und Onlinequellen
 
 Der Bot kann Warnungen annehmen, die ein [MeshHessen DAB+ Warning Gateway](https://github.com/SMLunchen/meshhessen_dab_warning_gateway_for_hessenbot) aus dem Rundfunk empfängt (DAB+ ASA). Er speichert sie, ordnet sie räumlich und gegenüber anderen Quellen ein, beantwortet Abfragen dazu ohne Internet und kann sie nach Freigabe als kurze Funknachricht ins Mesh senden.
 
-Im Auslieferungszustand ist alles aus. Eingeschaltet läuft die Quelle zuerst im **Schattenbetrieb**: annehmen, speichern, Funknachricht berechnen, nichts senden.
+Über denselben Weg laufen die Onlinequellen MoWaS, Katwarn, die übrigen NINA-Meldungen und der DWD. Welche Quelle in welchem Kanal ausgespielt wird, legt eine [Kanal-Übersicht](#kanal-übersicht) mit Haken fest.
+
+Im Auslieferungszustand ist alles aus. Eingeschaltet läuft der Warnspeicher zuerst im **Schattenbetrieb**: annehmen, speichern, Funknachricht berechnen, nichts senden.
 
 Zwei Dinge gelten überall:
 
@@ -39,7 +41,7 @@ Vor dem ersten echten Gateway lässt sich der Ingest mit dem Prüfwerkzeug aus d
 python tools/check_bot_ingest.py --url http://127.0.0.1:8443 --token <Token> --gateway-id <ID>
 ```
 
-Für die Aussendung braucht es zusätzlich mindestens einen Kanal (`[warnings] channels`) und einen anderen Betriebsmodus als `shadow`. Ohne Kanal wird nichts gesendet, auch nicht nach Freigabe.
+Für die Aussendung braucht es zusätzlich mindestens einen Haken in der [Kanal-Übersicht](#kanal-übersicht) und einen anderen Betriebsmodus als `shadow`. Ohne Haken wird nichts gesendet, auch nicht nach Freigabe.
 
 ## 2. Netz und TLS
 
@@ -97,6 +99,28 @@ Der Weg braucht kein Internet, kein öffentliches DNS und kein NTP. Im Docker-Be
 
 Der Modus steht in `config.ini`. Im ACP lässt er sich im laufenden Betrieb ändern; diese Einstellung bleibt über Neustarts bestehen, bis sie dort zurückgesetzt wird.
 
+### Kanal-Übersicht
+
+Im ACP unter **Warnungen → Kanäle** steht je Kanal des Funkgeräts eine Zeile, je Quelle eine Spalte:
+
+| Spalte | Was dort ausgespielt wird |
+|---|---|
+| MoWaS | Warnungen des Modularen Warnsystems (Bund, Länder, Leitstellen) |
+| Katwarn | Warnungen aus Katwarn |
+| NINA (übrige) | alles Weitere aus der NINA-Schnittstelle, zum Beispiel BIWAPP und Hochwasserportale |
+| DWD Wetter | Wetterwarnungen des DWD |
+| DAB+ | über DAB+ empfangene Warnungen |
+| DAB+ Testwarnungen | Meldungen, die der Sender selbst als Test kennzeichnet |
+| ohne Freigabe senden | im Modus `automatic` gehen Meldungen in diesem Kanal von selbst raus |
+
+Ein Haken heißt: Warnungen dieser Quelle werden in diesem Kanal ausgespielt. Ohne Haken bleibt die Quelle für den Kanal stumm; gespeichert und angezeigt wird trotzdem alles. Nach dem Speichern gilt die Übersicht sofort, auch für laufende Warnungen: In einem neu angehakten Kanal entsteht eine Meldung, in einem abgewählten wird eine wartende zurückgezogen.
+
+`channels` und `testChannel` in `config.ini` belegen die Übersicht nur beim allerersten Start vor. Danach gilt allein die Übersicht.
+
+**Einführung über einen Testkanal.** Den Testkanal für alle Quellen anhaken und dort „ohne Freigabe senden“ setzen, den Betriebsmodus auf `automatic` stellen. Die öffentlichen Kanäle bleiben leer oder bekommen Haken ohne „ohne Freigabe senden“; dort wartet dann jede Meldung auf Freigabe. So lässt sich im Testkanal mitlesen, was der Bot aus echten Warnungen macht, bevor ein öffentlicher Kanal etwas davon sieht. Replay- und Simulationsdaten gehen auch im Testkanal nie raus.
+
+**Onlinequellen** fragt der Bot nur dann laufend ab, wenn mindestens eine davon in einem Kanal angehakt ist: alle `onlinePollMin` Minuten (Standard 10) die 26 Kreis-Übersichten der NINA-Schnittstelle, bei angehaktem DWD zusätzlich dessen Warnliste. Läuft daneben noch die bisherige Sammel-Aussendung (`[location] deAlertAutoBroadcast`), gehen Onlinewarnungen doppelt raus; das ACP weist darauf hin. Für die Steuerung je Kanal die Sammel-Aussendung ausschalten.
+
 **Sperre (Kill-Switch):** „Aussendung sofort sperren“ im ACP hält alle Aussendungen an, auch bereits freigegebene. Empfang, Speicher und Abfragen laufen weiter. Eine Freigabe, die länger als `maxAgeMin` in der Schlange lag, verfällt und muss neu erteilt werden.
 
 **Automatisch gesendet** wird nur, wenn alles zutrifft:
@@ -106,13 +130,15 @@ Der Modus steht in `config.ini`. Im ACP lässt er sich im laufenden Betrieb änd
 - der Text ist als vollständig gemeldet und passt ungekürzt ins Budget
 - die Zeit des Gateways ist verlässlich und das Ereignis nicht älter als `maxAgeMin`
 - es gibt keine offene mögliche Dublette (bei `duplicatePolicy = hold`) und keine bestätigte Dublette, die über eine Onlinequelle schon gesendet wurde
-- ein Zielkanal ist konfiguriert
+- die Quelle ist in dem Kanal angehakt, und für den Kanal ist „ohne Freigabe senden“ gesetzt
+- dieselbe Warnung ging in dem Kanal nicht schon über eine andere Quelle raus
+- die Warnung wurde vor höchstens `maxAgeMin` herausgegeben (beim Einschalten einer Onlinequelle werden die seit Stunden laufenden Warnungen also nicht nachträglich gesendet)
 
 Schalter lockern zwei dieser Punkte: `autoPartial` (gekürzte Meldung als „Teilinfo“) und `autoEnsembleScope` (Alarm für das ganze Sendegebiet ohne Gebietsangabe).
 
 **Nie automatisch**, unabhängig vom Modus: Testwarnungen, Meldungen mit unklarem Teststatus, Entwarnungen, Meldungen mit unbekanntem oder unvollständigem Gebiet, gekürzte Meldungen, in denen eine Verneinung, Bedingung, Ausnahme oder Zeitangabe wegfiele, und Kurztexte eines nicht freigegebenen AUX-Verfahrens.
 
-**Nie sendefähig**, auch nicht von Hand: Replay- und Simulationsdaten. Testwarnungen gehen nur auf den Testkanal (`testChannel`) und nur nach Freigabe; ohne Testkanal gar nicht.
+**Nie sendefähig**, auch nicht von Hand: Replay- und Simulationsdaten. Testwarnungen des Senders gehen nur in Kanäle mit dem Haken „DAB+ Testwarnungen“ und nur nach Freigabe; ohne einen solchen Kanal gar nicht.
 
 **Mehrere Bots:** In einem Funkgebiet darf nur eine Instanz `dispatcher = True` haben. Jede andere nimmt an, speichert und beantwortet Abfragen, sendet aber nie. Die Übernahme bei einem Ausfall ist eine Entscheidung des Betreibers: `dispatcher` an der Ersatzinstanz einschalten. Im Cluster-Betrieb (Branch `clusterbot`) sendet zusätzlich nur die handelnde Instanz. Empfangen zwei Gateways dieselbe Aussendung, entsteht daraus ein Vorfall und eine Funknachricht.
 
@@ -131,7 +157,15 @@ Schalter lockern zwei dieser Punkte: `autoPartial` (gekürzte Meldung als „Tei
 | ganzes Sendegebiet | ohne Gebietsangabe signalisiert | Funknachricht wartet auf Freigabe |
 | unbekannt | keine oder unvollständige Gebietsangabe | Funknachricht wartet auf Freigabe |
 
-Aus einem fehlenden Gebiet wird nie „ganz Hessen“ und aus einem unvollständigen nie „nicht betroffen“. Die Gebietsangabe in der Funknachricht nennt die größten Orte in den signalisierten Zellen („Raum Frankfurt am Main/Offenbach“); die Zellen sind keine Verwaltungsgrenzen.
+Aus einem fehlenden Gebiet wird nie „ganz Hessen“ und aus einem unvollständigen nie „nicht betroffen“. Die Gebietsangabe in der Funknachricht nennt bei DAB+ die größten Orte in den signalisierten Zellen („Raum Frankfurt am Main/Offenbach“); die Zellen sind keine Verwaltungsgrenzen.
+
+**Kreise.** Die Grenzen der 21 Landkreise und 6 kreisfreien Städte in Hessen sind hinterlegt (amtliche Daten des BKG, vereinfacht auf rund 100 m). Sie dienen dreierlei:
+
+- Die Zielregion lässt sich auf einzelne Kreise beschränken: `regionDistricts = Wetteraukreis, Main-Kinzig-Kreis`. Leer bedeutet ganz Hessen.
+- Onlinewarnungen bekommen als Gebiet die Flächen der Kreise, in denen sie gelistet sind. Dadurch lassen sie sich räumlich mit DAB+-Warnungen vergleichen, und ihre Funknachricht nennt die Kreise beim Namen („Kr. Bergstraße/Odenwaldkreis“, bei allen Kreisen „ganz Hessen“).
+- `!warning <Kreis>` und das ACP zeigen, welche Kreise eine DAB+-Warnung berührt.
+
+Hanau ist seit 2026 kreisfrei. Die NINA-Schnittstelle führt die Stadt weiter unter dem Main-Kinzig-Kreis; der Bot rechnet sie deshalb bei Onlinewarnungen dieses Kreises mit ein.
 
 **Der bundesweite ASA-Funktionstest** (alle fünf Minuten ein echter Alarm ohne Text für einen Test-Standort in Paris) wird am Gebiet als „außerhalb“ erkannt und erzeugt keine Funknachricht. Den Hinweis `asa_function_test` des Gateways nutzt der Bot zusätzlich: Die Meldungen stehen im ACP in einer eigenen Liste, werden nach `retainFunctionTestDays` gelöscht, und der Zeitpunkt des letzten Tests ist als Lebenszeichen der Empfangskette sichtbar (`!warning status`, ACP). Die Gebietsprüfung ersetzt der Hinweis nicht.
 
@@ -144,7 +178,13 @@ Aus einem fehlenden Gebiet wird nie „ganz Hessen“ und aus einem unvollständ
 
 Der Incident Identifier allein führt nie zusammen: Er hat 16 Werte und wird wiederverwendet. Eine als Wiederholung zugeordnete Meldung, deren vollständiger Text abweicht, wird wieder abgetrennt. Test- und echte Meldungen sowie Live- und Replay-Daten kommen nie in denselben Vorfall.
 
-**Dubletten.** Ähnliche Warnungen anderer Vorfälle und der Onlinequellen (NINA, DWD) werden als mögliche Dublette vorgemerkt und im ACP gezeigt, aber nie automatisch zusammengeführt. Als bestätigt gilt eine Zuordnung nur bei gleicher CAP-Kennung oder nach Entscheidung des Betreibers. Alle Originale bleiben erhalten.
+**Onlinequellen.** Eine Warnung aus MoWaS, Katwarn, NINA oder vom DWD wird gespeichert wie eine DAB+-Warnung: mit Revisionen, Gebiet, Vorfall, Kennung und Sendekandidat. Ihre Funknachricht besteht aus Quelle, Kennung, Kreisen und der amtlichen Überschrift; die Beschreibung bleibt für `!warning details <ID>`. Drei Besonderheiten:
+
+- Verschwindet eine Warnung aus der Liste der Quelle, gilt sie als „nicht mehr gelistet“. Das ist keine Entwarnung. Eine Entwarnung gibt es nur, wenn die Quelle die Warnung ausdrücklich aufhebt; die zugehörige Funknachricht wartet immer auf Freigabe.
+- Gelang die Abfrage nicht für alle Kreise, wird aus dem Fehlen einer Warnung nichts gefolgert.
+- Der DWD vergibt je Kreis eine eigene Kennung und verschiebt Warngebiete laufend. Der Bot fasst gleichlautende Wetterwarnungen zu einer Warnlage zusammen und sendet je Warnlage eine Meldung; wandert das Gebiet, wird das gespeichert, aber nicht erneut gesendet.
+
+**Dubletten.** Ähnliche Warnungen anderer Vorfälle, gleich aus welcher Quelle, werden bei ähnlichem Text und überlappendem Gebiet als mögliche Dublette vorgemerkt und im ACP gezeigt, aber nie automatisch zusammengeführt. Solange eine solche Zuordnung offen ist, wartet die Aussendung auf Prüfung (`duplicatePolicy = hold`). Sicher dieselbe Warnung ist es nur bei gleicher CAP-Kennung: Dann gehören DAB+- und Onlinewarnung zu einem Vorfall, und was in einem Kanal über die eine Quelle schon raus ist, geht über die andere dort nicht noch einmal von selbst raus. Alle Originale bleiben erhalten.
 
 **Was eine neue Funknachricht auslöst.** Maßgeblich sind die amtlichen Fakten: Art, Teststatus, Text und Gebiet. Bleiben sie gleich (Sustain, Ende der Aussendung, Wiederholung, zweites Gateway, weiterer Kurztext), wird nichts erneut gesendet. Ändern sie sich nach einer Aussendung, entsteht eine als `UPDATE` gekennzeichnete Meldung.
 
@@ -166,6 +206,7 @@ DAB/ASA W7F2: Raum Frankfurt am Main/Offenbach: Großbrand in Frankfurt-Höchst.
 |---|---|
 | `!warning` | Warnungen für den Standort: wie bisher NINA/Katwarn/DWD, dazu lokal empfangene DAB+-Warnungen und der Stand des Empfangs |
 | `!warning Friedberg` | dasselbe für einen Ort (auch Koordinaten oder Locator) |
+| `!warning Wetteraukreis` | Warnungen für einen ganzen Kreis: NINA/DWD für den Kreis und DAB+-Warnungen, deren Gebiet ihn berührt |
 | `!warning W7F2` | Kurzfassung der Warnung mit dieser Kennung |
 | `!warning details W7F2` | Originaltext seitenweise, nur per DM; weiter mit `!warning details W7F2 2` |
 | `!warning status` | Zustand der Quellen: DAB+-Empfang, letzter Funktionstest, Onlinequellen, Zahl lokaler Warnungen, Modus, Sperre |
@@ -174,13 +215,16 @@ Die Abfragen nach Kennung und Status kommen aus dem lokalen Speicher und brauche
 
 Für den Standort zählt eine DAB+-Warnung, wenn er im signalisierten Gebiet liegt. Warnungen ohne bekanntes Gebiet werden mit diesem Hinweis genannt. Ortsnamen löst der Bot ohne Internet über eine mitgelieferte Liste auf (Hessen und Umgebung, Orte ab 3000 Einwohnern).
 
+Als Kreis gilt eine Angabe mit Vorsatz („Kreis Offenbach“, „Landkreis Kassel“, „Stadt Kassel“) oder ein Kreisname, der nicht zugleich ein Ort ist („Wetteraukreis“, „Bergstraße“). „Fulda“, „Kassel“ oder „Offenbach“ ohne Vorsatz bleiben Ortsabfragen. Die Kennungen (`W7F2`) gelten für alle Quellen: `!warning <ID>` und `!warning details <ID>` funktionieren auch für eine MoWaS- oder DWD-Warnung aus dem Bestand.
+
 Ist nur der Warnspeicher an und `enableDEalerts` aus, beantwortet `!warning` ausschließlich aus dem lokalen Bestand.
 
 ## 6. ACP: Warnungen
 
 | Ansicht | Inhalt |
 |---|---|
-| Übersicht | Modus, Sperre, Zielregion, Adresse des Ingest, Sendeschlange, je Gateway: Empfangszustand, Alter des Status, Kanal, SNR, letzter gültiger FIB und letztes ASA-Signal, letzter Funktionstest, Laufzeit, beim Gateway offene Ereignisse, Software; Zähler |
+| Übersicht | Modus, Sperre, Kanäle mit ihren Quellen, Zielregion, Stand der Onlinequellen, Adresse des Ingest, Sendeschlange, je Gateway: Empfangszustand, Alter des Status, Kanal, SNR, letzter gültiger FIB und letztes ASA-Signal, letzter Funktionstest, Laufzeit, beim Gateway offene Ereignisse, Software; Zähler |
+| Kanäle | die [Kanal-Übersicht](#kanal-übersicht): Haken je Kanal und Quelle |
 | Warnungen | Vorfälle nach Bezug zur Zielregion: berührt oder unklar, außerhalb, ASA-Funktionstest, alle |
 | Einzelne Warnung | Quellen mit Aussendung, Inhalt, Gebiet und Zuordnung; Originaltext je Fassung; Gebiet als Karte aus lokalen Daten; mögliche Dubletten; AUX-Ergebnisse mit Prüfergebnis; Funknachrichten mit Byte-Zahl, Herkunft, Zustand und Hinweisen; alle Revisionen im Wortlaut |
 | Sendeschlange | Kandidaten, die auf Prüfung oder Versand warten, mit Versuchen |
@@ -193,7 +237,7 @@ Aktionen an einer Funknachricht: freigeben (gebunden an genau diesen Text und Ka
 | Bereich | Administrator | Manager | Benutzer |
 |---|---|---|---|
 | Warnungen (ansehen = lesen, freigeben und bearbeiten = schreiben) | schreiben | lesen | kein Zugriff |
-| Warnungen: Quellen & Sperre (Gateways, Tokens, Modus, Sperre) | schreiben | kein Zugriff | kein Zugriff |
+| Warnungen: Quellen & Sperre (Kanal-Übersicht, Gateways, Tokens, Modus, Sperre) | schreiben | kein Zugriff | kein Zugriff |
 
 Beide Bereiche lassen sich je Benutzer im ACP unter „Benutzer“ anders vergeben.
 
@@ -202,7 +246,7 @@ Beide Bereiche lassen sich je Benutzer im ACP unter „Benutzer“ anders vergeb
 Alles liegt in einer SQLite-Datei (`[warnings] db`, Standard `data/warnings.db`). Sie entsteht beim ersten Start mit `enabled = True`. Bestehende Daten des Bots werden nicht angefasst.
 
 - Jedes Ereignis eines Gateways wird im Wortlaut gespeichert, bevor es bestätigt wird. Die Verarbeitung läuft getrennt davon; stürzt der Bot direkt nach der Bestätigung ab, holt er sie beim nächsten Start nach.
-- Ändert eine neue Bot-Version das Schema, legt sie vorher eine Kopie `warnings.db.bak-v<alte Version>` an.
+- Ändert eine neue Bot-Version das Schema, legt sie vorher eine Kopie `warnings.db.bak-v<alte Version>` an. Das aktuelle Schema ist Version 2 (Kanal-Übersicht, Onlinequellen im gemeinsamen Modell).
 - **Rollback:** Bot stoppen, die Kopie über `warnings.db` zurückspielen, die ältere Bot-Version starten. Eine Datei mit neuerem Schema startet die ältere Version nicht (Fehlermeldung im Log).
 - **Sicherung:** Bot stoppen und die Datei kopieren, oder im laufenden Betrieb `sqlite3 data/warnings.db ".backup 'sicherung.db'"`.
 - **Ganz entfernen:** `enabled = False`, Bot neu starten, `data/warnings.db*` löschen.
@@ -238,13 +282,13 @@ Der Funktionstest allein erzeugt rund 290 Meldungen am Tag. Weil er sich ohne En
 
 ## 10. Aufbau
 
-Ausgangslage vor dieser Erweiterung: Die Warnfunktionen des Bots fragten NINA und DWD bei jedem Befehl frisch ab. Es gab keinen Warnspeicher, keine Sendewarteschlange und keinen lokalen Eingang. Deshalb ist der Warnspeicher ein eigener Baustein neben den bestehenden Funktionen; diese bleiben unverändert und werden über einen Beobachter gespiegelt, damit sich DAB+- und Onlinewarnungen vergleichen lassen.
+Ausgangslage vor dieser Erweiterung: Die Warnfunktionen des Bots fragten NINA und DWD bei jedem Befehl frisch ab. Es gab keinen Warnspeicher, keine Sendewarteschlange und keinen lokalen Eingang. Deshalb ist der Warnspeicher ein eigener Baustein. Die bestehenden Befehle (`!warning`, `!dealert`) und die Sammel-Aussendung bleiben unverändert. Für die Kanal-Übersicht holt eine eigene Abfrage die Onlinewarnungen in den Warnspeicher; dort durchlaufen sie dieselbe Verarbeitung und dieselbe Sendeschlange wie DAB+-Warnungen.
 
 ```mermaid
 flowchart TD
     GW[DAB+-Gateway] -->|HTTPS, Token| L[Ingest-Listener]
     L --> S[(data/warnings.db)]
-    N[NINA / DWD, bestehend] -.gespiegelt.-> S
+    N[MoWaS / Katwarn / NINA / DWD] -->|laufende Abfrage| S
     S --> P[Verarbeitung: Warninstanz, Vorfall, Gebiet, Dubletten]
     P --> D[Sendekandidat und Regeln]
     D -->|Freigabe| Q[Sendeschlange]
@@ -261,7 +305,8 @@ flowchart TD
 | `modules/warnhub/core.py`, `geo.py` | Warninstanz, Vorfall, Dubletten, Gebiet, Aufbewahrung |
 | `modules/warnhub/message.py`, `dispatch.py` | Funknachricht im Budget, AUX-Prüfung, Betriebsmodi, Freigabe, Sendeschlange |
 | `modules/warnhub/commands.py`, `admin.py` | `!warning` aus dem Bestand, Seiten im ACP |
-| `modules/warn_bridge.py` | Anbindung an Einstellungen, Funkzugang und Onlinequellen |
+| `modules/warn_bridge.py` | Anbindung an Einstellungen und Funkzugang, laufende Abfrage der Onlinequellen, Kanalnamen des Funkgeräts |
+| `modules/warnhub/geodata/` | Umriss von Hessen, Kreisgrenzen, Ortsliste (Herkunft und Lizenzen in der README dort) |
 
 Neue Abhängigkeit: `jsonschema` (dieselbe Bibliothek, mit der das Gateway den Vertrag prüft).
 
@@ -269,7 +314,7 @@ Neue Abhängigkeit: `jsonschema` (dieselbe Bibliothek, mit der das Gateway den V
 
 ## 11. Stand der Prüfung
 
-Automatische Tests: `modules/test_warnhub.py` und `modules/test_warnhub_web.py` (106 Tests), dazu die bestehende Testauswahl der CI.
+Automatische Tests: `modules/test_warnhub.py` und `modules/test_warnhub_web.py` (141 Tests), dazu die bestehende Testauswahl der CI.
 
 | ID | Testfall | Stand |
 |---|---|---|
@@ -281,7 +326,7 @@ Automatische Tests: `modules/test_warnhub.py` und `modules/test_warnhub_web.py` 
 | B06 | Signal ohne Text, später vervollständigt | Test |
 | B07 | Ende der Aussendung, Ausfall, veralteter Status | Test |
 | B08 | Teilentwarnung, Entwarnung | Test mit nachgebildeten Ereignissen; das Gateway sendet in Version 0.1.0 keine Entwarnung |
-| B09 | DAB+ und NINA dasselbe Ereignis | Test mit nachgebildeten Onlinemeldungen |
+| B09 | DAB+ und NINA dasselbe Ereignis | Test mit nachgebildeten Onlinemeldungen: mögliche Dublette, gleiche CAP-Kennung, Sammel-Aussendung |
 | B10 | Ähnlicher Text, gleicher Identifier | Test |
 | B11 | AUX korrekt, veraltet, manipuliert, ohne Original | Test |
 | B12 | Umlaute, Kennung, Präfix, Budget | Test |
@@ -306,14 +351,17 @@ Zusätzlich am 22.12.2026 von Hand geprüft, alles ohne Funkgerät und ohne SDR:
 | Echtes Gateway 0.1.0 aus dessen Dev-Stack (ohne Decoder), alle sieben Fixtures über „Test & Replay“ an den Bot | 21 Ereignisse angenommen und verarbeitet, 7 Warninstanzen in 6 Vorfällen (die Update-Meldung aus Fixture 06 als Folgemeldung erkannt), kein Konflikt, eine Funknachricht nur als Vergleich (Testwarnung mit Text), nichts gesendet |
 | Live-Weg desselben Gateways | Der Empfängerstatus kam an; ohne Decoder meldet das Gateway `no_signal`, der Bot zeigt den Empfang als unbekannt. „Bot-Verbindung testen“ in der Gateway-Oberfläche wurde nicht ausgelöst; den Endpunkt dahinter prüft das Prüfwerkzeug. |
 
+Kanal-Übersicht, Kreise und Onlinequellen sind mit Tests abgedeckt (Zuordnung je Kanal, Einführung über einen Testkanal, An- und Abwählen bei laufender Warnung, Aufhebung, unvollständige Abfrage, Wetterwarnungen). Die laufende Abfrage lief einmal gegen die echten Schnittstellen von NINA und DWD, im Schattenbetrieb mit temporärer Datenbank: Eine DWD-Nebelwarnung für drei Kreise ergab „DWD M9W3: Kr. Bergstraße/Kr. Darmstadt-Dieburg/Odenwaldkreis: Amtliche WARNUNG vor NEBEL“. Eine MoWaS- oder Katwarn-Warnung lag zu dem Zeitpunkt nicht vor; deren Felder (Art der Meldung, Zeitpunkt der Herausgabe) sind nur mit nachgebildeten Daten geprüft.
+
 Nicht geprüft: TLS zwischen zwei Geräten außerhalb der Tests (dort mit selbst ausgestelltem Zertifikat an `127.0.0.1`), der Aufbau unter Linux auf dem Raspberry Pi und alles, was ein Funkgerät oder ein SDR braucht.
 
 ## 12. Offene Punkte
 
 - **Funk:** Die Aussendung ist bis zur Übergabe an `send_message` getestet, nicht mit einem Funkgerät.
 - **Live-Abnahme mit Gateway und SDR (B23)** und der Aufbau auf dem Raspberry Pi unter Linux (Bind an die Docker-Bridge) stehen aus.
-- **Verwaltungsgrenzen:** Kreis- und Gemeindegrenzen sind nicht hinterlegt. Die Zielregion ist ein Umriss (Hessen oder eine eigene Datei); die Ortsangabe stammt aus einer Ortsliste. Eine Abfrage „nach Kreis“ gibt es deshalb nicht, nur nach Ort oder Standort.
-- **Onlinequellen:** NINA und DWD werden gespiegelt, sobald der Bot sie abfragt (Befehl oder automatische Aussendung), nicht laufend. Sie tragen hier keine Flächen; der Vergleich mit DAB+ stützt sich auf Text und CAP-Kennung. Die bestehende automatische Aussendung der Onlinewarnungen läuft unverändert über ihren eigenen Weg, nicht über die neue Sendeschlange.
+- **Verwaltungsgrenzen:** Hinterlegt sind die Kreise in Hessen, keine Gemeindegrenzen und keine Kreise anderer Länder. Eine Onlinewarnung gilt deshalb für den ganzen Kreis, in dem sie gelistet ist, auch wenn sie nur eine Gemeinde betrifft; die Überschrift nennt meist den Ort.
+- **Onlinequellen:** Abgefragt werden die Kreis-Übersichten für Hessen. Eine neue Warnung erscheint spätestens nach `onlinePollMin` Minuten. Die bisherige Sammel-Aussendung (`deAlertAutoBroadcast`) läuft unabhängig davon über ihren eigenen Weg; wer beides einschaltet, sendet doppelt.
+- **Onlinewarnungen ohne laufende Abfrage:** Ist keine Onlinequelle angehakt, spiegelt der Bot nur, was ein Befehl oder die Sammel-Aussendung ohnehin abruft, ohne Gebiet und ohne Aussendung. Das dient dem Vergleich mit DAB+.
 - **Mehrteilige Funknachrichten** gibt es nicht. Was nicht in eine Nachricht passt, wird Teilinfo mit Verweis auf den Volltext.
 - **Führung im Ausfall:** Welche Instanz sendet, legt der Betreiber fest (`dispatcher`). Eine automatische Übernahme gibt es nur im Cluster-Betrieb.
 - **Öffentliche Seite:** Warnungen erscheinen nur im ACP, nicht im öffentlichen Portal.
