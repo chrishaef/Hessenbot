@@ -1,0 +1,33 @@
+{
+  "api_version": "v1",
+  "source_repository": "https://github.com/SMLunchen/meshhessen_dab_warning_gateway_for_hessenbot",
+  "source_path": "contracts/",
+  "source_commit": "d37fc9fb0662719fbdeeb4aa860794815bcc6e4c",
+  "source_uncommitted": [],
+  "copied_on": "2026-12-22",
+  "note": "Unveraenderte Kopie. Aenderungen nur im Gateway-Repository; danach neu kopieren und diese Datei neu erzeugen.",
+  "files": {
+    "fixtures/envelopes/01-test-stage-with-text.json": "0832291096e0188ed8ac40e61c92ef59af0adc6deb9b7bf3ee78d854a64ffb2b",
+    "fixtures/envelopes/02-signal-without-text.json": "d27a58245ed19f8b8060c75cc805e32cf5c14ab3ae79ea7bd009c67c4b1b631a",
+    "fixtures/envelopes/03-text-arrives-later-multi-label.json": "b1718ff70c1f2dde4b9bad68e1dd5011dd4698a4c6045a5f1a16c9909975499f",
+    "fixtures/envelopes/04-end-missed-reception-gap.json": "e9d0b9c466aa91107e9d767e6dabcb30cc305709a05b9d6722ceba08f69c0c2a",
+    "fixtures/envelopes/05-other-ensemble-reference.json": "eb234593fd97c068fcedb5eb41b76bb3bc62f7d2f1f4ff97267988ab8f853d4d",
+    "fixtures/envelopes/06-update-stage-after-start.json": "79d671d29d37fa6ce03a60220ef80c0eab42847d0530812e231915779158fcc5",
+    "fixtures/envelopes/07-heartbeat-only.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+    "fixtures/replay/01-test-stage-with-text.jsonl": "6f9404dde651500c2e946db287ade50ce03d73b34ec9819e7389911e0d39815e",
+    "fixtures/replay/02-signal-without-text.jsonl": "b5f6e54c22388d9bde032fc8e21899e596014270a1ef08b1375528f426330bd8",
+    "fixtures/replay/03-text-arrives-later-multi-label.jsonl": "5a42f7d9d817cb9ebcdacb980aeb3cb173a0004494589f562d74f0c801edef56",
+    "fixtures/replay/04-end-missed-reception-gap.jsonl": "919f522e9eab0e897a69e3dbbbcf1740ae162379e69adbfda329f1a397797d76",
+    "fixtures/replay/05-other-ensemble-reference.jsonl": "b736bd92282e5d3c3d853577d63e1bd630a12541b783e39fc6b7a6452eb1572c",
+    "fixtures/replay/06-update-stage-after-start.jsonl": "d921143a5b022038de26bc60a76a91603937a633411a7fd141cf2b6efd57e778",
+    "fixtures/replay/07-heartbeat-only.jsonl": "16c1494c5750cab73e3f7d3f47e01b20ee58a2d7b7c58e124a7490afef1852e4",
+    "openapi/aux-processor-v1.yaml": "e7b4423f29ead988011bebb82c790d5ddf7c4da5dbccd634160788970c2ba216",
+    "openapi/hessenbot-ingest-v1.yaml": "44401fdddc26a2735e7c12902fd229d9567519b9ad21689e56a69aa4a16b36f7",
+    "README.md": "2f1b07cdb15bd4bf1c969c26ad238fc2069df8d01d20127a1cad7e4491ce4444",
+    "schema/ingest-ack-v1.schema.json": "34990a8b9bbfddd77f239f7b314cf78354dba3bcb1e545c10076ecabc2f06e1a",
+    "schema/processor-request-v1.schema.json": "46e6cf7a3c70597e5c345fb345b028d89c8cea6e83654feb739f233f2df69dd8",
+    "schema/processor-response-v1.schema.json": "439a71976bf45c5b9b6b92d667d7faa0887634d4dbdaecda609802d158f71d09",
+    "schema/receiver-status-v1.schema.json": "e7c39fe7ebf6d0b683da6008c6fa5155bac44635050e12e6cd1a5c55579b8874",
+    "schema/warning-envelope-v1.schema.json": "2beb66df06e5f2c3bd09faf1aa0f59896c38051e1703c30fa48db6fef40c2f03"
+  }
+}

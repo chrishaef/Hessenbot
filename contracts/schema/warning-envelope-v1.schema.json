@@ -1,0 +1,356 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:meshhessen:dab-warning:v1:warning-envelope",
+  "title": "Warning envelope (Gateway -> Hessenbot, API v1)",
+  "description": "One event about one locally persisted warning instance. Transports received information, never a ready-made bot command. JSON null always means: unknown / not received. Receivers MUST ignore properties they do not know (additive evolution within v1).",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "event_id",
+    "gateway_id",
+    "event_type",
+    "mode",
+    "observed_at",
+    "time_quality",
+    "alert_id",
+    "revision",
+    "source",
+    "warning"
+  ],
+  "properties": {
+    "schema_version": {
+      "description": "Major.minor of this contract. Minor versions only add optional properties.",
+      "type": "string",
+      "pattern": "^1\\.[0-9]{1,3}$"
+    },
+    "event_id": {
+      "description": "Idempotency key. Identical on every retry of the same event; an enrichment has its own event_id.",
+      "$ref": "#/$defs/uuid"
+    },
+    "gateway_id": { "$ref": "#/$defs/gatewayId" },
+    "event_type": {
+      "enum": [
+        "warning.observed",
+        "warning.updated",
+        "warning.transmission_ended",
+        "warning.enriched",
+        "warning.all_clear"
+      ]
+    },
+    "mode": { "enum": ["live", "replay", "simulation"] },
+    "observed_at": {
+      "description": "Local reception / creation time of the event (UTC).",
+      "$ref": "#/$defs/timestamp"
+    },
+    "time_quality": { "enum": ["synced", "broadcast_validated", "uncertain"] },
+    "alert_id": {
+      "description": "Local warning instance, stable within the scope of gateway_id.",
+      "$ref": "#/$defs/uuid"
+    },
+    "revision": {
+      "description": "Monotonic per alert_id for original changes; an enrichment refers to exactly the revision it was computed from.",
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 2147483647
+    },
+    "source": { "$ref": "#/$defs/source" },
+    "warning": { "$ref": "#/$defs/warning" },
+    "reception": {
+      "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/reception" }]
+    },
+    "processor": {
+      "description": "Only for warning.enriched: the complete AUX processor response.",
+      "oneOf": [{ "type": "null" }, { "$ref": "urn:meshhessen:dab-warning:v1:processor-response" }]
+    },
+    "evidence": {
+      "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/evidence" }]
+    }
+  },
+  "allOf": [
+    {
+      "description": "An enrichment carries the processor result and the hash of the text it was computed from.",
+      "if": {
+        "properties": { "event_type": { "const": "warning.enriched" } },
+        "required": ["event_type"]
+      },
+      "then": {
+        "required": ["processor", "evidence"],
+        "properties": {
+          "processor": { "$ref": "urn:meshhessen:dab-warning:v1:processor-response" },
+          "evidence": {
+            "type": "object",
+            "required": ["original_text_sha256"],
+            "properties": { "original_text_sha256": { "$ref": "#/$defs/sha256" } }
+          }
+        }
+      },
+      "else": {
+        "properties": { "processor": { "type": "null" } }
+      }
+    },
+    {
+      "description": "An official all-clear needs received text and a documented basis; it is never derived from the ASA End phase or from silence.",
+      "if": {
+        "properties": { "event_type": { "const": "warning.all_clear" } },
+        "required": ["event_type"]
+      },
+      "then": {
+        "required": ["evidence"],
+        "properties": {
+          "warning": {
+            "properties": {
+              "kind": { "const": "all_clear" },
+              "original_text": { "type": "string", "minLength": 1 }
+            }
+          },
+          "evidence": {
+            "type": "object",
+            "required": ["notes", "original_text_sha256"],
+            "properties": {
+              "notes": { "type": "array", "minItems": 1 },
+              "original_text_sha256": { "$ref": "#/$defs/sha256" }
+            }
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "uuid": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "gatewayId": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{1,62}$"
+    },
+    "timestamp": {
+      "description": "UTC, RFC 3339.",
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?Z$"
+    },
+    "nullableTimestamp": {
+      "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/timestamp" }]
+    },
+    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "nullableText": {
+      "oneOf": [{ "type": "null" }, { "type": "string", "maxLength": 4000 }]
+    },
+    "nullableNumber": { "type": ["number", "null"] },
+    "source": {
+      "type": "object",
+      "required": ["transport", "decoder_name", "decoder_version"],
+      "properties": {
+        "transport": { "const": "dab_asa" },
+        "broadcaster": { "$ref": "#/$defs/nullableText" },
+        "channel": {
+          "oneOf": [{ "type": "null" }, { "type": "string", "pattern": "^[0-9]{1,2}[A-N]$" }]
+        },
+        "frequency_hz": { "type": ["integer", "null"], "minimum": 30000000, "maximum": 3000000000 },
+        "ensemble_id": {
+          "description": "EId, four upper case hex digits.",
+          "oneOf": [{ "type": "null" }, { "type": "string", "pattern": "^[0-9A-F]{4}$" }]
+        },
+        "ensemble_label": { "$ref": "#/$defs/nullableText" },
+        "ecc": {
+          "oneOf": [{ "type": "null" }, { "type": "string", "pattern": "^[0-9A-F]{2}$" }]
+        },
+        "service_id": {
+          "description": "SId, four (programme) or eight (data) upper case hex digits.",
+          "oneOf": [{ "type": "null" }, { "type": "string", "pattern": "^([0-9A-F]{4}|[0-9A-F]{8})$" }]
+        },
+        "service_label": { "$ref": "#/$defs/nullableText" },
+        "subchannel_id": { "type": ["integer", "null"], "minimum": 0, "maximum": 63 },
+        "incident_id": {
+          "description": "IId of ETSI TS 104 089. Reused by the broadcaster, not globally unique.",
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "maximum": 15
+        },
+        "phase": {
+          "description": "ASA signalling phase at the time of the event; a transmission state, not the warning status.",
+          "enum": ["pre_trigger", "trigger", "sustain", "end", "unknown"]
+        },
+        "stage_raw": {
+          "description": "Stage field as transmitted (0..7, 7 = Test).",
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "maximum": 7
+        },
+        "other_ensemble_id": {
+          "description": "Set when the signalling only refers to an alert carried in another ensemble. The warning text of that alert was not received.",
+          "oneOf": [{ "type": "null" }, { "type": "string", "pattern": "^[0-9A-F]{4}$" }]
+        },
+        "cap_identifier": {
+          "description": "Only when actually present in the received content. Never synthesised from the IId.",
+          "$ref": "#/$defs/nullableText"
+        },
+        "decoder_name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "decoder_version": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "decoder_commit": { "$ref": "#/$defs/nullableText" }
+      }
+    },
+    "warning": {
+      "type": "object",
+      "required": ["kind", "test_status", "original_text", "text_origin", "content_status", "area", "language"],
+      "properties": {
+        "kind": {
+          "description": "Official content, not the event_type and not the ASA phase.",
+          "enum": ["alert", "update", "all_clear", "unknown"]
+        },
+        "test_status": { "enum": ["test", "actual", "unknown"] },
+        "authority": { "$ref": "#/$defs/nullableText" },
+        "headline": { "$ref": "#/$defs/nullableText" },
+        "event": { "$ref": "#/$defs/nullableText" },
+        "description": {
+          "oneOf": [{ "type": "null" }, { "type": "string", "maxLength": 100000 }]
+        },
+        "instruction": {
+          "oneOf": [{ "type": "null" }, { "type": "string", "maxLength": 100000 }]
+        },
+        "severity": { "$ref": "#/$defs/nullableText" },
+        "urgency": { "$ref": "#/$defs/nullableText" },
+        "certainty": { "$ref": "#/$defs/nullableText" },
+        "original_text": {
+          "description": "Received, assembled warning text without any change of content, or null.",
+          "oneOf": [{ "type": "null" }, { "type": "string", "minLength": 1, "maxLength": 100000 }]
+        },
+        "text_origin": { "enum": ["journaline", "dls", "audio_transcript", "other", "none"] },
+        "content_status": {
+          "description": "complete only with evidence that the received warning text is complete (not the MoWaS original).",
+          "enum": ["absent", "partial", "complete", "unknown"]
+        },
+        "language": {
+          "description": "BCP 47, null when unknown.",
+          "oneOf": [
+            { "type": "null" },
+            { "type": "string", "pattern": "^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$" }
+          ]
+        },
+        "issued_at": { "$ref": "#/$defs/nullableTimestamp" },
+        "onset_at": { "$ref": "#/$defs/nullableTimestamp" },
+        "expires_at": { "$ref": "#/$defs/nullableTimestamp" },
+        "area": { "$ref": "#/$defs/area" }
+      },
+      "allOf": [
+        {
+          "description": "No text: origin none, status absent or unknown.",
+          "if": { "properties": { "original_text": { "type": "null" } }, "required": ["original_text"] },
+          "then": {
+            "properties": {
+              "text_origin": { "const": "none" },
+              "content_status": { "enum": ["absent", "unknown"] }
+            }
+          },
+          "else": {
+            "properties": {
+              "text_origin": { "enum": ["journaline", "dls", "audio_transcript", "other"] },
+              "content_status": { "enum": ["partial", "complete", "unknown"] }
+            }
+          }
+        }
+      ]
+    },
+    "area": {
+      "type": "object",
+      "required": ["location_codes", "geometry", "status"],
+      "properties": {
+        "description": { "$ref": "#/$defs/nullableText" },
+        "location_codes": {
+          "description": "DAB location codes in the notation of ETSI TS 104 089 (Zn:XXXXXX), sub-codes expanded.",
+          "type": "array",
+          "maxItems": 2000,
+          "items": { "type": "string", "pattern": "^Z([0-9]|[1-3][0-9]|4[01]):[0-9A-F]{1,6}$" }
+        },
+        "geometry": {
+          "description": "GeoJSON geometry, WGS84, lon/lat. null when no area could be derived.",
+          "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/geometry" }]
+        },
+        "scope": {
+          "description": "ensemble: signalled without location codes, i.e. the whole coverage area of the ensemble carrying the alert (TS 104 089, 6.2.4). coded: location codes were signalled.",
+          "enum": ["ensemble", "coded", "unknown"]
+        },
+        "status": { "enum": ["known", "partial", "unknown"] }
+      }
+    },
+    "position": {
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 3,
+      "prefixItems": [
+        { "type": "number", "minimum": -180, "maximum": 180 },
+        { "type": "number", "minimum": -90, "maximum": 90 }
+      ],
+      "items": { "type": "number" }
+    },
+    "linearRing": {
+      "type": "array",
+      "minItems": 4,
+      "maxItems": 10000,
+      "items": { "$ref": "#/$defs/position" }
+    },
+    "polygonCoordinates": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 1000,
+      "items": { "$ref": "#/$defs/linearRing" }
+    },
+    "geometry": {
+      "type": "object",
+      "required": ["type", "coordinates"],
+      "oneOf": [
+        {
+          "properties": {
+            "type": { "const": "Polygon" },
+            "coordinates": { "$ref": "#/$defs/polygonCoordinates" }
+          }
+        },
+        {
+          "properties": {
+            "type": { "const": "MultiPolygon" },
+            "coordinates": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 5000,
+              "items": { "$ref": "#/$defs/polygonCoordinates" }
+            }
+          }
+        }
+      ]
+    },
+    "reception": {
+      "description": "Reception quality at the time of observation. Not a statement about authenticity.",
+      "type": "object",
+      "properties": {
+        "snr_db": { "type": ["number", "null"], "minimum": -50, "maximum": 100 },
+        "signal_dbfs": { "type": ["number", "null"], "minimum": -200, "maximum": 0 },
+        "frequency_offset_hz": { "type": ["number", "null"], "minimum": -1000000, "maximum": 1000000 },
+        "gain_db": { "type": ["number", "null"], "minimum": -20, "maximum": 100 },
+        "fib_crc_ok": { "type": ["integer", "null"], "minimum": 0 },
+        "fib_crc_failed": { "type": ["integer", "null"], "minimum": 0 },
+        "metric_window_s": { "type": ["number", "null"], "minimum": 0, "maximum": 86400 },
+        "rf_locked": { "type": ["boolean", "null"] },
+        "measurement_at": { "$ref": "#/$defs/nullableTimestamp" }
+      }
+    },
+    "evidence": {
+      "type": "object",
+      "properties": {
+        "raw_ref": {
+          "description": "Opaque reference to an artefact kept on the gateway. Not a URL, never to be fetched by the bot.",
+          "oneOf": [{ "type": "null" }, { "type": "string", "maxLength": 200, "pattern": "^[A-Za-z0-9:._-]+$" }]
+        },
+        "raw_sha256": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/sha256" }] },
+        "original_text_sha256": {
+          "description": "SHA-256 of the UTF-8 encoding of exactly the transmitted original_text.",
+          "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/sha256" }]
+        },
+        "notes": {
+          "type": "array",
+          "maxItems": 50,
+          "items": { "type": "string", "maxLength": 500 }
+        }
+      }
+    }
+  }
+}
