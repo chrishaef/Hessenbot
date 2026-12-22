@@ -149,6 +149,50 @@ class ClusterAcpRouteTests(unittest.TestCase):
                 deauthorize.assert_not_called()
                 store_key.assert_not_called()
 
+    def test_blocking_a_slave_stops_its_replication(self):
+        with tempfile.TemporaryDirectory() as td:
+            app = _make_app(td)
+            client = app.test_client()
+            _login(client)
+            with patch("modules.cluster.deauthorize_slave") as deauthorize, patch(
+                "modules.cluster_store.remove_slave_replication", return_value=11
+            ) as remove:
+                resp = client.post(
+                    "/cluster/deauthorize",
+                    data={"node_id": "AABBCCDD", "csrf_token": _csrf(client)},
+                )
+            self.assertEqual(resp.status_code, 302)
+            deauthorize.assert_called_once_with("!aabbccdd")
+            remove.assert_called_once_with("!aabbccdd")
+
+    def test_dashboard_shows_when_a_slave_was_last_seen(self):
+        import time
+
+        import modules.settings as st
+
+        now = time.time()
+        registry = {
+            "!aabbccdd": {"name": "Slave FFM", "authorized": True, "last_seen": now - 12,
+                          "mode": "normal"},
+            "!11223344": {"name": "Slave KS", "authorized": True, "last_seen": now - 900,
+                          "mode": "normal"},
+            "!55667788": {"name": "Slave DA", "authorized": False, "last_seen": None},
+        }
+        with tempfile.TemporaryDirectory() as td:
+            app = _make_app(td)
+            client = app.test_client()
+            _login(client)
+            with patch.object(st, "cluster_role", "master"), patch.object(
+                st, "cluster_heartbeat_interval", 30
+            ), patch(
+                "modules.cluster.get_slave_registry", return_value=registry
+            ), patch("modules.service_health.all_status", return_value={}):
+                body = client.get("/cluster").get_data(as_text=True)
+        self.assertRegex(body, r"vor 1[2-5] s")
+        self.assertIn("vor 15 min", body)
+        self.assertIn("keine Meldung", body)   # 15 min ohne Heartbeat
+        self.assertIn("noch nie", body)
+
     def test_dashboard_forms_carry_csrf_token(self):
         import modules.settings as st
 

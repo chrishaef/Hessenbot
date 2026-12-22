@@ -8,6 +8,7 @@ import os
 import sys
 import tempfile
 import threading
+import time
 import types
 import unittest
 from unittest import mock
@@ -64,6 +65,98 @@ class LocalInterfaceTests(unittest.TestCase):
         with mock.patch.dict(sys.modules, {"modules.system": _fake_system(None)}):
             self.assertFalse(cluster.local_link_ok())
             self.assertEqual(cs._my_node_id(), "")
+
+    def test_lost_mqtt_connection_of_the_bot_counts_as_link_down(self):
+        listener = types.ModuleType("modules.mqtt_listener")
+        states = {
+            "aus": ({"enabled": False, "running": False, "connected": False}, True),
+            "verbunden": ({"enabled": True, "running": True, "connected": True}, True),
+            "getrennt": ({"enabled": True, "running": True, "connected": False}, False),
+            "nicht gestartet": ({"enabled": True, "running": False, "connected": False}, True),
+        }
+        for name, (status, expected) in states.items():
+            with self.subTest(name):
+                listener.status = lambda status=status: status
+                mods = {"modules.system": _fake_system(_iface()), "modules.mqtt_listener": listener}
+                with mock.patch.dict(sys.modules, mods):
+                    self.assertIs(cluster.local_link_ok(), expected)
+
+
+class NodeIdTests(unittest.TestCase):
+    def test_all_spellings_give_the_same_id(self):
+        for raw in ("!aabbccdd", "!AABBCCDD", " aabbccdd ", "0xAABBCCDD", "2864434397"):
+            with self.subTest(raw):
+                self.assertEqual(cluster.normalize_node_id(raw), "!aabbccdd")
+        self.assertEqual(cluster.normalize_node_id("!1a2b"), "!00001a2b")
+
+    def test_unusable_values_are_kept_as_typed(self):
+        self.assertEqual(cluster.normalize_node_id(" slave-ffm "), "slave-ffm")
+        self.assertEqual(cluster.normalize_node_id(""), "")
+        self.assertEqual(cluster.normalize_node_id("0"), "0")
+
+
+class SlaveRegistryTests(unittest.TestCase):
+    def setUp(self):
+        self._registry = cluster._slave_registry
+        cluster._slave_registry = {}
+        patcher = mock.patch("modules.cluster_store.save_slave_registry")
+        self.save = patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def tearDown(self):
+        cluster._slave_registry = self._registry
+
+    def test_heartbeat_sets_last_seen_and_mode(self):
+        cluster.authorize_slave("!aabbccdd", "Slave FFM")
+        self.save.reset_mock()
+        self.assertIsNone(cluster.get_slave_registry()["!aabbccdd"]["last_seen"])
+        cluster.update_slave_heartbeat("AABBCCDD", "standalone_active", "Slave FFM")
+        rec = cluster.get_slave_registry()["!aabbccdd"]
+        self.assertAlmostEqual(rec["last_seen"], time.time(), delta=5)
+        self.assertEqual(rec["mode"], "standalone_active")
+        self.assertTrue(rec["authorized"])
+        # last_seen ändert sich alle 30 s und wird nicht jedes Mal gespeichert
+        self.save.assert_not_called()
+
+    def test_unknown_slave_is_listed_as_not_authorized_and_saved_once(self):
+        cluster.update_slave_heartbeat("!11223344", "normal", "Slave KS")
+        cluster.update_slave_heartbeat("!11223344", "normal", "Slave KS")
+        rec = cluster.get_slave_registry()["!11223344"]
+        self.assertFalse(rec["authorized"])
+        self.assertEqual(rec["name"], "Slave KS")
+        self.assertEqual(self.save.call_count, 1)
+        self.assertFalse(cluster.is_slave_authorized("!11223344"))
+
+    def test_authorizing_keeps_what_the_heartbeat_reported(self):
+        cluster.update_slave_heartbeat("!11223344", "normal", "Slave KS")
+        seen = cluster.get_slave_registry()["!11223344"]["last_seen"]
+        rec = cluster.authorize_slave("11223344", "")
+        self.assertEqual(rec["name"], "Slave KS")
+        self.assertEqual(rec["last_seen"], seen)
+        self.assertEqual(rec["mode"], "normal")
+        self.assertTrue(cluster.is_slave_authorized("0x11223344"))
+
+    def test_registry_copy_can_be_decorated_without_side_effects(self):
+        cluster.authorize_slave("!aabbccdd", "Slave FFM")
+        cluster.get_slave_registry()["!aabbccdd"]["_last_seen_str"] = "vor 5 s"
+        # CouchDB lehnt Felder mit führendem Unterstrich ab
+        self.assertNotIn("_last_seen_str", cluster._slave_registry["!aabbccdd"])
+
+    def test_identity_headers_survive_non_ascii_names(self):
+        config = cluster.config
+        cluster.config = cluster.ClusterConfig(node_name="Hessenbot Gießen 📡")
+        try:
+            with mock.patch.dict(sys.modules, {"modules.system": _fake_system(_iface())}):
+                headers = cluster._identity_headers()
+        finally:
+            cluster.config = config
+        self.assertEqual(headers["X-Cluster-Node"], "!aabbccdd")
+        self.assertEqual(headers["X-Cluster-Mode"], cluster.mode.value)
+        headers["X-Cluster-Name"].encode("latin-1")   # als HTTP-Header sendbar
+        self.assertEqual(
+            cluster.decode_name_header(headers["X-Cluster-Name"]), "Hessenbot Gießen 📡"
+        )
+        self.assertEqual(cluster.decode_name_header("kein base64!"), "")
 
 
 class PublicKeyLookupTests(unittest.TestCase):
@@ -176,6 +269,53 @@ class ClusterPingTests(unittest.TestCase):
             self.assertIs(self._ping().get_json()["mqtt_ok"], False)
 
 
+class ClusterPingRegistryTests(ClusterPingTests):
+    """Der Heartbeat trägt den Slave in die Liste des Masters ein."""
+
+    def setUp(self):
+        super().setUp()
+        import modules.settings as st
+
+        self._registry = cluster._slave_registry
+        cluster._slave_registry = {}
+        for patcher in (
+            mock.patch.object(st, "cluster_role", "master"),
+            mock.patch("modules.cluster_store.save_slave_registry"),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def tearDown(self):
+        cluster._slave_registry = self._registry
+        super().tearDown()
+
+    def _ping_as(self, node, mode="normal", token=TOKEN):
+        return self.client.get("/cluster/ping", headers={
+            "Authorization": f"Bearer {token}",
+            "X-Cluster-Node": node,
+            "X-Cluster-Mode": mode,
+            "X-Cluster-Name": "U2xhdmUgRkZN",   # "Slave FFM"
+        })
+
+    def test_ping_updates_the_slave_list(self):
+        cluster.authorize_slave("!aabbccdd", "Slave FFM")
+        self.assertEqual(self._ping_as("!aabbccdd", "standalone_active").status_code, 200)
+        rec = cluster.get_slave_registry()["!aabbccdd"]
+        self.assertAlmostEqual(rec["last_seen"], time.time(), delta=5)
+        self.assertEqual(rec["mode"], "standalone_active")
+
+    def test_ping_with_wrong_token_leaves_the_list_alone(self):
+        self.assertEqual(self._ping_as("!aabbccdd", token="falsch").status_code, 401)
+        self.assertEqual(cluster.get_slave_registry(), {})
+
+    def test_slave_does_not_keep_a_list(self):
+        import modules.settings as st
+
+        with mock.patch.object(st, "cluster_role", "slave"):
+            self.assertEqual(self._ping_as("!aabbccdd").status_code, 200)
+        self.assertEqual(cluster.get_slave_registry(), {})
+
+
 class _RecordingCouch:
     def __init__(self, reject=()):
         self.docs = {}
@@ -187,6 +327,12 @@ class _RecordingCouch:
 
     def ensure_db(self, name):
         self.ensured.append(name)
+
+    def all_docs(self, db):
+        return [{"_id": doc_id} for doc_id in self.docs]
+
+    def delete(self, db, doc_id):
+        return self.docs.pop(doc_id, None) is not None
 
     def setup_replication(self, source, target, rep_id, continuous=True, selector=None):
         if rep_id in self.reject:
@@ -246,6 +392,17 @@ class ReplicationSetupTests(unittest.TestCase):
             with self.assertRaises(RuntimeError) as ctx:
                 cs.setup_slave_replication("http://10.8.0.2:5984", "admin", "pw", "!aabbccdd")
         self.assertIn("pull_aabbccdd_hessenbot_bbs", str(ctx.exception))
+
+    def test_removing_a_slave_deletes_only_its_replication(self):
+        couch = _RecordingCouch()
+        with mock.patch.object(cs, "_get_client", return_value=couch):
+            cs.setup_slave_replication("http://10.8.0.2:5984", "admin", "pw", "!aabbccdd")
+            cs.setup_slave_replication("http://10.8.0.3:5984", "admin", "pw", "!11223344")
+            couch.docs["_design/_replicator"] = {}
+            self.assertEqual(cs.remove_slave_replication("!aabbccdd"), 11)
+        self.assertEqual(len(couch.docs), 12)
+        self.assertFalse([d for d in couch.docs if "aabbccdd" in d])
+        self.assertIn("_design/_replicator", couch.docs)
 
     def test_init_creates_system_databases(self):
         couch = _RecordingCouch()

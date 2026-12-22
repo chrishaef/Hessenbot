@@ -3,12 +3,14 @@ Hessenbot Cluster Storage — CouchDB adapter + sync bridge.
 
 In STANDALONE mode: this module is never used; existing pkl/SQLite stays intact.
 In MASTER/SLAVE mode:
-  • CouchDB (local container) is the live data store.
-  • A sync-bridge daemon periodically reconciles CouchDB ↔ local pkl/SQLite
-    so existing bot code keeps working without modification.
-  • CouchDB's built-in replication handles master ↔ slave sync over HTTPS.
-  • An outbox table in CouchDB accumulates offline writes on slaves so they
-    can be pushed to master on reconnect.
+  • The bot keeps working on its local pkl/SQLite stores.
+  • A sync-bridge thread on every node reconciles those stores with the
+    node's own CouchDB once a minute: the BBS-DM queue here, all other
+    records in cluster_sync.py.
+  • CouchDB replication, set up by the master, carries the documents
+    between master and slaves.
+  • An outbox database can buffer writes made through db_write() while
+    CouchDB is unreachable; no bot module uses that path yet.
 
 CouchDB databases
 -----------------
@@ -25,9 +27,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
-import pickle
-import sqlite3
 import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
@@ -167,7 +166,6 @@ class CouchDB:
 
 _client: Optional[CouchDB] = None
 _lock = threading.Lock()
-_bbs_lock = threading.Lock()   # serialises pkl reads/writes vs sync bridge
 _SYNC_INTERVAL = 60  # seconds between bridge sync cycles
 _sync_thread: Optional[threading.Thread] = None
 
@@ -389,6 +387,28 @@ def setup_slave_replication(
     )
 
 
+def remove_slave_replication(slave_node_id: str) -> int:
+    """Called on master: delete the slave's replication documents.
+
+    Returns the number of documents removed. Data already replicated stays
+    where it is.
+    """
+    client = _get_client()
+    safe_id = slave_node_id.replace("!", "").replace(".", "_")
+    wanted = (f"push_{safe_id}_", f"pull_{safe_id}_", f"keys_{safe_id}")
+    removed = 0
+    for doc in client.all_docs("_replicator"):
+        doc_id = str(doc.get("_id") or "")
+        if doc_id.startswith(wanted) and client.delete("_replicator", doc_id):
+            removed += 1
+    if removed:
+        logger.info(
+            f"ClusterStore: replication stopped for slave {slave_node_id} "
+            f"({removed} document(s))"
+        )
+    return removed
+
+
 # ---------------------------------------------------------------------------
 # Sync bridge — CouchDB ↔ local pkl/SQLite
 # ---------------------------------------------------------------------------
@@ -419,51 +439,27 @@ def _sync_bridge_loop() -> None:
         time.sleep(_SYNC_INTERVAL)
 
 
-def _sync_bbs() -> None:
-    """Push local bbsdb.pkl posts → CouchDB; pull remote posts → bbsdb.pkl."""
+_sync_errors: Dict[str, str] = {}
+
+
+def _sync_records(name: str) -> None:
+    """Reconcile one record collection (see cluster_sync.py)."""
     try:
-        import modules.settings as st
-        bbsdb_path = getattr(st, "bbsdb", "data/bbsdb.pkl")
-        if not os.path.exists(bbsdb_path):
-            return
+        from modules import cluster_sync
 
-        # _bbs_lock serialises us against any other thread writing the pkl
-        with _bbs_lock:
-            with open(bbsdb_path, "rb") as f:
-                local_posts: List[Dict] = pickle.load(f)
-
-        client = _get_client()
-        existing = {d.get("local_id"): d for d in client.all_docs("hessenbot_bbs")}
-
-        for post in local_posts:
-            post_id = str(post.get("id", ""))
-            if post_id and post_id not in existing:
-                doc = dict(post)
-                doc["local_id"] = post_id
-                doc["origin_node"] = _my_node_id()
-                client.post("hessenbot_bbs", doc)
-
-        # Pull posts from CouchDB not in local
-        local_ids = {str(p.get("id", "")) for p in local_posts}
-        remote_new = []
-        for doc in client.all_docs("hessenbot_bbs"):
-            local_id = str(doc.get("local_id", ""))
-            if local_id and local_id not in local_ids:
-                remote_new.append({k: v for k, v in doc.items() if not k.startswith("_")})
-
-        if remote_new:
-            with _bbs_lock:
-                # Re-read under lock so we don't clobber concurrent bot writes
-                with open(bbsdb_path, "rb") as f:
-                    local_posts = pickle.load(f)
-                existing_ids = {str(p.get("id", "")) for p in local_posts}
-                added = [p for p in remote_new if str(p.get("local_id", "")) not in existing_ids]
-                if added:
-                    local_posts.extend(added)
-                    with open(bbsdb_path, "wb") as f:
-                        pickle.dump(local_posts, f)
+        cluster_sync.sync(name, _get_client(), _my_node_id())
+        _sync_errors.pop(name, None)
     except Exception as e:
-        logger.debug(f"ClusterStore: BBS sync error: {e}")
+        # Log a failure once, not every round, while it stays the same
+        text = f"{type(e).__name__}: {e}"
+        if _sync_errors.get(name) != text:
+            _sync_errors[name] = text
+            logger.warning(f"ClusterStore: {name} sync failed: {text}")
+
+
+def _sync_bbs() -> None:
+    """Public BBS posts ↔ CouchDB."""
+    _sync_records("bbs")
 
 
 # DM queue sync (hessenbot_bbs_dm) — replicates the bbsdm.pkl state machine
@@ -528,8 +524,57 @@ def _dm_sync_fields(entry: Dict) -> Dict:
     return fields
 
 
+def _dm_progress(entry: Dict) -> Tuple[int, int, int]:
+    """Comparable delivery progress: state first, then mesh ACK, then attempts."""
+    return (
+        _DM_STATE_RANK.get(str(entry.get("state") or "queued"), 0),
+        1 if entry.get("mesh_acked") else 0,
+        int(entry.get("attempt_count") or 0),
+    )
+
+
+# Delivery progress copied from a remote document into the local entry.
+_DM_PROGRESS_FIELDS = (
+    "attempt_count", "last_attempt_at", "mesh_acked", "user_acked",
+    "notified_unknown_target", "delivered_at", "user_acked_at", "status_changed_at",
+)
+# Remote states that end a DM without a local row to keep.
+_DM_REMOVED_STATES = ("expired", "failed", "closed")
+
+
+def _apply_remote_dm_progress(bbs: Any, ahead: Dict[str, Dict]) -> int:
+    """Take over delivery progress another node made. Returns rows changed.
+
+    Without this a node that holds a copy of a DM never learns that it was
+    delivered elsewhere and delivers it again.
+    """
+    changed = 0
+    with bbs._bbs_dm_lock:
+        for idx, entry in list(enumerate(bbs.bbs_dm)):
+            if not isinstance(entry, dict) or bbs.is_placeholder_dm(entry, idx):
+                continue
+            doc = ahead.get(_dm_key(entry))
+            if doc is None or _dm_progress(doc) <= _dm_progress(entry):
+                continue   # caught up locally in the meantime
+            state = str(doc.get("state") or "queued")
+            if state in _DM_REMOVED_STATES:
+                bbs.bbs_dm.remove(entry)
+                changed += 1
+                continue
+            for field in _DM_PROGRESS_FIELDS:
+                if field in doc:
+                    entry[field] = doc[field]
+            # "delivering" is a snapshot of a send in flight on another node
+            entry["state"] = "queued" if state == "delivering" else state
+            entry["mesh_request_id"] = None
+            changed += 1
+        if changed:
+            bbs.save_bbsdm()
+    return changed
+
+
 def _sync_bbs_dm() -> None:
-    """Push local DM queue + ACK state → CouchDB; pull remote queued DMs."""
+    """Push local DM queue + ACK state → CouchDB; pull remote DMs and progress."""
     global _dm_seen_keys
     try:
         import modules.bbstools as bbs
@@ -548,30 +593,27 @@ def _sync_bbs_dm() -> None:
                 if isinstance(e, dict) and not bbs.is_placeholder_dm(e, idx)
             }
 
-        # Push: new entries, and state that advanced locally
+        # Push: new entries and progress made here; note progress made elsewhere
+        remote_ahead: Dict[str, Dict] = {}
         for key, entry in local_by_key.items():
-            state = str(entry.get("state") or "queued")
             doc = remote.get(key)
             if doc is None:
                 payload = _dm_sync_fields(entry)
                 payload["dm_key"] = key
                 payload["origin_node"] = _my_node_id()
                 client.put("hessenbot_bbs_dm", f"dm_{key}", payload)
-            else:
-                remote_state = str(doc.get("state") or "queued")
-                advanced = (
-                    _DM_STATE_RANK.get(state, 0) > _DM_STATE_RANK.get(remote_state, 0)
-                    or bool(entry.get("mesh_acked")) and not doc.get("mesh_acked")
-                    or int(entry.get("attempt_count") or 0) > int(doc.get("attempt_count") or 0)
-                )
-                if advanced:
-                    updated = dict(doc)
-                    updated.update(_dm_sync_fields(entry))
-                    client.put("hessenbot_bbs_dm", doc.get("_id", f"dm_{key}"), updated)
+            elif _dm_progress(entry) > _dm_progress(doc):
+                updated = dict(doc)
+                updated.update(_dm_sync_fields(entry))
+                client.put("hessenbot_bbs_dm", doc.get("_id", f"dm_{key}"), updated)
+            elif _dm_progress(doc) > _dm_progress(entry):
+                remote_ahead[key] = doc
+
+        applied = _apply_remote_dm_progress(bbs, remote_ahead) if remote_ahead else 0
 
         # Entries gone from the local queue since last round were closed
-        # here (delivered/acked/expired) — close them cluster-wide so no
-        # other node re-delivers them.
+        # here (deleted/expired) — close them cluster-wide so no other node
+        # delivers them.
         for key in _dm_seen_keys - set(local_by_key):
             doc = remote.get(key)
             if doc and str(doc.get("state") or "") not in _DM_TERMINAL_STATES:
@@ -607,164 +649,34 @@ def _sync_bbs_dm() -> None:
                     pulled += 1
                 if pulled:
                     bbs.save_bbsdm()
-        if pulled:
-            logger.info(f"ClusterStore: bbs_dm: pulled {pulled} remote DM(s)")
+        if pulled or applied:
+            logger.info(
+                f"ClusterStore: bbs_dm: {pulled} DM(s) geholt, "
+                f"{applied} Zustellstand übernommen"
+            )
 
         _dm_seen_keys = set(local_by_key)
+        _sync_errors.pop("bbs_dm", None)
     except Exception as e:
-        logger.debug(f"ClusterStore: bbs_dm sync error: {e}")
+        text = f"{type(e).__name__}: {e}"
+        if _sync_errors.get("bbs_dm") != text:
+            _sync_errors["bbs_dm"] = text
+            logger.warning(f"ClusterStore: bbs_dm sync failed: {text}")
 
 
 def _sync_locations() -> None:
-    """Sync locations SQLite ↔ CouchDB."""
-    try:
-        import modules.settings as st
-        db_path = getattr(st, "locations_db", "data/locations.db")
-        if not os.path.exists(db_path):
-            return
-
-        client = _get_client()
-        existing_couch = {
-            d.get("name", "") + "_" + d.get("owner_id", ""): d
-            for d in client.all_docs("hessenbot_locations")
-        }
-
-        conn = sqlite3.connect(db_path)
-        conn.row_factory = sqlite3.Row
-        cur = conn.cursor()
-        cur.execute("SELECT * FROM locations")
-        rows = [dict(r) for r in cur.fetchall()]
-        conn.close()
-
-        for row in rows:
-            key = f"{row.get('name', '')}_{row.get('owner_id', '')}"
-            if key not in existing_couch:
-                doc = dict(row)
-                doc["origin_node"] = _my_node_id()
-                client.post("hessenbot_locations", doc)
-
-        # Pull from CouchDB → SQLite (new rows from other nodes)
-        local_keys = {
-            f"{r.get('name', '')}_{r.get('owner_id', '')}" for r in rows
-        }
-        conn = sqlite3.connect(db_path)
-        cur = conn.cursor()
-        inserted = 0
-        for doc in client.all_docs("hessenbot_locations"):
-            key = f"{doc.get('name', '')}_{doc.get('owner_id', '')}"
-            if key not in local_keys:
-                try:
-                    cur.execute(
-                        """INSERT OR IGNORE INTO locations
-                           (name, lat, lon, description, owner_id, is_public, altitude, created_at)
-                           VALUES (?,?,?,?,?,?,?,?)""",
-                        (
-                            doc.get("name"),
-                            doc.get("lat"),
-                            doc.get("lon"),
-                            doc.get("description", ""),
-                            doc.get("owner_id"),
-                            doc.get("is_public", 0),
-                            doc.get("altitude"),
-                            doc.get("created_at"),
-                        ),
-                    )
-                    inserted += 1
-                except Exception:
-                    pass
-        conn.commit()
-        conn.close()
-        if inserted:
-            logger.debug(f"ClusterStore: locations: pulled {inserted} remote entries")
-    except Exception as e:
-        logger.debug(f"ClusterStore: locations sync error: {e}")
-
-
-def _sync_sqlite_table(
-    db_path: str,
-    couch_db: str,
-    table: str,
-    pk_col: str,
-    columns: List[str],
-    insert_sql: str,
-) -> None:
-    """Generic SQLite ↔ CouchDB sync for simple tables."""
-    if not os.path.exists(db_path):
-        return
-    client = _get_client()
-    existing_couch = {
-        str(d.get(pk_col, "")): d
-        for d in client.all_docs(couch_db)
-        if d.get(pk_col) is not None
-    }
-
-    conn = sqlite3.connect(db_path)
-    conn.row_factory = sqlite3.Row
-    cur = conn.cursor()
-    cur.execute(f"SELECT * FROM {table}")
-    rows = [dict(r) for r in cur.fetchall()]
-    conn.close()
-
-    local_pks = set()
-    for row in rows:
-        pk = str(row.get(pk_col, ""))
-        local_pks.add(pk)
-        if pk and pk not in existing_couch:
-            doc = dict(row)
-            doc["origin_node"] = _my_node_id()
-            client.post(couch_db, doc)
-
-    conn = sqlite3.connect(db_path)
-    cur = conn.cursor()
-    inserted = 0
-    for doc in client.all_docs(couch_db):
-        pk = str(doc.get(pk_col, ""))
-        if pk and pk not in local_pks:
-            try:
-                values = tuple(doc.get(col) for col in columns)
-                cur.execute(insert_sql, values)
-                inserted += 1
-            except Exception:
-                pass
-    conn.commit()
-    conn.close()
-    if inserted:
-        logger.debug(f"ClusterStore: {table}: pulled {inserted} remote entries")
+    """Saved locations ↔ CouchDB."""
+    _sync_records("locations")
 
 
 def _sync_checklist() -> None:
-    try:
-        import modules.settings as st
-        db_path = getattr(st, "checklist_db", "data/checklist.db")
-        _sync_sqlite_table(
-            db_path,
-            "hessenbot_checklist",
-            "checklist_items",
-            "id",
-            ["id", "checklist_name", "node_id", "checked_in", "timestamp", "comment"],
-            "INSERT OR IGNORE INTO checklist_items "
-            "(id, checklist_name, node_id, checked_in, timestamp, comment) "
-            "VALUES (?,?,?,?,?,?)",
-        )
-    except Exception as e:
-        logger.debug(f"ClusterStore: checklist sync error: {e}")
+    """Check-ins and check-outs ↔ CouchDB."""
+    _sync_records("checklist")
 
 
 def _sync_inventory() -> None:
-    try:
-        import modules.settings as st
-        db_path = getattr(st, "inventory_db", "data/inventory.db")
-        _sync_sqlite_table(
-            db_path,
-            "hessenbot_inventory",
-            "items",
-            "id",
-            ["id", "name", "quantity", "price", "owner", "description"],
-            "INSERT OR IGNORE INTO items "
-            "(id, name, quantity, price, owner, description) VALUES (?,?,?,?,?,?)",
-        )
-    except Exception as e:
-        logger.debug(f"ClusterStore: inventory sync error: {e}")
+    """Inventory items and transactions ↔ CouchDB."""
+    _sync_records("inventory")
 
 
 # ---------------------------------------------------------------------------

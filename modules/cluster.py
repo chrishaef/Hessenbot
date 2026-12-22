@@ -197,20 +197,33 @@ def local_interface() -> Any:
     return getattr(system, "interface1", None) if system is not None else None
 
 
-def local_link_ok() -> bool:
-    """True when interface 1 exists and its connection is up.
+def _mqtt_listener_down() -> bool:
+    """True when the bot's own MQTT connection ([mqttListener]) is on but lost."""
+    listener = sys.modules.get("modules.mqtt_listener")
+    if listener is None:
+        return False
+    try:
+        st = listener.status()
+    except Exception:
+        return False
+    return bool(st.get("enabled") and st.get("running") and not st.get("connected"))
 
-    Reported by the master as ``mqtt_ok`` in /cluster/ping: the radio is the
-    master's gateway to the mesh and to MQTT.
+
+def local_link_ok() -> bool:
+    """True when the master's links are up.
+
+    Reported by the master as ``mqtt_ok`` in /cluster/ping. Checked are the
+    connection to radio interface 1 and, if the bot keeps its own MQTT
+    connection ([mqttListener]), that connection to the broker.
     """
     iface = local_interface()
     if iface is None:
         return False
     connected = getattr(iface, "isConnected", None)
     is_set = getattr(connected, "is_set", None)
-    if callable(is_set):
-        return bool(is_set())
-    return True
+    if callable(is_set) and not is_set():
+        return False
+    return not _mqtt_listener_down()
 
 
 def local_node_num() -> int:
@@ -319,7 +332,7 @@ def _ping_master() -> tuple[bool, bool]:
         url = f"{config.master_api_base}/cluster/ping"
         r = requests.get(
             url,
-            headers=_auth_headers(),
+            headers={**_auth_headers(), **_identity_headers()},
             timeout=max(config.heartbeat_interval // 2, 5),
         )
         if r.status_code == 200:
@@ -398,6 +411,17 @@ def register_mode_callback(fn: Callable[[ClusterMode], None]) -> None:
 
 
 def is_standalone_active() -> bool:
+    return mode == ClusterMode.STANDALONE_ACTIVE
+
+
+def delivers_bbs_dm() -> bool:
+    """Whether this node delivers queued BBS DMs.
+
+    The queue is shared by all nodes. While the master is up it alone
+    delivers; a slave takes over when it runs in standalone-active mode.
+    """
+    if config.role != ClusterRole.SLAVE:
+        return True
     return mode == ClusterMode.STANDALONE_ACTIVE
 
 
@@ -581,11 +605,56 @@ def proxy_response(original_text: str, from_id: int) -> str:
 # Slave registry (master side)
 # ---------------------------------------------------------------------------
 
+def normalize_node_id(value: Any) -> str:
+    """Canonical node id ``!aabbccdd`` from !hex, 0xhex, 8-digit hex or decimal.
+
+    Anything else is returned stripped, so odd registry keys keep working.
+    """
+    raw = str(value or "").strip()
+    text = raw.lower()
+    try:
+        if text.startswith("!"):
+            num = int(text[1:], 16)
+        elif text.startswith("0x"):
+            num = int(text, 16)
+        elif len(text) == 8 and all(c in "0123456789abcdef" for c in text):
+            num = int(text, 16)
+        else:
+            num = int(text)
+    except ValueError:
+        return raw
+    return f"!{num:08x}" if 0 < num <= 0xFFFFFFFF else raw
+
+
+def _identity_headers() -> Dict[str, str]:
+    """Who is pinging: lets the master show this slave as seen."""
+    headers = {"X-Cluster-Mode": mode.value}
+    num = local_node_num()
+    if num:
+        headers["X-Cluster-Node"] = f"!{num:08x}"
+    if config.node_name:
+        # HTTP headers are latin-1; names may contain umlauts or emoji
+        headers["X-Cluster-Name"] = base64.b64encode(
+            config.node_name.encode("utf-8")
+        ).decode("ascii")
+    return headers
+
+
+def decode_name_header(value: str) -> str:
+    try:
+        return base64.b64decode(value or "", validate=True).decode("utf-8")[:64]
+    except Exception:
+        return ""
+
+
 def _load_slave_registry() -> None:
     global _slave_registry
     try:
         from modules.cluster_store import load_slave_registry
-        _slave_registry = load_slave_registry()
+        _slave_registry = {
+            normalize_node_id(node_id): record
+            for node_id, record in load_slave_registry().items()
+        }
         logger.info(
             f"Cluster: loaded {len(_slave_registry)} slave(s) from registry"
         )
@@ -601,22 +670,24 @@ def authorize_slave(
     transfer_master_key: bool = False,
 ) -> Dict:
     """Authorize a slave at runtime. Returns the slave record."""
-    record = {
-        "node_id": node_id,
-        "name": name,
-        "public_key": public_key_b64,
-        "authorized": True,
-        "authorized_at": time.time(),
-        "last_seen": None,
-        "mode": "unknown",
-        "master_key_transferred": False,
-    }
-    if transfer_master_key:
-        # Key is stored separately in hessenbot_keys via store_master_key_for_slave()
-        # — never put the private key into the registry record itself.
-        record["master_key_transferred"] = True
-
+    node_id = normalize_node_id(node_id)
     with _lock:
+        previous = _slave_registry.get(node_id) or {}
+        record = {
+            "node_id": node_id,
+            "name": name or previous.get("name") or node_id,
+            "public_key": public_key_b64 or previous.get("public_key", ""),
+            "authorized": True,
+            "authorized_at": time.time(),
+            # Keep what the heartbeat already told us about this slave
+            "last_seen": previous.get("last_seen"),
+            "mode": previous.get("mode", "unknown"),
+            "master_key_transferred": bool(previous.get("master_key_transferred")),
+        }
+        if transfer_master_key:
+            # Key is stored separately in hessenbot_keys via store_master_key_for_slave()
+            # — never put the private key into the registry record itself.
+            record["master_key_transferred"] = True
         _slave_registry[node_id] = record
     try:
         from modules.cluster_store import save_slave_registry
@@ -628,6 +699,7 @@ def authorize_slave(
 
 
 def deauthorize_slave(node_id: str) -> bool:
+    node_id = normalize_node_id(node_id)
     with _lock:
         if node_id not in _slave_registry:
             return False
@@ -642,20 +714,51 @@ def deauthorize_slave(node_id: str) -> bool:
 
 
 def get_slave_registry() -> Dict[str, Dict]:
+    """Copy of the registry; callers may add display fields to the records."""
     with _lock:
-        return dict(_slave_registry)
+        return {node_id: dict(record) for node_id, record in _slave_registry.items()}
 
 
-def update_slave_heartbeat(node_id: str, slave_mode: str) -> None:
+def update_slave_heartbeat(node_id: str, slave_mode: str, name: str = "") -> None:
+    """Master side: note that a slave pinged.
+
+    A slave that is not in the registry yet is listed as not authorized, so
+    it shows up on the cluster page and can be authorized there.
+    """
+    node_id = normalize_node_id(node_id)
+    if not node_id:
+        return
+    created = False
     with _lock:
-        if node_id in _slave_registry:
-            _slave_registry[node_id]["last_seen"] = time.time()
-            _slave_registry[node_id]["mode"] = slave_mode
+        record = _slave_registry.get(node_id)
+        if record is None:
+            record = {
+                "node_id": node_id,
+                "name": name or node_id,
+                "public_key": "",
+                "authorized": False,
+                "authorized_at": None,
+                "master_key_transferred": False,
+            }
+            _slave_registry[node_id] = record
+            created = True
+        record["last_seen"] = time.time()
+        record["mode"] = slave_mode or "unknown"
+        snapshot = {node_id: dict(record)}
+    if created:
+        # Only new entries are written; last_seen changes every heartbeat
+        # and stays in memory.
+        try:
+            from modules.cluster_store import save_slave_registry
+            save_slave_registry(snapshot)
+        except Exception as e:
+            logger.debug(f"Cluster: could not persist new slave {node_id}: {e}")
+        logger.info(f"Cluster: unknown slave '{name or node_id}' ({node_id}) pinged — listed as not authorized")
 
 
 def is_slave_authorized(node_id: str) -> bool:
     with _lock:
-        rec = _slave_registry.get(node_id)
+        rec = _slave_registry.get(normalize_node_id(node_id))
         return bool(rec and rec.get("authorized"))
 
 

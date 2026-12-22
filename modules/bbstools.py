@@ -1,6 +1,7 @@
 # helper functions for various BBS messaging tasks
 # K7MHI Kelly Keeton 2024
 
+import functools
 import pickle # pip install pickle
 import secrets
 import threading
@@ -31,6 +32,27 @@ bbs_messages = []
 bbs_dm = []
 # Watchdog tick, onReceive packet path, and Flask admin all touch bbs_dm.
 _bbs_dm_lock = threading.RLock()
+# Public posts: bot commands, Flask admin and the cluster sync bridge.
+_bbs_lock = threading.RLock()
+
+
+def _with_bbs_lock(fn):
+    @functools.wraps(fn)
+    def wrapped(*args, **kwargs):
+        with _bbs_lock:
+            return fn(*args, **kwargs)
+
+    return wrapped
+
+
+def _cluster_delivers() -> bool:
+    """False on a cluster slave while its master is up — then the master delivers."""
+    try:
+        from modules import cluster
+
+        return cluster.delivers_bbs_dm()
+    except Exception:
+        return True
 
 BBS_WEB_ADMIN_NODE_ID = 0
 
@@ -703,6 +725,7 @@ def bbs_list_messages():
     message_list = message_list[:-1]
     return message_list
 
+@_with_bbs_lock
 def bbs_delete_message(messageID = 0, fromNode = 0):
     #if messageID out of range ignore
     if (messageID - 1) >= len(bbs_messages):
@@ -728,6 +751,7 @@ def bbs_delete_message(messageID = 0, fromNode = 0):
         return "Bitte Nachrichtennummer angeben (bbsdelete #)."
 
 
+@_with_bbs_lock
 def bbs_delete_message_system(message_id: int):
     """
     Remove a public BBS message by 1-based ID without author check (trusted: web admin).
@@ -744,6 +768,7 @@ def bbs_delete_message_system(message_id: int):
     return True, f"Nachricht #{message_id} gelöscht."
 
 
+@_with_bbs_lock
 def bbs_post_message(subject, message, fromNode, threadID=0, replytoID=0):
     # post a message to the bbsdb
     now = _bbs_now_str()
@@ -1165,6 +1190,8 @@ def bbs_deliver_entry(entry: dict, device_id: int = 1, channel: int = 0, *, forc
             return "placeholder"
         if dm_is_retention_complete(entry) and not force:
             return "already_complete"
+        if not force and not _cluster_delivers():
+            return "cluster_standby"
 
         now = _dm_now()
         to_n = dm_to(entry)
@@ -1278,6 +1305,8 @@ def bbs_ack_maintenance_tick(device_id: int = 1) -> None:
         ack_enabled, _, _, _, _ = _bbs_ack_settings()
         if not ack_enabled:
             return
+        if not _cluster_delivers():
+            return  # cluster slave on standby: retries and expiry are the master's job
         now = _dm_now()
         # Snapshot to allow mutation while iterating
         for idx, msg in list(enumerate(bbs_dm)):

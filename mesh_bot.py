@@ -1635,6 +1635,8 @@ def onReceive(packet, interface):
             from modules.bbstools import bbs_try_deliver_for_node
 
             result = bbs_try_deliver_for_node(message_from_id, rxNode, channel_number)
+            if result == "cluster_standby":
+                result = None  # nichts gesendet: im Cluster stellt der Master zu
             if result:
                 logger.info(
                     f"System: BBS DM Delivery: to={message_from_id} result={result}"
@@ -2174,13 +2176,10 @@ async def main():
         # ── Cluster init ──────────────────────────────────────────────────────
         if my_settings.cluster_enabled:
             # Databases must exist before cluster.init() loads the slave registry
-            if my_settings.cluster_role == "master":
-                from modules.cluster_store import init_databases
-                init_databases()
-            elif my_settings.cluster_role == "slave":
-                from modules.cluster_store import init_databases, start_sync_bridge
-                init_databases()
-                start_sync_bridge()
+            # Master und Slaves gleichen ihre lokalen Daten mit der CouchDB ab
+            from modules.cluster_store import init_databases, start_sync_bridge
+            init_databases()
+            start_sync_bridge()
 
             def _cluster_send(msg: str, channel: int = 0) -> None:
                 # send_message erwartet die Interface-Nummer, nicht das Objekt

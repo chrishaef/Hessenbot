@@ -161,6 +161,174 @@ class ClusterDmSyncTests(unittest.TestCase):
         self.assertTrue(docs[0]["mesh_acked"])
         self.assertEqual(docs[0]["attempt_count"], 1)
 
+    # --- Zustellstand von anderen Knoten übernehmen -------------------------
+
+    def _queue_and_share(self, require_user_ack=True):
+        """A DM this node holds and has already pushed; returns (entry, doc)."""
+        self.bbs.bbs_post_dm(1001, "geteilte mail", 2002, require_user_ack=require_user_ack)
+        self.cs._sync_bbs_dm()
+        return self.bbs.bbs_dm[1], list(self._docs().values())[0]
+
+    def test_delivery_elsewhere_marks_local_copy_delivered(self):
+        entry, doc = self._queue_and_share(require_user_ack=False)
+        doc.update(state="delivered", attempt_count=1, delivered_at=123.0, mesh_acked=True)
+        self._docs()[doc["_id"]] = doc
+        self.cs._sync_bbs_dm()
+        self.assertEqual(entry["state"], self.bbs.DM_STATE_DELIVERED)
+        self.assertEqual(entry["delivered_at"], 123.0)
+        self.assertEqual(entry["attempt_count"], 1)
+        # Bleibt für die 24-h-Anzeige erhalten, wird aber nicht mehr zugestellt
+        self.assertIn(entry, self.bbs.bbs_dm)
+        self.assertFalse(self.bbs.bbs_check_dm(1001))
+
+    def test_ack_wait_elsewhere_is_copied(self):
+        entry, doc = self._queue_and_share()
+        doc.update(state="awaiting_user_ack", attempt_count=2, last_attempt_at=500.0)
+        self._docs()[doc["_id"]] = doc
+        self.cs._sync_bbs_dm()
+        self.assertEqual(entry["state"], self.bbs.DM_STATE_AWAITING_USER_ACK)
+        self.assertEqual(entry["attempt_count"], 2)
+        self.assertEqual(entry["last_attempt_at"], 500.0)
+
+    def test_close_or_expiry_elsewhere_removes_local_copy(self):
+        for state in ("closed", "expired"):
+            with self.subTest(state=state):
+                self.bbs.bbs_dm = [self.bbs.make_placeholder_dm()]
+                self._docs().clear()
+                self.cs._dm_seen_keys = set()
+                entry, doc = self._queue_and_share()
+                doc.update(state=state)
+                self._docs()[doc["_id"]] = doc
+                self.cs._sync_bbs_dm()
+                self.assertNotIn(entry, self.bbs.bbs_dm)
+                # Die nächste Runde holt sie nicht zurück und ändert das Dokument nicht
+                self.cs._sync_bbs_dm()
+                self.assertEqual(len(self.bbs.bbs_dm), 1)
+                self.assertEqual(list(self._docs().values())[0]["state"], state)
+
+    def test_send_in_flight_elsewhere_stays_queued_here(self):
+        entry, doc = self._queue_and_share()
+        doc.update(state="delivering", attempt_count=1, last_attempt_at=500.0)
+        self._docs()[doc["_id"]] = doc
+        self.cs._sync_bbs_dm()
+        self.assertEqual(entry["state"], self.bbs.DM_STATE_QUEUED)
+        self.assertEqual(entry["attempt_count"], 1)
+
+    def test_local_progress_wins_over_older_remote_state(self):
+        entry, doc = self._queue_and_share()
+        entry["state"] = self.bbs.DM_STATE_ACKED
+        entry["user_acked"] = True
+        doc.update(state="awaiting_user_ack", attempt_count=3)
+        self._docs()[doc["_id"]] = doc
+        self.cs._sync_bbs_dm()
+        self.assertEqual(entry["state"], self.bbs.DM_STATE_ACKED)
+        self.assertEqual(list(self._docs().values())[0]["state"], self.bbs.DM_STATE_ACKED)
+
+    def test_more_attempts_do_not_reopen_a_finished_dm(self):
+        # Lokal noch offen mit vielen Versuchen, woanders schon bestätigt
+        entry, doc = self._queue_and_share()
+        entry["state"] = self.bbs.DM_STATE_AWAITING_USER_ACK
+        entry["attempt_count"] = 4
+        doc.update(state="acked", attempt_count=1, user_acked=True)
+        self._docs()[doc["_id"]] = doc
+        self.cs._sync_bbs_dm()
+        self.assertEqual(list(self._docs().values())[0]["state"], "acked")
+        self.assertEqual(entry["state"], self.bbs.DM_STATE_ACKED)
+        self.assertTrue(entry["user_acked"])
+
+
+class ClusterDmDeliveryRuleTests(unittest.TestCase):
+    """Im Cluster stellt der Master zu; ein Slave erst im Standalone-Modus."""
+
+    def setUp(self):
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self._cwd = os.getcwd()
+        os.chdir(self._tmpdir.name)
+        os.makedirs("data", exist_ok=True)
+
+        import modules.bbstools as bbs
+        import modules.cluster as cluster
+
+        self.bbs = bbs
+        self.cluster = cluster
+        self._config, self._mode = cluster.config, cluster.mode
+        self.bbs.bbs_dm = [self.bbs.make_placeholder_dm()]
+        self._patches = [
+            mock.patch.object(bbs, "_bbs_ack_settings", return_value=(True, 900, 5, 7200, True)),
+            mock.patch.object(bbs, "_notify_sender"),
+            mock.patch.object(bbs, "bbs_dm_record_ui_status"),
+            mock.patch.object(bbs, "bbs_dm_record_ui_message"),
+            mock.patch.object(bbs, "node_known_in_nodedb", return_value=True),
+            mock.patch.object(bbs, "_send_dm_to_recipient", return_value=True),
+        ]
+        self.send = None
+        for p in self._patches:
+            started = p.start()
+            if p.attribute == "_send_dm_to_recipient":
+                self.send = started
+
+    def tearDown(self):
+        for p in self._patches:
+            p.stop()
+        self.cluster.config, self.cluster.mode = self._config, self._mode
+        os.chdir(self._cwd)
+        self._tmpdir.cleanup()
+
+    def _as(self, role, mode="normal"):
+        self.cluster.config = self.cluster.ClusterConfig(role=self.cluster.ClusterRole(role))
+        self.cluster.mode = self.cluster.ClusterMode(mode)
+
+    def _queue(self, require_user_ack=False):
+        self.bbs.bbs_post_dm(1001, "hallo", 2002, require_user_ack=require_user_ack)
+        return self.bbs.bbs_dm[-1]
+
+    def test_slave_on_standby_does_not_deliver(self):
+        self._as("slave")
+        entry = self._queue()
+        self.assertEqual(self.bbs.bbs_try_deliver_for_node(1001), "cluster_standby")
+        self.send.assert_not_called()
+        self.assertEqual(entry["state"], self.bbs.DM_STATE_QUEUED)
+        self.assertEqual(entry["attempt_count"], 0)
+
+    def test_slave_in_standalone_mode_delivers(self):
+        self._as("slave", "standalone_active")
+        entry = self._queue()
+        self.assertEqual(self.bbs.bbs_try_deliver_for_node(1001), "delivered")
+        self.send.assert_called_once()
+        self.assertEqual(entry["state"], self.bbs.DM_STATE_DELIVERED)
+
+    def test_master_and_single_bot_deliver(self):
+        for role in ("master", "standalone"):
+            with self.subTest(role=role):
+                self.bbs.bbs_dm = [self.bbs.make_placeholder_dm()]
+                self.send.reset_mock()
+                self._as(role)
+                self._queue()
+                self.assertEqual(self.bbs.bbs_try_deliver_for_node(1001), "delivered")
+                self.send.assert_called_once()
+
+    def test_admin_redeliver_works_on_standby(self):
+        self._as("slave")
+        self._queue()
+        ok, msg = self.bbs.bbs_admin_redeliver(1)
+        self.assertTrue(ok, msg)
+        self.send.assert_called_once()
+
+    def test_standby_slave_neither_retries_nor_expires_ack_mails(self):
+        self._as("slave")
+        entry = self._queue(require_user_ack=True)
+        entry["created_at"] = 1.0          # längst abgelaufen
+        entry["attempt_count"] = 9
+        self.bbs._notify_sender.reset_mock()   # die Einreih-Meldung zählt nicht
+        self.bbs.bbs_ack_maintenance_tick(1)
+        self.assertIn(entry, self.bbs.bbs_dm)
+        self.send.assert_not_called()
+        self.bbs._notify_sender.assert_not_called()
+        # Im Standalone-Modus greift die Wartung wieder
+        self._as("slave", "standalone_active")
+        self.bbs.bbs_ack_maintenance_tick(1)
+        self.assertNotIn(entry, self.bbs.bbs_dm)
+
 
 if __name__ == "__main__":
     unittest.main()

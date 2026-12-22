@@ -5114,10 +5114,19 @@ def create_app(
         for rec in slaves.values():
             ls = rec.get("last_seen")
             if ls:
-                delta = int(now - ls)
-                rec["_last_seen_str"] = f"vor {delta}s"
+                delta = max(0, int(now - ls))
+                if delta < 120:
+                    rec["_last_seen_str"] = f"vor {delta} s"
+                elif delta < 7200:
+                    rec["_last_seen_str"] = f"vor {delta // 60} min"
+                else:
+                    rec["_last_seen_str"] = f"vor {delta // 3600} h"
+                # Ohne frische Meldung ist der zuletzt gemeldete Modus überholt
+                if delta > 3 * max(int(st.cluster_heartbeat_interval), 1):
+                    rec["mode"] = "keine Meldung"
             else:
                 rec["_last_seen_str"] = "noch nie"
+                rec["mode"] = "—"
 
         html = f"""
         <!DOCTYPE html><html lang="de">
@@ -5219,13 +5228,13 @@ def create_app(
     def cluster_authorize():
         import modules.cluster as cluster
         import modules.settings as st
-        node_id = request.form.get("node_id", "").strip()
-        name = request.form.get("name", node_id)
+        node_id = cluster.normalize_node_id(request.form.get("node_id", ""))
+        name = request.form.get("name", "").strip()
         slave_couch_url = request.form.get("couch_url", "").strip()
         slave_couch_user = request.form.get("couch_user", "admin").strip()
         slave_couch_pass = request.form.get("couch_pass", "").strip()
         if node_id:
-            cluster.authorize_slave(node_id, name)
+            name = cluster.authorize_slave(node_id, name).get("name") or node_id
             # Start CouchDB replication immediately if slave CouchDB URL provided
             if slave_couch_url:
                 try:
@@ -5254,10 +5263,22 @@ def create_app(
     @login_required
     def cluster_deauthorize():
         import modules.cluster as cluster
-        node_id = request.form.get("node_id", "").strip()
+        node_id = cluster.normalize_node_id(request.form.get("node_id", ""))
         if node_id:
             cluster.deauthorize_slave(node_id)
-            flash(f"Slave {node_id} gesperrt.", "success")
+            try:
+                from modules.cluster_store import remove_slave_replication
+                stopped = remove_slave_replication(node_id)
+                flash(
+                    f"Slave {node_id} gesperrt, Replikation beendet "
+                    f"({stopped} Einträge entfernt).",
+                    "success",
+                )
+            except Exception as e:
+                flash(
+                    f"Slave {node_id} gesperrt, Replikation konnte nicht beendet werden: {e}",
+                    "error",
+                )
         return redirect(url_for("cluster_dashboard"))
 
     @app.route("/cluster/transfer-key", methods=["POST"])
@@ -5299,6 +5320,15 @@ def create_app(
         # False als Ausfall und schalten nach der Schwelle in den Standalone-Modus.
         import modules.cluster as cluster
         mqtt_ok = cluster.local_link_ok()
+
+        # Slaves nennen sich im Heartbeat: Grundlage für „Zuletzt gesehen“
+        slave_id = request.headers.get("X-Cluster-Node", "").strip()
+        if slave_id and st.cluster_role == "master":
+            cluster.update_slave_heartbeat(
+                slave_id,
+                request.headers.get("X-Cluster-Mode", "").strip()[:32],
+                cluster.decode_name_header(request.headers.get("X-Cluster-Name", "")),
+            )
 
         return {
             "status": "ok",
