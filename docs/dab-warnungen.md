@@ -108,7 +108,7 @@ Im ACP unter **Warnungen → Kanäle** steht je Kanal des Funkgeräts eine Zeile
 | MoWaS | Warnungen des Modularen Warnsystems (Bund, Länder, Leitstellen) |
 | Katwarn | Warnungen aus Katwarn |
 | NINA (übrige) | alles Weitere aus der NINA-Schnittstelle, zum Beispiel BIWAPP und Hochwasserportale |
-| DWD Wetter | Wetterwarnungen des DWD |
+| DWD Wetter | Wetterwarnungen des DWD, mit Mindeststufe statt eines Hakens (siehe unten) |
 | DAB+ | über DAB+ empfangene Warnungen |
 | DAB+ Testwarnungen | Meldungen, die der Sender selbst als Test kennzeichnet |
 | ohne Freigabe senden | im Modus `automatic` gehen Meldungen in diesem Kanal von selbst raus |
@@ -116,6 +116,18 @@ Im ACP unter **Warnungen → Kanäle** steht je Kanal des Funkgeräts eine Zeile
 Ein Haken heißt: Warnungen dieser Quelle werden in diesem Kanal ausgespielt. Ohne Haken bleibt die Quelle für den Kanal stumm; gespeichert und angezeigt wird trotzdem alles. Nach dem Speichern gilt die Übersicht sofort, auch für laufende Warnungen: In einem neu angehakten Kanal entsteht eine Meldung, in einem abgewählten wird eine wartende zurückgezogen.
 
 `channels` und `testChannel` in `config.ini` belegen die Übersicht nur beim allerersten Start vor. Danach gilt allein die Übersicht.
+
+**Wetterwarnungen nach Stufe.** Die Spalte „DWD Wetter“ ist eine Auswahl je Kanal:
+
+| Auswahl | In den Kanal gehen |
+|---|---|
+| aus | keine Wetterwarnungen |
+| alle | alle, auch Frost, Nebel oder Glätte (Stufe „Wetterwarnung“, gelb) |
+| ab markantem Wetter | markantes Wetter (orange), Unwetter (rot), extremes Unwetter (violett) |
+| ab Unwetter | Unwetter und extremes Unwetter |
+| nur extremes Unwetter | nur die höchste Stufe |
+
+Die Stufe stammt aus dem Feld `level` der DWD-Warnliste. Steigt die Stufe einer laufenden Warnlage, bekommt ein Kanal die Meldung, sobald seine Mindeststufe erreicht ist. Hitze- und UV-Warnungen führt der DWD außerhalb dieser Stufen; sie zählen wie eine unbekannte Stufe als unterste und gehen nur in Kanäle mit „alle“. Für MoWaS, Katwarn und NINA gibt es keine Mindeststufe; ihre Stufe wird, soweit geliefert, gespeichert und im ACP angezeigt.
 
 **Einführung über einen Testkanal.** Den Testkanal für alle Quellen anhaken und dort „ohne Freigabe senden“ setzen, den Betriebsmodus auf `automatic` stellen. Die öffentlichen Kanäle bleiben leer oder bekommen Haken ohne „ohne Freigabe senden“; dort wartet dann jede Meldung auf Freigabe. So lässt sich im Testkanal mitlesen, was der Bot aus echten Warnungen macht, bevor ein öffentlicher Kanal etwas davon sieht. Replay- und Simulationsdaten gehen auch im Testkanal nie raus.
 
@@ -246,7 +258,7 @@ Beide Bereiche lassen sich je Benutzer im ACP unter „Benutzer“ anders vergeb
 Alles liegt in einer SQLite-Datei (`[warnings] db`, Standard `data/warnings.db`). Sie entsteht beim ersten Start mit `enabled = True`. Bestehende Daten des Bots werden nicht angefasst.
 
 - Jedes Ereignis eines Gateways wird im Wortlaut gespeichert, bevor es bestätigt wird. Die Verarbeitung läuft getrennt davon; stürzt der Bot direkt nach der Bestätigung ab, holt er sie beim nächsten Start nach.
-- Ändert eine neue Bot-Version das Schema, legt sie vorher eine Kopie `warnings.db.bak-v<alte Version>` an. Das aktuelle Schema ist Version 2 (Kanal-Übersicht, Onlinequellen im gemeinsamen Modell).
+- Ändert eine neue Bot-Version das Schema, legt sie vorher eine Kopie `warnings.db.bak-v<alte Version>` an. Das aktuelle Schema ist Version 3 (Version 2: Kanal-Übersicht und Onlinequellen im gemeinsamen Modell; Version 3: Warnstufe und Mindeststufe für Wetterwarnungen).
 - **Rollback:** Bot stoppen, die Kopie über `warnings.db` zurückspielen, die ältere Bot-Version starten. Eine Datei mit neuerem Schema startet die ältere Version nicht (Fehlermeldung im Log).
 - **Sicherung:** Bot stoppen und die Datei kopieren, oder im laufenden Betrieb `sqlite3 data/warnings.db ".backup 'sicherung.db'"`.
 - **Ganz entfernen:** `enabled = False`, Bot neu starten, `data/warnings.db*` löschen.
@@ -314,7 +326,7 @@ Neue Abhängigkeit: `jsonschema` (dieselbe Bibliothek, mit der das Gateway den V
 
 ## 11. Stand der Prüfung
 
-Automatische Tests: `modules/test_warnhub.py` und `modules/test_warnhub_web.py` (142 Tests), dazu die bestehende Testauswahl der CI.
+Automatische Tests: `modules/test_warnhub.py` und `modules/test_warnhub_web.py` (145 Tests), dazu die bestehende Testauswahl der CI.
 
 | ID | Testfall | Stand |
 |---|---|---|
@@ -361,6 +373,7 @@ Nicht geprüft: TLS zwischen zwei Geräten außerhalb der Tests (dort mit selbst
 - **Live-Abnahme mit Gateway und SDR (B23)** und der Aufbau auf dem Raspberry Pi unter Linux (Bind an die Docker-Bridge) stehen aus.
 - **Verwaltungsgrenzen:** Hinterlegt sind die Kreise in Hessen, keine Gemeindegrenzen und keine Kreise anderer Länder. Eine Onlinewarnung gilt deshalb für den ganzen Kreis, in dem sie gelistet ist, auch wenn sie nur eine Gemeinde betrifft; die Überschrift nennt meist den Ort.
 - **Onlinequellen:** Abgefragt werden die Kreis-Übersichten für Hessen. Eine neue Warnung erscheint spätestens nach `onlinePollMin` Minuten. Die bisherige Sammel-Aussendung (`deAlertAutoBroadcast`) läuft unabhängig davon über ihren eigenen Weg; wer beides einschaltet, sendet doppelt.
+- **Warnstufen:** Eine Mindeststufe gibt es nur für den DWD. Hitze- und UV-Warnungen lassen sich nicht nach Stufe wählen.
 - **Onlinewarnungen ohne laufende Abfrage:** Ist keine Onlinequelle angehakt, spiegelt der Bot nur, was ein Befehl oder die Sammel-Aussendung ohnehin abruft, ohne Gebiet und ohne Aussendung. Das dient dem Vergleich mit DAB+.
 - **Mehrteilige Funknachrichten** gibt es nicht. Was nicht in eine Nachricht passt, wird Teilinfo mit Verweis auf den Volltext.
 - **Führung im Ausfall:** Welche Instanz sendet, legt der Betreiber fest (`dispatcher`). Eine automatische Übernahme gibt es nur im Cluster-Betrieb.

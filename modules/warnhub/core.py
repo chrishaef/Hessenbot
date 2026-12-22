@@ -191,6 +191,7 @@ class Processor:
             # Zeitpunkt, zu dem diese Fassung herausgegeben bzw. empfangen wurde: Maß für "alt"
             "issued_at": warning.get("issued_at") or observed,
             "content_sha256": envelope.get("content_sha256"),
+            "severity": int(warning.get("severity_level") or 0),
             "expires_at": warning.get("expires_at"),
             "notes": canonical_json(notes),
             # Bundesweiter ASA-Funktionstest (Hinweis des Gateways). Über die Relevanz
@@ -501,9 +502,13 @@ class Processor:
                 msg_type = str(item.get("msg_type") or "").casefold()
                 kind = {"update": "update", "cancel": "all_clear"}.get(msg_type, "alert")
                 expires = iso(parse_iso(item.get("expires"))) if parse_iso(item.get("expires")) else None
-                content = sha256_hex(canonical_json([title, description, ars, kind, expires]))
+                try:
+                    severity = max(0, min(4, int(item.get("severity") or 0)))
+                except (TypeError, ValueError):
+                    severity = 0
+                content = sha256_hex(canonical_json([title, description, ars, kind, expires, severity]))
                 current = self.store.one(
-                    "SELECT id, revision, content_sha256, area_codes, text, headline FROM source_warnings"
+                    "SELECT id, revision, content_sha256, area_codes, text, headline, severity FROM source_warnings"
                     " WHERE transport = ? AND gateway_id = ? AND alert_id = ?",
                     (TRANSPORT_ONLINE, provider, warning_id),
                 )
@@ -513,7 +518,8 @@ class Processor:
                     ars = sorted(set(ars) | set(known))
                     if not description and (current["text"] or "").startswith(current["headline"] or "\x00"):
                         description = current["text"][len(current["headline"]):].strip()
-                    content = sha256_hex(canonical_json([title, description, ars, kind, expires]))
+                    severity = max(severity, current["severity"] or 0)
+                    content = sha256_hex(canonical_json([title, description, ars, kind, expires, severity]))
                 if current is not None and current["content_sha256"] == content:
                     self.store.execute(
                         "UPDATE source_warnings SET last_observed_at = ?, ended_at = NULL WHERE id = ?",
@@ -542,6 +548,7 @@ class Processor:
                     "warning": {
                         "kind": kind, "test_status": "actual", "original_text": text, "text_origin": "other",
                         "content_status": "complete", "headline": title, "language": "de",
+                        "severity_level": severity,
                         "issued_at": issued, "expires_at": expires,
                         "area": {
                             "description": None, "location_codes": [f"ARS:{a}" for a in ars], "geometry": geometry,

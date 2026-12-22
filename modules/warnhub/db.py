@@ -239,6 +239,13 @@ MIGRATIONS: List[str] = [
     DROP TABLE online_warnings;
     DELETE FROM correlations WHERE other_kind = 'online';
     """,
+    # ---- Version 3: Warnstufe, Mindeststufe für Wetterwarnungen je Kanal ----
+    """
+    -- 0 unbekannt, 1 Wetterwarnung, 2 markantes Wetter, 3 Unwetter, 4 extremes Unwetter
+    ALTER TABLE source_warnings ADD COLUMN severity INTEGER NOT NULL DEFAULT 0;
+    -- Wetterwarnungen des DWD erst ab dieser Stufe in den Kanal (1 = alle)
+    ALTER TABLE channel_settings ADD COLUMN dwd_min INTEGER NOT NULL DEFAULT 1;
+    """,
 ]
 
 SCHEMA_VERSION = len(MIGRATIONS)

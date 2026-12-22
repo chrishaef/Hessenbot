@@ -38,8 +38,25 @@ def _note_online(ok: bool, items=None) -> None:
             logger.debug(f"NINA: Beobachter fehlgeschlagen: {exc}")
 
 
+# Warnstufe einheitlich: 1 Wetterwarnung, 2 markantes Wetter, 3 Unwetter, 4 extremes Unwetter, 0 unbekannt.
+_DWD_LEVELS = {2: 1, 3: 2, 4: 3, 5: 4}
+_CAP_SEVERITIES = {"minor": 1, "moderate": 2, "severe": 3, "extreme": 4}
+
+
+def _severity_level(data: dict) -> int:
+    """Warnstufe aus dem DWD-Feld level oder dem CAP-Feld severity; 0, wenn keines verwertbar ist.
+
+    Hitze- und UV-Warnungen des DWD tragen eigene Stufen außerhalb dieser Skala und gelten als unbekannt.
+    """
+    try:
+        level = _DWD_LEVELS.get(int(data.get("level")), 0)
+    except (TypeError, ValueError):
+        level = 0
+    return level or _CAP_SEVERITIES.get(str(data.get("severity") or "").strip().casefold(), 0)
+
+
 def online_item_summary(item: dict) -> dict:
-    """Kennung, Herausgeber, Titel, Beschreibung, Art und Zeiten einer Meldung (ohne Abruf)."""
+    """Kennung, Herausgeber, Titel, Beschreibung, Art, Stufe und Zeiten einer Meldung (ohne Abruf)."""
     payload = item.get("payload") if isinstance(item.get("payload"), dict) else {}
     data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
     provider = _alert_provider(item)
@@ -57,6 +74,7 @@ def online_item_summary(item: dict) -> dict:
         "description": _description_from_payload(item),
         "area": _area_from_payload(item),
         "msg_type": msg_type,
+        "severity": _severity_level(data),
         "sent": item.get("sent") or item.get("effective") or None,
         "expires": item.get("expires") or None,
     }
@@ -363,6 +381,8 @@ def _dwd_item_to_dashboard(cell_id: str, item: dict, index: int = 0) -> dict:
                 "description": desc,
                 "instruction": instr,
                 "provider": "DWD",
+                # Warnstufe des DWD (2 Wetterwarnung, 3 markantes Wetter, 4 Unwetter, 5 extremes Unwetter)
+                "level": item.get("level"),
             },
         },
     }

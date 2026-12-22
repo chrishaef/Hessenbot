@@ -963,6 +963,42 @@ class OnlineSourceTests(HubCase):
         self.assertEqual(self.online_sw("dwd:frost")["revision"], 2)      # gespeichert …
         self.assertEqual(len(self.sent), 1)                               # … aber keine neue Funknachricht
 
+    def test_weather_warnings_need_the_minimum_level_chosen_for_the_channel(self):
+        """Je Kanal eine Mindeststufe: Der öffentliche Kanal bekommt erst Unwetter, der Testkanal alles."""
+        self.hub.dispatcher.save_routes({0: ["dwd"], 5: ["dwd"]}, [0, 5], "op", dwd_min={0: 3, 5: 1})
+        self.assertEqual(self.hub.dispatcher.dwd_mins(), {0: 3, 5: 1})
+        frost = dict(id="dwd:frost", provider="DWD", title="Amtliche WARNUNG vor FROST", ars=["06440"], severity=1)
+        storm = dict(id="dwd:sturm", provider="DWD", title="Amtliche UNWETTERWARNUNG vor ORKANBÖEN", ars=["06440"],
+                     severity=3)
+        heat = dict(id="dwd:hitze", provider="DWD", title="Amtliche WARNUNG vor HITZE", ars=["06440"], severity=0)
+        self.sync(online(**frost), online(**storm), online(**heat))
+        by_channel = {}
+        for text, channel in self.sent:
+            by_channel.setdefault(channel, []).append(text.split(": ")[-1])
+        self.assertEqual(sorted(by_channel[5]), ["Amtliche UNWETTERWARNUNG vor ORKANBÖEN", "Amtliche WARNUNG vor FROST",
+                                                 "Amtliche WARNUNG vor HITZE"])
+        self.assertEqual(by_channel[0], ["Amtliche UNWETTERWARNUNG vor ORKANBÖEN"])   # unbekannte Stufe zählt als unterste
+        self.assertEqual(self.online_sw("dwd:sturm")["severity"], 3)
+        # Die Lage verschärft sich: aus der Wetterwarnung wird markantes Wetter, dann Unwetter
+        self.sent.clear()
+        self.sync(online(**dict(frost, severity=2)), online(**storm), online(**heat))
+        self.assertEqual(self.sent, [])
+        self.sync(online(**dict(frost, severity=3)), online(**storm), online(**heat))
+        self.assertEqual([(text.split(": ")[-1], ch) for text, ch in self.sent], [("Amtliche WARNUNG vor FROST", 0)])
+        self.assertEqual(self.online_sw("dwd:frost")["revision"], 3)
+
+    def test_raising_the_minimum_level_withdraws_waiting_weather_messages(self):
+        self.hub.dispatcher.save_routes({0: ["dwd", "mowas"]}, [], "op")              # Kanal 0 nur nach Freigabe
+        self.sync(online(id="dwd:frost", provider="DWD", title="Amtliche WARNUNG vor FROST", ars=["06440"],
+                         severity=1), online())
+        self.assertEqual(sorted(c["state"] for c in self.candidates()), ["held", "held"])
+        self.hub.dispatcher.save_routes({0: ["dwd", "mowas"]}, [], "op", dwd_min={0: 3})
+        self.hub.dispatcher.reevaluate_open()
+        states = {c["text"].split(" ")[0]: c["state"] for c in self.candidates()}
+        self.assertEqual(states, {"DWD": "superseded", "MoWaS": "held"})              # andere Quellen unberührt
+        frost = self.candidates("text LIKE 'DWD %'")[0]
+        self.assertTrue(self.hub.dispatcher.approve(frost["id"], "op", frost["text_sha256"]))
+
     def test_unticked_sources_and_areas_outside_the_region_stay_silent(self):
         self.hub.dispatcher.save_routes({2: ["mowas"]}, [2], "op")
         self.sync(online(id="kat.1", provider="Katwarn", title="Stromausfall in Darmstadt", ars=["06411"]))

@@ -369,17 +369,28 @@ class AcpTests(HubCase):
             self.assertNotIn('name="r_5_dab" aria-label="DAB+ in Hessentest" checked', html)
             self.assertIn('name="r_7_dab_test"', html)                    # angehakter Kanal bleibt sichtbar
             # Testkanal 5 für alles anhaken, öffentlicher Kanal 0 nur MoWaS und nur nach Freigabe
-            data = {"action": "save_routes", "auto_5": "on", "r_0_mowas": "on", "r_9_dab": "on", "r_5_unsinn": "on"}
-            data.update({f"r_5_{key}": "on" for key in ("mowas", "katwarn", "nina", "dwd", "dab", "dab_test")})
+            # Wetterwarnungen haben statt eines Hakens eine Mindeststufe
+            self.assertIn('<select class="form-select form-select-sm w-auto d-inline" name="dwd_5" '
+                          'aria-label="DWD Wetter in Hessentest">', html)
+            for choice in ("aus", "alle", "ab markantem Wetter", "ab Unwetter", "nur extremes Unwetter"):
+                self.assertIn(f">{choice}</option>", html)
+            # Testkanal 5 für alles anhaken, öffentlicher Kanal 0: MoWaS und Wetter erst ab Unwetter, nach Freigabe
+            data = {"action": "save_routes", "auto_5": "on", "r_0_mowas": "on", "r_9_dab": "on", "r_5_unsinn": "on",
+                    "dwd_5": "1", "dwd_0": "3", "dwd_2": "0", "dwd_1": "9"}
+            data.update({f"r_5_{key}": "on" for key in ("mowas", "katwarn", "nina", "dab", "dab_test")})
             html = self.form(**data).get_data(as_text=True)
             self.assertIn("Kanal-Übersicht gespeichert", html)
-            self.assertIn('name="r_5_dwd" aria-label="DWD Wetter in Hessentest" checked', html)
+            self.assertIn('name="dwd_5" aria-label="DWD Wetter in Hessentest"><option value="0">aus</option>'
+                          '<option value="1" selected>alle</option>', html)
+            self.assertIn('<option value="3" selected>ab Unwetter</option>', html)
             self.assertNotIn('name="r_2_dab" aria-label="DAB+ in Warnungen" checked', html)
             overview = self.client.get("/warnungen").get_data(as_text=True)
             self.assertIn("Hessentest (5): MoWaS, Katwarn, NINA (übrige), DWD Wetter, DAB+, DAB+ Testwarnungen", overview)
+            self.assertIn("MeshHessen (0): MoWaS, DWD Wetter ab Unwetter", overview)
         self.assertEqual(self.hub.dispatcher.routes(),
-                         {0: {"mowas"}, 5: {"mowas", "katwarn", "nina", "dwd", "dab", "dab_test"}})
+                         {0: {"mowas", "dwd"}, 5: {"mowas", "katwarn", "nina", "dwd", "dab", "dab_test"}})
         self.assertEqual(self.hub.dispatcher.autos(), {5})
+        self.assertEqual(self.hub.dispatcher.dwd_mins(), {0: 3, 5: 1})       # "aus" und unbekannte Werte: kein Haken
 
     def test_saving_the_overview_applies_to_running_warnings(self):
         self.hub.config.mode = "automatic"
@@ -556,6 +567,21 @@ class BridgeTests(HubCase):
         self.assertEqual(len(ids), 1)
         self.assertTrue(ids.pop().startswith("dwd:"))
 
+    def test_warning_level_from_dwd_and_cap_fields(self):
+        from modules import globalalert
+
+        def dwd(level):
+            return globalalert.online_item_summary(
+                globalalert._dwd_item_to_dashboard("106440000", {"headline": "Amtliche WARNUNG", "level": level}))
+
+        self.assertEqual([dwd(level)["severity"] for level in (2, 3, 4, 5)], [1, 2, 3, 4])
+        # Hitze (10), UV (20), fehlend, unlesbar: außerhalb der Skala, also unbekannt
+        self.assertEqual([dwd(level)["severity"] for level in (10, 20, None, "x", 1)], [0, 0, 0, 0, 0])
+        for text, expected in (("Minor", 1), ("Moderate", 2), ("Severe", 3), ("Extreme", 4), ("Unknown", 0), (None, 0)):
+            item = {"id": "mow.1", "i18nTitle": {"de": "x"},
+                    "payload": {"id": "mow.1", "data": {"provider": "MOWAS", "severity": text}}}
+            self.assertEqual(globalalert.online_item_summary(item)["severity"], expected, text)
+
     def test_online_sources_are_mirrored_and_failures_are_remembered(self):
         """Ohne angehakte Onlinequelle: Meldungen werden nur zum Vergleich gespiegelt, nichts wird gesendet."""
         from modules import warn_bridge
@@ -576,7 +602,7 @@ class BridgeTests(HubCase):
 
         self.hub.config.mode = "automatic"
         ars_list = ("064120000000", "064130000000", "064400000000")
-        frost = {"headline": "Amtliche WARNUNG vor FROST", "description": "Leichter Frost.", "warnId": "x"}
+        frost = {"headline": "Amtliche WARNUNG vor FROST", "description": "Leichter Frost.", "warnId": "x", "level": 2}
         katwarn = {"id": "kat.9", "i18nTitle": {"de": "Stromausfall"},
                    "payload": {"id": "kat.9", "data": {"provider": "KATWARN"}}}
         calls = []
@@ -603,6 +629,7 @@ class BridgeTests(HubCase):
             self.assertIn("Fenster schließen.", mowas["text"])            # Beschreibung einmal nachgeladen
             dwd = self.hub.store.one("SELECT * FROM source_warnings WHERE gateway_id = 'DWD'")
             self.assertEqual(len(json.loads(dwd["area_codes"])), 3)       # eine Warnlage, drei Kreise
+            self.assertEqual(dwd["severity"], 1)                          # Stufe 2 des DWD = Wetterwarnung
             self.assertIsNone(self.hub.store.one("SELECT 1 FROM source_warnings WHERE gateway_id = 'Katwarn'"))
             self.hub.tick()
             self.assertEqual(sorted(text.split(" ")[0] for text, _ in self.sent), ["DWD", "MoWaS"])

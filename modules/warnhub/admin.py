@@ -15,7 +15,7 @@ from html import escape
 from typing import Any, Dict, List, Optional, Tuple
 
 from . import geo
-from .config import MODES, ONLINE_SOURCES, ROUTE_KEYS, ROUTE_SOURCES
+from .config import DWD_MIN_CHOICES, MODES, ONLINE_SOURCES, ROUTE_KEYS, ROUTE_SOURCES, SEVERITY_LABELS
 from .util import age_seconds, local_hm
 
 STATE_LABELS = {
@@ -173,10 +173,13 @@ def render(hub, args: Dict[str, str], *, csrf: str, url: str, can_write: bool, c
 def _routes_summary(hub, channels: List[Tuple[int, str]]) -> str:
     names = dict(channels)
     labels = dict(ROUTE_SOURCES)
-    routes, autos = hub.dispatcher.routes(), hub.dispatcher.autos()
+    routes, autos, levels = hub.dispatcher.routes(), hub.dispatcher.autos(), hub.dispatcher.dwd_mins()
+    choices = dict(DWD_MIN_CHOICES)
     parts = []
     for channel in sorted(routes):
-        sources = ", ".join(labels[k] for k in ROUTE_KEYS if k in routes[channel])
+        sources = ", ".join(
+            labels[k] + (f" {choices[levels[channel]]}" if k == "dwd" and levels.get(channel, 1) > 1 else "")
+            for k in ROUTE_KEYS if k in routes[channel])
         mode = "ohne Freigabe" if channel in autos else "nach Freigabe"
         parts.append(f"{_e(names.get(channel, f'Kanal {channel}'))} ({channel}): {_e(sources)} "
                      f"<small class=\"text-muted\">{mode}</small>")
@@ -185,7 +188,7 @@ def _routes_summary(hub, channels: List[Tuple[int, str]]) -> str:
 
 def _channels(hub, csrf: str, url: str, can_admin: bool, channels: List[Tuple[int, str]]) -> str:
     """Übersicht: welche Quelle in welchem Kanal ausgespielt wird."""
-    routes, autos = hub.dispatcher.routes(), hub.dispatcher.autos()
+    routes, autos, levels = hub.dispatcher.routes(), hub.dispatcher.autos(), hub.dispatcher.dwd_mins()
     known = dict(channels)
     for channel in routes:  # angehakte Kanäle bleiben sichtbar, auch wenn das Funkgerät sie gerade nicht nennt
         known.setdefault(channel, f"Kanal {channel}")
@@ -193,11 +196,22 @@ def _channels(hub, csrf: str, url: str, can_admin: bool, channels: List[Tuple[in
     head = "".join(f'<th class="text-center">{_e(label)}</th>' for _key, label in ROUTE_SOURCES)
     rows = []
     for channel in sorted(known):
-        cells = "".join(
-            f'<td class="text-center"><input class="form-check-input" type="checkbox" name="r_{channel}_{key}" '
-            f'aria-label="{_e(label)} in {_e(known[channel])}"'
-            f'{" checked" if key in routes.get(channel, set()) else ""}{disabled}></td>'
-            for key, label in ROUTE_SOURCES)
+        cells = ""
+        for key, label in ROUTE_SOURCES:
+            ticked = key in routes.get(channel, set())
+            if key == "dwd":
+                # Wetterwarnungen: statt eines Hakens die Mindeststufe
+                current = levels.get(channel, 1) if ticked else 0
+                options = "".join(
+                    f'<option value="{value}"{" selected" if value == current else ""}>{_e(text)}</option>'
+                    for value, text in DWD_MIN_CHOICES)
+                cells += (f'<td class="text-center"><select class="form-select form-select-sm w-auto d-inline" '
+                          f'name="dwd_{channel}" aria-label="{_e(label)} in {_e(known[channel])}"{disabled}>'
+                          f"{options}</select></td>")
+                continue
+            cells += (f'<td class="text-center"><input class="form-check-input" type="checkbox" '
+                      f'name="r_{channel}_{key}" aria-label="{_e(label)} in {_e(known[channel])}"'
+                      f'{" checked" if ticked else ""}{disabled}></td>')
         rows.append(
             f"<tr><th>{_e(known[channel])} <small class=\"text-muted\">({channel})</small></th>{cells}"
             f'<td class="text-center"><input class="form-check-input" type="checkbox" name="auto_{channel}" '
@@ -231,6 +245,9 @@ def _channels(hub, csrf: str, url: str, can_admin: bool, channels: List[Tuple[in
         "Kanäle bleiben leer oder auf Freigabe.</li>"
         "<li>„DAB+ Testwarnungen“ sind Meldungen, die der Sender selbst als Test kennzeichnet. Sie gehen nur in "
         "Kanäle mit diesem Haken und immer erst nach Freigabe. Replay- und Simulationsdaten werden nie gesendet.</li>"
+        "<li>„DWD Wetter“ hat statt eines Hakens eine Mindeststufe: Wetterwarnung (gelb), markantes Wetter "
+        "(orange), Unwetter (rot), extremes Unwetter (violett). Hitze- und UV-Warnungen führt der DWD außerhalb "
+        "dieser Stufen; sie gehen nur in Kanäle mit „alle“.</li>"
         "<li>„NINA (übrige)“ sind Meldungen der NINA-Schnittstelle, die nicht von MoWaS, Katwarn oder dem DWD "
         "stammen (zum Beispiel BIWAPP oder Hochwasserportale).</li>"
         f"<li>{_e(poll)}</li></ul>")
@@ -464,7 +481,9 @@ def _detail(hub, short_id: str, csrf: str, url: str, can_write: bool) -> str:
             f"<br><small>{_e(sw['channel'] or '')} {_e(sw['ensemble_id'] or '')} "
             f"IId {_e(sw['incident_iid'] if sw['incident_iid'] is not None else '?')} · {_e(ended)}</small></td>"
             f"<td>{_e(sw['kind'])} / Test: {_e(sw['test_status'])}<br><small>Text: {_e(sw['content_status'])} "
-            f"({_e(sw['text_origin'])})</small></td>"
+            f"({_e(sw['text_origin'])})"
+            f"{' · Stufe: ' + _e(SEVERITY_LABELS.get(sw['severity'], '?')) if sw['transport'] == 'online' else ''}"
+            f"</small></td>"
             f"<td>{_e(RELEVANCE_LABELS.get(sw['relevance'], sw['relevance']))}<br><small>{_e(sw['relevance_note'])}"
             f" · Status {_e(sw['area_status'])}</small></td>"
             f"<td>{_e(LINK_REASONS.get(sw['link_reason'], sw['link_reason']))}</td>"
@@ -599,7 +618,7 @@ def _why_none(hub, view: dict) -> str:
     if view["relevance"] == geo.OUTSIDE:
         return "Das Gebiet berührt die Zielregion nicht."
     if view.get("online"):
-        return "Diese Quelle ist in keinem Kanal angehakt."
+        return "Diese Quelle ist in keinem Kanal angehakt, oder die Warnstufe liegt unter der gewählten Mindeststufe."
     if not primary.get("text"):
         return "Es liegt kein Text vor; aus einem Signal allein wird keine Warnmeldung gebildet."
     if primary.get("content_status") == "partial" and not primary.get("ended_at"):
@@ -753,13 +772,19 @@ def apply(hub, form: Dict[str, str], actor: str, can_admin: bool) -> Tuple[bool,
         if action == "save_routes":
             matrix: Dict[int, List[str]] = {}
             autos: List[int] = []
+            dwd_min: Dict[int, int] = {}
             for name in form:
                 parts = name.split("_", 2)
                 if parts[0] == "r" and len(parts) == 3 and parts[1].isdigit() and parts[2] in ROUTE_KEYS:
                     matrix.setdefault(int(parts[1]), []).append(parts[2])
                 elif parts[0] == "auto" and len(parts) == 2 and parts[1].isdigit():
                     autos.append(int(parts[1]))
-            hub.dispatcher.save_routes(matrix, autos, actor)
+                elif parts[0] == "dwd" and len(parts) == 2 and parts[1].isdigit():
+                    level = str(form.get(name) or "0")
+                    if level in ("1", "2", "3", "4"):       # 0 = aus
+                        matrix.setdefault(int(parts[1]), []).append("dwd")
+                        dwd_min[int(parts[1])] = int(level)
+            hub.dispatcher.save_routes(matrix, autos, actor, dwd_min)
             hub.dispatcher.reevaluate_open()
             hub.wake()
             return True, "Kanal-Übersicht gespeichert.", {"view": "channels"}, ""

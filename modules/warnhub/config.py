@@ -22,6 +22,13 @@ ROUTE_SOURCES = ONLINE_SOURCES + ((SOURCE_DAB, "DAB+"), (SOURCE_DAB_TEST, "DAB+ 
 ROUTE_KEYS = tuple(key for key, _label in ROUTE_SOURCES)
 
 
+# Warnstufen (einheitlich für DWD und CAP-Angaben) und die Auswahl je Kanal für Wetterwarnungen
+SEVERITY_LABELS = {0: "unbekannt", 1: "Wetterwarnung", 2: "markantes Wetter", 3: "Unwetter",
+                   4: "extremes Unwetter"}
+DWD_MIN_CHOICES = ((0, "aus"), (1, "alle"), (2, "ab markantem Wetter"), (3, "ab Unwetter"),
+                   (4, "nur extremes Unwetter"))
+
+
 def online_source_key(provider: str) -> str:
     """Anbieter einer Onlinewarnung → Spalte der Kanal-Übersicht."""
     name = (provider or "").strip().casefold()

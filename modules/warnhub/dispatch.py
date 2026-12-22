@@ -103,25 +103,52 @@ class Dispatcher:
         return [r["channel"] for r in self.store.all(
             "SELECT channel FROM channel_routes WHERE source = ? ORDER BY channel", (key,))]
 
-    def save_routes(self, matrix: Dict[int, Iterable[str]], autos: Iterable[int], actor: str) -> None:
-        """Die Übersicht vollständig ersetzen. matrix: Kanal → angehakte Quellen."""
+    def dwd_mins(self) -> Dict[int, int]:
+        """Kanal → Mindeststufe für Wetterwarnungen des DWD (fehlt ein Kanal: 1 = alle)."""
+        return {r["channel"]: r["dwd_min"] for r in self.store.all("SELECT channel, dwd_min FROM channel_settings")}
+
+    def routed(self, sw: dict, channel: int) -> bool:
+        """Wird diese Warninstanz in diesem Kanal ausgespielt?
+
+        Die Quelle muss angehakt sein. Wetterwarnungen des DWD brauchen außerdem
+        mindestens die für den Kanal gewählte Stufe; eine unbekannte Stufe zählt
+        als unterste.
+        """
+        key = source_key(sw)
+        if key not in self.routes().get(channel, set()):
+            return False
+        if key == "dwd":
+            return max(1, sw.get("severity") or 0) >= self.dwd_mins().get(channel, 1)
+        return True
+
+    def save_routes(self, matrix: Dict[int, Iterable[str]], autos: Iterable[int], actor: str,
+                    dwd_min: Optional[Dict[int, int]] = None) -> None:
+        """Die Übersicht vollständig ersetzen.
+
+        matrix: Kanal → angehakte Quellen. dwd_min: Kanal → Mindeststufe für
+        Wetterwarnungen (1 alle, 2 ab markantem Wetter, 3 ab Unwetter, 4 nur extremes Unwetter).
+        """
         clean = {int(ch): sorted({s for s in sources if s in ROUTE_KEYS}) for ch, sources in matrix.items()}
         auto_set = {int(ch) for ch in autos}
+        levels = {int(ch): max(1, min(4, int(level))) for ch, level in (dwd_min or {}).items()}
         with self.store.tx():
             self.store.execute("DELETE FROM channel_routes")
             self.store.execute("DELETE FROM channel_settings")
-            for channel, sources in clean.items():
+            for channel in sorted(set(clean) | auto_set | set(levels)):
                 if not 0 <= channel <= 7:
                     continue
-                for source in sources:
+                for source in clean.get(channel, []):
                     self.store.execute(
                         "INSERT INTO channel_routes (channel, source) VALUES (?, ?)", (channel, source))
-                if channel in auto_set:
+                level = levels.get(channel, 1)
+                if channel in auto_set or level != 1:
                     self.store.execute(
-                        "INSERT INTO channel_settings (channel, auto) VALUES (?, 1)", (channel,))
+                        "INSERT INTO channel_settings (channel, auto, dwd_min) VALUES (?, ?, ?)",
+                        (channel, int(channel in auto_set), level))
             self.store.set_meta("routes_seeded", "1")
-            self.store.audit(actor, "routes_saved", "", {"routes": {str(k): v for k, v in clean.items() if v},
-                                                        "auto": sorted(auto_set)})
+            self.store.audit(actor, "routes_saved", "", {
+                "routes": {str(k): v for k, v in clean.items() if v}, "auto": sorted(auto_set),
+                "dwd_min": {str(k): v for k, v in levels.items() if v != 1}})
 
     # ------------------------------------------------------------ Bewertung
 
@@ -151,7 +178,7 @@ class Dispatcher:
         ]))
 
     def _channels(self, sw: dict) -> List[int]:
-        channels = self.channels_for(source_key(sw))
+        channels = [ch for ch in self.channels_for(source_key(sw)) if self.routed(sw, ch)]
         if channels or sw.get("transport") == TRANSPORT_ONLINE:
             return channels
         return [-1]  # DAB+ ohne Kanal: Kandidat zum Vergleich, nicht sendbar
@@ -383,13 +410,12 @@ class Dispatcher:
         """
         count = 0
         with self.store.tx():
-            routes = self.routes()
             for candidate in self.store.all(
                 "SELECT c.id, c.channel, c.source_warning_id FROM dispatch_candidates c"
                 " WHERE c.state IN ('candidate', 'held', 'approved', 'failed') AND c.channel >= 0"
             ):
                 sw = self.store.one("SELECT * FROM source_warnings WHERE id = ?", (candidate["source_warning_id"],))
-                if sw is None or source_key(sw) not in routes.get(candidate["channel"], set()):
+                if sw is None or not self.routed(sw, candidate["channel"]):
                     self._set_state(candidate["id"], "superseded", ["channel_unrouted"])
             hold = iso(now_utc() - timedelta(minutes=self.config.active_hold_min))
             for sw in self.store.all(
@@ -412,11 +438,11 @@ class Dispatcher:
             problems.append("Test-/Replay-Daten sind nie sendefähig")
         if candidate["channel"] < 0:
             problems.append("kein Zielkanal angehakt")
-        elif source_key(sw) not in self.routes().get(candidate["channel"], set()):
+        elif not self.routed(sw, candidate["channel"]):
             if sw["test_status"] == "test":
                 problems.append("Testwarnungen gehen nur in Kanäle, in denen „DAB+ Testwarnungen“ angehakt ist")
             else:
-                problems.append("die Quelle ist in diesem Kanal nicht mehr angehakt")
+                problems.append("die Quelle ist in diesem Kanal nicht (mehr) für diese Warnung angehakt")
         if candidate["origin"] != "signal_info" and candidate["facts_sha256"] != self._facts(sw):
             problems.append("die Warnung hat inzwischen einen neueren Stand")
         return problems

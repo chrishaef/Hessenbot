@@ -158,6 +158,8 @@ def poll_online_once(force: bool = False) -> Optional[Dict[str, int]]:
                 entry["ars"].append(ars[:5])
                 if not entry.get("description") and summary.get("description"):
                     entry["description"] = summary["description"]
+                # dieselbe Warnlage in mehreren Kreisen: die höchste gemeldete Stufe zählt
+                entry["severity"] = max(entry.get("severity") or 0, summary.get("severity") or 0)
                 raw.setdefault(key, item)
         if failed == len(globalalert.HESSEN_KREIS_ARS):
             hub.processor.record_online_failure()
