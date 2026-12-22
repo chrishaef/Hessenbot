@@ -589,6 +589,72 @@ rootTopic =
 # Leer = automatisch. Nur setzen, wenn der Broker eine bestimmte Client-ID verlangt.
 clientId =
 
+[warnings]
+# Warnspeicher für externe Warnquellen. Erste Quelle: DAB+ (ASA) über ein
+# MeshHessen DAB+ Warning Gateway. Anleitung: docs/dab-warnungen.md
+enabled = False
+db = data/warnings.db
+# disabled  = Ereignisse speichern, nicht verarbeiten
+# shadow    = annehmen, speichern, Funknachricht berechnen — nichts senden (Standard)
+# manual    = senden nur nach Freigabe im ACP (Warnungen)
+# automatic = senden nach Regel; alles Unklare wartet auf Freigabe
+mode = shadow
+# False: diese Instanz sendet nie. Bei mehreren Bots im selben Funkgebiet darf
+# nur einer True haben.
+dispatcher = True
+# Kanal-Nummern für Warnungen, kommagetrennt. Leer = es wird nichts gesendet.
+channels =
+interface = 1
+# Kanal für Testwarnungen (Stage Test). Leer = Testwarnungen werden nie gesendet.
+testChannel =
+# Budget der kompletten Funknachricht in UTF-8-Byte (höchstens maxBuffer).
+maxBytes = 200
+# Mindestabstand zwischen zwei Aussendungen und Höchstzahl je Stunde.
+minIntervalSec = 60
+maxPerHour = 6
+# Ältere Ereignisse (z. B. nach einem Ausfall nachgeliefert) werden nicht
+# automatisch gesendet; eine Freigabe verfällt nach dieser Zeit.
+maxAgeMin = 60
+# Eigene Zielregion als GeoJSON (Polygon/MultiPolygon). Leer = Umriss von Hessen.
+regionFile =
+# Empfängerstatus älter als so viele Sekunden gilt als veraltet (3 Intervalle).
+statusStaleSec = 180
+# So lange nach der letzten Beobachtung gilt eine Warnung noch als aktiv.
+activeHoldMin = 120
+# !warning nennt lokale Warnungen der letzten so vielen Stunden.
+listHours = 12
+# Ähnliche Warnung einer anderen Quelle gefunden: hold = Aussendung wartet auf
+# Prüfung, send = trotzdem nach Regel senden.
+duplicatePolicy = hold
+# AUX-Verfahren, deren Kurztexte automatisch verwendet werden dürfen
+# (Methode oder Methode@Regelversion, kommagetrennt). Leer = keines.
+allowedAuxMethods =
+# Gekürzte Meldungen ("Teilinfo") automatisch senden.
+autoPartial = False
+# Alarme für das ganze Sendegebiet (ohne Gebietsangabe) automatisch senden.
+autoEnsembleScope = False
+# Aufbewahrung in Tagen: Warnungen der Zielregion / außerhalb / ASA-Funktionstest.
+retainDays = 365
+retainIrrelevantDays = 14
+retainFunctionTestDays = 2
+
+[warnIngest]
+# Eigener Listener für die Gateways, getrennt vom Webportal. Das Gateway baut
+# die Verbindung auf. Tokens je Gateway: ACP → Warnungen.
+enabled = True
+# 127.0.0.1 = nur dieses Gerät. Gateway im Docker-Container auf demselben Gerät:
+# Adresse der Docker-Bridge (meist 172.17.0.1) und allowInsecureHttp = True.
+host = 127.0.0.1
+port = 8443
+# TLS: Zertifikat und Schlüssel (PEM). Pflicht, sobald ein anderes Gerät zugreift.
+tlsCert =
+tlsKey =
+# Ohne TLS an einer von außen erreichbaren Adresse lauschen. Nur für die
+# Docker-Bridge oder einen gesicherten Tunnel (z. B. WireGuard).
+allowInsecureHttp = False
+maxRequestBytes = 262144
+rateLimitPerMin = 600
+
 [lagebild]
 # Portal Lagebild page + API. True shows Nav/Route (empty until meshStore enabled).
 enabled = True

@@ -16,6 +16,36 @@ from modules.settings import (
 )
 
 WARNING_NONE_MSG = "Keine Aktiven Nina oder Katwarn Meldungen"
+# Wenn die Abfrage scheitert, darf die Antwort nicht nach "keine Warnung" klingen.
+WARNING_OFFLINE_MSG = "NINA/DWD nicht erreichbar - keine Aussage zu Online-Warnungen"
+
+# Stand der letzten Online-Abfrage (ok: True/False/None = noch keine) und
+# Beobachter, die ihn samt den gelieferten Meldungen erhalten (Warnspeicher).
+ONLINE_STATE = {"ok": None, "at": 0.0}
+item_observers: list = []
+_GEMEINDEN_RETRY_SEC = 300
+_gemeinden_failed_at = 0.0
+
+
+def _note_online(ok: bool, items=None) -> None:
+    ONLINE_STATE["ok"] = bool(ok)
+    ONLINE_STATE["at"] = time.time()
+    for observer in list(item_observers):
+        try:
+            observer(bool(ok), list(items or []))
+        except Exception as exc:
+            logger.debug(f"NINA: Beobachter fehlgeschlagen: {exc}")
+
+
+def online_item_summary(item: dict) -> dict:
+    """Kennung, Herausgeber, Titel, Beschreibung und Gebiet einer Meldung (ohne Abruf)."""
+    return {
+        "id": _warning_id_from_item(item),
+        "provider": _alert_provider(item),
+        "title": _alert_title(item),
+        "description": _description_from_payload(item),
+        "area": _area_from_payload(item),
+    }
 
 
 def _clean_html(text: str) -> str:
@@ -381,13 +411,17 @@ def merge_alert_items(*groups: list) -> list[dict]:
 def fetch_alerts_for_ars(ars: str) -> list[dict]:
     """NINA Kreis-dashboard plus DWD warnapp fallback for the same Kreis."""
     nina_items: list[dict] = []
+    nina_ok = True
     try:
         data = fetch_nina_dashboard(ars)
         nina_items = [item for item in data if isinstance(item, dict)]
     except Exception as exc:
+        nina_ok = False
         logger.warning(f"NINA DE alerts for ARS {ars}: {exc}")
     dwd_items = fetch_dwd_alerts_for_ars(ars)
-    return merge_alert_items(nina_items, dwd_items)
+    merged = merge_alert_items(nina_items, dwd_items)
+    _note_online(nina_ok, merged)
+    return merged
 
 
 def _alert_title(item: dict) -> str:
@@ -426,9 +460,13 @@ def _alert_provider(item: dict) -> str:
 
 
 def _load_gemeinden_points() -> list[tuple[float, float, str]]:
-    global _gemeinden_points
+    global _gemeinden_points, _gemeinden_failed_at
     if _gemeinden_points is not None:
         return _gemeinden_points
+    # Nach einem Fehlschlag (z. B. Start ohne Internet) nicht bei jedem Befehl
+    # neu laden, aber auch nicht bis zum Neustart aufgeben.
+    if _gemeinden_failed_at and time.time() - _gemeinden_failed_at < _GEMEINDEN_RETRY_SEC:
+        return []
     try:
         response = requests.get(
             GEMEINDEN_JSON_URL, timeout=urlTimeoutSeconds, headers=_HTTP_HEADERS
@@ -437,8 +475,9 @@ def _load_gemeinden_points() -> list[tuple[float, float, str]]:
         raw = response.json()
     except Exception as exc:
         logger.warning(f"NINA gemeinden lookup failed: {exc}")
-        _gemeinden_points = []
-        return _gemeinden_points
+        _gemeinden_failed_at = time.time()
+        _note_online(False)
+        return []
     points: list[tuple[float, float, str]] = []
     entries = raw.values() if isinstance(raw, dict) else raw
     for entry in entries:
@@ -807,7 +846,8 @@ def build_warning_messages(
     items = _fetch_warning_items(lat, lon)
 
     if not items:
-        body = f"{header}\n{WARNING_NONE_MSG}".strip() if header else WARNING_NONE_MSG
+        none_msg = WARNING_OFFLINE_MSG if ONLINE_STATE["ok"] is False else WARNING_NONE_MSG
+        body = f"{header}\n{none_msg}".strip() if header else none_msg
         return _split_mesh_chunks(body)
 
     blocks: list[str] = []

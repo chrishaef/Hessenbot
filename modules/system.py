@@ -121,6 +121,10 @@ if location_enabled:
         from modules.globalalert import * # from the spudgunman/meshing-around repo
         trap_list = trap_list + trap_list_location_de
         help_message = help_message + ", dealert, warning"
+    elif warn_enabled:
+        # Warnspeicher (DAB+) ohne Onlinequellen: !warning aus dem lokalen Bestand
+        trap_list = trap_list + ("warning",)
+        help_message = help_message + ", warning"
     
     # Open-Meteo Configuration for worldwide weather
     if use_meteo_wxApi:
@@ -2756,6 +2760,11 @@ def handleAlertBroadcast(deviceID=1):
                                 logger.debug(f"System: Sending {alert_type} alert to aux channel {ch}")
                                 time.sleep(splitDelay)
                                 send_message(alert_msg, int(ch), 0, emergency_responder_alert_interface)
+                    if warn_enabled:
+                        # Für den Vergleich mit DAB+: diese Onlinewarnungen sind über Funk raus
+                        from modules import warn_bridge
+
+                        warn_bridge.mark_online_broadcast()
     except Exception as e:
         logger.error(f"System: Error in handleAlertBroadcast: {e}")
     return False

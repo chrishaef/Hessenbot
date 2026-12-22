@@ -1,0 +1,839 @@
+name	lat	lon	state	population
+Frankfurt am Main	50.1155	8.6842	Hessen	650000
+Mannheim	49.4891	8.4669	Baden-Württemberg	307960
+Wiesbaden	50.0860	8.2444	Hessen	288850
+Mainz	49.9819	8.2801	Rheinland-Pfalz	222889
+Kassel	51.3167	9.5000	Hessen	197230
+Hamm	51.6803	7.8209	Nordrhein-Westfalen	178967
+Darmstadt	49.8717	8.6503	Hessen	167029
+Ludwigshafen am Rhein	49.4812	8.4464	Rheinland-Pfalz	163196
+Heidelberg	49.4077	8.6908	Baden-Württemberg	143345
+Paderborn	51.7191	8.7544	Nordrhein-Westfalen	142161
+Würzburg	49.7939	9.9512	Bayern	133731
+Göttingen	51.5344	9.9323	Niedersachsen	122149
+Offenbach	50.1006	8.7665	Hessen	119192
+Koblenz	50.3536	7.5788	Rheinland-Pfalz	107319
+Siegen	50.8748	8.0243	Nordrhein-Westfalen	107242
+Kaiserslautern	49.4430	7.7716	Rheinland-Pfalz	98732
+Iserlohn	51.3755	7.7028	Nordrhein-Westfalen	91811
+Lünen	51.6163	7.5287	Nordrhein-Westfalen	91009
+Gießen	50.5873	8.6755	Hessen	89179
+Hanau am Main	50.1342	8.9142	Hessen	88648
+Worms	49.6328	8.3592	Rheinland-Pfalz	81099
+Lüdenscheid	51.2198	7.6273	Nordrhein-Westfalen	79386
+Marburg an der Lahn	50.8090	8.7707	Hessen	78895
+Arnsberg	51.3833	8.0833	Nordrhein-Westfalen	74879
+Aschaffenburg	49.9770	9.1521	Bayern	68551
+Lippstadt	51.6737	8.3448	Nordrhein-Westfalen	67219
+Unna	51.5380	7.6897	Nordrhein-Westfalen	66734
+Fulda	50.5516	9.6752	Hessen	63760
+Rüsselsheim am Main	49.9896	8.4225	Hessen	59730
+Ahlen	51.7634	7.8887	Nordrhein-Westfalen	55280
+Schweinfurt	50.0494	10.2218	Bayern	54012
+Neustadt an der Weinstraße	49.3501	8.1389	Rheinland-Pfalz	53984
+Gummersbach	51.0261	7.5647	Nordrhein-Westfalen	53131
+Wetzlar	50.5611	8.5049	Hessen	52656
+Menden	51.4434	7.7782	Nordrhein-Westfalen	52452
+Bergkamen	51.6163	7.6445	Nordrhein-Westfalen	52329
+Bad Homburg vor der Höhe	50.2268	8.6182	Hessen	51859
+Schwerte	51.4439	7.5675	Nordrhein-Westfalen	50399
+Speyer	49.3208	8.4311	Rheinland-Pfalz	50343
+Soest	51.5756	8.1062	Nordrhein-Westfalen	48037
+Frankenthal	49.5341	8.3536	Rheinland-Pfalz	47438
+Oberursel	50.2073	8.5775	Hessen	46736
+Kamen	51.5923	7.6638	Nordrhein-Westfalen	45927
+Pirmasens	49.2015	7.6053	Rheinland-Pfalz	43582
+Weinheim	49.5489	8.6670	Baden-Württemberg	43325
+Rodgau	50.0263	8.8859	Hessen	43315
+Bad Kreuznach	49.8414	7.8671	Rheinland-Pfalz	43213
+Dreieich	50.0200	8.6961	Hessen	41692
+Bensheim	49.6837	8.6184	Hessen	41124
+Eisenach	50.9807	10.3152	Thüringen	40747
+Maintal	50.1500	8.8333	Hessen	38987
+Langen	49.9896	8.6685	Hessen	38785
+Mühlhausen	51.2090	10.4527	Thüringen	38108
+Beckum	51.7557	8.0407	Nordrhein-Westfalen	37814
+Hofheim am Taunus	50.0902	8.4493	Hessen	37750
+Hemer	51.3871	7.7702	Nordrhein-Westfalen	37502
+Sinsheim	49.2529	8.8787	Baden-Württemberg	37036
+Bad Vilbel	50.1787	8.7376	Hessen	35961
+Neu-Isenburg	50.0483	8.6941	Hessen	35293
+Limburg an der Lahn	50.3836	8.0503	Hessen	33820
+Dietzenbach	50.0098	8.7778	Hessen	33256
+Mörfelden-Walldorf	49.9947	8.5836	Hessen	32753
+Höxter	51.7750	9.3816	Nordrhein-Westfalen	32713
+Viernheim	49.5403	8.5782	Hessen	32620
+Lampertheim	49.5979	8.4725	Hessen	32400
+Meschede	51.3502	8.2833	Nordrhein-Westfalen	32224
+Werl	51.5549	7.9140	Nordrhein-Westfalen	32149
+Kreuztal	50.9678	7.9885	Nordrhein-Westfalen	31772
+Northeim	51.7066	10.0000	Niedersachsen	30894
+Werne	51.6645	7.6342	Nordrhein-Westfalen	30810
+Bad Hersfeld	50.8720	9.7089	Hessen	30725
+Bad Nauheim	50.3646	8.7386	Hessen	30291
+Taunusstein	50.1499	8.1521	Hessen	30145
+Delbrück	51.7650	8.5622	Nordrhein-Westfalen	29884
+Mühlheim am Main	50.1167	8.8333	Hessen	28534
+Warstein	51.4449	8.3485	Nordrhein-Westfalen	28532
+Plettenberg	51.2095	7.8726	Nordrhein-Westfalen	28206
+Kelkheim	50.1370	8.4502	Hessen	28175
+Lennestadt	51.1172	8.0671	Nordrhein-Westfalen	28102
+Baunatal	51.2518	9.4075	Hessen	27929
+Wiesloch	49.2950	8.6985	Baden-Württemberg	27731
+Sundern	51.3281	8.0037	Nordrhein-Westfalen	27654
+Friedberg	50.3374	8.7559	Hessen	27484
+Leimen	49.3474	8.6873	Baden-Württemberg	27142
+Brilon	51.3946	8.5715	Nordrhein-Westfalen	27030
+Weiterstadt	49.9039	8.5887	Hessen	26583
+Bingen am Rhein	49.9667	7.8992	Rheinland-Pfalz	26339
+Wiehl	50.9495	7.5506	Nordrhein-Westfalen	26291
+Schmallenberg	51.1547	8.2851	Nordrhein-Westfalen	26132
+Idstein	50.2177	8.2668	Hessen	25736
+Olpe	51.0290	7.8514	Nordrhein-Westfalen	25686
+Heppenheim an der Bergstrasse	49.6414	8.6321	Hessen	25442
+Pfungstadt	49.8056	8.6031	Hessen	25415
+Obertshausen	50.0714	8.8512	Hessen	25316
+Griesheim	49.8608	8.5725	Hessen	25287
+Netphen	50.9167	8.1000	Nordrhein-Westfalen	25163
+Butzbach	50.4340	8.6712	Hessen	25156
+Mosbach	49.3536	9.1511	Baden-Württemberg	25106
+Hannoversch Münden	51.4151	9.6505	Niedersachsen	25073
+Hattersheim	50.0691	8.4863	Hessen	25035
+Ingelheim am Rhein	49.9708	8.0588	Rheinland-Pfalz	24998
+Brackel	51.5257	7.5444	Nordrhein-Westfalen	24930
+Wertheim	49.7590	9.5085	Baden-Württemberg	24869
+Attendorn	51.1264	7.9033	Nordrhein-Westfalen	24773
+Salzkotten	51.6717	8.6009	Nordrhein-Westfalen	24561
+Korbach	51.2756	8.8730	Hessen	24481
+Friedrichsdorf	50.2496	8.6428	Hessen	24435
+Warburg	51.4901	9.1464	Nordrhein-Westfalen	24317
+Groß-Gerau	49.9214	8.4825	Hessen	23641
+Riedstadt	49.8341	8.4962	Hessen	23146
+Bad Soden am Taunus	50.1408	8.5045	Hessen	23103
+Dillenburg	50.7411	8.2870	Hessen	22974
+Duderstadt	51.5131	10.2595	Niedersachsen	22910
+Schwetzingen	49.3822	8.5823	Baden-Württemberg	22593
+Bad Mergentheim	49.4925	9.7736	Baden-Württemberg	22472
+Büdingen	50.2901	9.1114	Hessen	22411
+Eschborn	50.1433	8.5711	Hessen	22403
+Büren	51.5511	8.5596	Nordrhein-Westfalen	22263
+Meinerzhagen	51.1074	7.6484	Nordrhein-Westfalen	21982
+Marsberg	51.4617	8.8495	Nordrhein-Westfalen	21914
+Gelnhausen	50.2016	9.1874	Hessen	21881
+Karben	50.2302	8.7715	Hessen	21642
+Meiningen	50.5679	10.4152	Thüringen	21580
+Wilnsdorf	50.8167	8.1000	Nordrhein-Westfalen	21505
+Stadtallendorf	50.8226	9.0129	Hessen	21425
+Kitzingen	49.7397	10.1507	Bayern	21387
+Bad Kissingen	50.2023	10.0778	Bayern	21328
+Seligenstadt	50.0432	8.9739	Hessen	21298
+Groß-Umstadt	49.8690	8.9321	Hessen	21245
+Eschwege	51.1839	10.0533	Hessen	21191
+Germersheim	49.2144	8.3669	Rheinland-Pfalz	20972
+Altena	51.2947	7.6734	Nordrhein-Westfalen	20862
+Haßloch	49.3628	8.2581	Rheinland-Pfalz	20779
+Bad Berleburg	51.0522	8.3923	Nordrhein-Westfalen	20757
+Hockenheim	49.3233	8.5519	Baden-Württemberg	20614
+Geseke	51.6409	8.5109	Nordrhein-Westfalen	20602
+Bad Rappenau	49.2385	9.1018	Baden-Württemberg	20581
+Bergneustadt	51.0250	7.6560	Nordrhein-Westfalen	20567
+Bruchköbel	50.1785	8.9231	Hessen	20509
+Fröndenberg	51.4756	7.7695	Nordrhein-Westfalen	20504
+Herborn	50.6814	8.3037	Hessen	20473
+Werdohl	51.2601	7.7661	Nordrhein-Westfalen	20366
+Haiger	50.7416	8.2078	Hessen	20218
+Waghäusel	49.2499	8.5126	Baden-Württemberg	20178
+Nidderau	50.2381	8.8670	Hessen	20119
+Flörsheim	50.0131	8.4278	Hessen	20023
+Bad Friedrichshall	49.2306	9.2172	Baden-Württemberg	19853
+Bad Driburg	51.7330	9.0197	Nordrhein-Westfalen	19553
+Schmalkalden	50.7214	10.4439	Thüringen	19553
+Waldbröl	50.8758	7.6169	Nordrhein-Westfalen	19533
+Bönen	51.6000	7.7667	Nordrhein-Westfalen	19393
+Schwalmstadt	50.9333	9.2167	Hessen	19279
+Schifferstadt	49.3842	8.3775	Rheinland-Pfalz	19209
+Heusenstamm	50.0555	8.8008	Hessen	19012
+Alzenau in Unterfranken	50.0888	9.0646	Bayern	18932
+Lahnstein	50.3000	7.6167	Rheinland-Pfalz	18749
+Bad Dürkheim	49.4618	8.1724	Rheinland-Pfalz	18698
+Vellmar	51.3581	9.4797	Hessen	18623
+Freudenberg	50.8974	7.8742	Nordrhein-Westfalen	18601
+Alzey	49.7466	8.1151	Rheinland-Pfalz	18241
+Nidda	50.4133	9.0064	Hessen	18241
+Buchen in Odenwald	49.5242	9.3229	Baden-Württemberg	18226
+Kierspe	51.1340	7.5907	Nordrhein-Westfalen	18188
+Bad Wildungen	51.1196	9.1248	Hessen	18037
+Reinheim	49.8292	8.8357	Hessen	17841
+Holzwickede	51.5000	7.6333	Nordrhein-Westfalen	17821
+Brakel	51.7175	9.1860	Nordrhein-Westfalen	17808
+Kronberg	50.1810	8.5130	Hessen	17730
+Babenhausen	49.9652	8.9513	Hessen	17695
+Frankenberg	51.0589	8.8008	Hessen	17635
+Kronberg Tal	50.1793	8.5037	Hessen	17550
+Bendorf	50.4229	7.5792	Rheinland-Pfalz	17495
+Nümbrecht	50.9043	7.5406	Nordrhein-Westfalen	17427
+Michelstadt	49.6757	9.0037	Hessen	17279
+Schlüchtern	50.3489	9.5253	Hessen	17260
+Heilbad Heiligenstadt	51.3782	10.1374	Thüringen	17230
+Hochheim am Main	50.0144	8.3522	Hessen	17027
+Bad Arolsen	51.3798	9.0145	Hessen	16854
+Eltville	50.0286	8.1175	Hessen	16845
+Hilchenbach	50.9969	8.1106	Nordrhein-Westfalen	16467
+Hofgeismar	51.4961	9.3850	Hessen	16444
+Bad Salzungen	50.8134	10.2361	Thüringen	16410
+Petersberg	50.5600	9.7129	Hessen	16410
+Seeheim-Jugenheim	49.7650	8.6519	Hessen	16395
+Kirchhain	50.8272	8.9281	Hessen	16381
+Großostheim	49.9198	9.0760	Bayern	16346
+Hünfeld	50.6797	9.7673	Hessen	16323
+Boppard	50.2308	7.5899	Rheinland-Pfalz	16215
+Lohr am Main	49.9892	9.5722	Bayern	16127
+Künzell	50.5442	9.7179	Hessen	16124
+Erwitte	51.6127	8.3384	Nordrhein-Westfalen	16081
+Witzenhausen	51.3410	9.8554	Hessen	16055
+Ginsheim-Gustavsburg	49.9711	8.3453	Hessen	16043
+Uslar	51.6569	9.6350	Niedersachsen	15951
+Alsfeld	50.7518	9.2708	Hessen	15945
+Olsberg	51.3561	8.4890	Nordrhein-Westfalen	15814
+Königstein im Taunus	50.1794	8.4713	Hessen	15661
+Eberbach	49.4668	8.9902	Baden-Württemberg	15624
+Bad Neustadt an der Saale	50.3217	10.2067	Bayern	15434
+Ober-Ramstadt	49.8308	8.7489	Hessen	15367
+Bürstadt	49.6427	8.4594	Hessen	15348
+Lauda-Königshofen	49.5653	9.7082	Baden-Württemberg	15278
+Neu-Anspach	50.3167	8.5000	Hessen	15276
+Karlstadt	49.9603	9.7724	Bayern	15272
+Beverungen	51.6680	9.3742	Nordrhein-Westfalen	15266
+Drensteinfurt	51.7953	7.7382	Nordrhein-Westfalen	15260
+Wickede	51.5337	7.6164	Nordrhein-Westfalen	15225
+Ascheberg	51.7833	7.6167	Nordrhein-Westfalen	15184
+Bad Laasphe	50.9314	8.4250	Nordrhein-Westfalen	15184
+Bad Lippspringe	51.7833	8.8168	Nordrhein-Westfalen	15175
+Dieburg	49.8974	8.8461	Hessen	15168
+Künzelsau	49.2818	9.6835	Baden-Württemberg	15070
+Burbach	50.7510	8.0794	Nordrhein-Westfalen	14942
+Homberg	51.0299	9.4026	Hessen	14903
+Walldorf	49.3064	8.6424	Baden-Württemberg	14842
+Bebra	50.9744	9.7956	Hessen	14839
+Fritzlar	51.1318	9.2756	Hessen	14814
+Winterberg	51.1925	8.5347	Nordrhein-Westfalen	14601
+Niedernhausen	50.1631	8.3134	Hessen	14494
+Lauterbach	50.6356	9.3978	Hessen	14487
+Schriesheim	49.4737	8.6636	Baden-Württemberg	14379
+Sandhausen	49.3428	8.6592	Baden-Württemberg	14336
+Neckargemünd	49.3890	8.7959	Baden-Württemberg	14335
+Brühl	49.3972	8.5336	Baden-Württemberg	14262
+Grünberg	50.5940	8.9587	Hessen	14233
+Neunkirchen	50.8000	8.0000	Nordrhein-Westfalen	14225
+Bad Camberg	50.2970	8.2690	Hessen	14195
+Schwalbach am Taunus	50.1500	8.5333	Hessen	14192
+Eppelheim	49.4019	8.6364	Baden-Württemberg	14190
+Grünstadt	49.5630	8.1628	Rheinland-Pfalz	14169
+Münster	49.9228	8.8678	Hessen	14018
+Edingen-Neckarhausen	49.4572	8.6064	Baden-Württemberg	14009
+Melsungen	51.1303	9.5524	Hessen	14004
+Bovenden	51.5884	9.9222	Niedersachsen	13964
+Bad Soden-Salmünster	50.2757	9.3671	Hessen	13953
+Groß-Zimmern	49.8741	8.8290	Hessen	13870
+Kelsterbach	50.0613	8.5292	Hessen	13836
+Lohfelden	51.2667	9.5333	Hessen	13825
+Weilburg	50.4844	8.2625	Hessen	13798
+Biedenkopf	50.9113	8.5302	Hessen	13788
+Aßlar	50.5916	8.4627	Hessen	13772
+Erbach	49.6615	8.9940	Hessen	13771
+Marienheide	51.0832	7.5309	Nordrhein-Westfalen	13759
+Leinefelde-Worbis	51.3880	10.3262	Thüringen	13740
+Raunheim	50.0132	8.4525	Hessen	13622
+Lich	50.5209	8.8157	Hessen	13534
+Usingen	50.3355	8.5369	Hessen	13511
+Eppstein	50.1428	8.3923	Hessen	13374
+Büttelborn	49.9033	8.5233	Hessen	13338
+Tauberbischofsheim	49.6247	9.6628	Baden-Württemberg	13293
+Hessisch Lichtenau	51.1995	9.7186	Hessen	13291
+Wolfhagen	51.3261	9.1701	Hessen	13266
+Solms	50.5362	8.4070	Hessen	13250
+Hösbach	50.0065	9.2076	Bayern	13203
+Ketsch	49.3678	8.5311	Baden-Württemberg	13124
+Kirchhundem	51.0856	8.0889	Nordrhein-Westfalen	12966
+Rotenburg an der Fulda	50.9956	9.7284	Hessen	12937
+Trebur	49.9264	8.4073	Hessen	12897
+Östringen	49.2191	8.7119	Baden-Württemberg	12880
+Herzberg am Harz	51.6555	10.3394	Niedersachsen	12792
+Lorsch	49.6500	8.5667	Hessen	12744
+Kaufungen	51.2811	9.6186	Hessen	12683
+Erlensee	50.1630	8.9782	Hessen	12663
+Langenselbold	50.1766	9.0400	Hessen	12660
+Friedland	51.4192	9.9176	Niedersachsen	12607
+Neuenrade	51.2828	7.7825	Nordrhein-Westfalen	12602
+Wickede	51.4964	7.8659	Nordrhein-Westfalen	12504
+Gladenbach	50.7685	8.5808	Hessen	12482
+Wächtersbach	50.2551	9.2956	Hessen	12464
+Bad Wünnenberg	51.5200	8.6993	Nordrhein-Westfalen	12439
+Altenstadt	50.2875	8.9437	Hessen	12437
+Mutterstadt	49.4414	8.3561	Rheinland-Pfalz	12383
+Philippsburg	49.2317	8.4607	Baden-Württemberg	12359
+Montabaur	50.4359	7.8232	Rheinland-Pfalz	12345
+Drolshagen	51.0236	7.7736	Nordrhein-Westfalen	12310
+Mömbris	50.0692	9.1637	Bayern	12287
+Langgöns	50.5000	8.6667	Hessen	12283
+Balve	51.3315	7.8642	Nordrhein-Westfalen	12281
+Borken	51.0450	9.2844	Hessen	12268
+Hemsbach	49.5907	8.6478	Baden-Württemberg	12247
+Roßdorf	49.8597	8.7617	Hessen	12199
+Sankt Leon-Rot	49.2659	8.6180	Baden-Württemberg	12192
+Fuldatal	51.3833	9.5667	Hessen	12186
+Hadamar	50.4459	8.0425	Hessen	12131
+Walldürn	49.5836	9.3664	Baden-Württemberg	12113
+Bischofsheim	49.9939	8.3672	Hessen	12075
+Bad Windsheim	49.5027	10.4154	Bayern	12022
+Hammelburg	50.1163	9.8914	Bayern	12004
+Geisenheim	49.9847	7.9684	Hessen	11949
+Rosdorf	51.5000	9.9000	Niedersachsen	11840
+Bad Lauterberg im Harz	51.6327	10.4703	Niedersachsen	11784
+Bestwig	51.3608	8.4008	Nordrhein-Westfalen	11764
+Schalksmühle	51.2412	7.5279	Nordrhein-Westfalen	11753
+Rosbach vor der Höhe	50.3033	8.6898	Hessen	11741
+Wald-Michelbach	49.5700	8.8317	Hessen	11720
+Bad Sassendorf	51.5833	8.1667	Nordrhein-Westfalen	11659
+Morsbach	50.8666	7.7279	Nordrhein-Westfalen	11630
+Dossenheim	49.4503	8.6747	Baden-Württemberg	11612
+Schotten	50.5035	9.1252	Hessen	11566
+Möhnesee	51.5000	8.1333	Nordrhein-Westfalen	11559
+Heddesheim	49.5056	8.6036	Baden-Württemberg	11544
+Braunfels	50.5155	8.3892	Hessen	11510
+Ochsenfurt	49.6643	10.0623	Bayern	11492
+Ladenburg	49.4731	8.6090	Baden-Württemberg	11479
+Neuhof	50.4531	9.6175	Hessen	11422
+Gemünden am Main	50.0495	9.7059	Bayern	11375
+Rodenbach	50.1500	9.0333	Hessen	11344
+Steinau an der Straße	50.3140	9.4634	Hessen	11302
+Rüthen	51.4909	8.4360	Nordrhein-Westfalen	11299
+Lichtenau	51.6171	8.8966	Nordrhein-Westfalen	11268
+Felsberg	51.1376	9.4214	Hessen	11219
+Fürth	49.6508	8.7847	Hessen	11181
+Bad Schwalbach	50.1420	8.0696	Hessen	11112
+Rothenburg ob der Tauber	49.3788	10.1871	Bayern	11106
+Eichenzell	50.4954	9.6967	Hessen	11042
+Marktheidenfeld	49.8454	9.6036	Bayern	11024
+Anröchte	51.5667	8.3333	Nordrhein-Westfalen	10847
+Diez	50.3742	8.0074	Rheinland-Pfalz	10822
+Nußloch	49.3239	8.6956	Baden-Württemberg	10815
+Böhl-Iggelheim	49.3806	8.3039	Rheinland-Pfalz	10797
+Limburgerhof	49.4244	8.3919	Rheinland-Pfalz	10753
+Reiskirchen	50.6000	8.8333	Hessen	10734
+Klarenthal	50.0883	8.2020	Hessen	10704
+Gernsheim	49.7531	8.4886	Hessen	10685
+Kriftel	50.0841	8.4698	Hessen	10633
+Gemeinde Friedland	51.4167	9.9333	Niedersachsen	10568
+Mörlenbach	49.5992	8.7347	Hessen	10568
+Betzdorf	50.7909	7.8719	Rheinland-Pfalz	10560
+Nauheim	49.9508	8.4633	Hessen	10500
+Herxheim am Berg	49.5092	8.1792	Rheinland-Pfalz	10424
+Birkenau	49.5625	8.7069	Hessen	10318
+Veitshöchheim	49.8328	9.8817	Bayern	10279
+Schlitz	50.6742	9.5610	Hessen	10258
+Nordkirchen	51.7383	7.5220	Nordrhein-Westfalen	10231
+Höchst im Odenwald	49.7997	8.9994	Hessen	10209
+Laubach	50.5420	8.9903	Hessen	10205
+Königstädten	49.9628	8.4497	Hessen	10200
+Bad Orb	50.2279	9.3478	Hessen	10186
+Steinbach am Taunus	50.1677	8.5728	Hessen	10170
+Oberzent	49.5677	8.9737	Hessen	10153
+Lollar	50.6465	8.7050	Hessen	10143
+Bobenheim-Roxheim	49.5875	8.3578	Rheinland-Pfalz	10106
+Oftersheim	49.3653	8.5831	Baden-Württemberg	10100
+Werneck	49.9820	10.0988	Bayern	10051
+Goldbach	49.9995	9.1844	Bayern	10044
+Eisenberg	49.5586	8.0720	Rheinland-Pfalz	10006
+Rüdesheim am Rhein	49.9789	7.9244	Hessen	9921
+Runkel	50.4057	8.1546	Hessen	9872
+Höhr-Grenzhausen	50.4347	7.6690	Rheinland-Pfalz	9794
+Bad Ems	50.3354	7.7137	Rheinland-Pfalz	9735
+Erlenbach am Main	49.8034	9.1631	Bayern	9717
+Borgentreich	51.5692	9.2411	Nordrhein-Westfalen	9713
+Bad König	49.7432	9.0075	Hessen	9687
+Egelsbach	49.9679	8.6634	Hessen	9645
+Miltenberg	49.7045	9.2673	Bayern	9613
+Wölfersheim	50.4000	8.8167	Hessen	9610
+Volkach	49.8635	10.2281	Bayern	9585
+Ehringshausen	50.6000	8.3833	Hessen	9505
+Oberhausen-Rheinhausen	49.2739	8.4717	Baden-Württemberg	9420
+Wehrheim	50.3000	8.5667	Hessen	9383
+Höchberg	49.7845	9.8822	Bayern	9372
+Kirchen	50.8085	7.8863	Rheinland-Pfalz	9342
+Neuenstadt am Kocher	49.2350	9.3322	Baden-Württemberg	9312
+Eslohe	51.2537	8.1695	Nordrhein-Westfalen	9304
+Alsbach-Hähnlein	49.7386	8.5958	Hessen	9300
+Hirschberg an der Bergstraße	49.5071	8.6569	Baden-Württemberg	9294
+Plankstadt	49.3944	8.5961	Baden-Württemberg	9211
+Ortenberg	50.3558	9.0560	Hessen	9155
+Neustadt (Hessen)	50.8500	9.1167	Hessen	9115
+Schmitten	50.2667	8.4500	Hessen	9042
+Reichelsheim	49.7121	8.8390	Hessen	9036
+Gudensberg	51.1771	9.3675	Hessen	9032
+Dielheim	49.2842	8.7381	Baden-Württemberg	8999
+Landstuhl	49.4131	7.5702	Rheinland-Pfalz	8989
+Vallendar	50.3959	7.6243	Rheinland-Pfalz	8959
+Biblis	49.6917	8.4586	Hessen	8953
+Bad Sooden-Allendorf	51.2709	9.9748	Hessen	8915
+Florstadt	50.3167	8.8667	Hessen	8905
+Wetter	50.9025	8.7237	Hessen	8867
+Obernburg am Main	49.8358	9.1310	Bayern	8853
+Asseln	51.5283	7.5891	Nordrhein-Westfalen	8850
+Sulzbach	50.1340	8.5280	Hessen	8846
+Flieden	50.4239	9.5666	Hessen	8843
+Kochendorf	49.2233	9.2202	Baden-Württemberg	8841
+Willebadessen	51.6256	9.0369	Nordrhein-Westfalen	8821
+Holzen	51.4450	7.5258	Nordrhein-Westfalen	8805
+Schaafheim	49.9242	9.0094	Hessen	8784
+Großenlüder	50.5925	9.5423	Hessen	8768
+Osthofen	49.7038	8.3242	Rheinland-Pfalz	8758
+Bad Endbach	50.7500	8.5000	Hessen	8734
+Elsenfeld	49.8429	9.1636	Bayern	8727
+Weilmünster	50.4314	8.3767	Hessen	8704
+Sontra	51.0717	9.9356	Hessen	8624
+Hardegsen	51.6523	9.8305	Niedersachsen	8621
+Liederbach	50.1222	8.4940	Hessen	8602
+Haibach	49.9644	9.2072	Bayern	8600
+Budenheim	50.0167	8.1667	Rheinland-Pfalz	8598
+Wissen	50.7792	7.7347	Rheinland-Pfalz	8547
+Rimbach	49.6250	8.7631	Hessen	8537
+Nörten-Hardenberg	51.6288	9.9359	Niedersachsen	8514
+Nieder-Olm	49.9117	8.2053	Rheinland-Pfalz	8511
+Arnstein	49.9777	9.9698	Bayern	8409
+Kleinostheim	50.0000	9.0667	Bayern	8409
+Mainaschaff	49.9817	9.0900	Bayern	8382
+Staufenberg	50.6620	8.7316	Hessen	8346
+Möckmühl	49.3249	9.3584	Baden-Württemberg	8304
+Medebach	51.1971	8.7064	Nordrhein-Westfalen	8276
+Frielendorf	50.9707	9.3227	Hessen	8239
+Selters	50.5168	8.2895	Hessen	8235
+Schonungen	50.0501	10.3081	Bayern	8230
+Langenberg	51.7721	8.3181	Nordrhein-Westfalen	8207
+Mühlhausen	49.2486	8.7267	Baden-Württemberg	8176
+Ramstein-Miesenbach	49.4445	7.5553	Rheinland-Pfalz	8078
+Kirchheimbolanden	49.6625	8.0151	Rheinland-Pfalz	8006
+Münnerstadt	50.2464	10.2019	Bayern	7987
+Simmern	49.9820	7.5235	Rheinland-Pfalz	7979
+Niederwerrn	50.0615	10.1827	Bayern	7974
+Elz	50.4167	8.0333	Hessen	7972
+Sonnenberg	50.0980	8.2616	Hessen	7960
+Burkardroth	50.2713	9.9916	Bayern	7893
+Gedern	50.4248	9.1984	Hessen	7879
+Homberg	50.7311	8.9964	Hessen	7863
+Nordenstadt	50.0646	8.3432	Hessen	7829
+Altrip	49.4356	8.4947	Rheinland-Pfalz	7802
+Waldeck	51.2062	9.0629	Hessen	7785
+Calden	51.4094	9.4019	Hessen	7752
+Nierstein	49.8700	8.3365	Rheinland-Pfalz	7729
+Rimpar	49.8569	9.9571	Bayern	7718
+Wabern	51.1000	9.3500	Hessen	7708
+Erndtebrück	50.9893	8.2529	Nordrhein-Westfalen	7685
+Wörrstadt	49.8486	8.1242	Rheinland-Pfalz	7668
+Ilvesheim	49.4740	8.5674	Baden-Württemberg	7667
+Stockstadt am Main	49.9701	9.0715	Bayern	7663
+Herscheid	51.1790	7.7435	Nordrhein-Westfalen	7658
+Rodalben	49.2394	7.6396	Rheinland-Pfalz	7638
+Dittelbrunn	50.0721	10.2197	Bayern	7620
+Neukirchen	50.8691	9.3466	Hessen	7620
+Eiterfeld	50.7667	9.8000	Hessen	7613
+Katlenburg-Lindau	51.6833	10.1000	Niedersachsen	7581
+Weikersheim	49.4787	9.8998	Baden-Württemberg	7569
+Gundelsheim	49.2833	9.1604	Baden-Württemberg	7551
+Heuchelheim	50.5833	8.6333	Hessen	7541
+Hardheim	49.6119	9.4719	Baden-Württemberg	7513
+Moringen	51.6992	9.8711	Niedersachsen	7513
+Greifenstein	50.6167	8.3000	Hessen	7507
+Rauenberg	49.2694	8.7034	Baden-Württemberg	7411
+Großalmerode	51.2586	9.7845	Hessen	7393
+Immenhausen	51.4276	9.4802	Hessen	7348
+Villmar	50.3929	8.1931	Hessen	7334
+Ransbach-Baumbach	50.4650	7.7283	Rheinland-Pfalz	7327
+Neuhofen	49.4278	8.4247	Rheinland-Pfalz	7326
+Ober-Saulheim	49.8638	8.1353	Rheinland-Pfalz	7325
+Lützelbach	49.7423	8.7669	Hessen	7321
+Annweiler am Trifels	49.2061	7.9753	Rheinland-Pfalz	7316
+Bad Brückenau	50.3085	9.7898	Bayern	7304
+Erzhausen	49.9553	8.6475	Hessen	7297
+Zwingenberg	49.7239	8.6108	Hessen	7291
+Kalefeld	51.8000	10.0333	Niedersachsen	7264
+Herdorf	50.7770	7.9537	Rheinland-Pfalz	7239
+Kurl-Husen	51.5557	7.5946	Nordrhein-Westfalen	7235
+Dannstadt-Schauernheim	49.4403	8.3086	Rheinland-Pfalz	7228
+Boxberg	49.4796	9.6401	Baden-Württemberg	7209
+Kahl am Main	50.0698	9.0055	Bayern	7198
+Großkrotzenburg	50.0833	8.9833	Hessen	7196
+Enkenbach-Alsenborn	49.4833	7.9000	Rheinland-Pfalz	7189
+Heringen	50.8880	10.0072	Hessen	7146
+Cölbe	50.8510	8.7809	Hessen	7083
+Bad Königshofen im Grabfeld	50.3008	10.4689	Bayern	7066
+Sulzbach am Main	49.9115	9.1532	Bayern	7057
+Reilingen	49.2947	8.5692	Baden-Württemberg	7022
+Goddelau	49.8336	8.4981	Hessen	7000
+Heidesheim	49.5825	8.1954	Rheinland-Pfalz	6976
+Bad Wimpfen	49.2297	9.1565	Baden-Württemberg	6968
+Volkmarsen	51.4089	9.1181	Hessen	6959
+Derne	51.5708	7.5201	Nordrhein-Westfalen	6950
+Beerfelden	49.5686	8.9744	Hessen	6942
+Bodenheim	49.9353	8.3200	Rheinland-Pfalz	6907
+Dettelbach	49.8030	10.1652	Bayern	6888
+Maxdorf	49.4881	8.2917	Rheinland-Pfalz	6882
+Breidenbach	50.8873	8.4575	Hessen	6866
+Nachrodt-Wiblingwerde	51.3167	7.6167	Nordrhein-Westfalen	6860
+Reichelsheim	50.3564	8.8745	Hessen	6814
+Oppenheim	49.8547	8.3597	Rheinland-Pfalz	6789
+Zierenberg	51.3695	9.3016	Hessen	6782
+Gerolzhofen	49.9002	10.3483	Bayern	6781
+Ruhla	50.8930	10.3657	Thüringen	6757
+Burghaun	50.6968	9.7245	Hessen	6713
+Edenkoben	49.2839	8.1271	Rheinland-Pfalz	6668
+Sinn	50.6500	8.3333	Hessen	6634
+Biebesheim	49.7809	8.4670	Hessen	6626
+Birstein	50.3500	9.3000	Hessen	6581
+Gau-Algesheim	49.9567	8.0157	Rheinland-Pfalz	6553
+Uffenheim	49.5442	10.2329	Bayern	6542
+Adelebsen	51.5827	9.7546	Niedersachsen	6541
+Gochsheim	50.0167	10.2833	Bayern	6495
+Bammental	49.3561	8.7794	Baden-Württemberg	6493
+Neulußheim	49.2933	8.5219	Baden-Württemberg	6489
+Bad Sobernheim	49.7864	7.6515	Rheinland-Pfalz	6479
+Wixhausen	49.9308	8.6497	Hessen	6400
+Altenkirchen	50.6859	7.6418	Rheinland-Pfalz	6385
+Hofbieber	50.5863	9.8353	Hessen	6372
+Osterburken	49.4300	9.4225	Baden-Württemberg	6371
+Zellingen	49.8974	9.8175	Bayern	6365
+Mudersbach	50.8252	7.9435	Rheinland-Pfalz	6358
+Gersfeld	50.4514	9.9142	Hessen	6351
+Schöffengrund	50.4935	8.4718	Hessen	6316
+Vöhl	51.2056	8.9451	Hessen	6296
+Klingenberg am Main	49.7851	9.1802	Bayern	6294
+Schlangenbad	50.0932	8.1031	Hessen	6265
+Ihringshausen	51.3516	9.5267	Hessen	6264
+Mellrichstadt	50.4285	10.3033	Bayern	6254
+Neuenstein	49.2049	9.5800	Baden-Württemberg	6240
+Grebenstein	51.4465	9.4125	Hessen	6238
+Edertal	51.1672	9.0779	Hessen	6223
+Treffurt	51.1369	10.2336	Thüringen	6206
+Gräfenhausen	49.9295	8.6039	Hessen	6200
+Gerbrunn	49.7753	9.9936	Bayern	6149
+Laudenbach	49.6133	8.6539	Baden-Württemberg	6141
+Leun	50.5513	8.3584	Hessen	6116
+Lambsheim	49.5136	8.2878	Rheinland-Pfalz	6104
+Schrozberg	49.3453	9.9794	Baden-Württemberg	6082
+Spangenberg	51.1164	9.6627	Hessen	6039
+Dierdorf	50.5465	7.6527	Rheinland-Pfalz	6023
+Ober-Mörlen	50.3735	8.6909	Hessen	5967
+Echzell	50.3889	8.8860	Hessen	5951
+Einhausen	49.6767	8.5483	Hessen	5933
+Sölderholz	51.4825	7.5933	Nordrhein-Westfalen	5925
+Oedheim	49.2403	9.2533	Baden-Württemberg	5921
+Ingelfingen	49.3003	9.6530	Baden-Württemberg	5914
+Billigheim	49.3486	9.2539	Baden-Württemberg	5899
+Helsa	51.2598	9.6887	Hessen	5882
+Westerburg	50.5594	7.9748	Rheinland-Pfalz	5863
+Külsheim	49.6694	9.5236	Baden-Württemberg	5854
+Waldbrunn	50.5187	8.1081	Hessen	5847
+Bad Marienberg	50.6495	7.9496	Rheinland-Pfalz	5838
+Eppertshausen	49.9506	8.8539	Hessen	5838
+Kleinwallstadt	49.8746	9.1693	Bayern	5816
+Waldems	50.2500	8.3333	Hessen	5782
+Lohra	50.7333	8.6333	Hessen	5775
+Waibstadt	49.2951	8.9177	Baden-Württemberg	5762
+Trendelburg	51.5741	9.4209	Hessen	5749
+Rockenhausen	49.6297	7.8213	Rheinland-Pfalz	5744
+Stockstadt am Rhein	49.8094	8.4728	Hessen	5741
+Kupferzell	49.2278	9.6900	Baden-Württemberg	5736
+Allendorf	51.0299	8.6723	Hessen	5719
+Wehrda	50.8381	8.7556	Hessen	5718
+Dudenhofen	49.3186	8.3886	Rheinland-Pfalz	5709
+Battenberg	51.0139	8.6460	Hessen	5703
+Niedenstein	51.2334	9.3103	Hessen	5702
+Igersheim	49.4944	9.8169	Baden-Württemberg	5700
+Walluf	50.0400	8.1555	Hessen	5698
+Hachenburg	50.6600	7.8228	Rheinland-Pfalz	5690
+Willingen	51.2942	8.6091	Hessen	5672
+Braunshardt	49.9142	8.5672	Hessen	5640
+Mengerskirchen	50.5639	8.1555	Hessen	5633
+Münzenberg	50.4535	8.7743	Hessen	5619
+Sölde	51.4969	7.5879	Nordrhein-Westfalen	5605
+Kolitzheim	49.9167	10.2333	Bayern	5602
+Kirchardt	49.2050	8.9917	Baden-Württemberg	5592
+Leutershausen	49.2987	10.4119	Bayern	5592
+Kronau	49.2225	8.6311	Baden-Württemberg	5585
+Naumburg	51.2482	9.1657	Hessen	5563
+Adelsheim	49.4015	9.3925	Baden-Württemberg	5536
+Niederaula	50.8000	9.6000	Hessen	5526
+Niederstetten	49.4000	9.9194	Baden-Württemberg	5496
+Lachen-Speyerdorf	49.3305	8.1998	Rheinland-Pfalz	5470
+Lindenfels	49.6837	8.7815	Hessen	5456
+Brensbach	49.7739	8.8844	Hessen	5438
+Guxhagen	51.2000	9.4833	Hessen	5433
+Lingenfeld	49.2539	8.3386	Rheinland-Pfalz	5433
+Oerlenbach	50.1500	10.1333	Bayern	5411
+Meckesheim	49.3217	8.8194	Baden-Württemberg	5409
+Amöneburg	50.7959	8.9233	Hessen	5390
+Willingshausen	50.8500	9.2000	Hessen	5385
+Waldsee	49.3953	8.4403	Rheinland-Pfalz	5384
+Glashütten	50.2167	8.4000	Hessen	5382
+Worbis	51.4200	10.3633	Thüringen	5371
+Laufach	50.0167	9.3000	Bayern	5354
+Blaufelden	49.2978	9.9739	Baden-Württemberg	5348
+Bickenbach	49.7592	8.6175	Hessen	5338
+Obrigheim	49.3519	9.0908	Baden-Württemberg	5299
+Altlußheim	49.3017	8.4992	Baden-Württemberg	5289
+Grävenwiesbach	50.3902	8.4569	Hessen	5245
+Rabenau	50.6775	8.8643	Hessen	5239
+Rottendorf	49.7923	10.0259	Bayern	5234
+Otterberg	49.5030	7.7699	Rheinland-Pfalz	5215
+Driedorf	50.6333	8.1833	Hessen	5213
+Grebenhain	50.4892	9.3385	Hessen	5207
+Wirges	50.4719	7.7984	Rheinland-Pfalz	5201
+Herbstein	50.5611	9.3459	Hessen	5198
+Bischofsheim in der Rhön	50.4024	10.0075	Bayern	5181
+Rot am See	49.2500	10.0167	Baden-Württemberg	5166
+Oberthulba	50.1990	9.9588	Bayern	5151
+Dornheim	49.8778	8.4839	Hessen	5150
+Altenbeken	51.7645	8.9420	Nordrhein-Westfalen	5140
+Wadersloh	51.7333	8.2500	Nordrhein-Westfalen	5130
+Großheubach	49.7283	9.2228	Bayern	5126
+Westhofen	51.4230	7.5331	Nordrhein-Westfalen	5120
+Waldfischbach-Burgalben	49.2833	7.6667	Rheinland-Pfalz	5111
+Forchtenberg	49.2887	9.5603	Baden-Württemberg	5105
+Neudenau	49.2918	9.2698	Baden-Württemberg	5102
+Waldbüttelbrunn	49.7883	9.8467	Bayern	5099
+Mudau	49.5344	9.2044	Baden-Württemberg	5094
+Wenden	50.9667	7.8667	Nordrhein-Westfalen	5090
+Mömlingen	49.8597	9.0833	Bayern	5066
+Belecke	51.4811	8.3320	Nordrhein-Westfalen	5060
+Nackenheim	49.9153	8.3389	Rheinland-Pfalz	5054
+Ranstadt	50.3574	8.9838	Hessen	5042
+Niederfischbach	50.8500	7.8667	Rheinland-Pfalz	5035
+Welver	51.6167	7.9667	Nordrhein-Westfalen	5030
+Waldkappel	51.1446	9.8770	Hessen	5022
+Mittenaar	50.7000	8.3833	Hessen	5020
+Nassau	50.3145	7.8003	Rheinland-Pfalz	5015
+Breitscheid	50.6851	8.1912	Hessen	5000
+Leidersbach	49.9014	9.2217	Bayern	4997
+Freinsheim	49.5065	8.2119	Rheinland-Pfalz	4989
+Aglasterhausen	49.3569	8.9869	Baden-Württemberg	4983
+Wörth am Main	49.7972	9.1539	Bayern	4983
+Hilders	50.5719	10.0030	Hessen	4973
+Bergrheinfeld	50.0103	10.1809	Bayern	4971
+Schönau	49.4367	8.8088	Baden-Württemberg	4918
+Estenfeld	49.8290	10.0059	Bayern	4907
+Haßmersheim	49.3000	9.1500	Baden-Württemberg	4892
+Emmelshausen	50.1548	7.5518	Rheinland-Pfalz	4889
+Krautheim	49.3879	9.6355	Baden-Württemberg	4884
+Dingelstädt	51.3153	10.3174	Thüringen	4878
+Hochspeyer	49.4421	7.8950	Rheinland-Pfalz	4877
+Espenau	51.3966	9.4702	Hessen	4876
+Röthlein	49.9833	10.2167	Bayern	4875
+Winnweiler	49.5667	7.8500	Rheinland-Pfalz	4850
+Alheim	51.0333	9.6667	Hessen	4833
+Hosenfeld	50.5050	9.4797	Hessen	4831
+Creglingen	49.4694	10.0312	Baden-Württemberg	4828
+Maßbach	50.1832	10.2752	Bayern	4819
+Schenklengsfeld	50.8167	9.8500	Hessen	4806
+Niedernberg	49.9122	9.1369	Bayern	4793
+Rauschenberg	50.8833	8.9186	Hessen	4790
+Hammersbach	50.2167	8.9833	Hessen	4772
+Scheinfeld	49.6693	10.4655	Bayern	4770
+Weinbach	50.4384	8.2913	Hessen	4763
+Wiesentheid	49.7945	10.3451	Bayern	4759
+Frammersbach	50.0647	9.4689	Bayern	4737
+Erfelden	49.8356	8.4681	Hessen	4700
+Tann	50.6428	10.0238	Hessen	4695
+Hallenberg	51.1112	8.6201	Nordrhein-Westfalen	4694
+Wachenheim	49.4404	8.1804	Rheinland-Pfalz	4678
+Bad Bocklet	50.2665	10.0790	Bayern	4642
+Groß-Bieberau	49.8006	8.8243	Hessen	4593
+Hungen	50.4737	8.8933	Hessen	4588
+Philippsthal	50.8395	10.0091	Hessen	4570
+Wöllstein	49.8167	7.9667	Rheinland-Pfalz	4516
+Löhnberg	50.5130	8.2720	Hessen	4502
+Daaden	50.7333	7.9667	Rheinland-Pfalz	4499
+Stadtlauringen	50.1871	10.3616	Bayern	4496
+Kirchberg an der Jagst	49.2006	9.9823	Baden-Württemberg	4476
+Weilerbach	49.4833	7.6333	Rheinland-Pfalz	4476
+Güntersleben	49.8697	9.9050	Bayern	4472
+Geinsheim	49.8825	8.3964	Hessen	4460
+Hattorf	51.6504	10.2368	Niedersachsen	4456
+Stadecken-Elsheim	49.9122	8.1253	Rheinland-Pfalz	4438
+Dransfeld	51.4991	9.7618	Niedersachsen	4422
+Seckach	49.4422	9.3342	Baden-Württemberg	4420
+Iphofen	49.7024	10.2604	Bayern	4413
+Crumstadt	49.8117	8.5114	Hessen	4400
+Wanfried	51.1821	10.1728	Hessen	4398
+Breitungen	50.7636	10.3272	Thüringen	4394
+Giebelstadt	49.6531	9.9444	Bayern	4379
+Leeheim	49.8567	8.4394	Hessen	4350
+Bürgstadt	49.7148	9.2692	Bayern	4342
+Kürnach	49.8500	10.0333	Bayern	4332
+Nastätten	50.1988	7.8589	Rheinland-Pfalz	4310
+Malsfeld	51.0908	9.5389	Hessen	4301
+Nüdlingen	50.2206	10.1230	Bayern	4273
+Tiefenort	50.8395	10.1660	Thüringen	4268
+Heiligenrode	51.3079	9.5756	Hessen	4250
+Rheinböllen	50.0113	7.6725	Rheinland-Pfalz	4218
+Trusetal	50.7833	10.4167	Thüringen	4208
+Großrinderfeld	49.6654	9.7336	Baden-Württemberg	4179
+Lanstrop	51.5750	7.5675	Nordrhein-Westfalen	4176
+Allendorf an der Lahn	50.5511	8.6201	Hessen	4170
+Ober-Olm	49.9372	8.1889	Rheinland-Pfalz	4133
+Niedernhall	49.2952	9.6160	Baden-Württemberg	4132
+Eschau	49.8189	9.2592	Bayern	4129
+Jagstfeld	49.2359	9.1951	Baden-Württemberg	4122
+Gieboldehausen	51.6096	10.2162	Niedersachsen	4120
+Poppenhausen	50.1000	10.1424	Bayern	4119
+Fronhausen	50.7000	8.7000	Hessen	4116
+Grettstadt	49.9833	10.3167	Bayern	4106
+Unterbreizbach	50.8167	9.9833	Thüringen	4102
+Gemünden an der Wohra	50.9740	8.9695	Hessen	4100
+Bad Karlshafen	51.6426	9.4548	Hessen	4097
+Bad Liebenstein	50.8157	10.3512	Thüringen	4094
+Neckarbischofsheim	49.2963	8.9638	Baden-Württemberg	4091
+Freudenberg	49.7535	9.3275	Baden-Württemberg	4089
+Otterbach	49.4855	7.7345	Rheinland-Pfalz	4087
+Großwallstadt	49.8794	9.1534	Bayern	4081
+Alten Buseck	50.6222	8.7532	Hessen	4075
+Rockenberg	50.4305	8.7369	Hessen	4075
+Üchtelhausen	50.0918	10.2686	Bayern	4073
+Maikammer	49.3053	8.1317	Rheinland-Pfalz	4066
+Allendorf an der Lumda	50.6775	8.8215	Hessen	4060
+Waldaschaff	49.9753	9.3019	Bayern	4056
+Sennfeld	50.0389	10.2599	Bayern	4054
+Zell am Main	49.8121	9.8696	Bayern	4035
+Schwebheim	49.9904	10.2478	Bayern	4023
+Sprendlingen	49.8667	7.9833	Rheinland-Pfalz	4014
+Kirchderne	51.5533	7.5092	Nordrhein-Westfalen	4010
+Reichenberg	49.7319	9.9148	Bayern	4004
+Bad Fredeburg	51.1893	8.3098	Nordrhein-Westfalen	3995
+Lambrecht	49.3706	8.0726	Rheinland-Pfalz	3991
+Rothenbergen	50.1990	9.1118	Hessen	3979
+Neckarsteinach	49.4074	8.8434	Hessen	3923
+Messel	49.9383	8.7406	Hessen	3916
+Johannesberg	50.0316	9.1425	Bayern	3914
+Kirchheim	50.8333	9.5667	Hessen	3913
+Rennerod	50.6082	8.0670	Rheinland-Pfalz	3891
+Mehlingen	49.4914	7.8547	Rheinland-Pfalz	3882
+Mulfingen	49.3403	9.8008	Baden-Württemberg	3874
+Kiedrich	50.0397	8.0853	Hessen	3869
+Schöllkrippen	50.0855	9.2470	Bayern	3868
+Breuna	51.4158	9.1850	Hessen	3866
+Gerstungen	50.9667	10.0667	Thüringen	3865
+Kreuzwertheim	49.7682	9.5182	Bayern	3862
+Untereisesheim	49.2111	9.2019	Baden-Württemberg	3861
+Vacha	50.8279	10.0219	Thüringen	3856
+Klein-Gerau	49.9199	8.5219	Hessen	3850
+Wolfskehlen	49.8531	8.4997	Hessen	3850
+Groß-Rohrheim	49.7211	8.4828	Hessen	3822
+Sailauf	50.0246	9.2593	Bayern	3811
+Grünsfeld	49.6095	9.7472	Baden-Württemberg	3799
+Hettstadt	49.7994	9.8150	Bayern	3780
+Deidesheim	49.4078	8.1845	Rheinland-Pfalz	3779
+Wasungen	50.6619	10.3695	Thüringen	3779
+Göllheim	49.5950	8.0508	Rheinland-Pfalz	3773
+Lieblos	50.2079	9.1432	Hessen	3761
+Gau-Odernheim	49.7847	8.1942	Rheinland-Pfalz	3740
+Ostheim	50.4600	10.2306	Bayern	3729
+Helmstadt-Bargen	49.3143	8.9971	Baden-Württemberg	3718
+Guntersblum	49.7975	8.3456	Rheinland-Pfalz	3702
+Marktbreit	49.6654	10.1481	Bayern	3700
+Langenbrettach	49.2260	9.4184	Baden-Württemberg	3694
+Hirschhorn	49.4457	8.8959	Hessen	3691
+Waldalgesheim	49.9500	7.8333	Rheinland-Pfalz	3676
+Langenlonsheim	49.9000	7.9000	Rheinland-Pfalz	3673
+Kirtorf	50.7694	9.1039	Hessen	3649
+Wallhausen	49.2104	10.0622	Baden-Württemberg	3630
+Schnelldorf	49.2000	10.1833	Bayern	3614
+Liebenau	51.4970	9.2821	Hessen	3606
+Münchhausen	50.9608	8.7184	Hessen	3594
+Werbach	49.6708	9.6394	Baden-Württemberg	3589
+Bodenfelde	51.6404	9.5557	Niedersachsen	3588
+Finnentrop	51.1736	7.9664	Nordrhein-Westfalen	3575
+Frankenau	51.0927	8.9345	Hessen	3572
+Geisa	50.7146	9.9507	Thüringen	3561
+Zornheim	49.8900	8.2247	Rheinland-Pfalz	3559
+Eisingen	49.7597	9.8311	Bayern	3539
+Carlsberg	49.5039	8.0417	Rheinland-Pfalz	3536
+Wasserlosen	50.0948	10.0302	Bayern	3524
+Thaleischweiler-Fröschen	49.2667	7.5833	Rheinland-Pfalz	3515
+Glattbach	50.0076	9.1499	Bayern	3506
+Stromberg	49.9439	7.7729	Rheinland-Pfalz	3500
+Mauer	49.3408	8.8003	Baden-Württemberg	3498
+Klein-Winternheim	49.9383	8.2119	Rheinland-Pfalz	3485
+Rodenbach	49.5741	8.1069	Rheinland-Pfalz	3485
+Oberaula	50.8500	9.4667	Hessen	3481
+Urmitz	50.4167	7.5167	Rheinland-Pfalz	3480
+Bischoffen	50.7000	8.4500	Hessen	3478
+Gilserberg	50.9500	9.0667	Hessen	3470
+Bergtheim	49.9000	10.0667	Bayern	3460
+Randersacker	49.7602	9.9828	Bayern	3459
+Niederorschel	51.3722	10.4237	Thüringen	3453
+Kleinheubach	49.7211	9.2135	Bayern	3436
+Wilhelmsfeld	49.4706	8.7536	Baden-Württemberg	3433
+Neuental	51.0000	9.2167	Hessen	3420
+Freiensteinau	50.4251	9.4027	Hessen	3416
+Hamm (Sieg)	50.7653	7.6776	Rheinland-Pfalz	3406
+Dipperz	50.5433	9.7959	Hessen	3405
+Haina	51.0277	8.9744	Hessen	3395
+Malsch	49.2472	8.6828	Baden-Württemberg	3378
+Meckenheim	49.4044	8.2392	Rheinland-Pfalz	3376
+Nieder-Florstadt	50.3162	8.8617	Hessen	3359
+Gensingen	49.9000	7.9333	Rheinland-Pfalz	3355
+Fränkisch-Crumbach	49.7461	8.8586	Hessen	3353
+Wildflecken	50.3776	9.9109	Bayern	3352
+Schrecksbach	50.8333	9.2833	Hessen	3343
+Grafenrheinfeld	50.0000	10.2000	Bayern	3342
+Höpfingen	49.6025	9.4286	Baden-Württemberg	3331
+Hoffenheim	49.2720	8.8410	Baden-Württemberg	3330
+Birkenheide	49.4814	8.2619	Rheinland-Pfalz	3309
+Eußenheim	49.9859	9.8090	Bayern	3302
+Lustadt	49.2448	8.2741	Rheinland-Pfalz	3291
+Königheim	49.6203	9.5958	Baden-Württemberg	3283
+Otterstadt	49.3722	8.4478	Rheinland-Pfalz	3282
+Westhofen	49.7044	8.2481	Rheinland-Pfalz	3268
+Ulrichstein	50.5755	9.1927	Hessen	3258
+Margetshöchheim	49.8375	9.8639	Bayern	3256
+Dermbach	50.7138	10.1184	Thüringen	3254
+Marksuhl	50.9167	10.2000	Thüringen	3250
+Höhn	50.6167	7.9833	Rheinland-Pfalz	3238
+Stromberg	50.4578	7.6004	Rheinland-Pfalz	3221
+Prichsenstadt	49.8193	10.3477	Bayern	3216
+Bad Salzschlirf	50.6239	9.5082	Hessen	3204
+Merenberg	50.5071	8.1919	Hessen	3198
+Braubach	50.2736	7.6451	Rheinland-Pfalz	3192
+Herleshausen	51.0063	10.1673	Hessen	3189
+Nentershausen	51.0167	9.9333	Hessen	3166
+Heiligkreuzsteinach	49.4833	8.7950	Baden-Württemberg	3164
+Essenheim	49.9306	8.1556	Rheinland-Pfalz	3161
+Schwalmtal	50.6833	9.2167	Hessen	3159
+Euerbach	50.0620	10.1370	Bayern	3158
+Wiesenbach	49.3614	8.8036	Baden-Württemberg	3158
+Sollstedt	51.3098	10.4881	Thüringen	3154
+Urbar	50.3833	7.6333	Rheinland-Pfalz	3152
+Glauburg	50.3167	9.0000	Hessen	3147
+Wernshausen	50.7240	10.3509	Thüringen	3143
+Oberwesel	50.1078	7.7252	Rheinland-Pfalz	3128
+Katharinenberg	51.1814	10.2608	Thüringen	3107
+Kefenrod	50.3447	9.2114	Hessen	3101
+Schweina	50.8250	10.3379	Thüringen	3098
+Trippstadt	49.3593	7.7748	Rheinland-Pfalz	3085
+Sankt Goar	50.1488	7.7072	Rheinland-Pfalz	3083
+Dirmstein	49.5633	8.2447	Rheinland-Pfalz	3080
+Romrod	50.7134	9.2201	Hessen	3073
+Gimbsheim	49.7778	8.3750	Rheinland-Pfalz	3066
+Harthausen	49.2942	8.3450	Rheinland-Pfalz	3061
+Burgbernheim	49.4510	10.3239	Bayern	3055
+Mommenheim	49.8803	8.2650	Rheinland-Pfalz	3053
+Brotterode	50.8241	10.4445	Thüringen	3052
+Hettenleidelheim	49.5356	8.0736	Rheinland-Pfalz	3049
+Dorndorf	50.8347	10.0892	Thüringen	3045
+Heßheim	49.5458	8.3078	Rheinland-Pfalz	3044
+Hochdorf-Assenheim	49.4194	8.2817	Rheinland-Pfalz	3041
+Münchweiler an der Rodalb	49.2180	7.7030	Rheinland-Pfalz	3040
+Hirzenhain	50.3910	9.1340	Hessen	3026
+Eschollbrücken	49.8114	8.5670	Hessen	3020
+Rhens	50.2812	7.6175	Rheinland-Pfalz	3016
+Elfershausen	50.1474	9.9615	Bayern	3005
+Hörnsheim	50.5183	8.6298	Hessen	3000

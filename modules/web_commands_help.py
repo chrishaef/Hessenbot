@@ -315,6 +315,17 @@ def _sections() -> List[CommandSection]:
                     enabled=lambda: getattr(st, "enableDEalerts", False),
                 ),
                 _cmd(
+                    f"{p}warning <ID> · details <ID>",
+                    "Lokal empfangene DAB+-Warnung: Kurzfassung zur ID aus der Funkmeldung (z. B. W7F2); "
+                    "mit details den Originaltext seitenweise (nur per DM). Geht ohne Internet.",
+                    enabled=lambda: getattr(st, "warn_enabled", False),
+                ),
+                _cmd(
+                    f"{p}warning status",
+                    "Zustand der Warnquellen: DAB+-Empfang, Onlinequellen, Zahl der lokalen Warnungen.",
+                    enabled=lambda: getattr(st, "warn_enabled", False),
+                ),
+                _cmd(
                     f"{p}dealert",
                     "Aktive NINA/Katwarn/DWD-Warnungen für ganz Hessen (alle Kreise), "
                     "ohne Node-GPS und ohne Bot-Position. Gleiche Titel werden zusammengefasst.",

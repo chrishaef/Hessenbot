@@ -63,6 +63,7 @@ ADMIN_TABS: List[Tuple[str, str, str]] = [
     ("channeltest", "Channel-Test", "channel_test_index"),
     ("traceroute", "Traceroute", "traceroute_index"),
     ("blitzwatch", "Blitzwatch", "blitzwatch_admin_index"),
+    ("warnings", "Warnungen", "warnings_admin_index"),
     ("bbs", "BBS", "bbs_index"),
     ("polls", "Umfragen", "polls_index"),
     ("settings", "Einstellungen", "settings_index"),

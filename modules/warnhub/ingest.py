@@ -1,0 +1,244 @@
+"""Annahme der Ereignisse eines Gateways (API v1), unabhängig vom Web-Framework.
+
+Reihenfolge der Prüfungen: Rate-Limit, Token, Größe, JSON, Schema, Zuordnung
+Token → gateway_id, Idempotenz, Revisionskonflikt. Erst nach dem COMMIT gibt es
+ein ACK. Das ACK bestätigt die gespeicherte Übernahme, keine Aussendung.
+
+Für vorübergehende Probleme gibt es nie einen 4xx-Code: Das Gateway legt solche
+Ereignisse sonst endgültig beiseite.
+"""
+
+from __future__ import annotations
+
+import hmac
+import json
+import secrets
+import threading
+import time
+from collections import deque
+from typing import Any, Callable, Dict, Optional, Tuple
+
+from .config import HubConfig
+from .contracts import ENVELOPE, RECEIVER_STATUS, Contracts
+from .db import Store
+from .util import canonical_json, now_iso, sha256_hex
+
+Response = Tuple[int, Dict[str, Any], Dict[str, str]]
+
+ORIGINAL_EVENTS = ("warning.observed", "warning.updated", "warning.transmission_ended", "warning.all_clear")
+
+
+class RateLimiter:
+    """Gleitendes Fenster von 60 s je Schlüssel."""
+
+    def __init__(self) -> None:
+        self._hits: Dict[str, deque] = {}
+        self._lock = threading.Lock()
+
+    def check(self, key: str, limit: int, now: Optional[float] = None) -> Optional[int]:
+        """None = erlaubt, sonst Sekunden bis zum nächsten freien Platz."""
+        if limit <= 0:
+            return None
+        now = time.monotonic() if now is None else now
+        with self._lock:
+            hits = self._hits.setdefault(key, deque())
+            while hits and now - hits[0] >= 60.0:
+                hits.popleft()
+            if len(hits) >= limit:
+                return max(1, int(60.0 - (now - hits[0])) + 1)
+            hits.append(now)
+            if len(self._hits) > 2000:
+                for stale in [k for k, v in self._hits.items() if not v]:
+                    del self._hits[stale]
+        return None
+
+
+class IngestService:
+    def __init__(self, store: Store, contracts: Contracts, config: HubConfig,
+                 on_stored: Optional[Callable[[], None]] = None) -> None:
+        self.store = store
+        self.contracts = contracts
+        self.config = config
+        self.on_stored = on_stored or (lambda: None)
+        self.limiter = RateLimiter()
+
+    # ------------------------------------------------------------ Gateways
+
+    def add_gateway(self, gateway_id: str, label: str = "", actor: str = "system") -> str:
+        """Gateway anlegen. Gibt den Token zurück; gespeichert wird nur sein Hash."""
+        gateway_id = gateway_id.strip()
+        if not _valid_gateway_id(gateway_id):
+            raise ValueError("gateway_id: 2 bis 63 Zeichen aus A-Z a-z 0-9 . _ -, am Anfang kein Sonderzeichen")
+        token = secrets.token_urlsafe(32)
+        with self.store.tx():
+            if self.store.one("SELECT 1 FROM gateways WHERE gateway_id = ?", (gateway_id,)):
+                raise ValueError(f"Gateway {gateway_id} gibt es schon")
+            self.store.execute(
+                "INSERT INTO gateways (gateway_id, label, token_sha256, enabled, created_at) VALUES (?, ?, ?, 1, ?)",
+                (gateway_id, label.strip()[:80], sha256_hex(token), now_iso()),
+            )
+            self.store.audit(actor, "gateway_added", gateway_id)
+        return token
+
+    def rotate_token(self, gateway_id: str, actor: str = "system") -> str:
+        token = secrets.token_urlsafe(32)
+        with self.store.tx():
+            changed = self.store.execute(
+                "UPDATE gateways SET token_sha256 = ?, rotated_at = ? WHERE gateway_id = ?",
+                (sha256_hex(token), now_iso(), gateway_id),
+            ).rowcount
+            if not changed:
+                raise ValueError(f"Gateway {gateway_id} unbekannt")
+            self.store.audit(actor, "gateway_token_rotated", gateway_id)
+        return token
+
+    def set_gateway_enabled(self, gateway_id: str, enabled: bool, actor: str = "system") -> None:
+        with self.store.tx():
+            self.store.execute("UPDATE gateways SET enabled = ? WHERE gateway_id = ?", (int(enabled), gateway_id))
+            self.store.audit(actor, "gateway_enabled" if enabled else "gateway_disabled", gateway_id)
+
+    def remove_gateway(self, gateway_id: str, actor: str = "system") -> None:
+        """Zugang löschen. Bereits gespeicherte Ereignisse bleiben erhalten."""
+        with self.store.tx():
+            self.store.execute("DELETE FROM gateways WHERE gateway_id = ?", (gateway_id,))
+            self.store.audit(actor, "gateway_removed", gateway_id)
+
+    def _gateway_for(self, token: Optional[str]) -> Optional[str]:
+        if not token:
+            return None
+        digest = sha256_hex(token)
+        found = None
+        # Alle Einträge vergleichen, damit die Laufzeit nichts über Treffer verrät.
+        for row in self.store.all("SELECT gateway_id, token_sha256, enabled FROM gateways"):
+            if hmac.compare_digest(row["token_sha256"], digest) and row["enabled"]:
+                found = row["gateway_id"]
+        return found
+
+    # ------------------------------------------------------------ gemeinsame Vorprüfung
+
+    def _precheck(self, token: Optional[str], raw: bytes, remote: str) -> Tuple[Optional[Response], str]:
+        gateway_id = self._gateway_for(token)
+        if gateway_id is None:
+            wait = self.limiter.check(f"unauth:{remote}", self.config.unauth_limit_per_min)
+            if wait is not None:
+                return (429, {"error": "too many requests"}, {"Retry-After": str(wait)}), ""
+            self.store.count("ingest_unauthorized")
+            return (401, {"error": "unauthorized"}, {}), ""
+        wait = self.limiter.check(f"gw:{gateway_id}", self.config.rate_limit_per_min)
+        if wait is not None:
+            self.store.count("ingest_rate_limited")
+            return (429, {"error": "too many requests"}, {"Retry-After": str(wait)}), gateway_id
+        if len(raw) > self.config.max_request_bytes:
+            self.store.count("ingest_oversize")
+            return (413, {"error": "request too large", "limit": self.config.max_request_bytes}, {}), gateway_id
+        return None, gateway_id
+
+    @staticmethod
+    def _parse(raw: bytes) -> Optional[Any]:
+        try:
+            value = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError, RecursionError):
+            return None
+        return value if isinstance(value, dict) else None
+
+    # ------------------------------------------------------------ Endpunkte
+
+    def health(self, token: Optional[str], remote: str = "") -> Response:
+        """GET /api/v1/warnings/health"""
+        if self._gateway_for(token) is None:
+            wait = self.limiter.check(f"unauth:{remote}", self.config.unauth_limit_per_min)
+            if wait is not None:
+                return 429, {"error": "too many requests"}, {"Retry-After": str(wait)}
+            return 401, {"error": "unauthorized"}, {}
+        return 200, {"status": "ok", "api": "v1"}, {}
+
+    def ingest(self, token: Optional[str], raw: bytes, remote: str = "") -> Response:
+        """POST /api/v1/warnings/ingest"""
+        early, gateway_id = self._precheck(token, raw, remote)
+        if early is not None:
+            return early
+        envelope = self._parse(raw)
+        if envelope is None:
+            self.store.count("ingest_invalid_json")
+            return 400, {"error": "body is not a UTF-8 JSON object"}, {}
+        errors = self.contracts.errors(ENVELOPE, envelope)
+        if errors:
+            self.store.count("ingest_schema_errors")
+            return 422, {"error": "schema violation", "details": errors}, {}
+        event_id = envelope["event_id"]
+        if envelope["gateway_id"] != gateway_id:
+            self.store.conflict(gateway_id, event_id, "gateway_id gehört nicht zum Token")
+            return 403, {"error": "gateway_id does not match the token"}, {}
+
+        payload = canonical_json(envelope)
+        digest = sha256_hex(payload)
+        alert_id, revision = envelope["alert_id"], envelope["revision"]
+        original = envelope["event_type"] in ORIGINAL_EVENTS
+        with self.store.tx():
+            known = self.store.one("SELECT payload_sha256 FROM events WHERE event_id = ?", (event_id,))
+            if known is not None:
+                if known["payload_sha256"] == digest:
+                    self.store.count("ingest_duplicates")
+                    return 200, _ack(event_id, duplicate=True), {}
+                self.store.conflict(gateway_id, event_id, "event_id mit anderem Inhalt erneut gesendet", payload)
+                return 409, {"error": "event_id already stored with different content", "event_id": event_id}, {}
+            if original:
+                if self.store.one(
+                    "SELECT 1 FROM revisions WHERE gateway_id = ? AND alert_id = ? AND revision = ?",
+                    (gateway_id, alert_id, revision),
+                ):
+                    self.store.conflict(gateway_id, event_id, "Revision liegt unter anderer event_id vor", payload)
+                    return 409, {"error": "revision conflict", "alert_id": alert_id, "revision": revision}, {}
+                self.store.execute(
+                    "INSERT INTO revisions (gateway_id, alert_id, revision, event_id, content_sha256)"
+                    " VALUES (?, ?, ?, ?, ?)",
+                    (gateway_id, alert_id, revision, event_id,
+                     sha256_hex(canonical_json([envelope["source"], envelope["warning"]]))),
+                )
+            self.store.execute(
+                "INSERT INTO events (event_id, gateway_id, alert_id, revision, event_type, mode,"
+                " payload_sha256, payload, received_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (event_id, gateway_id, alert_id, revision, envelope["event_type"], envelope["mode"],
+                 digest, payload, now_iso()),
+            )
+            self.store.execute("UPDATE gateways SET last_seen_at = ? WHERE gateway_id = ?", (now_iso(), gateway_id))
+            self.store.count("ingest_accepted")
+        # Ab hier ist das Ereignis dauerhaft gespeichert; die Verarbeitung läuft getrennt.
+        try:
+            self.on_stored()
+        except Exception:
+            pass
+        return 201, _ack(event_id, duplicate=False), {}
+
+    def receiver_status(self, token: Optional[str], raw: bytes, remote: str = "") -> Response:
+        """POST /api/v1/warnings/receivers/status — nie eine Warnung."""
+        early, gateway_id = self._precheck(token, raw, remote)
+        if early is not None:
+            return early
+        report = self._parse(raw)
+        if report is None:
+            return 400, {"error": "body is not a UTF-8 JSON object"}, {}
+        errors = self.contracts.errors(RECEIVER_STATUS, report)
+        if errors:
+            return 422, {"error": "schema violation", "details": errors}, {}
+        if report["gateway_id"] != gateway_id:
+            return 403, {"error": "gateway_id does not match the token"}, {}
+        with self.store.tx():
+            self.store.execute(
+                "INSERT INTO gateway_status (gateway_id, received_at, payload) VALUES (?, ?, ?)"
+                " ON CONFLICT(gateway_id) DO UPDATE SET received_at = excluded.received_at,"
+                " payload = excluded.payload",
+                (gateway_id, now_iso(), canonical_json(report)),
+            )
+            self.store.execute("UPDATE gateways SET last_seen_at = ? WHERE gateway_id = ?", (now_iso(), gateway_id))
+        return 200, {"status": "accepted"}, {}
+
+
+def _ack(event_id: str, duplicate: bool) -> Dict[str, Any]:
+    return {"event_id": event_id, "status": "accepted", "stored": True, "duplicate": duplicate}
+
+
+def _valid_gateway_id(value: str) -> bool:
+    import re
+
+    return bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{1,62}", value or ""))

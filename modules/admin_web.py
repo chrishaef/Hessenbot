@@ -4530,6 +4530,44 @@ def create_app(
             body=Markup(body),
         )
 
+    @app.route("/warnungen", methods=["GET", "POST"])
+    @login_required
+    @limiter.limit("60 per minute", methods=["POST"])
+    def warnings_admin_index():
+        """Warnungsverwaltung (DAB+ und weitere Quellen): Ansicht, Freigabe, Quellen."""
+        from modules.warnhub import admin as warn_admin
+        from modules.warnhub.hub import get_hub
+
+        hub = get_hub()
+        if hub is None:
+            return _render_admin_template(
+                "{{ body }}", title="Warnungen", active_tab="warnings",
+                body=Markup(warn_admin.not_enabled_html()),
+            )
+        can_write = bool(current_user.can_write("warnings"))
+        can_admin = bool(current_user.can_write("warnings_admin"))
+        args = request.args
+        notice = ""
+        if request.method == "POST":
+            actor = str(getattr(current_user, "username", "") or "admin")
+            ok, msg, back, notice = warn_admin.apply(hub, request.form, actor, can_admin)
+            flash(msg, "success" if ok else "error")
+            if not notice:
+                return redirect(url_for("warnings_admin_index", **back))
+            # Ein neuer Token wird genau einmal angezeigt, deshalb hier ohne Umleitung
+            args = back
+        body = warn_admin.render(
+            hub, args,
+            csrf=awa.ensure_csrf_token(session),
+            url=url_for("warnings_admin_index"),
+            can_write=can_write,
+            can_admin=can_admin,
+            notice=notice,
+        )
+        return _render_admin_template(
+            "{{ body }}", title="Warnungen", active_tab="warnings", body=Markup(body),
+        )
+
     @app.route("/umfragen")
     @login_required
     def polls_index():

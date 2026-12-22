@@ -33,6 +33,8 @@ SECTION_ORDER = [
     "dataPersistence",
     "meshStore",
     "mqttListener",
+    "warnings",
+    "warnIngest",
     "lagebild",
     "antenna",
     "webAdmin",
@@ -61,6 +63,8 @@ SECTION_TITLES = {
     "meshStore": "Mesh-Store (Lagebild/Telemetrie)",
     "lagebild": "Lagebild (Radar)",
     "mqttListener": "MQTT-Mithörer (Lagebild)",
+    "warnings": "Warnspeicher (DAB+)",
+    "warnIngest": "Warn-Ingest (Listener für Gateways)",
     "antenna": "Antennenpflege",
     "webAdmin": "Web-Admin",
 }
