@@ -1462,6 +1462,11 @@ def _cluster_answer_master_dm(from_id, text, iface_index=1):
         send_message(_cluster.proxy_response(response, from_id), 0, from_id, iface_index)
 
 
+def onMqttProxyMessage(proxymessage, interface):
+    if my_settings.cluster_enabled:
+        _cluster.handle_radio_proxy_message(proxymessage)
+
+
 def onReceive(packet, interface):
     global seenNodes, msg_history, cmdHistory
     # Priocess the incoming packet, handles the responses to the packet with auto_response()
@@ -2160,6 +2165,9 @@ def onReceive(packet, interface):
 async def start_rx():
     # Start the receive subscriber using pubsub via meshtastic library
     pub.subscribe(onReceive, 'meshtastic.receive')
+    # MQTT-Uplink des eigenen Funkgeräts (mqtt.proxy_to_client_enabled): der
+    # Cluster liest dort DMs an den Master, auch ohne Broker und Internet.
+    pub.subscribe(onMqttProxyMessage, 'meshtastic.mqttclientproxymessage')
     pub.subscribe(onDisconnect, 'meshtastic.connection.lost')
     logger.debug("System: RX Subscriber started")
     # here we go loopty loo

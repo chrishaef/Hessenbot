@@ -422,6 +422,49 @@ class MasterDmTakeoverTests(unittest.TestCase):
         self.assertFalse(cluster.handle_mqtt_message("t", self._envelope()))
         self.assertEqual(self.answered, [])
 
+    def test_master_key_is_not_touched_in_normal_operation(self):
+        # Im Normalbetrieb wird nicht einmal versucht zu entschlüsseln
+        cluster.mode = cluster.ClusterMode.NORMAL
+        with mock.patch.object(cluster, "decrypt_pki_payload") as decrypt, mock.patch.object(
+            cluster, "decrypt_master_dm"
+        ) as decrypt_dm:
+            self.assertFalse(cluster.handle_mqtt_message("t", self._envelope()))
+            self.assertFalse(cluster.should_intercept({"to": MASTER_ID, "from": PKC_FROM}))
+        decrypt.assert_not_called()
+        decrypt_dm.assert_not_called()
+        self.assertEqual(self.answered, [])
+
+    def test_key_announce_never_uses_the_master_key(self):
+        # Die Ansage nennt den eigenen Schlüssel des Slave-Funkgeräts
+        sent = []
+        send_fn = cluster._send_fn
+        cluster._send_fn = lambda msg, channel=0: sent.append(msg)
+        own_key = "RUlHRU5FUi1TQ0hMVUVTU0VMLURFUy1TTEFWRVM="
+        try:
+            with mock.patch.dict(sys.modules, {"modules.system": _fake_system(_iface(public_key=own_key))}):
+                cluster._do_key_announce()
+        finally:
+            cluster._send_fn = send_fn
+        self.assertEqual(len(sent), 1)
+        self.assertIn(own_key[:24], sent[0])
+        self.assertNotIn(cluster.config.master_private_key_b64[:16], sent[0])
+
+    def test_dm_arrives_from_the_own_radio_without_a_broker(self):
+        from meshtastic.protobuf import mesh_pb2
+
+        msg = mesh_pb2.MqttClientProxyMessage(
+            topic="msh/EU_868/2/e/PKI/!000000a1", data=self._envelope()
+        )
+        self.assertTrue(cluster.handle_radio_proxy_message(msg))
+        self.assertEqual(self.answered, [(PKC_FROM, "test")])
+        # Kommt dieselbe DM zusätzlich über den Broker, wird sie nicht doppelt beantwortet
+        self.assertFalse(cluster.handle_mqtt_message("t", self._envelope(gateway="!000000bb")))
+        self.assertEqual(len(self.answered), 1)
+        # JSON-/Textnachrichten des Funkgeräts werden übergangen
+        text = mesh_pb2.MqttClientProxyMessage(topic="msh/x/2/json/a", text="{}")
+        self.assertFalse(cluster.handle_radio_proxy_message(text))
+        self.assertFalse(cluster.handle_radio_proxy_message(object()))
+
     def test_listener_passes_every_message_to_the_hook(self):
         from modules import mqtt_listener
 
@@ -511,6 +554,22 @@ class MasterKeyTransferTests(unittest.TestCase):
             cluster.config.master_private_key_b64 = "QUJD"
             listener.status = lambda: {"enabled": True, "connected": True}
             self.assertEqual(cluster.interception_status(), (True, []))
+            # Ohne Broker genügt ein Funkgerät, das seinen MQTT-Uplink an den Bot gibt
+            listener.status = lambda: {"enabled": False}
+            self.assertFalse(cluster.interception_status()[0])
+            iface = _iface()
+            mqtt = iface.localNode.moduleConfig.mqtt
+            mqtt.enabled, mqtt.encryption_enabled, mqtt.proxy_to_client_enabled = True, True, True
+            channel = mock.Mock()
+            channel.settings.uplink_enabled = True
+            iface.localNode.channels = [channel]
+            with mock.patch.dict(sys.modules, {"modules.system": _fake_system(iface)}):
+                self.assertEqual(cluster.interception_status(), (True, []))
+                mqtt.proxy_to_client_enabled = False
+                self.assertFalse(cluster.interception_status()[0])
+                mqtt.proxy_to_client_enabled = True
+                channel.settings.uplink_enabled = False
+                self.assertFalse(cluster.interception_status()[0])
 
 
 class _RecordingCouch:

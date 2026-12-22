@@ -14,7 +14,7 @@ Jeder Standort betreibt einen vollständigen Bot mit eigenem Funkgerät und eige
 | Slave übernimmt im Standalone-Modus Zustellung und Blitzwatch-Alarme | funktioniert |
 | Slave beantwortet im Standalone-Modus DMs an die Node-ID des Masters | funktioniert über MQTT, siehe unten |
 | Cluster-Seite im Web-Admin (`/cluster`) mit Slave-Liste, nur für Administratoren | funktioniert |
-| Gemeinsames Lagebild | nicht umgesetzt |
+| Gemeinsames Lagebild | nicht Teil des Clusters; jeder Standort hat sein eigenes |
 
 ### Gemeinsamer Datenbestand
 
@@ -60,30 +60,46 @@ Zwei Folgen dieser Regel:
 
 ### DMs an den Master bei einem Ausfall
 
-Schreibt ein Nutzer den Master an, während dessen Bot ausgefallen ist, kann ein Slave die DM lesen und an seiner Stelle antworten. Dafür braucht der Slave den privaten Schlüssel des Master-Funkgeräts und einen eigenen MQTT-Zugang. Der Weg über das eigene Funkgerät des Slaves ist nicht möglich: Ein Funkgerät gibt nur Rundrufe und Pakete an die eigene Node-ID an den Bot weiter, auch wenn der Bot den passenden Schlüssel hätte.
+Schreibt ein Nutzer den Master an, während dessen Bot ausgefallen ist, kann ein Slave die DM lesen und an seiner Stelle antworten. Dafür braucht der Slave den privaten Schlüssel des Master-Funkgeräts.
+
+Ein Funkgerät gibt empfangene Pakete an fremde Node-IDs nicht an den Bot weiter. Es lädt sie aber als Gateway verschlüsselt zu MQTT hoch (Kanal `PKI`). Dort liest der Slave-Bot mit. Dafür gibt es zwei Wege:
+
+| Weg | Was nötig ist | Wann er trägt |
+|---|---|---|
+| Über den Broker | Am Slave der MQTT-Mithörer (`[mqttListener]`). Irgendein Gateway hört die DM und lädt sie hoch. | Solange der Broker vom Slave-Standort aus erreichbar ist |
+| Über das eigene Funkgerät | Am Funkgerät des Slaves: MQTT-Modul an, Verschlüsselung an, „Proxy to Client“ an, Uplink auf mindestens einem Kanal. Das Funkgerät hört die DM selbst über LoRa. | Auch ohne Internet und ohne Broker |
+
+Beim zweiten Weg übergibt das Funkgerät alles, was es zu MQTT hochladen würde, an den Bot statt an einen Broker. Der Bot liest darin nur mit und leitet nichts an einen Broker weiter. Ein Funkgerät in dieser Einstellung ist deshalb kein MQTT-Gateway mehr. Wer das Funkgerät des Slaves als Gateway braucht, nimmt den Weg über den Broker.
 
 So läuft es ab:
 
-1. Der Nutzer sendet die DM an den Master. Jedes Gateway, das sie hört, lädt sie verschlüsselt zum MQTT-Broker hoch (Kanal `PKI`).
-2. Der Slave-Bot liest am Broker mit, erkennt die Node-ID des Masters als Empfänger und entschlüsselt die DM mit dem Master-Schlüssel.
+1. Der Nutzer sendet die DM an den Master.
+2. Der Slave-Bot bekommt sie über einen der beiden Wege, erkennt die Node-ID des Masters als Empfänger und entschlüsselt sie mit dem Master-Schlüssel.
 3. Der Slave beantwortet die DM von seiner eigenen Node-ID aus. Die Antwort beginnt mit „📡 <Name des Slaves> (Stellvertreter):“.
 
-Voraussetzungen:
+Voraussetzungen für beide Wege:
 
 - Der Slave ist im Standalone-Modus. Im Normalbetrieb antwortet der Master selbst.
-- Am Slave ist der MQTT-Mithörer eingeschaltet (`[mqttListener]` in `config.ini`) und mit dem Broker verbunden. Fällt mit dem Master auch der Broker aus, gibt es diesen Weg nicht.
 - Der Master-Schlüssel ist an den Slave übertragen, siehe Abschnitt 7.
-- Mindestens ein Gateway hört die DM und lädt sie hoch. Dafür muss an dem Gateway die MQTT-Verschlüsselung eingeschaltet sein und mindestens ein Kanal den Uplink erlauben.
 - Der Slave kennt den öffentlichen Schlüssel des Absenders. Die NodeDB wird dafür zwischen den Standorten abgeglichen.
+- Die DM erreicht per Funk ein Gateway mit Internet (erster Weg) oder das Funkgerät des Slaves (zweiter Weg).
 
 Beantwortet werden Textnachrichten. Sind mehrere Slaves im Standalone-Modus und haben den Schlüssel, antwortet jeder von ihnen. Die Cluster-Seite des Slaves zeigt, ob er bereit ist und was gegebenenfalls fehlt.
+
+Der Slave tritt dabei nie mit der Identität des Masters auf:
+
+- Der Master-Schlüssel wird nur im Bot-Prozess des Slaves benutzt, und nur zum Lesen. Er wird in kein Slave-Funkgerät geladen. Jedes Funkgerät meldet sich im Mesh immer mit seiner eigenen Node-ID und seinem eigenen Schlüssel.
+- Im Normalbetrieb benutzt der Slave den Master-Schlüssel gar nicht. Er liest DMs an den Master erst im Standalone-Modus.
+- Antworten gehen von der Node-ID des Slaves aus und sind mit dessen eigenem Schlüssel verschlüsselt. Der Nutzer bekommt die Antwort deshalb als neue Unterhaltung mit dem Slave, nicht als Antwort des Masters.
+
+Für den Weg über den Broker muss dieser von den Slave-Standorten aus erreichbar bleiben, wenn der Standort des Masters ausfällt. Ein Broker, der nur am Master-Standort läuft, fällt mit ihm aus. Dann bleibt der Weg über das eigene Funkgerät.
 
 ### Was nicht geht
 
 - **Antworten im Kanal.** Master und Slaves antworten unabhängig voneinander. Hören mehrere Bots denselben Befehl in einem Kanal, antwortet jeder von ihnen.
-- **Gemeinsames Lagebild.** Siehe oben.
+- **Gemeinsames Lagebild.** Bewusst nicht Teil des Clusters, siehe oben.
 
-Geprüft wurden Datenabgleich, Zustellregel und Schlüsselübergabe mit einem Master, zwei Slaves und drei CouchDB-3.3-Containern. Die Entschlüsselung ist gegen den Testvektor aus den Tests der Firmware geprüft. Heartbeat und Cluster-Seite laufen in automatischen Tests. Nicht geprüft sind der vollständige Compose-Stack mit angeschlossenem Funkgerät, das Auslesen des Schlüssels aus einem echten Funkgerät und die Übernahme einer DM über einen echten Broker.
+Geprüft wurden Datenabgleich, Zustellregel und Schlüsselübergabe mit einem Master, zwei Slaves und drei CouchDB-3.3-Containern. Die Entschlüsselung ist gegen den Testvektor aus den Tests der Firmware geprüft. Heartbeat und Cluster-Seite laufen in automatischen Tests. Nicht geprüft ist alles, was ein echtes Funkgerät braucht: der vollständige Compose-Stack, das Auslesen des Schlüssels aus dem Funkgerät und die Übernahme einer DM über einen echten Broker oder über das eigene Funkgerät.
 
 ## 2. Aufbau
 
@@ -286,7 +302,9 @@ Damit ein Slave bei einem Ausfall DMs an den Master beantworten kann (Abschnitt 
 
 Liefert das Funkgerät den Schlüssel nicht, meldet die Seite das. Dann den Schlüssel am Master in `HESSENBOT_MASTER_PRIVATE_KEY` eintragen (Base64, aus `meshtastic --export-config`) und den Bot neu starten.
 
-Am Slave zusätzlich den MQTT-Mithörer einschalten:
+Am Slave zusätzlich einen Empfangsweg einrichten (Abschnitt 1, „DMs an den Master bei einem Ausfall“).
+
+Für den Weg über den Broker den MQTT-Mithörer einschalten:
 
 ```ini
 [mqttListener]
@@ -294,6 +312,17 @@ enabled = True
 ```
 
 Ohne weitere Angaben nutzt er die MQTT-Zugangsdaten des eigenen Funkgeräts. Ein eigenes, nur lesendes Konto am Broker ist die sauberere Lösung; die Felder dafür stehen in `config.template`.
+
+Für den Weg über das eigene Funkgerät dessen MQTT-Modul so einstellen:
+
+```bash
+meshtastic --set mqtt.enabled true \
+           --set mqtt.encryption_enabled true \
+           --set mqtt.proxy_to_client_enabled true
+meshtastic --ch-index 0 --ch-set uplink_enabled true
+```
+
+Das Funkgerät lädt danach nichts mehr selbst zu einem Broker hoch.
 
 ## 8. Abgleich und Ausfall testen
 

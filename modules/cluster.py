@@ -651,11 +651,48 @@ def interception_status() -> tuple[bool, List[str]]:
         st = listener.status() if listener is not None else {}
     except Exception:
         st = {}
-    if not st.get("enabled"):
-        missing.append("MQTT-Mithörer aus ([mqttListener])")
-    elif not st.get("connected"):
-        missing.append("MQTT-Mithörer nicht verbunden")
+    # Two ways in: the broker (bot's own MQTT connection) or the own radio
+    # handing its MQTT uplink to the bot.
+    if not (st.get("enabled") and st.get("connected")) and not radio_proxy_ready():
+        missing.append(
+            "kein Empfangsweg: MQTT-Mithörer nicht verbunden und Funkgerät "
+            "nicht im Client-Proxy-Betrieb"
+        )
     return not missing, missing
+
+
+def radio_proxy_ready() -> bool:
+    """True when the own radio hands its MQTT uplink to the bot.
+
+    Needs the radio's MQTT module on, with encryption and "proxy to client",
+    and at least one channel with uplink. The radio then passes every packet
+    it would publish — including encrypted DMs between other nodes it hears
+    on LoRa — to the connected client. No broker and no internet involved.
+    """
+    try:
+        node = getattr(local_interface(), "localNode", None)
+        mqtt = node.moduleConfig.mqtt
+        if not (mqtt.enabled and mqtt.encryption_enabled and mqtt.proxy_to_client_enabled):
+            return False
+        channels = getattr(node, "channels", None) or []
+        return any(getattr(ch.settings, "uplink_enabled", False) for ch in channels)
+    except Exception:
+        return False
+
+
+def handle_radio_proxy_message(proxymessage: Any) -> bool:
+    """A message the own radio wants published on MQTT (client proxy mode).
+
+    Only read here: see handle_mqtt_message(). Returns True when a DM to
+    the master was answered.
+    """
+    try:
+        if proxymessage.WhichOneof("payload_variant") != "data":
+            return False
+        return handle_mqtt_message(str(proxymessage.topic), bytes(proxymessage.data))
+    except Exception as e:
+        logger.debug(f"Cluster: radio proxy message not usable: {e}")
+        return False
 
 
 def _master_dm_is_new(from_node: int, packet_id: int) -> bool:
@@ -683,10 +720,12 @@ def _answer_master_dm(from_node: int, text: str) -> None:
 def handle_mqtt_message(topic: str, payload: bytes) -> bool:
     """Hook of the bot's MQTT listener. True when a DM to the master was answered.
 
-    The radio never passes packets for other nodes to the bot, but gateways
-    upload encrypted DMs between other nodes to MQTT (channel "PKI"). In
-    standalone-active mode a slave that holds the master's key reads the
-    DMs to the master there and answers them from its own node.
+    The radio never passes packets for other nodes to the bot as received
+    packets, but gateways upload encrypted DMs between other nodes to MQTT
+    (channel "PKI"). In standalone-active mode a slave that holds the
+    master's key reads the DMs to the master there and answers them from
+    its own node. The messages come from the broker (MQTT listener) or
+    straight from the own radio (handle_radio_proxy_message).
     """
     if not (
         config.role == ClusterRole.SLAVE
