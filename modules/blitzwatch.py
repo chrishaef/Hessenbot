@@ -1086,6 +1086,13 @@ def run_blitzwatch_cycle(deviceID: int = 1) -> None:
         return
     if not getattr(st, "blitz_live_data", True):
         return
+    try:
+        from modules import cluster
+
+        if not cluster.is_acting_node():
+            return   # cluster slave on standby: the master sends the alerts
+    except Exception:
+        pass
 
     now = time.time()
     poll_sec = int(getattr(st, "blitz_watch_poll_sec", POLL_SEC))

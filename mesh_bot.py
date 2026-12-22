@@ -1454,6 +1454,14 @@ def handle_boot(mesh=True):
     except Exception as e:
         logger.error(f"System: Error during boot: {e}")
 
+def _cluster_answer_master_dm(from_id, text, iface_index=1):
+    """Eine an den Master gerichtete DM beantworten — vom eigenen Node aus,
+    als Stellvertreter gekennzeichnet. iface_index ist die Interface-Nummer."""
+    response = auto_response(text, None, None, None, None, from_id, 0, iface_index, True)
+    if response:
+        send_message(_cluster.proxy_response(response, from_id), 0, from_id, iface_index)
+
+
 def onReceive(packet, interface):
     global seenNodes, msg_history, cmdHistory
     # Priocess the incoming packet, handles the responses to the packet with auto_response()
@@ -1496,15 +1504,7 @@ def onReceive(packet, interface):
                 f"Cluster: intercepted master-DM from {from_id:x} "
                 f"(standalone-active)"
             )
-            # deviceID must be the interface index (1-based), not the radio node num
-            iface_index = mesh_interface_index(interface) or 1
-            response = auto_response(
-                plaintext, None, None, None, None,
-                from_id, 0, iface_index, True
-            )
-            if response:
-                proxy_msg = _cluster.proxy_response(response, from_id)
-                send_message(proxy_msg, 0, from_id, iface_index)
+            _cluster_answer_master_dm(from_id, plaintext, mesh_interface_index(interface) or 1)
         return  # do not process further — packet was for master
     # ─────────────────────────────────────────────────────────────────────────
 
@@ -1648,6 +1648,8 @@ def onReceive(packet, interface):
                 g_result = group_dm_try_deliver_for_node(
                     message_from_id, rxNode, channel_number
                 )
+                if g_result == "cluster_standby":
+                    g_result = None
                 if g_result:
                     logger.info(
                         f"System: BBS Group-DM Delivery: to={message_from_id} "
@@ -2185,7 +2187,16 @@ async def main():
                 # send_message erwartet die Interface-Nummer, nicht das Objekt
                 send_message(msg, channel, 0, 1)
 
-            _cluster.init(send_message_fn=_cluster_send)
+            _cluster.init(
+                send_message_fn=_cluster_send,
+                master_dm_fn=_cluster_answer_master_dm,
+            )
+            if my_settings.cluster_role == "master":
+                try:
+                    from modules.cluster_store import ensure_replication_complete
+                    ensure_replication_complete()
+                except Exception as e:
+                    logger.warning(f"Cluster: Replikation konnte nicht ergänzt werden: {e}")
 
             logger.info(
                 f"Cluster: initialized as {my_settings.cluster_role.upper()} "

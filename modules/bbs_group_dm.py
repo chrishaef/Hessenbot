@@ -25,6 +25,7 @@ from modules.bbstools import (
     DM_STATE_QUEUED,
     _bbs_ack_settings,
     _bbs_mail_from_label,
+    _cluster_delivers,
     _dm_now,
     node_known_in_nodedb,
 )
@@ -578,6 +579,8 @@ def deliver_group_recipient(
 ) -> str:
     """Deliver one recipient of a group DM. Radio TX runs outside ``_lock``."""
     global _last_global_send_at
+    if not force and not _cluster_delivers():
+        return "cluster_standby"   # cluster slave: the master delivers
     with _lock:
         if g.get("state") == PARENT_CANCELLED:
             return "cancelled"
@@ -650,6 +653,8 @@ def group_dm_maintenance_tick(device_id: int = 1) -> None:
     Queued Non-ACK deliveries wait for ``group_dm_try_deliver_for_node`` (heard).
     """
     purge_retained_group_dms()
+    if not _cluster_delivers():
+        return   # cluster slave on standby: expiry and retries are the master's job
     with _lock:
         if not group_dms:
             return

@@ -25,18 +25,19 @@ All configuration is ENV-driven (see .env.*.template).
 Status
 ------
   Setup and the current state of each feature: docs/cluster-setup.md.
-  The DM interception described above does not work: the radio hands only
-  broadcasts and packets addressed to its own node to the client API, and
-  decrypt_master_packet() does not match the firmware's PKI scheme
-  (X25519 + SHA-256 + AES-CCM).
+  DMs to the master are read from MQTT, not from the slave's radio: the
+  radio hands only broadcasts and packets addressed to its own node to
+  the client API. See handle_mqtt_message().
 """
 from __future__ import annotations
 
 import base64
+import hashlib
 import os
 import sys
 import threading
 import time
+from collections import OrderedDict
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Callable, Dict, List, Optional
@@ -178,6 +179,9 @@ _heartbeat_thread: Optional[threading.Thread] = None
 _key_announce_thread: Optional[threading.Thread] = None
 _mode_change_callbacks: List[Callable[[ClusterMode], None]] = []
 _send_fn: Optional[Callable] = None              # injected from mesh_bot
+_master_dm_fn: Optional[Callable] = None         # injected from mesh_bot
+_seen_master_dms: "OrderedDict[tuple, float]" = OrderedDict()
+_seen_master_dms_lock = threading.Lock()
 _slave_registry: Dict[str, Dict] = {}            # master side: node_id → info
 _lock = threading.Lock()
 
@@ -239,15 +243,21 @@ def local_node_num() -> int:
 # Init
 # ---------------------------------------------------------------------------
 
-def init(send_message_fn: Optional[Callable] = None) -> None:
+def init(
+    send_message_fn: Optional[Callable] = None,
+    master_dm_fn: Optional[Callable] = None,
+) -> None:
     """
     Call once at bot startup.
-    send_message_fn(msg, channel, interface_num) — injects the Meshtastic
-    send function so cluster can broadcast without importing mesh_bot.
+    send_message_fn(msg, channel) — injects the Meshtastic send function so
+    cluster can broadcast without importing mesh_bot.
+    master_dm_fn(from_id, text) — answers a DM that was addressed to the
+    master and decrypted here (slave, standalone-active).
     """
-    global config, _send_fn
+    global config, _send_fn, _master_dm_fn
     config = ClusterConfig.from_env()
     _send_fn = send_message_fn
+    _master_dm_fn = master_dm_fn
 
     if not config.is_cluster():
         logger.info("Cluster: role=standalone — cluster features disabled")
@@ -266,6 +276,7 @@ def init(send_message_fn: Optional[Callable] = None) -> None:
 
     if config.role == ClusterRole.SLAVE:
         _start_heartbeat()
+        _register_mqtt_hook()
 
     if config.role == ClusterRole.MASTER:
         _load_slave_registry()
@@ -414,15 +425,20 @@ def is_standalone_active() -> bool:
     return mode == ClusterMode.STANDALONE_ACTIVE
 
 
-def delivers_bbs_dm() -> bool:
-    """Whether this node delivers queued BBS DMs.
+def is_acting_node() -> bool:
+    """Whether this node acts on the shared data: delivers queued DMs and
+    group DMs, sends Blitzwatch alerts.
 
-    The queue is shared by all nodes. While the master is up it alone
-    delivers; a slave takes over when it runs in standalone-active mode.
+    All nodes hold the same queues and settings. While the master is up it
+    alone acts; a slave takes over when it runs in standalone-active mode.
     """
     if config.role != ClusterRole.SLAVE:
         return True
     return mode == ClusterMode.STANDALONE_ACTIVE
+
+
+def delivers_bbs_dm() -> bool:
+    return is_acting_node()
 
 
 def is_normal() -> bool:
@@ -501,11 +517,224 @@ def _do_key_announce() -> None:
 # Master DM interception (slave standalone-active mode)
 # ---------------------------------------------------------------------------
 
+def own_private_key_b64() -> str:
+    """Master: its radio's private key, base64 ("" when unknown).
+
+    HESSENBOT_MASTER_PRIVATE_KEY wins; otherwise the key is read from the
+    radio, which hands its security config to a locally connected client.
+    """
+    if config.master_private_key_b64:
+        return config.master_private_key_b64
+    try:
+        local_config = getattr(getattr(local_interface(), "localNode", None), "localConfig", None)
+        key = bytes(local_config.security.private_key)
+        return base64.b64encode(key).decode("ascii") if len(key) == 32 else ""
+    except Exception:
+        return ""
+
+
+def refresh_master_key() -> bool:
+    """Slave: take the master's key from the local CouchDB once it has been
+    replicated ("Key senden" on the master). Returns True when a key is set.
+
+    Values from the environment are kept; the document only fills gaps.
+    """
+    if config.role != ClusterRole.SLAVE:
+        return False
+    if config.master_private_key is not None and config.master_node_id:
+        return True
+    num = local_node_num()
+    if not num:
+        return config.master_private_key is not None
+    try:
+        from modules.cluster_store import fetch_master_key_doc
+        doc = fetch_master_key_doc(f"!{num:08x}")
+    except Exception as e:
+        logger.debug(f"Cluster: master key lookup failed: {e}")
+        doc = None
+    if doc:
+        had_key = config.master_private_key is not None
+        if not had_key and doc.get("key_b64"):
+            config.master_private_key_b64 = str(doc["key_b64"])
+        if not config.master_node_id and doc.get("master_node_id"):
+            config.master_node_id = int(doc["master_node_id"])
+        if not had_key and config.master_private_key is not None:
+            logger.info("Cluster: master key received — DMs to the master can be read here")
+    return config.master_private_key is not None
+
+
+def decrypt_pki_payload(
+    private_key: bytes,
+    sender_public_key: bytes,
+    from_node: int,
+    packet_id: int,
+    payload: bytes,
+) -> Optional[bytes]:
+    """Decrypt the payload of a PKI-encrypted Meshtastic DM.
+
+    Same scheme as the firmware (CryptoEngine::decryptCurve25519): X25519
+    shared secret, hashed with SHA-256, AES-256-CCM with an 8-byte tag. The
+    payload ends with the tag and a 4-byte extra nonce. Returns None when
+    the packet does not authenticate (wrong keys, not PKI).
+    """
+    try:
+        from cryptography.hazmat.primitives.asymmetric.x25519 import (
+            X25519PrivateKey,
+            X25519PublicKey,
+        )
+        from cryptography.hazmat.primitives.ciphers.aead import AESCCM
+
+        if len(payload) <= 12:
+            return None
+        ciphertext, tag, extra = payload[:-12], payload[-12:-4], payload[-4:]
+        shared = X25519PrivateKey.from_private_bytes(private_key).exchange(
+            X25519PublicKey.from_public_bytes(sender_public_key)
+        )
+        key = hashlib.sha256(shared).digest()
+        nonce = bytearray(
+            (int(packet_id) & 0xFFFFFFFFFFFFFFFF).to_bytes(8, "little")
+            + (int(from_node) & 0xFFFFFFFF).to_bytes(4, "little")
+            + b"\x00"
+        )
+        if any(extra):
+            nonce[4:8] = extra
+        return AESCCM(key, tag_length=8).decrypt(bytes(nonce), ciphertext + tag, None)
+    except Exception:
+        return None
+
+
+def decrypt_master_dm(from_node: int, packet_id: int, payload: bytes) -> Optional[str]:
+    """Text of a DM that was sent to the master, or None.
+
+    Needs the master's private key and the sender's public key (NodeDB).
+    Anything but a text message is ignored.
+    """
+    master_key = config.master_private_key
+    if not master_key:
+        return None
+    sender_key_b64 = _get_node_public_key(from_node)
+    if not sender_key_b64:
+        logger.debug(f"Cluster: no public key for sender {int(from_node):x}")
+        return None
+    try:
+        sender_key = base64.b64decode(sender_key_b64)
+    except Exception:
+        return None
+    plain = decrypt_pki_payload(master_key, sender_key, from_node, packet_id, payload)
+    if plain is None:
+        logger.debug(f"Cluster: DM to master from {int(from_node):x} did not decrypt")
+        return None
+    try:
+        from meshtastic.protobuf import mesh_pb2, portnums_pb2
+
+        data = mesh_pb2.Data()
+        data.ParseFromString(plain)
+        if data.portnum != portnums_pb2.PortNum.TEXT_MESSAGE_APP:
+            return None
+        return data.payload.decode("utf-8", errors="replace")
+    except Exception as e:
+        logger.debug(f"Cluster: decrypted DM to master is not readable: {e}")
+        return None
+
+
+def interception_status() -> tuple[bool, List[str]]:
+    """Slave: can it read DMs to the master? Returns (ready, what is missing)."""
+    missing: List[str] = []
+    if config.role != ClusterRole.SLAVE:
+        return False, ["nur auf Slaves"]
+    if not config.master_node_id:
+        missing.append("Node-ID des Masters unbekannt")
+    if config.master_private_key is None:
+        missing.append("Master-Key fehlt")
+    listener = sys.modules.get("modules.mqtt_listener")
+    try:
+        st = listener.status() if listener is not None else {}
+    except Exception:
+        st = {}
+    if not st.get("enabled"):
+        missing.append("MQTT-Mithörer aus ([mqttListener])")
+    elif not st.get("connected"):
+        missing.append("MQTT-Mithörer nicht verbunden")
+    return not missing, missing
+
+
+def _master_dm_is_new(from_node: int, packet_id: int) -> bool:
+    """Several gateways upload the same packet; answer it once."""
+    key = (int(from_node), int(packet_id))
+    with _seen_master_dms_lock:
+        if key in _seen_master_dms:
+            return False
+        _seen_master_dms[key] = time.time()
+        while len(_seen_master_dms) > 500:
+            _seen_master_dms.popitem(last=False)
+    return True
+
+
+def _answer_master_dm(from_node: int, text: str) -> None:
+    logger.info(f"Cluster: answering DM to master from {int(from_node):x} (standalone-active)")
+    if _master_dm_fn is None:
+        return
+    try:
+        _master_dm_fn(int(from_node), text)
+    except Exception as e:
+        logger.error(f"Cluster: answering DM to master failed: {e}")
+
+
+def handle_mqtt_message(topic: str, payload: bytes) -> bool:
+    """Hook of the bot's MQTT listener. True when a DM to the master was answered.
+
+    The radio never passes packets for other nodes to the bot, but gateways
+    upload encrypted DMs between other nodes to MQTT (channel "PKI"). In
+    standalone-active mode a slave that holds the master's key reads the
+    DMs to the master there and answers them from its own node.
+    """
+    if not (
+        config.role == ClusterRole.SLAVE
+        and mode == ClusterMode.STANDALONE_ACTIVE
+        and config.master_node_id
+        and config.master_private_key is not None
+    ):
+        return False
+    try:
+        from meshtastic.protobuf import mqtt_pb2
+
+        envelope = mqtt_pb2.ServiceEnvelope()
+        envelope.ParseFromString(bytes(payload))
+        if not envelope.HasField("packet"):
+            return False
+        packet = envelope.packet
+        if int(packet.to) != config.master_node_id:
+            return False
+        if packet.WhichOneof("payload_variant") != "encrypted" or not packet.encrypted:
+            return False
+        from_node = int(getattr(packet, "from"))
+        if not _master_dm_is_new(from_node, packet.id):
+            return False
+        text = decrypt_master_dm(from_node, packet.id, bytes(packet.encrypted))
+    except Exception as e:
+        logger.debug(f"Cluster: MQTT packet for master not usable: {e}")
+        return False
+    if text is None:
+        return False
+    _answer_master_dm(from_node, text)
+    return True
+
+
+def _register_mqtt_hook() -> None:
+    try:
+        from modules import mqtt_listener
+
+        if handle_mqtt_message not in mqtt_listener.message_hooks:
+            mqtt_listener.message_hooks.append(handle_mqtt_message)
+    except Exception as e:
+        logger.debug(f"Cluster: MQTT hook not registered: {e}")
+
+
 def should_intercept(packet: Dict[str, Any]) -> bool:
     """
-    Returns True if this packet is a DM addressed to the master node
-    and we have the master private key.
-    Only active when slave is in STANDALONE_ACTIVE mode.
+    True if this radio packet is a DM addressed to the master and this
+    slave may answer it. Current firmware never hands such packets to the
+    bot (see handle_mqtt_message); kept for radios that do.
     """
     if not is_standalone_active():
         return False
@@ -518,63 +747,12 @@ def should_intercept(packet: Dict[str, Any]) -> bool:
 
 
 def decrypt_master_packet(packet: Dict[str, Any]) -> Optional[str]:
-    """
-    Attempts to decrypt a packet addressed to master using master's private key.
-    Returns the plaintext message string, or None on failure.
-
-    NOTE: Meshtastic PKI uses Curve25519/ECDH. The Python meshtastic library
-    performs decryption internally using the radio's stored key. To decrypt
-    foreign packets in software, we must replicate the key-exchange here.
-    Implementation uses the meshtastic mesh_pb2 protobuf + cryptography library.
-    """
-    try:
-        from cryptography.hazmat.primitives.asymmetric.x25519 import (
-            X25519PrivateKey,
-            X25519PublicKey,
-        )
-        from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
-
-        # Only handle PKI-encrypted packets
-        if not packet.get("pkiEncrypted"):
-            return None
-
-        encrypted_payload = packet.get("encrypted", b"")
-        if not encrypted_payload:
-            return None
-
-        master_priv_bytes = config.master_private_key
-        if not master_priv_bytes:
-            return None
-
-        from_id = packet.get("from", 0)
-        sender_pub_b64 = _get_node_public_key(from_id)
-        if not sender_pub_b64:
-            logger.debug(f"Cluster: no public key for sender {from_id:x}")
-            return None
-
-        # Reconstruct keys
-        priv_key = X25519PrivateKey.from_private_bytes(master_priv_bytes)
-        sender_pub = X25519PublicKey.from_public_bytes(base64.b64decode(sender_pub_b64))
-
-        # ECDH — raw 32-byte shared secret IS the AES-256 key (no hashing)
-        aes_key = priv_key.exchange(sender_pub)  # 32 bytes → AES-256
-
-        # Nonce: packet_id (4 bytes LE) + 12 zero bytes = 16 bytes for AES-CTR
-        packet_id = packet.get("id", 0)
-        nonce = packet_id.to_bytes(4, "little") + b"\x00" * 12
-
-        cipher = Cipher(algorithms.AES(aes_key), modes.CTR(nonce))
-        plaintext_bytes = cipher.decryptor().update(encrypted_payload)
-
-        # Parse decrypted bytes as Meshtastic Data protobuf
-        from meshtastic import mesh_pb2
-        data = mesh_pb2.Data()
-        data.ParseFromString(plaintext_bytes)
-        return data.payload.decode("utf-8", errors="replace")
-
-    except Exception as e:
-        logger.debug(f"Cluster: master packet decrypt failed: {e}")
+    """Text of a radio packet addressed to the master, or None."""
+    raw = packet.get("raw")
+    payload = bytes(getattr(raw, "encrypted", b"") or b"")
+    if not payload:
         return None
+    return decrypt_master_dm(packet.get("from", 0), packet.get("id", 0), payload)
 
 
 def _get_node_public_key(node_id: int) -> Optional[str]:
@@ -777,23 +955,13 @@ def _push_offline_delta() -> None:
 
 def _do_push_offline_delta() -> None:
     try:
-        from modules.cluster_store import (
-            push_outbox,
-            _sync_bbs,
-            _sync_bbs_dm,
-            _sync_locations,
-            _sync_checklist,
-            _sync_inventory,
-        )
+        from modules.cluster_store import push_outbox, sync_all
+
         pushed = push_outbox()
         if pushed:
             logger.info(f"Cluster: pushed {pushed} outbox entry/entries to master")
         # Immediate bridge cycle — don't wait for the 60 s timer
-        for fn in (_sync_bbs, _sync_bbs_dm, _sync_locations, _sync_checklist, _sync_inventory):
-            try:
-                fn()
-            except Exception as e:
-                logger.debug(f"Cluster: resync bridge step failed: {e}")
+        sync_all()
         logger.info("Cluster: resync complete after reconnect")
     except Exception as e:
         logger.warning(f"Cluster: offline delta push failed: {e}")

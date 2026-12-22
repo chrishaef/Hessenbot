@@ -29,6 +29,10 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from modules.log import logger
 
+# Weitere Abnehmer jeder MQTT-Nachricht: Funktionen (topic, payload). Der
+# Cluster hängt sich hier ein, um DMs an den Master zu lesen.
+message_hooks: List[Any] = []
+
 TRACEROUTE_PORTNUM = 70
 BROADCAST_NUM = 0xFFFFFFFF
 # Öffentlich bekannter Standardschlüssel der Firmware (Kanal-PSK "AQ==").
@@ -471,6 +475,11 @@ class MqttTracerouteListener:
         ts = time.time() if now is None else float(now)
         self.stats["messages"] += 1
         self.stats["last_message_ts"] = ts
+        for hook in list(message_hooks):
+            try:
+                hook(topic, payload)
+            except Exception as e:
+                logger.debug(f"MQTT-Mithörer: Hook fehlgeschlagen: {e}")
         snap = decode_traceroute_envelope(payload, self.channel_keys())
         if snap is None:
             return False

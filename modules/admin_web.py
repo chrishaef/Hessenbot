@@ -5128,6 +5128,20 @@ def create_app(
                 rec["_last_seen_str"] = "noch nie"
                 rec["mode"] = "—"
 
+        takeover_html = ""
+        if role == "slave":
+            ready, missing = cluster.interception_status()
+            takeover_html = (
+                "<p><b>DMs an den Master übernehmen:</b> "
+                + (
+                    '<span class="ok">bereit</span> (greift im Standalone-Modus)'
+                    if ready
+                    else '<span class="warn">nicht möglich</span> — '
+                    + html_escape(", ".join(missing))
+                )
+                + "</p>"
+            )
+
         html = f"""
         <!DOCTYPE html><html lang="de">
         <head><meta charset="utf-8"><title>Cluster — {node_name}</title>
@@ -5154,6 +5168,7 @@ def create_app(
            <b>Node:</b> {node_name} &nbsp;|&nbsp;
            <b>Modus:</b> <span class="{'ok' if mode == 'normal' else 'warn'}">{mode}</span></p>
 
+        {takeover_html}
         <h2>Service-Status</h2>
         <table><tr><th>Service</th><th>Status</th></tr>
         {"".join(
@@ -5286,18 +5301,23 @@ def create_app(
     def cluster_transfer_key():
         import modules.cluster as cluster
         import modules.settings as st
-        node_id = request.form.get("node_id", "").strip()
-        if node_id and st.cluster_master_private_key_b64:
-            from modules.cluster_store import store_master_key_for_slave
-            ok = store_master_key_for_slave(node_id, st.cluster_master_private_key_b64)
-            cluster.authorize_slave(
-                node_id,
-                cluster.get_slave_registry().get(node_id, {}).get("name", node_id),
-                transfer_master_key=True,
+        node_id = cluster.normalize_node_id(request.form.get("node_id", ""))
+        key_b64 = cluster.own_private_key_b64()
+        if node_id and not key_b64:
+            flash(
+                "Master-Key nicht verfügbar: Das Funkgerät liefert ihn nicht und "
+                "HESSENBOT_MASTER_PRIVATE_KEY ist leer.",
+                "error",
             )
+        elif node_id:
+            from modules.cluster_store import store_master_key_for_slave
+            ok = store_master_key_for_slave(node_id, key_b64, cluster.local_node_num())
+            if ok:
+                cluster.authorize_slave(node_id, "", transfer_master_key=True)
             flash(
                 f"Master-Key für {node_id} in CouchDB hinterlegt — "
-                f"wird bei nächster Replikation übertragen.",
+                f"wird mit der Replikation übertragen."
+                if ok else f"Master-Key für {node_id} konnte nicht gespeichert werden.",
                 "success" if ok else "error",
             )
         return redirect(url_for("cluster_dashboard"))

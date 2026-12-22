@@ -314,6 +314,23 @@ class ClusterDmDeliveryRuleTests(unittest.TestCase):
         self.assertTrue(ok, msg)
         self.send.assert_called_once()
 
+    def test_group_dm_follows_the_same_rule(self):
+        import modules.bbs_group_dm as gdm
+
+        g = gdm.migrate_group_dm({"id": "abcd", "body": "hallo", "recipients": [{"to": 1001}]})
+        rec = g["recipients"][0]
+        with mock.patch.object(gdm, "group_dms", [g]), mock.patch.object(
+            gdm, "_send_recipient", return_value=True
+        ) as send, mock.patch.object(gdm, "save_group_dms"):
+            self._as("slave")
+            self.assertEqual(gdm.group_dm_try_deliver_for_node(1001), "cluster_standby")
+            gdm.group_dm_maintenance_tick(1)
+            send.assert_not_called()
+            self.assertEqual(rec["state"], self.bbs.DM_STATE_QUEUED)
+            self._as("slave", "standalone_active")
+            self.assertEqual(gdm.group_dm_try_deliver_for_node(1001), "delivered")
+            send.assert_called_once()
+
     def test_standby_slave_neither_retries_nor_expires_ack_mails(self):
         self._as("slave")
         entry = self._queue(require_user_ack=True)

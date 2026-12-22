@@ -165,6 +165,42 @@ class ClusterAcpRouteTests(unittest.TestCase):
             deauthorize.assert_called_once_with("!aabbccdd")
             remove.assert_called_once_with("!aabbccdd")
 
+    def test_key_transfer_uses_the_masters_own_key(self):
+        with tempfile.TemporaryDirectory() as td:
+            app = _make_app(td)
+            client = app.test_client()
+            _login(client)
+            data = {"node_id": "aabbccdd", "csrf_token": _csrf(client)}
+            with patch("modules.cluster.own_private_key_b64", return_value="") as own, patch(
+                "modules.cluster_store.store_master_key_for_slave", return_value=True
+            ) as store, patch("modules.cluster.authorize_slave") as authorize, patch(
+                "modules.cluster.local_node_num", return_value=0x0A0B0C0D
+            ):
+                client.post("/cluster/transfer-key", data=data)
+                store.assert_not_called()                     # kein Key verfügbar
+                own.return_value = "QUJD"
+                self.assertEqual(client.post("/cluster/transfer-key", data=data).status_code, 302)
+                store.assert_called_once_with("!aabbccdd", "QUJD", 0x0A0B0C0D)
+                authorize.assert_called_once_with("!aabbccdd", "", transfer_master_key=True)
+
+    def test_slave_page_shows_whether_it_can_take_over_master_dms(self):
+        import modules.settings as st
+
+        with tempfile.TemporaryDirectory() as td:
+            app = _make_app(td)
+            client = app.test_client()
+            _login(client)
+            with patch.object(st, "cluster_role", "slave"), patch(
+                "modules.service_health.all_status", return_value={}
+            ), patch(
+                "modules.cluster.interception_status",
+                return_value=(False, ["Master-Key fehlt"]),
+            ) as status:
+                body = client.get("/cluster").get_data(as_text=True)
+                self.assertIn("Master-Key fehlt", body)
+                status.return_value = (True, [])
+                self.assertIn("bereit", client.get("/cluster").get_data(as_text=True))
+
     def test_dashboard_shows_when_a_slave_was_last_seen(self):
         import time
 

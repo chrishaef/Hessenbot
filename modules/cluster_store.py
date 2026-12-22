@@ -173,12 +173,21 @@ _sync_thread: Optional[threading.Thread] = None
 # replicator needs _replicator, authentication needs _users.
 _SYSTEM_DBS = ["_users", "_replicator"]
 
-_DBS = [
+# Databases replicated between master and slaves
+_REPLICATED_DBS = [
     "hessenbot_bbs",
     "hessenbot_bbs_dm",
     "hessenbot_locations",
     "hessenbot_checklist",
     "hessenbot_inventory",
+    "hessenbot_group_dm",
+    "hessenbot_polls",
+    "hessenbot_nodedb",
+    "hessenbot_blitzwatch",
+    "hessenbot_news",
+]
+
+_DBS = _REPLICATED_DBS + [
     "hessenbot_slaves",
     "hessenbot_outbox",
     "hessenbot_keys",
@@ -233,22 +242,30 @@ def save_slave_registry(registry: Dict[str, Dict]) -> None:
 # Key storage (master → slave key transfer via CouchDB replication)
 # ---------------------------------------------------------------------------
 
-def store_master_key_for_slave(node_id: str, key_b64: str) -> bool:
+def store_master_key_for_slave(node_id: str, key_b64: str, master_node_id: int = 0) -> bool:
     """
-    Master stores the encrypted private key so the authorized slave
-    can pull it during CouchDB replication.
-    The key document is stored in hessenbot_keys and filtered to only
-    replicate to the target slave's CouchDB.
+    Master stores its private key so the authorized slave can pull it
+    during CouchDB replication. The document replicates only to the
+    target slave's CouchDB (selector in setup_slave_replication).
+
+    The key is stored as it is: whoever can read the master's or the
+    slave's CouchDB can read DMs addressed to the master.
     """
     client = _get_client()
     doc = {
         "_id": f"masterkey_{node_id}",
         "type": "master_private_key",
         "target_slave": node_id,
-        "key_b64": key_b64,          # in production: encrypt with slave public key
+        "key_b64": key_b64,
+        "master_node_id": int(master_node_id or 0),
         "issued_at": time.time(),
     }
     return client.put("hessenbot_keys", doc["_id"], doc)
+
+
+def fetch_master_key_doc(node_id: str) -> Optional[Dict]:
+    """Slave: its key document from the local CouchDB, if it has arrived."""
+    return _get_client().get("hessenbot_keys", f"masterkey_{node_id}")
 
 
 def fetch_master_key(node_id: str) -> Optional[str]:
@@ -336,13 +353,7 @@ def setup_slave_replication(
     Raises RuntimeError when CouchDB rejects a replication document.
     """
     if replicate_dbs is None:
-        replicate_dbs = [
-            "hessenbot_bbs",
-            "hessenbot_bbs_dm",
-            "hessenbot_locations",
-            "hessenbot_checklist",
-            "hessenbot_inventory",
-        ]
+        replicate_dbs = list(_REPLICATED_DBS)
 
     client = _get_client()
     from modules.cluster import config as cluster_cfg
@@ -387,6 +398,47 @@ def setup_slave_replication(
     )
 
 
+def ensure_replication_complete() -> int:
+    """Called on master at start: add replication for databases that were
+    introduced after a slave was authorized. Returns documents created.
+
+    The slave's address and credentials are taken from its existing
+    replication documents, so nobody has to authorize the slave again.
+    """
+    client = _get_client()
+    docs = {str(d.get("_id") or ""): d for d in client.all_docs("_replicator")}
+    template_db = _REPLICATED_DBS[0]
+    created = 0
+    for doc_id, doc in docs.items():
+        prefix, suffix = "push_", f"_{template_db}"
+        if not (doc_id.startswith(prefix) and doc_id.endswith(suffix)):
+            continue
+        safe_id = doc_id[len(prefix):-len(suffix)]
+        local, remote = doc.get("source"), doc.get("target")
+        if not (isinstance(local, dict) and isinstance(remote, dict)):
+            continue
+
+        def endpoint(template: Dict, db: str) -> Dict:
+            copy = dict(template)
+            copy["url"] = str(template.get("url", "")).rsplit("/", 1)[0] + f"/{db}"
+            return copy
+
+        for db in _REPLICATED_DBS:
+            if f"push_{safe_id}_{db}" not in docs and client.setup_replication(
+                source=endpoint(local, db), target=endpoint(remote, db),
+                rep_id=f"push_{safe_id}_{db}",
+            ):
+                created += 1
+            if f"pull_{safe_id}_{db}" not in docs and client.setup_replication(
+                source=endpoint(remote, db), target=endpoint(local, db),
+                rep_id=f"pull_{safe_id}_{db}",
+            ):
+                created += 1
+    if created:
+        logger.info(f"ClusterStore: {created} replication document(s) added for new databases")
+    return created
+
+
 def remove_slave_replication(slave_node_id: str) -> int:
     """Called on master: delete the slave's replication documents.
 
@@ -426,14 +478,22 @@ def start_sync_bridge() -> None:
     logger.info(f"ClusterStore: sync bridge started (interval={_SYNC_INTERVAL}s)")
 
 
+def sync_all() -> None:
+    """One bridge round: every record collection, then the BBS-DM queue."""
+    from modules import cluster, cluster_sync
+
+    # NodeDB first: the DM steps want the public keys of other nodes
+    names = ["nodedb"] + [n for n in cluster_sync.COLLECTIONS if n != "nodedb"]
+    for name in names:
+        _sync_records(name)
+    _sync_bbs_dm()
+    cluster.refresh_master_key()
+
+
 def _sync_bridge_loop() -> None:
     while True:
         try:
-            _sync_bbs()
-            _sync_bbs_dm()
-            _sync_locations()
-            _sync_checklist()
-            _sync_inventory()
+            sync_all()
         except Exception as e:
             logger.error(f"ClusterStore: sync bridge error: {e}")
         time.sleep(_SYNC_INTERVAL)

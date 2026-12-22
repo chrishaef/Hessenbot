@@ -24,6 +24,7 @@ class FakeCouch:
     def __init__(self):
         self.dbs = {}
         self.fail_puts = False
+        self.seq = 0
 
     def all_docs(self, db):
         return [dict(d) for d in self.dbs.get(db, {}).values()]
@@ -33,6 +34,8 @@ class FakeCouch:
             return False
         stored = dict(doc)
         stored["_id"] = doc_id
+        self.seq += 1
+        stored["_seq"] = self.seq
         self.dbs.setdefault(db, {})[doc_id] = stored
         return True
 
@@ -41,6 +44,22 @@ class FakeCouch:
 
     def tombstones(self, db):
         return [d for d in self.all_docs(db) if d.get("deleted")]
+
+
+class FeedCouch(FakeCouch):
+    """Like CouchDB: also offers the changes feed the engine prefers."""
+
+    def __init__(self):
+        super().__init__()
+        self.feed_calls = []
+
+    def changes(self, db, since="0"):
+        self.feed_calls.append(since)
+        docs = [d for d in self.all_docs(db) if d["_seq"] > int(since)]
+        return docs, str(self.seq)
+
+    def all_docs(self, db):
+        return [dict(d) for d in self.dbs.get(db, {}).values()]
 
 
 class DictCollection(sync.Collection):
@@ -215,6 +234,90 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(self.a.coll.rows, {})
 
 
+class MergeCollection(DictCollection):
+    """Counters that only grow: merge takes the larger value per field."""
+
+    def merge(self, mine, theirs):
+        return {k: max(mine.get(k, 0), theirs.get(k, 0)) for k in set(mine) | set(theirs)}
+
+
+class KeepCollection(DictCollection):
+    propagate_deletes = False
+
+
+class EngineOptionTests(unittest.TestCase):
+    def _nodes(self, cls, couch=None):
+        couch = couch or FakeCouch()
+        nodes = []
+        for _ in range(2):
+            node = Node(couch)
+            node.coll = cls()
+            nodes.append(node)
+        return couch, nodes[0], nodes[1]
+
+    def test_merge_combines_changes_from_both_sides(self):
+        couch, a, b = self._nodes(MergeCollection)
+        a.coll.rows["k"] = {"x": 1, "y": 1}
+        a.sync(); b.sync()
+        a.coll.rows["k"] = {"x": 5, "y": 1}
+        b.coll.rows["k"] = {"x": 1, "y": 7}
+        for _ in range(3):
+            a.sync(); b.sync()
+        self.assertEqual(a.coll.rows["k"], {"x": 5, "y": 7})
+        self.assertEqual(b.coll.rows["k"], {"x": 5, "y": 7})
+        self.assertFalse(any(a.sync().values()))
+        self.assertFalse(any(b.sync().values()))
+
+    def test_merge_lets_the_side_that_is_ahead_win(self):
+        couch, a, b = self._nodes(MergeCollection)
+        a.coll.rows["k"] = {"x": 1}
+        a.sync(); b.sync()
+        a.coll.rows["k"] = {"x": 9}
+        b.sync()                               # B unverändert, A noch nicht gesendet
+        self.assertEqual(a.sync()["pushed"], 1)
+        self.assertEqual(b.sync()["pulled"], 1)
+        self.assertEqual(b.coll.rows["k"], {"x": 9})
+
+    def test_local_removal_does_not_delete_elsewhere(self):
+        couch, a, b = self._nodes(KeepCollection)
+        a.coll.rows["k"] = {"v": 1}
+        a.sync(); b.sync()
+        del b.coll.rows["k"]                   # Aufräumen an einem Standort
+        for _ in range(3):
+            a.sync(); b.sync()
+        self.assertEqual(a.coll.rows, {"k": {"v": 1}})
+        self.assertEqual(b.coll.rows, {})      # und kommt nicht von selbst zurück
+        self.assertEqual(couch.tombstones("test_records"), [])
+        a.coll.rows["k"] = {"v": 2}            # ändert sich der Datensatz, kommt er wieder
+        a.sync(); b.sync()
+        self.assertEqual(b.coll.rows, {"k": {"v": 2}})
+
+    def test_volatile_fields_travel_but_do_not_count_as_change(self):
+        couch, a, b = self._nodes(DictCollection)
+        a.coll.rows["k"] = {"v": 1, "~seen": 100}
+        a.sync(); b.sync()
+        self.assertEqual(b.coll.rows["k"]["~seen"], 100)
+        a.coll.rows["k"]["~seen"] = 999
+        self.assertFalse(any(a.sync().values()))
+        self.assertEqual(sync.record_hash({"v": 1, "~seen": 1}), sync.record_hash({"v": 1}))
+
+    def test_changes_feed_is_read_incrementally(self):
+        couch = FeedCouch()
+        couch2, a, b = self._nodes(DictCollection, couch)
+        for i in range(5):
+            a.coll.rows[f"k{i}"] = {"v": i}
+        a.sync(); b.sync()
+        self.assertEqual(len(b.coll.rows), 5)
+        a.coll.rows["k0"] = {"v": "neu"}
+        del a.coll.rows["k1"]
+        a.sync(); b.sync()
+        self.assertEqual(b.coll.rows["k0"], {"v": "neu"})
+        self.assertNotIn("k1", b.coll.rows)
+        # Nach der ersten Runde wird ab dem zuletzt gesehenen Stand gelesen
+        self.assertEqual(couch.feed_calls[0], "0")
+        self.assertTrue(all(int(s) > 0 for s in couch.feed_calls[2:]))
+
+
 class StateFileTests(unittest.TestCase):
     def test_round_trip_and_garbage(self):
         with tempfile.TemporaryDirectory() as td:
@@ -239,19 +342,27 @@ class StoreNode:
         self.dir = os.path.join(root, name)
         os.makedirs(os.path.join(self.dir, "data"))
         self.bbs_messages = None
+        self.poll_store = {"next_id": 1, "polls": {}}
+        self.nodedb = {}
+        self.group_dms = []
+        self.group_presets = []
         self.state = {}
 
     @contextlib.contextmanager
     def active(self):
+        import modules.bbs_group_dm as gdm
         import modules.bbstools as bbs
         import modules.checklist as checklist
         import modules.inventory as inventory
+        import modules.nodedb as ndb
+        import modules.polls as polls
         import modules.settings as st
 
+        data = os.path.join(self.dir, "data")
         paths = {
-            "locations_db": os.path.join(self.dir, "data", "locations.db"),
-            "checklist_db": os.path.join(self.dir, "data", "checklist.db"),
-            "inventory_db": os.path.join(self.dir, "data", "inventory.db"),
+            "locations_db": os.path.join(data, "locations.db"),
+            "checklist_db": os.path.join(data, "checklist.db"),
+            "inventory_db": os.path.join(data, "inventory.db"),
         }
         cwd = os.getcwd()
         os.chdir(self.dir)
@@ -268,12 +379,28 @@ class StoreNode:
             mock.patch.object(st, "inventory_db", paths["inventory_db"]),
             mock.patch.object(checklist, "checklist_db", paths["checklist_db"]),
             mock.patch.object(inventory, "inventory_db", paths["inventory_db"]),
+            mock.patch.object(st, "polls_enabled", True),
+            mock.patch.object(st, "blitz_watch_enabled", True),
+            mock.patch.object(st, "blitzwatch_db", os.path.join(data, "blitzwatch.db")),
+            mock.patch.object(st, "news_file_path", os.path.join(data, "news.txt")),
+            mock.patch.object(sync.News, "_data_dir", staticmethod(lambda: data)),
+            mock.patch.object(polls, "POLL_DB_PATH", os.path.join(data, "polls.pkl")),
+            mock.patch.object(polls, "_poll_store", self.poll_store),
+            mock.patch.object(ndb, "_nodedb", self.nodedb),
+            mock.patch.object(ndb, "load_nodedb", lambda: None),
+            mock.patch.object(gdm, "group_dms", self.group_dms),
+            mock.patch.object(gdm, "group_presets", self.group_presets),
         ]
         for p in patches:
             p.start()
         try:
             yield self
         finally:
+            # Module code may have replaced these objects; keep what it left
+            self.poll_store = polls._poll_store
+            self.nodedb = ndb._nodedb
+            self.group_dms = gdm.group_dms
+            self.group_presets = gdm.group_presets
             for p in patches:
                 p.stop()
             self.bbs_messages = bbs.bbs_messages
@@ -620,15 +747,362 @@ class InventoryTests(StoreTestCase):
             self.assertEqual(self._items(node), [("Antenne", 30.0, 10)])
         self.assertQuiet()
 
-    def test_carts_stay_local(self):
+    def _carts(self, node):
+        return node.query(
+            "inventory_db",
+            "SELECT c.user_id, i.item_name, c.quantity FROM carts c "
+            "JOIN items i ON c.item_id = i.item_id ORDER BY i.item_name",
+        )
+
+    def test_carts_are_shared_and_cleared_everywhere(self):
         inv = self.inv
         with self.a.active():
             inv.add_item("Antenne", 25.0, 10)
+            inv.add_item("Kabel", 5.5, 40)
             inv.add_to_cart("user1", "Antenne", 2)
         self.settle()
-        self.assertEqual(self.b.query("inventory_db", "SELECT COUNT(*) FROM carts"), [(0,)])
-        self.assertEqual(self.a.query("inventory_db", "SELECT COUNT(*) FROM carts"), [(1,)])
+        self.assertEqual(self._carts(self.b), [("user1", "Antenne", 2)])
         self.assertQuiet()
+
+        # Am anderen Standort weiter füllen, dort kaufen: Korb überall leer
+        with self.b.active():
+            inv.add_to_cart("user1", "Kabel", 3)
+        self.settle()
+        self.assertEqual(self._carts(self.a), [("user1", "Antenne", 2), ("user1", "Kabel", 3)])
+        with self.a.active():
+            inv.checkout_cart("user1", "DL1ABC")
+        self.settle()
+        for node in (self.a, self.b):
+            self.assertEqual(self._carts(node), [])
+            self.assertEqual(
+                node.query("inventory_db", "SELECT item_name, item_quantity FROM items ORDER BY item_name"),
+                [("Antenne", 8), ("Kabel", 37)],
+            )
+        self.assertQuiet()
+
+
+class GroupDmTests(StoreTestCase):
+    collection = "group_dm"
+
+    def setUp(self):
+        super().setUp()
+        import modules.bbs_group_dm as gdm
+
+        self.gdm = gdm
+
+    def _states(self, node):
+        return {
+            g["id"]: (g["state"], {r["to"]: r["state"] for r in g["recipients"]})
+            for g in node.group_dms
+        }
+
+    def test_group_progress_and_cancel_are_shared(self):
+        gdm = self.gdm
+        with self.a.active():
+            ok, msg, g = gdm.bbs_post_group_dm([101, 102, 103], "Übung Samstag", 7)
+            self.assertTrue(ok, msg)
+        self.settle()
+        self.assertEqual(
+            self._states(self.b), {g["id"]: ("open", {101: "queued", 102: "queued", 103: "queued"})}
+        )
+        self.assertEqual(self.b.group_dms[0]["body"], "Übung Samstag")
+        self.assertQuiet()
+
+        # Zwei Standorte kommen bei verschiedenen Empfängern voran (Ausfall)
+        with self.a.active():
+            gdm._history_append(self.a.group_dms[0]["recipients"][0], "delivered", "Zugestellt")
+        with self.b.active():
+            gdm._history_append(self.b.group_dms[0]["recipients"][2], "delivered", "Zugestellt")
+        self.settle()
+        want = ("open", {101: "delivered", 102: "queued", 103: "delivered"})
+        self.assertEqual(self._states(self.a), {g["id"]: want})
+        self.assertEqual(self._states(self.b), {g["id"]: want})
+        self.assertQuiet()
+
+        with self.b.active():
+            self.assertTrue(gdm.cancel_group_dm(g["id"])[0])
+        self.settle()
+        self.assertEqual(self._states(self.a)[g["id"]][0], "cancelled")
+        self.assertQuiet()
+
+        with self.a.active():
+            self.assertTrue(gdm.delete_group_dm(g["id"])[0])
+        self.settle()
+        self.assertEqual(self.b.group_dms, [])
+        self.assertQuiet()
+
+    def test_send_in_flight_is_not_overwritten(self):
+        gdm = self.gdm
+        with self.a.active():
+            _ok, _msg, g = gdm.bbs_post_group_dm([101], "Hallo", 7)
+        self.settle()
+        rec_b = self.b.group_dms[0]["recipients"][0]
+        rec_b["state"] = "delivering"          # B sendet gerade
+        with self.a.active():
+            gdm._history_append(self.a.group_dms[0]["recipients"][0], "awaiting_user_ack", "x")
+        self.a.sync(self.couch, "group_dm")
+        self.b.sync(self.couch, "group_dm")
+        self.assertEqual(rec_b["state"], "delivering")
+        self.assertIs(self.b.group_dms[0]["recipients"][0], rec_b)
+
+    def test_presets_are_shared(self):
+        gdm = self.gdm
+        with self.a.active():
+            ok, msg, preset = gdm.create_preset("Vorstand", [101, 102])
+            self.assertTrue(ok, msg)
+        self.settle()
+        self.assertEqual([(p["name"], p["nodes"]) for p in self.b.group_presets], [("Vorstand", [101, 102])])
+        with self.b.active():
+            self.assertTrue(gdm.update_preset_nodes(preset["id"], [101, 102, 103])[0])
+        self.settle()
+        self.assertEqual(self.a.group_presets[0]["nodes"], [101, 102, 103])
+        with self.a.active():
+            self.assertTrue(gdm.delete_preset(preset["id"])[0])
+        self.settle()
+        self.assertEqual(self.b.group_presets, [])
+        self.assertQuiet()
+
+
+class PollTests(StoreTestCase):
+    collection = "polls"
+
+    def setUp(self):
+        super().setUp()
+        import modules.polls as polls
+
+        self.polls = polls
+
+    def _totals(self, node):
+        return {
+            pid: [len(poll["votes"].get(str(i), [])) for i in range(len(poll["options"]))]
+            for pid, poll in node.poll_store["polls"].items()
+        }
+
+    def test_polls_and_votes_from_all_sites_add_up(self):
+        polls = self.polls
+        with self.a.active():
+            ok, msg, pid = polls.create_poll("Treffen", "Wann?", ["Sa", "So"])
+            self.assertTrue(ok, msg)
+        self.settle()
+        self.assertEqual(self.b.poll_store["polls"]["1"]["question"], "Wann?")   # gleiche Nummer
+        self.assertQuiet()
+
+        # Gleichzeitige Stimmen an beiden Standorten gehen nicht verloren
+        with self.a.active():
+            polls.cast_vote(1, 1, 101)
+            polls.cast_vote(1, 2, 102)
+        with self.b.active():
+            polls.cast_vote(1, 2, 201)
+            polls.cast_vote(1, 2, 202)
+        self.settle()
+        self.assertEqual(self._totals(self.a), {"1": [1, 3]})
+        self.assertEqual(self._totals(self.b), {"1": [1, 3]})
+        self.assertQuiet()
+
+        # Umentscheiden an einem anderen Standort zählt nicht doppelt
+        with self.b.active():
+            polls.cast_vote(1, 1, 102)
+        self.settle()
+        self.assertEqual(self._totals(self.a), {"1": [2, 2]})
+        self.assertQuiet()
+
+        with self.a.active():
+            polls.set_poll_active(1, False)
+            polls.reset_poll_votes(1)
+        self.settle()
+        self.assertEqual(self._totals(self.b), {"1": [0, 0]})
+        self.assertFalse(self.b.poll_store["polls"]["1"]["active"])
+        self.assertEqual(self.b.poll_store["polls"]["1"]["node_choice"], {})
+        self.assertQuiet()
+
+        with self.b.active():
+            polls.delete_poll(1)
+        self.settle()
+        self.assertEqual(self.a.poll_store["polls"], {})
+        self.assertQuiet()
+
+    def test_polls_created_at_two_sites_get_distinct_numbers(self):
+        polls = self.polls
+        with self.a.active():
+            polls.create_poll("A", "Frage A?", ["ja", "nein"])
+        with self.b.active():
+            polls.create_poll("B", "Frage B?", ["ja", "nein"])
+        self.settle()
+        for node in (self.a, self.b):
+            questions = sorted(p["question"] for p in node.poll_store["polls"].values())
+            self.assertEqual(questions, ["Frage A?", "Frage B?"])
+            self.assertEqual(node.poll_store["next_id"], 3)
+        self.assertQuiet()
+
+
+class NodeDbTests(StoreTestCase):
+    collection = "nodedb"
+
+    def test_names_and_keys_are_combined(self):
+        self.a.nodedb["101"] = {"firstSeen": 1.0, "lastSeen": 500.0, "longName": "Feldberg", "shortName": "FB"}
+        self.b.nodedb["101"] = {"firstSeen": 2.0, "lastSeen": 400.0, "publicKey": "QUJD"}
+        self.b.nodedb["202"] = {"firstSeen": 3.0, "lastSeen": 300.0, "longName": "Kassel"}
+        self.b.nodedb["303"] = {"firstSeen": 3.0, "lastSeen": 300.0}       # nichts Teilbares
+        self.settle()
+        for node in (self.a, self.b):
+            self.assertEqual(
+                {k: node.nodedb["101"].get(k) for k in ("longName", "shortName", "publicKey")},
+                {"longName": "Feldberg", "shortName": "FB", "publicKey": "QUJD"},
+            )
+        self.assertEqual(self.a.nodedb["202"]["longName"], "Kassel")
+        self.assertEqual(self.a.nodedb["202"]["lastSeen"], 300.0)
+        self.assertNotIn("303", self.a.nodedb)
+        # Wann ein Node gehört wurde, bleibt je Standort
+        self.assertEqual(self.a.nodedb["101"]["lastSeen"], 500.0)
+        self.assertEqual(self.b.nodedb["101"]["lastSeen"], 400.0)
+        self.assertQuiet()
+
+    def test_newer_name_wins_and_hearing_a_node_is_no_change(self):
+        self.a.nodedb["101"] = {"lastSeen": 100.0, "longName": "Alt"}
+        self.settle()
+        self.b.nodedb["101"]["longName"] = "Neu"
+        self.b.nodedb["101"]["lastSeen"] = 900.0
+        self.a.nodedb["101"]["lastSeen"] = 200.0
+        self.settle()
+        self.assertEqual(self.a.nodedb["101"]["longName"], "Neu")
+        self.a.nodedb["101"]["lastSeen"] = 5000.0
+        self.assertQuiet()
+
+    def test_cleanup_at_one_site_keeps_the_node_elsewhere(self):
+        self.a.nodedb["101"] = {"lastSeen": 100.0, "longName": "Feldberg"}
+        self.settle()
+        del self.b.nodedb["101"]
+        self.settle()
+        self.assertIn("101", self.a.nodedb)
+        self.assertNotIn("101", self.b.nodedb)
+
+
+class BlitzwatchTests(StoreTestCase):
+    collection = "blitzwatch"
+
+    def setUp(self):
+        super().setUp()
+        import modules.blitzwatch as bw
+
+        self.bw = bw
+        for node in (self.a, self.b):
+            with node.active():
+                self.assertTrue(bw.initialize_blitzwatch_database())
+
+    def test_settings_locations_and_alert_times_are_shared(self):
+        bw = self.bw
+        with self.a.active():
+            bw.set_home_fixed(101, 50.2, 8.4, "Zuhause", radius_km=6)
+            loc, err = bw.add_location(101, 51.3, 9.5, "Hütte", 4)
+            self.assertIsNone(err)
+        self.settle()
+        with self.b.active():
+            prefs = bw.get_node_prefs(101)
+            self.assertTrue(prefs["enabled"])
+            self.assertEqual(prefs["radius_km"], 6)
+            self.assertEqual([(l["label"], l["radius_km"]) for l in bw.list_locations(101)], [("Hütte", 4)])
+        self.assertQuiet()
+
+        # Alarmzeiten laufen nur vorwärts: der spätere Alarm gilt überall
+        with self.a.active():
+            bw.mark_home_alerted(101, 1000.0)
+            bw.set_meta(bw.META_CHANNEL_TS, "1000.0")
+        with self.b.active():
+            bw.mark_home_alerted(101, 2000.0)
+            bw.mark_location_alerted(101, loc["slot"], 1500.0)
+        self.settle()
+        for node in (self.a, self.b):
+            self.assertEqual(node.query("blitzwatch_db", "SELECT last_alert_ts FROM blitzwatch"), [(2000.0,)])
+            self.assertEqual(
+                node.query("blitzwatch_db", "SELECT last_alert_ts FROM blitzwatch_locations"), [(1500.0,)]
+            )
+            with node.active():
+                self.assertEqual(float(bw.get_meta(bw.META_CHANNEL_TS, "0")), 1000.0)
+        self.assertQuiet()
+
+        with self.b.active():
+            self.assertTrue(bw.reset_watch_for_node(101))
+        self.settle()
+        self.assertEqual(self.a.query("blitzwatch_db", "SELECT COUNT(*) FROM blitzwatch"), [(0,)])
+        self.assertEqual(self.a.query("blitzwatch_db", "SELECT COUNT(*) FROM blitzwatch_locations"), [(0,)])
+        self.assertQuiet()
+
+    def test_standby_slave_sends_no_alerts(self):
+        import types
+
+        import modules.cluster as cluster
+        import modules.settings as st
+
+        fake_system = types.ModuleType("modules.system")
+        fake_system.send_message = mock.Mock()
+        fake_wx = types.ModuleType("modules.wx_extra")
+        fake_wx.fetch_live_strikes_for_region = mock.Mock(return_value=[])
+        fake_wx.nearest_strike_for_point = mock.Mock(return_value=None)
+        config, mode = cluster.config, cluster.mode
+        try:
+            with self.a.active(), mock.patch.dict(
+                sys.modules, {"modules.system": fake_system, "modules.wx_extra": fake_wx}
+            ), mock.patch.object(st, "blitz_live_data", True, create=True), mock.patch.object(
+                st, "location_enabled", True
+            ), mock.patch.object(self.bw, "_collect_watch_candidates", return_value=[]) as collect:
+                cluster.config = cluster.ClusterConfig(role=cluster.ClusterRole.SLAVE)
+                cluster.mode = cluster.ClusterMode.NORMAL
+                self.bw._last_poll_ts = 0
+                self.bw.run_blitzwatch_cycle(1)
+                collect.assert_not_called()
+                cluster.mode = cluster.ClusterMode.STANDALONE_ACTIVE
+                self.bw.run_blitzwatch_cycle(1)
+                collect.assert_called_once()
+        finally:
+            cluster.config, cluster.mode = config, mode
+
+
+class NewsTests(StoreTestCase):
+    collection = "news"
+
+    def _write(self, node, name, text):
+        with open(os.path.join(node.dir, "data", name), "wb") as fh:
+            fh.write(text.encode("utf-8"))
+
+    def _read(self, node, name):
+        path = os.path.join(node.dir, "data", name)
+        if not os.path.exists(path):
+            return None
+        with open(path, "rb") as fh:
+            return fh.read().decode("utf-8")
+
+    def test_news_files_are_shared_byte_for_byte(self):
+        self._write(self.a, "news.txt", "Zeile 1\r\nZeile 2 mit ä\n")
+        self._write(self.b, "verein_news.txt", "Vereinsnews\n")
+        self.settle()
+        self.assertEqual(self._read(self.b, "news.txt"), "Zeile 1\r\nZeile 2 mit ä\n")
+        self.assertEqual(self._read(self.a, "verein_news.txt"), "Vereinsnews\n")
+        self.assertQuiet()
+
+        self._write(self.b, "news.txt", "neu\n")
+        os.remove(os.path.join(self.b.dir, "data", "verein_news.txt"))
+        self.settle()
+        self.assertEqual(self._read(self.a, "news.txt"), "neu\n")
+        self.assertIsNone(self._read(self.a, "verein_news.txt"))
+        self.assertQuiet()
+
+    def test_only_news_files_are_written(self):
+        # Ein Dokument mit fremdem Dateinamen darf nichts außerhalb anlegen
+        with self.a.active():
+            sync.COLLECTIONS["news"].apply(
+                {"k1": {"name": "../config.ini", "content": "x"},
+                 "k2": {"name": "bbsdb.pkl", "content": "x"},
+                 "k3": {"name": "sub/x_news.txt", "content": "x"},
+                 "k4": {"name": "ok_news.txt", "content": "gut"}},
+                {},
+            )
+        self.assertEqual(sorted(os.listdir(os.path.join(self.a.dir, "data"))), ["ok_news.txt"])
+        self.assertFalse(os.path.exists(os.path.join(self.a.dir, "config.ini")))
+
+    def test_oversized_file_is_left_out(self):
+        self._write(self.a, "news.txt", "x" * (sync.News.MAX_BYTES + 1))
+        self.settle()
+        self.assertIsNone(self._read(self.b, "news.txt"))
 
 
 if __name__ == "__main__":

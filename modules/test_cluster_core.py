@@ -316,6 +316,203 @@ class ClusterPingRegistryTests(ClusterPingTests):
         self.assertEqual(cluster.get_slave_registry(), {})
 
 
+# Testvektor aus den Firmware-Tests (test/test_crypto, test_PKC)
+PKC_PRIVATE = bytes.fromhex("a00330633e63522f8a4d81ec6d9d1e6617f6c8ffd3a4c698229537d44e522277")
+PKC_PUBLIC = bytes.fromhex("db18fc50eea47f00251cb784819a3cf5fc361882597f589f0d7ff820e8064457")
+PKC_FROM = 0x0929
+PKC_PACKET_ID = 0x13B2D662
+PKC_PAYLOAD = bytes.fromhex("40df24abfcc30a17a3d9046726099e796a1c036a792b")
+PKC_PLAIN = bytes.fromhex("08011204746573744800")     # Data: Textnachricht "test"
+MASTER_ID = 0x0A0B0C0D
+
+
+class PkiDecryptTests(unittest.TestCase):
+    def test_firmware_test_vector(self):
+        plain = cluster.decrypt_pki_payload(
+            PKC_PRIVATE, PKC_PUBLIC, PKC_FROM, PKC_PACKET_ID, PKC_PAYLOAD
+        )
+        self.assertEqual(plain, PKC_PLAIN)
+
+    def test_wrong_key_or_tampered_packet_is_rejected(self):
+        other = bytes(32 - 1) + b"\x09"
+        self.assertIsNone(
+            cluster.decrypt_pki_payload(PKC_PRIVATE, other, PKC_FROM, PKC_PACKET_ID, PKC_PAYLOAD)
+        )
+        tampered = bytes([PKC_PAYLOAD[0] ^ 1]) + PKC_PAYLOAD[1:]
+        self.assertIsNone(
+            cluster.decrypt_pki_payload(PKC_PRIVATE, PKC_PUBLIC, PKC_FROM, PKC_PACKET_ID, tampered)
+        )
+        self.assertIsNone(
+            cluster.decrypt_pki_payload(PKC_PRIVATE, PKC_PUBLIC, PKC_FROM + 1, PKC_PACKET_ID, PKC_PAYLOAD)
+        )
+        self.assertIsNone(
+            cluster.decrypt_pki_payload(PKC_PRIVATE, PKC_PUBLIC, PKC_FROM, PKC_PACKET_ID, b"kurz")
+        )
+
+
+class MasterDmTakeoverTests(unittest.TestCase):
+    """DMs an den Master: über MQTT lesen, im Standalone-Modus beantworten."""
+
+    def setUp(self):
+        import base64
+
+        self._saved = (cluster.config, cluster.mode, cluster._master_dm_fn)
+        cluster.config = cluster.ClusterConfig(
+            role=cluster.ClusterRole.SLAVE,
+            master_node_id=MASTER_ID,
+            master_private_key_b64=base64.b64encode(PKC_PRIVATE).decode(),
+        )
+        cluster.mode = cluster.ClusterMode.STANDALONE_ACTIVE
+        cluster._seen_master_dms.clear()
+        self.answered = []
+        cluster._master_dm_fn = lambda from_id, text: self.answered.append((from_id, text))
+        patcher = mock.patch.object(
+            cluster, "_get_node_public_key",
+            side_effect=lambda node: base64.b64encode(PKC_PUBLIC).decode() if node == PKC_FROM else None,
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def tearDown(self):
+        cluster.config, cluster.mode, cluster._master_dm_fn = self._saved
+        cluster._seen_master_dms.clear()
+
+    def _envelope(self, to=MASTER_ID, from_node=PKC_FROM, packet_id=PKC_PACKET_ID,
+                  payload=PKC_PAYLOAD, gateway="!000000aa"):
+        from meshtastic.protobuf import mqtt_pb2
+
+        env = mqtt_pb2.ServiceEnvelope()
+        env.channel_id = "PKI"
+        env.gateway_id = gateway
+        setattr(env.packet, "from", from_node)
+        env.packet.to = to
+        env.packet.id = packet_id
+        env.packet.encrypted = payload
+        env.packet.pki_encrypted = True
+        return env.SerializeToString()
+
+    def test_dm_to_master_is_answered_once(self):
+        topic = "msh/EU_868/2/e/PKI/!000000aa"
+        self.assertTrue(cluster.handle_mqtt_message(topic, self._envelope()))
+        self.assertEqual(self.answered, [(PKC_FROM, "test")])
+        # Dasselbe Paket von einem zweiten Gateway
+        self.assertFalse(cluster.handle_mqtt_message(topic, self._envelope(gateway="!000000bb")))
+        self.assertEqual(len(self.answered), 1)
+
+    def test_other_packets_are_ignored(self):
+        cases = {
+            "an einen anderen Node": self._envelope(to=MASTER_ID + 1),
+            "unbekannter Absender": self._envelope(from_node=PKC_FROM + 5),
+            "nicht entschlüsselbar": self._envelope(packet_id=PKC_PACKET_ID + 1),
+            "kein Protobuf": b"\xff\xff\xff",
+        }
+        for name, payload in cases.items():
+            with self.subTest(name):
+                self.assertFalse(cluster.handle_mqtt_message("t", payload))
+        self.assertEqual(self.answered, [])
+
+    def test_only_a_slave_in_standalone_mode_with_key_takes_over(self):
+        cluster.mode = cluster.ClusterMode.NORMAL
+        self.assertFalse(cluster.handle_mqtt_message("t", self._envelope()))
+        cluster.mode = cluster.ClusterMode.STANDALONE_ACTIVE
+        cluster.config.role = cluster.ClusterRole.MASTER
+        self.assertFalse(cluster.handle_mqtt_message("t", self._envelope()))
+        cluster.config.role = cluster.ClusterRole.SLAVE
+        cluster.config.master_private_key_b64 = ""
+        self.assertFalse(cluster.handle_mqtt_message("t", self._envelope()))
+        self.assertEqual(self.answered, [])
+
+    def test_listener_passes_every_message_to_the_hook(self):
+        from modules import mqtt_listener
+
+        seen = []
+        hook = lambda topic, payload: seen.append((topic, payload))
+        boom = mock.Mock(side_effect=RuntimeError("kaputt"))
+        with mock.patch.object(mqtt_listener, "message_hooks", [boom, hook]):
+            listener = mqtt_listener.MqttTracerouteListener.__new__(mqtt_listener.MqttTracerouteListener)
+            listener.stats = {"messages": 0, "last_message_ts": 0}
+            with mock.patch.object(mqtt_listener, "decode_traceroute_envelope", return_value=None), \
+                 mock.patch.object(mqtt_listener.MqttTracerouteListener, "channel_keys", return_value=[]):
+                listener.handle_message("msh/x/2/e/PKI/!aa", b"abc")
+        self.assertEqual(seen, [("msh/x/2/e/PKI/!aa", b"abc")])   # trotz Fehler im ersten Hook
+        boom.assert_called_once()
+
+
+class MasterKeyTransferTests(unittest.TestCase):
+    def setUp(self):
+        self._saved = (cluster.config, cluster.mode)
+
+    def tearDown(self):
+        cluster.config, cluster.mode = self._saved
+
+    def test_master_reads_its_key_from_the_radio(self):
+        import base64
+
+        iface = _iface()
+        iface.localNode.localConfig.security.private_key = PKC_PRIVATE
+        cluster.config = cluster.ClusterConfig(role=cluster.ClusterRole.MASTER)
+        with mock.patch.dict(sys.modules, {"modules.system": _fake_system(iface)}):
+            self.assertEqual(base64.b64decode(cluster.own_private_key_b64()), PKC_PRIVATE)
+            # Die Umgebungsvariable hat Vorrang
+            cluster.config.master_private_key_b64 = "QUJD"
+            self.assertEqual(cluster.own_private_key_b64(), "QUJD")
+        cluster.config.master_private_key_b64 = ""
+        with mock.patch.dict(sys.modules, {"modules.system": _fake_system(None)}):
+            self.assertEqual(cluster.own_private_key_b64(), "")
+
+    def test_key_document_carries_the_master_id(self):
+        couch = mock.Mock()
+        couch.put.return_value = True
+        with mock.patch.object(cs, "_get_client", return_value=couch):
+            self.assertTrue(cs.store_master_key_for_slave("!aabbccdd", "QUJD", MASTER_ID))
+        db, doc_id, doc = couch.put.call_args[0]
+        self.assertEqual((db, doc_id), ("hessenbot_keys", "masterkey_!aabbccdd"))
+        self.assertEqual(doc["target_slave"], "!aabbccdd")
+        self.assertEqual(doc["master_node_id"], MASTER_ID)
+
+    def test_slave_takes_key_and_master_id_from_its_couchdb(self):
+        import base64
+
+        key_b64 = base64.b64encode(PKC_PRIVATE).decode()
+        cluster.config = cluster.ClusterConfig(role=cluster.ClusterRole.SLAVE)
+        doc = {"key_b64": key_b64, "master_node_id": MASTER_ID}
+        with mock.patch.dict(sys.modules, {"modules.system": _fake_system(_iface())}), \
+             mock.patch("modules.cluster_store.fetch_master_key_doc", return_value=None) as fetch:
+            self.assertFalse(cluster.refresh_master_key())          # noch nicht repliziert
+            fetch.assert_called_once_with("!aabbccdd")
+            fetch.return_value = doc
+            self.assertTrue(cluster.refresh_master_key())
+            self.assertEqual(cluster.config.master_private_key, PKC_PRIVATE)
+            self.assertEqual(cluster.config.master_node_id, MASTER_ID)
+            fetch.reset_mock()
+            self.assertTrue(cluster.refresh_master_key())           # fragt nicht erneut
+            fetch.assert_not_called()
+
+    def test_environment_values_are_not_overwritten(self):
+        cluster.config = cluster.ClusterConfig(
+            role=cluster.ClusterRole.SLAVE, master_node_id=77, master_private_key_b64="",
+        )
+        doc = {"key_b64": "QUJD", "master_node_id": MASTER_ID}
+        with mock.patch.dict(sys.modules, {"modules.system": _fake_system(_iface())}), \
+             mock.patch("modules.cluster_store.fetch_master_key_doc", return_value=doc):
+            cluster.refresh_master_key()
+        self.assertEqual(cluster.config.master_node_id, 77)
+        self.assertEqual(cluster.config.master_private_key_b64, "QUJD")
+
+    def test_takeover_status_names_what_is_missing(self):
+        cluster.config = cluster.ClusterConfig(role=cluster.ClusterRole.SLAVE)
+        listener = types.ModuleType("modules.mqtt_listener")
+        listener.status = lambda: {"enabled": False}
+        with mock.patch.dict(sys.modules, {"modules.mqtt_listener": listener}):
+            ready, missing = cluster.interception_status()
+            self.assertFalse(ready)
+            self.assertEqual(len(missing), 3)
+            cluster.config.master_node_id = MASTER_ID
+            cluster.config.master_private_key_b64 = "QUJD"
+            listener.status = lambda: {"enabled": True, "connected": True}
+            self.assertEqual(cluster.interception_status(), (True, []))
+
+
 class _RecordingCouch:
     def __init__(self, reject=()):
         self.docs = {}
@@ -329,7 +526,7 @@ class _RecordingCouch:
         self.ensured.append(name)
 
     def all_docs(self, db):
-        return [{"_id": doc_id} for doc_id in self.docs]
+        return [dict(doc, _id=doc_id) for doc_id, doc in self.docs.items()]
 
     def delete(self, db, doc_id):
         return self.docs.pop(doc_id, None) is not None
@@ -355,8 +552,9 @@ class ReplicationSetupTests(unittest.TestCase):
             cs.setup_slave_replication(
                 "http://10.8.0.2:5984/", "admin", "sl@ve/pw", "!aabbccdd"
             )
-        # 5 Datenbanken in beide Richtungen + Keys nur Master → Slave
-        self.assertEqual(len(couch.docs), 11)
+        # 10 Datenbanken in beide Richtungen + Keys nur Master → Slave
+        self.assertEqual(len(couch.docs), 21)
+        self.assertEqual(len(cs._REPLICATED_DBS), 10)
         push = couch.docs["push_aabbccdd_hessenbot_bbs_dm"]
         pull = couch.docs["pull_aabbccdd_hessenbot_bbs_dm"]
         local = {
@@ -399,10 +597,28 @@ class ReplicationSetupTests(unittest.TestCase):
             cs.setup_slave_replication("http://10.8.0.2:5984", "admin", "pw", "!aabbccdd")
             cs.setup_slave_replication("http://10.8.0.3:5984", "admin", "pw", "!11223344")
             couch.docs["_design/_replicator"] = {}
-            self.assertEqual(cs.remove_slave_replication("!aabbccdd"), 11)
-        self.assertEqual(len(couch.docs), 12)
+            self.assertEqual(cs.remove_slave_replication("!aabbccdd"), 21)
+        self.assertEqual(len(couch.docs), 22)
         self.assertFalse([d for d in couch.docs if "aabbccdd" in d])
         self.assertIn("_design/_replicator", couch.docs)
+
+    def test_new_databases_get_replication_for_existing_slaves(self):
+        # Stand vor dem Update: ein Slave mit Replikation für fünf Datenbanken
+        couch = _RecordingCouch()
+        old = cs._REPLICATED_DBS[:5]
+        with mock.patch.object(cs, "_get_client", return_value=couch):
+            cs.setup_slave_replication("http://10.8.0.2:5984", "admin", "sl@ve", "!aabbccdd", old)
+            self.assertEqual(len(couch.docs), 11)
+            self.assertEqual(cs.ensure_replication_complete(), 10)
+            self.assertEqual(cs.ensure_replication_complete(), 0)     # nichts doppelt
+        self.assertEqual(len(couch.docs), 21)
+        push = couch.docs["push_aabbccdd_hessenbot_polls"]
+        pull = couch.docs["pull_aabbccdd_hessenbot_polls"]
+        self.assertEqual(push["source"]["url"], "http://127.0.0.1:5984/hessenbot_polls")
+        self.assertEqual(push["target"]["url"], "http://10.8.0.2:5984/hessenbot_polls")
+        self.assertEqual(push["target"]["auth"]["basic"]["password"], "sl@ve")
+        self.assertEqual(pull["source"], push["target"])
+        self.assertEqual(pull["target"], push["source"])
 
     def test_init_creates_system_databases(self):
         couch = _RecordingCouch()
