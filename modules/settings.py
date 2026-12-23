@@ -336,6 +336,9 @@ def read_warning_settings(cfg) -> dict:
         return (cfg.get(section, key, fallback=default) or '').strip()
 
     test_channel = _text('warnings', 'testChannel')
+    # Eigener Ingest-Listener nur, wenn ein Port eingetragen ist. Ohne Port läuft
+    # der Ingest über das Webportal ([webAdmin] port).
+    own_port = _text('warnIngest', 'port')
     return {
         'warn_enabled': cfg.getboolean('warnings', 'enabled', fallback=False),
         'warn_db_path': _text('warnings', 'db', 'data/warnings.db') or 'data/warnings.db',
@@ -367,7 +370,9 @@ def read_warning_settings(cfg) -> dict:
         'warn_retain_function_test_days': _int('warnings', 'retainFunctionTestDays', 2, 1, 3650),
         'warn_ingest_enabled': cfg.getboolean('warnIngest', 'enabled', fallback=True),
         'warn_host': _text('warnIngest', 'host', '127.0.0.1') or '127.0.0.1',
-        'warn_port': _int('warnIngest', 'port', 8443, 1, 65535),
+        'warn_via_portal': cfg.getboolean('warnIngest', 'portal', fallback=True),
+        'warn_own_listener': own_port.isdigit() and int(own_port) > 0,
+        'warn_port': min(int(own_port), 65535) if own_port.isdigit() and int(own_port) > 0 else 8443,
         'warn_tls_cert': _text('warnIngest', 'tlsCert'),
         'warn_tls_key': _text('warnIngest', 'tlsKey'),
         'warn_allow_insecure_http': cfg.getboolean('warnIngest', 'allowInsecureHttp', fallback=False),

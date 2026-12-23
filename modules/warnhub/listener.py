@@ -1,10 +1,14 @@
-"""Eigener HTTP(S)-Listener für den Ingest, getrennt vom Webportal.
+"""HTTP-Seite des Ingest: die vier Pfade der API v1.
 
-Das Gateway baut die Verbindung auf, der Bot nimmt sie an. Der Listener hat nur
-die vier Pfade der API v1 und keine Oberfläche. Über ein anderes Gerät ist er
-nur mit TLS erreichbar; ohne TLS bindet er ausschließlich an Loopback, außer
-der Betreiber erlaubt es ausdrücklich (allowInsecureHttp, für Docker-Bridge oder
-einen gesicherten Tunnel).
+Das Gateway baut die Verbindung auf, der Bot nimmt sie an. Es gibt zwei Wege,
+beide mit denselben Pfaden und demselben Verhalten:
+
+- über das Webportal (Standard): kein zweiter Port, siehe mount_on_portal()
+- über einen eigenen Listener (nur wenn [warnIngest] port gesetzt ist): eigener
+  Port mit eigener Bind-Adresse und eigenem TLS, ohne Oberfläche. Über ein
+  anderes Gerät ist er nur mit TLS erreichbar; ohne TLS bindet er ausschließlich
+  an Loopback, außer der Betreiber erlaubt es ausdrücklich (allowInsecureHttp,
+  für Docker-Bridge oder einen gesicherten Tunnel).
 """
 
 from __future__ import annotations
@@ -25,6 +29,10 @@ STATUS_PATH = "/api/v1/warnings/receivers/status"
 HEALTH_PATH = "/api/v1/warnings/health"
 ACTIVE_PATH = "/api/v1/warnings/active"
 
+# Namen der Routen; am Webportal sind die beiden POST-Routen vom CSRF-Schutz der
+# Sitzungen ausgenommen (admin_web_auth.CSRF_EXEMPT_ENDPOINTS).
+PORTAL_ENDPOINTS = ("warn_ingest", "warn_receiver_status", "warn_health", "warn_active")
+
 
 def is_loopback(host: str) -> bool:
     if host in ("localhost",):
@@ -35,11 +43,31 @@ def is_loopback(host: str) -> bool:
         return False
 
 
-def create_app(service: IngestService, active_provider=None):
-    from flask import Flask, Response, jsonify, request
+class Unavailable(Exception):
+    """Der Ingest wird an dieser Stelle gerade nicht angeboten."""
 
-    app = Flask("warnhub_ingest")
-    limit = service.config.max_request_bytes
+    def __init__(self, status: int, error: str) -> None:
+        super().__init__(error)
+        self.status = status
+        self.error = error
+
+
+def register_routes(app, resolve, client_ip=None) -> None:
+    """Die vier Pfade der API v1 an einer Flask-App anmelden.
+
+    resolve() liefert (IngestService, active_provider) oder wirft Unavailable.
+    client_ip() liefert die Adresse des Absenders (hinter einem Proxy die echte).
+    Dieselbe Funktion bedient den eigenen Listener und das Webportal, damit beide
+    Wege sich gleich verhalten.
+    """
+    from flask import jsonify, request
+    from werkzeug.exceptions import HTTPException
+
+    def _remote() -> str:
+        try:
+            return (client_ip() if client_ip else request.remote_addr) or ""
+        except Exception:
+            return request.remote_addr or ""
 
     def _token() -> Optional[str]:
         header = request.headers.get("Authorization", "")
@@ -47,7 +75,7 @@ def create_app(service: IngestService, active_provider=None):
             return header[7:].strip() or None
         return None
 
-    def _body() -> bytes:
+    def _body(limit: int) -> bytes:
         # Höchstens ein Byte über dem Limit lesen: reicht, um "zu groß" zu erkennen.
         declared = request.content_length
         if declared is not None and declared > limit:
@@ -71,29 +99,73 @@ def create_app(service: IngestService, active_provider=None):
         response.headers["Cache-Control"] = "no-store"
         return response
 
-    @app.post(INGEST_PATH)
-    def ingest():
-        return _reply(service.ingest(_token(), _body(), request.remote_addr or ""))
+    def _guarded(handler):
+        def view():
+            try:
+                service, active_provider = resolve()
+            except Unavailable as off:
+                return _reply((off.status, {"error": off.error}, {}))
+            try:
+                return _reply(handler(service, active_provider))
+            except HTTPException:
+                raise
+            except Exception as error:
+                # 5xx: das Gateway wiederholt mit Backoff und verliert nichts.
+                logger.exception("warnhub: Ingest-Fehler: %s", error)
+                return _reply((503, {"error": "temporary failure"}, {"Retry-After": "5"}))
+        return view
 
-    @app.post(STATUS_PATH)
-    def receiver_status():
-        return _reply(service.receiver_status(_token(), _body(), request.remote_addr or ""))
+    def ingest(service, _active):
+        return service.ingest(_token(), _body(service.config.max_request_bytes), _remote())
 
-    @app.get(HEALTH_PATH)
-    def health():
-        return _reply(service.health(_token(), request.remote_addr or ""))
+    def receiver_status(service, _active):
+        return service.receiver_status(_token(), _body(service.config.max_request_bytes), _remote())
 
-    @app.get(ACTIVE_PATH)
-    def active():
-        status, body, headers = service.health(_token(), request.remote_addr or "")
+    def health(service, _active):
+        return service.health(_token(), _remote())
+
+    def active(service, active_provider):
+        status, body, headers = service.health(_token(), _remote())
         if status != 200:
-            return _reply((status, body, headers))
+            return status, body, headers
         try:
             page = max(1, int(request.args.get("page", "1")))
         except ValueError:
             page = 1
         items = active_provider(page) if active_provider else {"items": [], "page": page, "pages": 1}
-        return _reply((200, items, {}))
+        return 200, items, {}
+
+    app.add_url_rule(INGEST_PATH, PORTAL_ENDPOINTS[0], _guarded(ingest), methods=["POST"])
+    app.add_url_rule(STATUS_PATH, PORTAL_ENDPOINTS[1], _guarded(receiver_status), methods=["POST"])
+    app.add_url_rule(HEALTH_PATH, PORTAL_ENDPOINTS[2], _guarded(health), methods=["GET"])
+    app.add_url_rule(ACTIVE_PATH, PORTAL_ENDPOINTS[3], _guarded(active), methods=["GET"])
+
+
+def mount_on_portal(app, client_ip=None) -> None:
+    """Ingest über das Webportal anbieten (derselbe Port wie Portal und ACP).
+
+    Die Pfade sind immer angemeldet. Ob sie etwas annehmen, entscheidet sich je
+    Anfrage: Der Warnspeicher muss laufen und [warnIngest] enabled und portal
+    müssen an sein. Sonst 404 – ein Gateway behält seine Ereignisse und versucht
+    es weiter.
+    """
+    def resolve():
+        from . import hub as hub_module
+
+        hub = hub_module.get_hub()
+        if hub is None or not hub.config.ingest_enabled or not hub.config.via_portal:
+            raise Unavailable(404, "warning ingest is not enabled on this port")
+        return hub.ingest, hub.active_page
+
+    register_routes(app, resolve, client_ip=client_ip)
+
+
+def create_app(service: IngestService, active_provider=None):
+    """App des eigenen Listeners: nur die vier Pfade, keine Oberfläche."""
+    from flask import Flask, Response
+
+    app = Flask("warnhub_ingest")
+    register_routes(app, lambda: (service, active_provider))
 
     @app.errorhandler(404)
     def not_found(_error):
@@ -125,6 +197,10 @@ class IngestListener:
         self._server = None
         self._thread: Optional[threading.Thread] = None
         self.error = ""
+
+    @property
+    def running(self) -> bool:
+        return self._server is not None
 
     @property
     def url(self) -> str:

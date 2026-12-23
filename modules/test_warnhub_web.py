@@ -535,7 +535,7 @@ class BridgeStartTests(unittest.TestCase):
                 try:
                     self.assertIs(hub, warn_bridge.get_hub())
                     self.assertEqual((hub.config.mode, hub.config.max_bytes, hub.config.channels), ("manual", 200, [2]))
-                    self.assertIsNone(hub.listener._server)                 # [warnIngest] enabled = False
+                    self.assertIsNone(hub.listener._server)                 # kein eigener Port eingetragen
                     self.assertEqual(globalalert.item_observers, [warn_bridge._observe_online])
                     self.assertIs(warn_bridge.start(), hub)                 # zweiter Aufruf: dieselbe Instanz
                 finally:
@@ -548,7 +548,7 @@ class BridgeStartTests(unittest.TestCase):
                 self.assertIsNone(warn_bridge.start())
             self.assertIn("nicht gestartet", logged.call_args[0][0])
             # Ingest-Bind auf eine Adresse, die es auf dem Gerät nicht gibt: Hub bleibt, Bot auch
-            bad_bind = dict(values, warn_ingest_enabled=True, warn_host="192.0.2.1",
+            bad_bind = dict(values, warn_ingest_enabled=True, warn_own_listener=True, warn_host="192.0.2.1",
                             warn_allow_insecure_http=True, warn_port=0)
             with mock.patch.multiple(st, create=True, maxBuffer=200, **bad_bind), \
                     mock.patch.object(globalalert, "item_observers", []), \
@@ -805,6 +805,116 @@ class BridgeTests(HubCase):
             globalalert._gemeinden_failed_at -= globalalert._GEMEINDEN_RETRY_SEC + 1
             globalalert._load_gemeinden_points()
             self.assertEqual(get.call_count, 2)                              # danach wird wieder versucht
+
+
+class PortalIngestTests(AcpTests):
+    """Der Ingest über das Webportal: dieselben Pfade am Port von Portal und ACP."""
+
+    def setUp(self):
+        super().setUp()
+        self.gateway = self.app.test_client()          # ein Gateway hat keine Sitzung
+        self.auth = {"Authorization": f"Bearer {self.tokens['gw-a']}"}
+
+    def test_gateway_delivers_through_the_portal_port(self):
+        envelope = env(text=TEXT)
+        body = json.dumps(envelope, ensure_ascii=False).encode("utf-8")
+        self.assertEqual(self.gateway.post(INGEST, data=body).status_code, 401)
+        self.assertEqual(self.gateway.post(INGEST, data=body, headers={"Authorization": "Bearer falsch"}).status_code, 401)
+        response = self.gateway.post(INGEST, data=body, headers=self.auth)
+        self.assertEqual((response.status_code, response.get_json()["event_id"]), (201, envelope["event_id"]))
+        self.assertEqual(response.headers["Cache-Control"], "no-store")
+        self.assertEqual(self.gateway.post(INGEST, data=body, headers=self.auth).status_code, 200)       # Dublette
+        self.assertEqual(self.gateway.post(INGEST, data=b"{nicht json", headers=self.auth).status_code, 400)
+        too_big = b"x" * (self.hub.config.max_request_bytes + 1)
+        self.assertEqual(self.gateway.post(INGEST, data=too_big, headers=self.auth).status_code, 413)
+        self.assertEqual(self.gateway.get(INGEST, headers=self.auth).status_code, 405)
+        health = self.gateway.get(HEALTH, headers=self.auth)
+        self.assertEqual((health.status_code, health.get_json()), (200, {"status": "ok", "api": "v1"}))
+        self.assertEqual(self.gateway.get(HEALTH).status_code, 401)
+        self.assertEqual(self.gateway.get(ACTIVE, headers=self.auth).status_code, 200)
+        self.assertEqual(self.gateway.post(STATUS, data=b"{}", headers=self.auth).status_code, 422)
+        self.hub.tick()
+        self.assertEqual(self.hub.store.one("SELECT COUNT(*) AS n FROM events")["n"], 1)
+        # Der Token eines Gateways öffnet nichts anderes am Portal
+        self.assertIn(self.gateway.get("/warnungen", headers=self.auth).status_code, (301, 302))
+        self.assertEqual(self.gateway.get("/api/v1/whoami", headers=self.auth).status_code, 503)        # Service-API aus
+
+    def test_token_of_one_gateway_cannot_deliver_for_another(self):
+        body = json.dumps(env(text=TEXT, gateway="gw-b"), ensure_ascii=False).encode("utf-8")
+        self.assertEqual(self.gateway.post(INGEST, data=body, headers=self.auth).status_code, 403)
+
+    def test_a_logged_in_browser_session_does_not_get_in_the_way(self):
+        """Die POST-Pfade sind vom CSRF-Schutz der Sitzungen ausgenommen; es zählt allein der Token."""
+        body = json.dumps(env(text=TEXT), ensure_ascii=False).encode("utf-8")
+        self.assertEqual(self.client.post(INGEST, data=body, headers=self.auth).status_code, 201)
+        self.assertEqual(self.client.post(INGEST, data=body).status_code, 401)                           # Sitzung ersetzt den Token nicht
+
+    def test_not_offered_without_warn_store_or_when_switched_off(self):
+        body = json.dumps(env(text=TEXT), ensure_ascii=False).encode("utf-8")
+        for switch in ("via_portal", "ingest_enabled"):
+            setattr(self.hub.config, switch, False)
+            response = self.gateway.post(INGEST, data=body, headers=self.auth)
+            self.assertEqual(response.status_code, 404, switch)
+            self.assertIn("not enabled", response.get_json()["error"])
+            self.assertEqual(self.gateway.get(HEALTH, headers=self.auth).status_code, 404, switch)
+            setattr(self.hub.config, switch, True)
+        hub_module.set_hub(None)                                                                          # [warnings] aus
+        self.assertEqual(self.gateway.post(INGEST, data=body, headers=self.auth).status_code, 404)
+        hub_module.set_hub(self.hub)
+        self.assertEqual(self.gateway.post(INGEST, data=body, headers=self.auth).status_code, 201)
+
+    def test_an_internal_error_asks_the_gateway_to_retry(self):
+        body = json.dumps(env(text=TEXT), ensure_ascii=False).encode("utf-8")
+        with mock.patch.object(self.hub.ingest, "ingest", side_effect=RuntimeError("kaputt")), \
+                self.assertLogs("warnhub", level="ERROR"):
+            response = self.gateway.post(INGEST, data=body, headers=self.auth)
+        self.assertEqual((response.status_code, response.headers["Retry-After"]), (503, "5"))
+
+    def test_overview_names_the_address_for_the_gateway(self):
+        html = self.client.get("/warnungen").get_data(as_text=True)
+        self.assertIn("über das Webportal: <code>http://localhost</code>", html)
+        self.assertNotIn("host.docker.internal", html)                      # ohne Port in der Adresse kein Hinweis
+        self.assertNotIn("eigener Listener", html)
+        info = warn_admin._ingest_info(self.hub, "http://192.168.1.50:5000")
+        self.assertIn("<code>http://192.168.1.50:5000</code>", info)
+        self.assertIn("<code>http://host.docker.internal:5000</code>", info)
+        self.assertNotIn("host.docker.internal", warn_admin._ingest_info(self.hub, "https://bot.example:8443"))
+        self.hub.config.own_listener = True                                 # Port gesetzt, Start misslungen
+        self.assertIn("eigener Listener: nicht gestartet", self.client.get("/warnungen").get_data(as_text=True))
+        self.hub.config.own_listener = False
+        self.hub.config.via_portal = False
+        self.assertIn("nirgends erreichbar", self.client.get("/warnungen").get_data(as_text=True))
+        self.hub.config.ingest_enabled = False
+        self.assertIn("[warnIngest] enabled = False", self.client.get("/warnungen").get_data(as_text=True))
+
+    def test_own_listener_only_with_a_port_in_the_configuration(self):
+        from modules.settings import read_warning_settings
+
+        def read(text):
+            parser = configparser.ConfigParser(interpolation=None)
+            parser.read_string(text)
+            values = read_warning_settings(parser)
+            return values["warn_ingest_enabled"], values["warn_via_portal"], values["warn_own_listener"], values["warn_port"]
+
+        self.assertEqual(read("[warnings]\nenabled = True\n"), (True, True, False, 8443))             # Abschnitt fehlt
+        self.assertEqual(read("[warnIngest]\nport =\n"), (True, True, False, 8443))
+        self.assertEqual(read("[warnIngest]\nport = 0\n"), (True, True, False, 8443))
+        self.assertEqual(read("[warnIngest]\nport = 8443\n"), (True, True, True, 8443))               # wie bisher
+        self.assertEqual(read("[warnIngest]\nportal = False\nport = 9443\n"), (True, False, True, 9443))
+        self.assertEqual(read("[warnIngest]\nenabled = False\n"), (False, True, False, 8443))
+
+        class Settings:
+            warn_enabled, warn_db_path, warn_port, warn_own_listener = True, ":memory:", 0, False
+
+        self.addCleanup(hub_module.set_hub, self.hub)
+        for own, ingest, expected in ((False, True, False), (True, False, False), (True, True, True)):
+            hub_module.set_hub(None)
+            Settings.warn_own_listener, Settings.warn_ingest_enabled = own, ingest
+            hub = hub_module.start_from_settings(Settings)
+            try:
+                self.assertEqual(hub.listener.running, expected, (own, ingest))
+            finally:
+                hub.stop()
 
 
 if __name__ == "__main__":

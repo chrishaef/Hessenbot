@@ -40,7 +40,10 @@ class HubConfig:
     enabled: bool = False
     db_path: str = "data/warnings.db"
 
-    # --- Ingest-Listener (eigener Port, getrennt vom Webportal) ---
+    # --- Ingest ---
+    ingest_enabled: bool = True      # False: keine Annahme, weder über das Portal noch am eigenen Port
+    via_portal: bool = True          # Annahme über das Webportal (dessen Port)
+    own_listener: bool = False       # zusätzlich ein eigener Listener an host:port
     host: str = "127.0.0.1"
     port: int = 8443
     tls_cert: str = ""

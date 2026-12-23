@@ -2189,6 +2189,18 @@ def create_app(
     def _service_api_client_ip() -> str:
         return _client_ip()
 
+    # Ingest der Warn-Gateways (DAB+) über das Portal: gleiche Pfade wie am eigenen
+    # Listener, Token je Gateway (ACP → Warnungen). Nimmt nur an, wenn der
+    # Warnspeicher läuft und [warnIngest] portal an ist.
+    try:
+        from modules.warnhub.listener import mount_on_portal
+
+        mount_on_portal(app, client_ip=_client_ip)
+    except Exception as error:  # z. B. jsonschema fehlt: das Portal läuft ohne Ingest
+        from modules.log import logger
+
+        logger.warning(f"Web admin: Warn-Ingest nicht am Portal verfügbar: {error}")
+
     def _service_api_authorize():
         """Returns (service_api_module, None) or (None, (response, status, error_code))."""
         from modules import service_api as sapi
@@ -2506,6 +2518,12 @@ def create_app(
 
 <p class="small text-muted">Sicherheit: Token geheim halten, Web-UI nur im LAN/VPN oder hinter Reverse-Proxy,
   starken Admin-Login nutzen. Kein Delivery-Status-Endpunkt in v1 (ACK-Statistik bleibt bot-seitig).</p>
+
+<h3 class="h6 mt-3">Warn-Gateways (DAB+): /api/v1/warnings/…</h3>
+<p class="small">Am selben Port liefern die Warn-Gateways ab. Sie nutzen nicht den Key von dieser Seite:
+  Jedes Gateway bekommt einen eigenen Token unter <a href="/warnungen">Warnungen</a>, und der gilt nur für
+  diese Pfade. Der Schalter „Service-API“ oben wirkt auf sie nicht; zuständig sind
+  <code>[warnings]</code> und <code>[warnIngest]</code>.</p>
 
 <h2 class="h5 section-title mt-4">Request-Log</h2>
 <p class="small text-muted">Laufzeit-Puffer (max. 200) und Anhang in <code>logs/service_api.log</code>.
@@ -4567,6 +4585,7 @@ def create_app(
             notice=notice,
             channels=warn_bridge.channel_list(hub.config.interface),
             hints=warn_bridge.acp_hints(),
+            portal_url=request.host_url.rstrip("/"),
         )
         return _render_admin_template(
             "{{ body }}", title="Warnungen", active_tab="warnings", body=Markup(body),

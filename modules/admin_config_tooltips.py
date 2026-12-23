@@ -338,9 +338,10 @@ BEHAVIOR: Dict[TooltipKey, str] = {
     ("warnings", "retainIrrelevantDays"): "Tage, die Warnungen außerhalb der Zielregion aufbewahrt werden.",
     ("warnings", "retainFunctionTestDays"): "Tage, die ASA-Funktionstests aufbewahrt werden.",
     # ── warnIngest ──
-    ("warnIngest", "enabled"): "True: eigener Listener für die Gateways. False: kein Ingest, auch wenn der Warnspeicher an ist.",
-    ("warnIngest", "host"): "Adresse, an der der Ingest lauscht. 127.0.0.1 = nur dieses Gerät. Gateway im Docker auf demselben Gerät: Adresse der Docker-Bridge.",
-    ("warnIngest", "port"): "TCP-Port des Ingest-Listeners (Standard 8443).",
+    ("warnIngest", "enabled"): "True: Gateways können Meldungen abliefern. False: keine Annahme, auch wenn der Warnspeicher an ist.",
+    ("warnIngest", "portal"): "True: Annahme am Port des Webportals ([webAdmin] port) unter /api/v1/warnings/…; kein zweiter Port nötig. False: nur am eigenen Listener, zum Beispiel wenn das Portal aus dem Internet erreichbar ist.",
+    ("warnIngest", "host"): "Adresse des eigenen Listeners. 127.0.0.1 = nur dieses Gerät. Gateway im Docker auf demselben Gerät: Adresse der Docker-Bridge. Wirkt nur mit gesetztem Port.",
+    ("warnIngest", "port"): "Leer = kein eigener Listener, der Ingest läuft über das Webportal. Mit Port (üblich 8443) lauscht zusätzlich ein eigener Listener, etwa für TLS direkt am Bot.",
     ("warnIngest", "tlsCert"): "PEM-Zertifikat für TLS. Pflicht, sobald ein anderes Gerät zugreift. Leer = kein TLS.",
     ("warnIngest", "tlsKey"): "PEM-Schlüssel zum Zertifikat. Nur lokal, nie ins Repo.",
     ("warnIngest", "allowInsecureHttp"): "True: ohne TLS an einer von außen erreichbaren Adresse lauschen. Nur für die Docker-Bridge oder einen gesicherten Tunnel.",
@@ -401,7 +402,7 @@ _SECTION_ENABLED: Dict[str, str] = {
     "meshStore": "Gemeinsame Mesh-Beobachtungs-/Telemetrie-Datenbank ein- oder ausschalten.",
     "mqttListener": "Eigenen lesenden MQTT-Zugang des Bots für Traceroutes im Lagebild ein- oder ausschalten.",
     "warnings": "Warnspeicher für DAB+- und Onlinewarnungen ein- oder ausschalten.",
-    "warnIngest": "Ingest-Listener für die Warn-Gateways ein- oder ausschalten.",
+    "warnIngest": "Annahme der Meldungen von den Warn-Gateways ein- oder ausschalten.",
     "antenna": "Antennenpflege (Befehl ant und Portalseite /antenne) ein- oder ausschalten.",
     "webAdmin": "Web-Admin-Oberfläche ein- oder ausschalten.",
 }
