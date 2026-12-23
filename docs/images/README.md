@@ -14,7 +14,6 @@ Pfad in der Doku: `docs/images/<dateiname>.png`. Empfohlene Breite: ca. **900–
 | `mein-blitzwatch.png` | Blitzwatch-Web (`/mein-blitzwatch`) |
 | `admin-uebersicht.png` | Admin Übersicht (Host/System) |
 | `admin-mesh-dm.png` | Admin Mesh-DM mit BBS-ACK |
-| `admin-node-settings.png` | Node Settings Übersicht |
 
 ## Mesh-Clients
 

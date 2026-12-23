@@ -54,9 +54,7 @@ Weitere Seiten: `/befehle`, `/nodedb`, `/impressum`, `/datenschutz`. Admin-Login
 
 ![Admin Übersicht — Verbindung, Host, System, Update](docs/images/admin-uebersicht.png)
 
-| Mesh-DM (BBS-ACK) | Node Settings |
-|:---:|:---:|
-| ![Mesh-DM mit Lesebestätigung](docs/images/admin-mesh-dm.png) | ![Node Settings Übersicht](docs/images/admin-node-settings.png) |
+![Mesh-DM mit Lesebestätigung](docs/images/admin-mesh-dm.png)
 
 #### Mesh: Befehle & Antworten
 

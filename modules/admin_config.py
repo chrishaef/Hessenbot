@@ -9,6 +9,7 @@ import re
 from configparser import ConfigParser
 from typing import Dict, List, Optional, Tuple
 
+from modules.admin_config_labels import DESCRIPTIONS, LABELS, SECTION_GROUPS, SECTION_INTROS
 from modules.admin_config_tooltips import field_tooltip
 
 SECTION_ORDER = [
@@ -42,10 +43,10 @@ SECTION_ORDER = [
 
 SECTION_TITLES = {
     "general": "Allgemein",
-    "interface": "Radio Interface 1",
+    "interface": "Funkgerät 1",
     "emergencyHandler": "Notfall-Handler",
-    "sentry": "Sentry / Nähe",
-    "bbs": "Bulletin Board",
+    "sentry": "Nähe & Höhe (Sentry)",
+    "bbs": "Bulletin Board (BBS)",
     "polls": "Umfragen",
     "location": "Standort & Warnungen",
     "checklist": "Checkliste",
@@ -60,11 +61,12 @@ SECTION_TITLES = {
     "smtp": "E-Mail",
     "messagingSettings": "Nachrichten",
     "dataPersistence": "Datenspeicher",
-    "meshStore": "Mesh-Store (Lagebild/Telemetrie)",
-    "lagebild": "Lagebild (Radar)",
-    "mqttListener": "MQTT-Mithörer (Lagebild)",
-    "warnings": "Warnspeicher (DAB+)",
-    "warnIngest": "Warn-Ingest (Listener für Gateways)",
+    "meshStore": "Mesh-Store",
+    "channelTest": "Channel-Test",
+    "lagebild": "Lagebild",
+    "mqttListener": "MQTT-Mithörer",
+    "warnings": "Warnspeicher",
+    "warnIngest": "Warn-Ingest",
     "antenna": "Antennenpflege",
     "webAdmin": "Web-Admin",
 }
@@ -136,6 +138,11 @@ FIELD_LABELS = {
 # Explicit <select> options for known enum-like config keys (value == label).
 SELECT_CHOICES: Dict[Tuple[str, str], Tuple[str, ...]] = {
     ("general", "sysloglevel"): ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"),
+    ("general", "sort_by"): ("relevancy", "popularity", "publishedAt"),
+    ("interface", "type"): ("serial", "tcp", "ble"),
+    ("interface2", "type"): ("serial", "tcp", "ble"),
+    ("lagebild", "access"): ("public", "users"),
+    ("lagebild", "viewCenter"): ("region", "bot"),
 }
 
 PASSWORD_KEYS = frozenset(
@@ -287,153 +294,288 @@ def section_title(section: str) -> str:
         return SECTION_TITLES[section]
     if section.startswith("interface"):
         n = section.replace("interface", "") or "1"
-        return f"Radio Interface {n}"
+        return f"Funkgerät {n}"
     return section
 
 
+def _label_section(section: str) -> str:
+    """interface3 … interface9 tragen dieselben Felder wie interface2."""
+    if section.startswith("interface") and section not in ("interface", "interface2"):
+        return "interface2"
+    return section
+
+
+def humanize_key(key: str) -> str:
+    """Notlösung für Schlüssel ohne hinterlegten Namen: aus camelCase/snake_case lesbare Wörter machen."""
+    words = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", key.replace("_", " ")).split()
+    text = " ".join(w if w.isupper() else w.lower() for w in words)
+    return text[:1].upper() + text[1:] if text else key
+
+
 def field_label(section: str, key: str) -> str:
-    if (section, key) in FIELD_LABELS:
-        return FIELD_LABELS[(section, key)]
+    """Lesbarer Name einer Einstellung (nie der rohe Schlüssel, wenn es sich vermeiden lässt)."""
+    section = _label_section(section)
     key_l = key.lower()
-    for (sec, opt), label in FIELD_LABELS.items():
-        if sec == section and opt.lower() == key_l:
-            return label
-    return key
+    for table in (FIELD_LABELS, LABELS):
+        if (section, key) in table:
+            return table[(section, key)]
+        for (sec, opt), label in table.items():
+            if sec == section and opt.lower() == key_l:
+                return label
+    return humanize_key(key)
 
 
-def _tooltip_attr(section: str, key: str) -> str:
-    tip = field_tooltip(section, key).strip()
-    if not tip:
-        return ""
-    return (
-        f' data-bs-toggle="tooltip" data-bs-placement="top" '
-        f'data-bs-title="{html.escape(tip, quote=True)}"'
-    )
+def field_description(section: str, key: str, *, is_bool: bool = False) -> str:
+    """Was die Einstellung bewirkt — Text, der auf der Seite direkt unter dem Namen steht."""
+    lookup = _label_section(section)
+    key_l = key.lower()
+    # DESCRIPTIONS vor dem Tooltip: field_tooltip liefert sonst immer einen Fallback-Text.
+    text = next((d for (sec, opt), d in DESCRIPTIONS.items() if sec == lookup and opt.lower() == key_l), "")
+    if not text:
+        text = field_tooltip(lookup, key).strip()
+    if is_bool and text:
+        # Die Beschreibungen stammen aus der Zeit der True/False-Auswahl; der Schalter kennt An und Aus.
+        text = re.sub(r"\bTrue\b", "An", text)
+        text = re.sub(r"\bFalse\b", "Aus", text)
+    return text
 
 
-SETTINGS_TOOLTIP_SCRIPT = """
+def grouped_sections(config) -> List[Tuple[str, List[str]]]:
+    """Abschnitte der Konfiguration in den Gruppen der Navigation; Unbekanntes unter „Weitere“."""
+    present = ordered_sections(config)
+    out: List[Tuple[str, List[str]]] = []
+    used: set = set()
+    for group, names in SECTION_GROUPS:
+        members = [n for n in names if n in present]
+        if members:
+            out.append((group, members))
+            used.update(members)
+    rest = [n for n in present if n not in used]
+    if rest:
+        out.append(("Weitere", rest))
+    return out
+
+
+_template_defaults_cache: Optional[Dict[Tuple[str, str], str]] = None
+
+
+def template_defaults() -> Dict[Tuple[str, str], str]:
+    """Auslieferungswerte aus config.template: (Abschnitt, schlüssel kleingeschrieben) → Wert."""
+    global _template_defaults_cache
+    if _template_defaults_cache is None:
+        parser = ConfigParser(interpolation=None)
+        parser.optionxform = str
+        try:
+            parser.read(_template_path(""), encoding="utf-8")
+        except Exception:
+            pass
+        _template_defaults_cache = {
+            (sec, key.lower()): (parser[sec][key] or "").strip() for sec in parser.sections() for key in parser[sec]
+        }
+    return _template_defaults_cache
+
+
+SETTINGS_PAGE_SCRIPT = """
 <script>
 (function () {
-  function initCfgTooltips() {
-    if (typeof bootstrap === 'undefined') return;
-    document.querySelectorAll('#admin-settings-form [data-bs-toggle="tooltip"]').forEach(function (el) {
-      var existing = bootstrap.Tooltip.getInstance(el);
-      if (existing) existing.dispose();
-      new bootstrap.Tooltip(el, {
-        delay: { show: 250, hide: 80 },
-        trigger: 'hover focus',
-        customClass: 'cfg-field-tooltip'
+  var form = document.getElementById('admin-settings-form');
+  if (!form) return;
+  var sections = [].slice.call(form.querySelectorAll('[data-cfg-section]'));
+  var links = [].slice.call(form.querySelectorAll('[data-cfg-nav]'));
+  var rows = [].slice.call(form.querySelectorAll('.cfg-row'));
+  var search = document.getElementById('cfgSearch');
+  var info = document.getElementById('cfgSearchInfo');
+  var changedInfo = document.getElementById('cfgChanged');
+  form.classList.add('cfg-page--js');
+
+  function controlOf(row) { return row.querySelector('input:not([type=hidden]), select, textarea'); }
+  function valueOf(el) { return el.type === 'checkbox' ? (el.checked ? 'True' : 'False') : el.value; }
+  rows.forEach(function (row) { var el = controlOf(row); if (el) row.dataset.initial = valueOf(el); });
+
+  function current() {
+    var id = (location.hash || '').replace('#cfg-', '');
+    return sections.some(function (s) { return s.dataset.cfgSection === id; }) ? id : sections[0].dataset.cfgSection;
+  }
+
+  function render() {
+    var q = (search && search.value || '').trim().toLowerCase();
+    var active = current();
+    var hits = 0;
+    sections.forEach(function (sec) {
+      var name = sec.dataset.cfgSection;
+      var count = 0;
+      [].forEach.call(sec.querySelectorAll('.cfg-row'), function (row) {
+        var match = !q || row.dataset.cfgSearch.indexOf(q) !== -1;
+        row.hidden = !match;
+        if (match) count++;
+      });
+      sec.hidden = q ? count === 0 : name !== active;
+      hits += q ? count : 0;
+      links.forEach(function (a) {
+        if (a.dataset.cfgNav !== name) return;
+        a.classList.toggle('acp-subnav__link--active', !q && name === active);
+        a.classList.toggle('acp-subnav__link--dim', !!q && count === 0);
+        var badge = a.querySelector('[data-cfg-count]');
+        if (badge) badge.textContent = q && count ? count : '';
+        if (!q && name === active) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
       });
     });
+    var nav = form.querySelector('.acp-subnav');
+    var on = nav && nav.querySelector('.acp-subnav__link--active');
+    if (on && nav.scrollWidth > nav.clientWidth) nav.scrollLeft = Math.max(0, on.offsetLeft - nav.offsetLeft - 24);
+    if (info) {
+      info.hidden = !q;
+      info.textContent = q ? (hits ? hits + ' Treffer für „' + search.value.trim() + '“' : 'Keine Einstellung passt zu „' + search.value.trim() + '“.') : '';
+    }
   }
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', initCfgTooltips);
-  } else {
-    initCfgTooltips();
+
+  function track() {
+    var n = 0;
+    rows.forEach(function (row) {
+      var el = controlOf(row);
+      if (!el) return;
+      var changed = valueOf(el) !== row.dataset.initial && !(el.type === 'password' && !el.value);
+      row.classList.toggle('cfg-row--changed', changed);
+      if (changed) n++;
+      var state = row.querySelector('[data-cfg-switch-label]');
+      if (state) state.textContent = el.checked ? 'An' : 'Aus';
+    });
+    if (changedInfo) changedInfo.textContent = n ? (n === 1 ? '1 Änderung noch nicht gespeichert' : n + ' Änderungen noch nicht gespeichert') : '';
   }
+
+  links.forEach(function (a) {
+    a.addEventListener('click', function () { if (search) search.value = ''; setTimeout(render, 0); });
+  });
+  window.addEventListener('hashchange', render);
+  if (search) search.addEventListener('input', render);
+  form.addEventListener('input', track);
+  form.addEventListener('change', track);
+  render();
+  track();
 })();
 </script>
 """
 
 
-def build_settings_form_html(config) -> str:
-    chunks: List[str] = [
-        '<p class="text-muted small">'
-        "Alle Werte aus <code>config.ini</code>. Viele Einstellungen gelten sofort nach Speichern; "
-        "Interface- oder Log-Level-Änderungen ggf. Bot neu starten. "
-        "Fahre mit der Maus über einen Feldnamen (ⓘ) für eine Kurzerklärung."
-        "</p>",
-        '<form method="post" id="admin-settings-form">',
-        '<div id="settingsAccordion" class="accordion">',
-    ]
-
-    for idx, section in enumerate(ordered_sections(config)):
-        sec_title = html.escape(section_title(section))
-        collapse_id = f"cfgSec{idx}"
-        btn_cls = "accordion-button" if idx == 0 else "accordion-button collapsed"
-        collapse_cls = "accordion-collapse collapse show" if idx == 0 else "accordion-collapse collapse"
-        chunks.append('<div class="accordion-item">')
-        chunks.append(
-            f'<h2 class="accordion-header">'
-            f'<button class="{btn_cls}" type="button" data-bs-toggle="collapse" '
-            f'data-bs-target="#{collapse_id}">{sec_title}</button></h2>'
+def _control_html(section: str, key: str, raw: str, fname: str, ident: str) -> Tuple[str, bool]:
+    """Eingabeelement einer Einstellung. Gibt (HTML, ist_schalter) zurück."""
+    name = html.escape(fname, quote=True)
+    if is_password_key(key):
+        return (
+            f'<input type="password" class="form-control form-control-sm" id="{ident}" '
+            f'name="{name}" autocomplete="new-password" placeholder="(leer = unverändert)">'
+        ), False
+    choices = field_select_choices(section, key)
+    if choices is not None:
+        options = list(choices)
+        current = (raw or "").strip()
+        if current and current.upper() not in {c.upper() for c in options}:
+            options = [current] + options
+        opts = "".join(
+            f'<option value="{html.escape(opt, quote=True)}"{" selected" if opt.upper() == current.upper() else ""}>'
+            f"{html.escape(opt)}</option>" for opt in options
         )
-        chunks.append(
-            f'<div id="{collapse_id}" class="{collapse_cls}" data-bs-parent="#settingsAccordion">'
-            f'<div class="accordion-body"><div class="row g-3">'
-        )
+        return f'<select class="form-select form-select-sm" id="{ident}" name="{name}">{opts}</select>', False
+    if is_bool_value(raw):
+        on = raw.strip().lower() in ("true", "yes")
+        # Ein nicht gesetzter Haken wird vom Browser nicht gesendet: Das versteckte Feld liefert dann "False".
+        return (
+            '<div class="form-check form-switch cfg-switch">'
+            f'<input type="hidden" name="{name}" value="False">'
+            f'<input class="form-check-input" type="checkbox" role="switch" id="{ident}" name="{name}" '
+            f'value="True"{" checked" if on else ""}>'
+            f'<span class="cfg-switch__state" data-cfg-switch-label>{"An" if on else "Aus"}</span></div>'
+        ), True
+    if len(raw) > 60 or "\n" in raw:
+        return (
+            f'<textarea class="form-control form-control-sm font-monospace" id="{ident}" '
+            f'name="{name}" rows="3">{html.escape(raw)}</textarea>'
+        ), False
+    return (
+        f'<input type="text" class="form-control form-control-sm" id="{ident}" '
+        f'name="{name}" value="{html.escape(raw)}">'
+    ), False
 
-        for key in config[section]:
-            if is_settings_skip_key(section, key):
-                continue
-            raw = config[section][key]
-            fname = field_name(section, key)
-            label = html.escape(field_label(section, key))
-            tip_attr = _tooltip_attr(section, key)
-            label_html = (
-                f'<label class="form-label small mb-1 cfg-field-label"{tip_attr}>'
-                f'<span class="cfg-field-label__text">{label}</span>'
-                f'<i class="bi bi-info-circle cfg-field-label__icon" aria-hidden="true"></i>'
-                f"</label>"
-            )
 
-            if is_password_key(key):
-                inp = (
-                    f'<input type="password" class="form-control form-control-sm" '
-                    f'name="{html.escape(fname)}" autocomplete="new-password" '
-                    f'placeholder="(leer = unverändert)">'
-                )
-            elif field_select_choices(section, key) is not None:
-                choices = list(field_select_choices(section, key) or ())
-                current = (raw or "").strip()
-                cur_up = current.upper()
-                known = {c.upper() for c in choices}
-                if current and cur_up not in known:
-                    choices = [current] + choices
-                opts: List[str] = []
-                for opt in choices:
-                    sel = " selected" if opt.upper() == cur_up else ""
-                    opts.append(
-                        f'<option value="{html.escape(opt, quote=True)}"{sel}>'
-                        f"{html.escape(opt)}</option>"
-                    )
-                inp = (
-                    f'<select class="form-select form-select-sm" name="{html.escape(fname)}">'
-                    f"{''.join(opts)}</select>"
-                )
-            elif is_bool_value(raw):
-                low = raw.strip().lower()
-                sel_true = "selected" if low in ("true", "yes") else ""
-                sel_false = "selected" if low in ("false", "no") else ""
-                inp = (
-                    f'<select class="form-select form-select-sm" name="{html.escape(fname)}">'
-                    f'<option value="True" {sel_true}>True</option>'
-                    f'<option value="False" {sel_false}>False</option>'
-                    f"</select>"
-                )
-            elif len(raw) > 80 or "\n" in raw:
-                inp = (
-                    f'<textarea class="form-control form-control-sm font-monospace" '
-                    f'name="{html.escape(fname)}" rows="3">{html.escape(raw)}</textarea>'
-                )
-            else:
-                inp = (
-                    f'<input type="text" class="form-control form-control-sm" '
-                    f'name="{html.escape(fname)}" value="{html.escape(raw)}">'
-                )
-
-            chunks.append(f'<div class="col-md-6 col-lg-4">{label_html}{inp}</div>')
-
-        chunks.append("</div></div></div>")
-
-    chunks.append("</div>")
-    chunks.append(
-        '<div class="mt-4">'
-        '<button type="submit" class="btn btn-success">Einstellungen speichern</button>'
-        "</div></form>"
+def _row_html(section: str, key: str, raw: str, index: int) -> str:
+    fname = field_name(section, key)
+    ident = f"cfg-f-{index}"
+    is_bool = not is_password_key(key) and field_select_choices(section, key) is None and is_bool_value(raw)
+    title = field_label(section, key)
+    description = field_description(section, key, is_bool=is_bool)
+    control, _ = _control_html(section, key, raw, fname, ident)
+    default = template_defaults().get((_label_section(section), key.lower()))
+    default_html = ""
+    if default is not None and not is_password_key(key) and default != (raw or "").strip():
+        shown = {"true": "An", "false": "Aus"}.get(default.lower(), default) if is_bool else default
+        shown = shown if len(shown) <= 40 else shown[:39] + "…"
+        default_html = f'<span class="cfg-row__default">Standard: {html.escape(shown) if shown else "leer"}</span>'
+    haystack = html.escape(f"{title} {description} {key} {section}".lower(), quote=True)
+    desc_html = f'<p class="cfg-row__desc">{html.escape(description)}</p>' if description else ""
+    return (
+        f'<div class="cfg-row" data-cfg-search="{haystack}">'
+        '<div class="cfg-row__text">'
+        f'<label class="cfg-row__title" for="{ident}">{html.escape(title)}</label>'
+        f"{desc_html}"
+        f'<div class="cfg-row__meta"><code class="cfg-row__key" title="Schlüssel in config.ini, Abschnitt '
+        f'[{html.escape(section, quote=True)}]">{html.escape(key)}</code>{default_html}</div>'
+        "</div>"
+        f'<div class="cfg-row__control">{control}</div>'
+        "</div>"
     )
-    chunks.append(SETTINGS_TOOLTIP_SCRIPT)
-    return "".join(chunks)
+
+
+def build_settings_form_html(config) -> str:
+    """Seite „Einstellungen“: links die Abschnitte, rechts je Einstellung Name, Erklärung und Eingabe."""
+    groups = grouped_sections(config)
+    nav: List[str] = [
+        '<nav class="acp-subnav" aria-label="Abschnitte der Einstellungen">',
+        '<div class="cfg-search"><input type="search" id="cfgSearch" class="form-control form-control-sm" '
+        'placeholder="Einstellung suchen …" aria-label="Einstellung suchen" autocomplete="off"></div>',
+    ]
+    body: List[str] = [
+        '<p class="cfg-page__lead">Gespeichert wird in <code>config.ini</code>. Die meisten Werte gelten sofort '
+        "nach dem Speichern; Änderungen am Funkgerät-Anschluss oder am Log-Level ggf. erst nach einem Neustart "
+        "des Bots.</p>",
+        '<p class="cfg-page__search-info" id="cfgSearchInfo" role="status" hidden></p>',
+    ]
+    index = 0
+    for group, sections in groups:
+        nav.append(f'<div class="acp-subnav__group">{html.escape(group)}</div>')
+        for section in sections:
+            title = html.escape(section_title(section))
+            anchor = html.escape(f"cfg-{section}", quote=True)
+            nav.append(
+                f'<a class="acp-subnav__link" href="#{anchor}" data-cfg-nav="{html.escape(section, quote=True)}">'
+                f'<span>{title}</span><span class="acp-subnav__count" data-cfg-count></span></a>'
+            )
+            intro = SECTION_INTROS.get(_label_section(section), "")
+            body.append(
+                f'<section class="cfg-section" id="{anchor}" data-cfg-section="{html.escape(section, quote=True)}">'
+                f'<h2 class="cfg-section__title">{title}</h2>'
+            )
+            if intro:
+                body.append(f'<p class="cfg-section__intro">{html.escape(intro)}</p>')
+            body.append('<div class="cfg-rows">')
+            for key in config[section]:
+                if is_settings_skip_key(section, key):
+                    continue
+                index += 1
+                body.append(_row_html(section, key, config[section][key], index))
+            body.append("</div></section>")
+    nav.append("</nav>")
+    body.append(
+        '<div class="cfg-savebar">'
+        '<button type="submit" class="btn btn-success">Einstellungen speichern</button>'
+        '<span class="cfg-savebar__info" id="cfgChanged" role="status"></span>'
+        "</div>"
+    )
+    return (
+        '<form method="post" id="admin-settings-form" class="acp-split cfg-page">'
+        + "".join(nav)
+        + '<div class="acp-split__main">' + "".join(body) + "</div></form>"
+        + SETTINGS_PAGE_SCRIPT
+    )
 
 
 def apply_form_to_config(config, form, *, config_file: str) -> None:
@@ -446,7 +588,12 @@ def apply_form_to_config(config, form, *, config_file: str) -> None:
     fields left blank stay unchanged. The file is rewritten with canonical
     camelCase from ``config.template`` where known.
     """
-    for name, value in form.items():
+    # Schalter senden ein verstecktes "False" und, wenn gesetzt, zusätzlich "True": Der letzte Wert zählt.
+    if hasattr(form, "getlist"):
+        pairs = [(name, form.getlist(name)[-1]) for name in form.keys()]
+    else:
+        pairs = list(form.items())
+    for name, value in pairs:
         parsed = parse_field_name(name)
         if not parsed:
             continue
