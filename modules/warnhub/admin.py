@@ -762,10 +762,13 @@ ADMIN_ACTIONS = ("save_routes", "block", "unblock", "set_mode", "reset_mode", "a
                  "enable_gateway", "remove_gateway")
 
 
-def apply(hub, form: Dict[str, str], actor: str, can_admin: bool) -> Tuple[bool, str, Dict[str, str], str]:
+def apply(hub, form: Dict[str, str], actor: str, can_admin: bool,
+          can_write: bool = False) -> Tuple[bool, str, Dict[str, str], str]:
     """Aktion ausführen. Gibt (ok, Meldung, Ziel-Parameter, einmaliger Hinweis als HTML) zurück."""
     action = (form.get("action") or "").strip()
     back = {"id": form["id"]} if form.get("id") else {}
+    if action and not can_write:
+        return False, "Dafür fehlt die Schreibberechtigung „Warnungen“.", back, ""
     if action in ADMIN_ACTIONS and not can_admin:
         return False, "Dafür fehlt die Berechtigung „Warnungen: Quellen & Sperre“.", back, ""
     try:

@@ -4550,7 +4550,7 @@ def create_app(
         notice = ""
         if request.method == "POST":
             actor = str(getattr(current_user, "username", "") or "admin")
-            ok, msg, back, notice = warn_admin.apply(hub, request.form, actor, can_admin)
+            ok, msg, back, notice = warn_admin.apply(hub, request.form, actor, can_admin, can_write)
             flash(msg, "success" if ok else "error")
             if not notice:
                 return redirect(url_for("warnings_admin_index", **back))

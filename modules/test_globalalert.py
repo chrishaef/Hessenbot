@@ -105,6 +105,29 @@ class GlobalAlertFetchTest(unittest.TestCase):
         self.assertEqual(ga._alert_provider(items[0]), "DWD")
         self.assertIn("GLÄTTE", ga._alert_title(items[0]))
         self.assertEqual(ga._fetch_warning_area(items[0]), "Kreis Fulda")
+        self.assertTrue(ga.ONLINE_STATE["ok"])
+
+    @patch("modules.globalalert.fetch_dwd_warnapp_warnings")
+    @patch("modules.globalalert.fetch_nina_dashboard")
+    def test_offline_sentence_when_dwd_fails_and_nina_is_empty(self, mock_nina, mock_dwd):
+        mock_nina.return_value = []
+        mock_dwd.side_effect = RuntimeError("dwd down")
+        parts = ga.build_warning_messages_for_ars("066310000000", "Fulda")
+        text = "\n".join(parts)
+        self.assertIn(ga.WARNING_OFFLINE_MSG, text)
+        self.assertNotIn(ga.WARNING_NONE_MSG, text)
+        self.assertFalse(ga.ONLINE_STATE["ok"])
+
+    @patch("modules.globalalert.fetch_dwd_warnapp_warnings")
+    @patch("modules.globalalert.fetch_nina_dashboard")
+    def test_none_sentence_when_nina_and_dwd_succeed_empty(self, mock_nina, mock_dwd):
+        mock_nina.return_value = []
+        mock_dwd.return_value = {}
+        parts = ga.build_warning_messages_for_ars("066310000000", "Fulda")
+        text = "\n".join(parts)
+        self.assertIn(ga.WARNING_NONE_MSG, text)
+        self.assertNotIn(ga.WARNING_OFFLINE_MSG, text)
+        self.assertTrue(ga.ONLINE_STATE["ok"])
 
     def test_is_hessen_dwd_cell(self):
         self.assertTrue(ga.is_hessen_dwd_cell("106631000"))

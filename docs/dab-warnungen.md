@@ -294,7 +294,7 @@ Der Funktionstest allein erzeugt rund 290 Meldungen am Tag. Weil er sich ohne En
 
 ## 10. Aufbau
 
-Ausgangslage vor dieser Erweiterung: Die Warnfunktionen des Bots fragten NINA und DWD bei jedem Befehl frisch ab. Es gab keinen Warnspeicher, keine Sendewarteschlange und keinen lokalen Eingang. Deshalb ist der Warnspeicher ein eigener Baustein. Die bestehenden Befehle (`!warning`, `!dealert`) und die Sammel-Aussendung bleiben unverändert. Für die Kanal-Übersicht holt eine eigene Abfrage die Onlinewarnungen in den Warnspeicher; dort durchlaufen sie dieselbe Verarbeitung und dieselbe Sendeschlange wie DAB+-Warnungen.
+Ausgangslage vor dieser Erweiterung: Die Warnfunktionen des Bots fragten NINA und DWD bei jedem Befehl frisch ab. Es gab keinen Warnspeicher, keine Sendewarteschlange und keinen lokalen Eingang. Deshalb ist der Warnspeicher ein eigener Baustein. `!dealert` und die Sammel-Aussendung bleiben. `!warning` nennt zusätzlich lokal empfangene Warnungen, beantwortet Kennung, Status und Kreis aus dem Bestand und sagt bei fehlgeschlagener Online-Abfrage „NINA/DWD nicht erreichbar - keine Aussage zu Online-Warnungen“. Für die Kanal-Übersicht holt eine eigene Abfrage die Onlinewarnungen in den Warnspeicher; dort durchlaufen sie dieselbe Verarbeitung und dieselbe Sendeschlange wie DAB+-Warnungen.
 
 ```mermaid
 flowchart TD

@@ -388,7 +388,7 @@ def _dwd_item_to_dashboard(cell_id: str, item: dict, index: int = 0) -> dict:
     }
 
 
-def fetch_dwd_alerts_for_ars(ars: str) -> list[dict]:
+def fetch_dwd_alerts_for_ars(ars: str, *, raise_on_error: bool = False) -> list[dict]:
     """Active DWD weather alerts for the Kreis, as NINA-shaped dashboard items."""
     cell_ids = dwd_cell_ids_for_ars(ars)
     if not cell_ids:
@@ -397,6 +397,8 @@ def fetch_dwd_alerts_for_ars(ars: str) -> list[dict]:
         warnings = fetch_dwd_warnapp_warnings()
     except Exception as exc:
         logger.warning(f"DWD warnings fetch failed for ARS {ars}: {exc}")
+        if raise_on_error:
+            raise
         return []
 
     kreis = kreis_code_from_ars(ars)
@@ -468,9 +470,14 @@ def fetch_alerts_for_ars(ars: str) -> list[dict]:
     except Exception as exc:
         nina_ok = False
         logger.warning(f"NINA DE alerts for ARS {ars}: {exc}")
-    dwd_items = fetch_dwd_alerts_for_ars(ars)
+    dwd_ok = True
+    try:
+        dwd_items = fetch_dwd_alerts_for_ars(ars, raise_on_error=True)
+    except Exception:
+        dwd_ok = False
+        dwd_items = []
     merged = merge_alert_items(nina_items, dwd_items)
-    _note_online(nina_ok, merged)
+    _note_online(nina_ok and dwd_ok, merged)
     return merged
 
 

@@ -306,13 +306,15 @@ def _sections() -> List[CommandSection]:
                 _cmd(
                     f"{p}warning",
                     "Kompakte NINA/Katwarn/DWD-Warnungen für deinen Standort (Kreis); per DM mit Kurzdetail. "
-                    "Optional Ort/Coords/Grid: !warning Friedberg · !warning 50.34 8.76 · !warning JO40AA",
-                    enabled=lambda: getattr(st, "enableDEalerts", False),
+                    "Optional Ort/Coords/Grid: !warning Friedberg · !warning 50.34 8.76 · !warning JO40AA. "
+                    "Bei Warnspeicher zusätzlich lokale Warnungen, Kreis (!warning Wetteraukreis) und Kennung. "
+                    "Schlägt die Online-Abfrage fehl: „NINA/DWD nicht erreichbar - keine Aussage zu Online-Warnungen“.",
+                    enabled=lambda: getattr(st, "enableDEalerts", False) or getattr(st, "warn_enabled", False),
                 ),
                 _cmd(
                     f"{p}warning?",
-                    "Kurzhilfe zu !warning (Standort vs. Ort-Angabe).",
-                    enabled=lambda: getattr(st, "enableDEalerts", False),
+                    "Kurzhilfe zu !warning (Standort, Ort, bei Warnspeicher auch Kreis, Kennung und Status).",
+                    enabled=lambda: getattr(st, "enableDEalerts", False) or getattr(st, "warn_enabled", False),
                 ),
                 _cmd(
                     f"{p}warning <ID> · details <ID>",
@@ -344,7 +346,8 @@ def _sections() -> List[CommandSection]:
                 ),
             ),
             section_enabled=lambda: getattr(st, "location_enabled", False)
-            or getattr(st, "enableDEalerts", False),
+            or getattr(st, "enableDEalerts", False)
+            or getattr(st, "warn_enabled", False),
             intro_html=True,
         ),
         CommandSection(

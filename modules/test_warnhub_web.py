@@ -315,6 +315,32 @@ class AcpTests(HubCase):
         self.form(action="cancel", candidate_id=self.candidates()[1]["id"], id=short_id)
         self.assertEqual(self.candidates()[1]["state"], "cancelled")
 
+    def test_manager_post_to_release_is_denied(self):
+        envelope = env(text=TEXT)
+        self.feed(envelope)
+        candidate = self.candidates()[0]
+        short_id = self.incident(envelope)["short_id"]
+        state_before = candidate["state"]
+        store = self.app.config["ACP_USER_STORE"]
+        ok, msg, uid = store.create_user(username="warnmgr", password="demopass99", role=awa.ROLE_MANAGER)
+        self.assertTrue(ok, msg)
+        manager = self.app.test_client()
+        login = manager.post("/admin", data={"username": "warnmgr", "password": "demopass99"})
+        self.assertIn(login.status_code, (302, 303))
+        self.assertEqual(manager.get("/warnungen").status_code, 200)
+        with manager.session_transaction() as session:
+            token = awa.ensure_csrf_token(session)
+        response = manager.post("/warnungen", data={
+            "csrf_token": token,
+            "action": "approve",
+            "candidate_id": candidate["id"],
+            "id": short_id,
+            "text_sha256": candidate["text_sha256"],
+        })
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(self.candidates()[0]["state"], state_before)
+        self.assertEqual(self.sent, [])
+
     def test_post_without_csrf_token_changes_nothing(self):
         response = self.client.post("/warnungen", data={"action": "block"})
         self.assertIn(response.status_code, (302, 400, 403))
@@ -329,11 +355,15 @@ class AcpTests(HubCase):
         # Wer freigeben darf, darf deshalb noch keine Quellen verwalten oder die Sperre aufheben
         for action in warn_admin.ADMIN_ACTIONS:
             ok, text, _, _ = warn_admin.apply(self.hub, {"action": action, "gateway_id": "gw-a", "mode": "automatic"},
-                                              "manager", can_admin=False)
+                                              "manager", can_admin=False, can_write=True)
             self.assertFalse(ok, action)
             self.assertIn("Berechtigung", text)
         self.assertEqual(self.hub.config.mode, "manual")
         self.assertIsNotNone(self.hub.store.one("SELECT 1 FROM gateways WHERE gateway_id = 'gw-a'"))
+        ok, text, _, _ = warn_admin.apply(self.hub, {"action": "approve", "candidate_id": "1"},
+                                          "manager", can_admin=False, can_write=False)
+        self.assertFalse(ok)
+        self.assertIn("Schreibberechtigung", text)
         # Ohne Schreibrecht zeigt die Seite keine Aktionen an
         self.feed(env(text=TEXT))
         html = warn_admin.render(self.hub, {"view": "queue"}, csrf="t", url="/warnungen", can_write=False,
@@ -407,7 +437,7 @@ class AcpTests(HubCase):
         self.assertIn("disabled", html)
         self.assertNotIn("Übersicht speichern", html)
         ok, text, _, _ = warn_admin.apply(self.hub, {"action": "save_routes", "r_0_dab": "on"}, "manager",
-                                          can_admin=False)
+                                          can_admin=False, can_write=True)
         self.assertFalse(ok)
         self.assertEqual(self.hub.dispatcher.routes(), {2: {"dab"}, 7: {"dab_test"}})
 
