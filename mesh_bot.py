@@ -612,20 +612,45 @@ def handle_metar(message_from_id, deviceID, message=""):
 
 
 def handle_warning(message_from_id, deviceID, channel_number, isDM, message=""):
+    from modules import warn_bridge
+
+    # Warnspeicher (DAB+): lokale Abfragen funktionieren auch ohne Internet
+    local_store = warn_bridge.active()
     if "?" in (message or ""):
+        if local_store:
+            return warn_bridge.help_text()
         return (
             "🤖 !warning — NINA/Katwarn/DWD-Warnungen für den Standort.\n"
             "Optional: !warning Friedberg · !warning 50.34 8.76 · !warning JO40AA\n"
             "Verwandt: !dealert (ganz Hessen, kein GPS)"
         )
-    if not my_settings.enableDEalerts:
+    if local_store:
+        # !warning status · !warning <ID> · !warning details <ID>
+        local = warn_bridge.warning_command(message, isDM)
+        if local is not None:
+            return local
+        # !warning Wetteraukreis · !warning Kreis Offenbach
+        district_parts = warn_bridge.district_reply(message, isDM)
+        if district_parts:
+            dest = message_from_id if my_settings.useDMForResponse or isDM else 0
+            for i, part in enumerate(district_parts):
+                if i:
+                    time.sleep(my_settings.splitDelay)
+                send_message(part, channel_number, dest, deviceID)
+            return ""
+    if not my_settings.enableDEalerts and not local_store:
         return "🤖NINA/Warnung Bund ist in der Konfiguration deaktiviert."
 
     def build(lat, lon, source, label):
         from_gps = location_source_as_from_gps(source)
-        parts = build_warning_messages(
-            lat, lon, from_gps, include_detail=isDM, source=source, label=label
-        )
+        parts = []
+        if my_settings.enableDEalerts:
+            parts = build_warning_messages(
+                lat, lon, from_gps, include_detail=isDM, source=source, label=label
+            )
+        if local_store:
+            # Lokal empfangene Warnungen samt Stand der Quelle anhängen
+            parts = list(parts) + warn_bridge.location_lines(lat, lon)
         if not parts:
             return WARNING_NONE_MSG
         # Send chunks in order here; returning only parts[0] after sending the
@@ -644,6 +669,11 @@ def handle_warning(message_from_id, deviceID, channel_number, isDM, message=""):
     if resolved is None:
         return ""
     if isinstance(resolved, str):
+        if local_store and resolved.startswith("Ort nicht gefunden"):
+            # Ortssuche braucht Internet; die mitgelieferte Ortsliste hilft ohne
+            place = warn_bridge.offline_place(message)
+            if place is not None:
+                return build(place[0], place[1], "arg-place", place[2])
         return resolved
     lat, lon, source, label = resolved
     return build(lat, lon, source, label)
@@ -2162,6 +2192,11 @@ async def main():
                 mqtt_listener.start_from_settings(my_settings)
             except Exception as e:
                 logger.debug(f"System: mqtt_listener start failed: {e}")
+        if getattr(my_settings, "warn_enabled", False):
+            # Warnspeicher und Ingest-Listener für DAB+-Gateways ([warnings], [warnIngest])
+            from modules import warn_bridge
+
+            warn_bridge.start()
         # Create core tasks
         tasks.append(asyncio.create_task(start_rx(), name="mesh_rx"))
         tasks.append(asyncio.create_task(watchdog(), name="watchdog"))

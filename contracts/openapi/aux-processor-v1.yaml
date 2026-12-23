@@ -1,0 +1,66 @@
+openapi: 3.1.0
+info:
+  title: AUX Processor API
+  version: 1.0.0
+  summary: Austauschbare Nachrichtenaufbereitung (Gateway-Auftrag Abschnitt 6)
+  description: |
+    Optionaler lokaler Dienst, der eine Kopie der Originalrevision verkürzt,
+    strukturiert oder klassifiziert. Der Nachrichtenfluss funktioniert mit und
+    ohne diesen Dienst; die Originalrevision wartet nie auf ihn.
+
+    Der Processor ist ein unprivilegierter Datenverarbeiter: kein Bot-Token, kein
+    RF-Zugriff, kein Docker-Socket, keine externen Aktionen. Der Eingabetext ist
+    nicht vertrauenswürdig und niemals eine Anweisung an ein Modell.
+
+    Jedes Ergebnis ist ein Kandidat. Kein Processor entscheidet über Gültigkeit,
+    Echtheit, Warnstufe, Entwarnung oder HF-Freigabe.
+servers:
+  - url: http://processor:8080
+    description: Im internen Docker-Netz oder auf einem Rechner im lokalen LAN. Kein Cloud-Dienst.
+paths:
+  /api/v1/process:
+    post:
+      operationId: processAlert
+      summary: Kurztext-Kandidat zu genau einer Originalrevision berechnen
+      description: |
+        `job_id` bleibt bei Wiederholungen gleich. Das Gateway ruft höchstens einen
+        aktiven Job je Warninstanz und Revision auf, mit Timeout (Standard 30 s) und
+        begrenzten Wiederholungen.
+
+        Prüfungen des Gateways an der Antwort: job_id, input_revision und
+        input_sha256 stimmen mit der Anfrage überein; Enum-Werte; Belegspannen liegen
+        als Codepoint-Indizes [start, end) im gehashten Originaltext;
+        summary_utf8_bytes entspricht der selbst gemessenen Länge; ein Kandidat hält
+        max_utf8_bytes minus reserved_utf8_bytes ein und ist weder unvollständig noch
+        mit kritischen Auslassungen markiert. Ein Ergebnis zu einer inzwischen
+        überholten Revision wird nur archiviert.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ../schema/processor-request-v1.schema.json
+      responses:
+        "200":
+          description: |
+            Ergebnis. `status` ist candidate, no_summary, over_budget, unsupported oder
+            error. Passen Pflichtinformationen nicht in das Budget, wird over_budget
+            mit incomplete = true und critical_omissions gemeldet - nichts wird
+            stillschweigend weggelassen.
+          content:
+            application/json:
+              schema:
+                $ref: ../schema/processor-response-v1.schema.json
+        "400":
+          description: Anfrage ist kein gültiges JSON bzw. unvollständig.
+        "413":
+          description: Anfrage zu groß.
+        "5XX":
+          description: Interner Fehler; das Gateway wiederholt begrenzt und zeigt den Zustand an.
+  /healthz:
+    get:
+      operationId: processorHealth
+      summary: Prozesszustand für den Container-Healthcheck
+      responses:
+        "200":
+          description: Dienst läuft.

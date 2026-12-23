@@ -1,6 +1,7 @@
 # helper functions to use location data for data outside US/north america
 # K7MHI Kelly Keeton 2024
 
+import hashlib
 import json
 import re
 import time
@@ -16,6 +17,83 @@ from modules.settings import (
 )
 
 WARNING_NONE_MSG = "Keine Aktiven Nina oder Katwarn Meldungen"
+# Wenn die Abfrage scheitert, darf die Antwort nicht nach "keine Warnung" klingen.
+WARNING_OFFLINE_MSG = "NINA/DWD nicht erreichbar - keine Aussage zu Online-Warnungen"
+
+# Stand der letzten Online-Abfrage (ok: True/False/None = noch keine) und
+# Beobachter, die ihn samt den gelieferten Meldungen erhalten (Warnspeicher).
+ONLINE_STATE = {"ok": None, "at": 0.0}
+item_observers: list = []
+_GEMEINDEN_RETRY_SEC = 300
+_gemeinden_failed_at = 0.0
+
+
+def _note_online(ok: bool, items=None) -> None:
+    ONLINE_STATE["ok"] = bool(ok)
+    ONLINE_STATE["at"] = time.time()
+    for observer in list(item_observers):
+        try:
+            observer(bool(ok), list(items or []))
+        except Exception as exc:
+            logger.debug(f"NINA: Beobachter fehlgeschlagen: {exc}")
+
+
+# Warnstufe einheitlich: 1 Wetterwarnung, 2 markantes Wetter, 3 Unwetter, 4 extremes Unwetter, 0 unbekannt.
+_DWD_LEVELS = {2: 1, 3: 2, 4: 3, 5: 4}
+_CAP_SEVERITIES = {"minor": 1, "moderate": 2, "severe": 3, "extreme": 4}
+
+
+def _severity_level(data: dict) -> int:
+    """Warnstufe aus dem DWD-Feld level oder dem CAP-Feld severity; 0, wenn keines verwertbar ist.
+
+    Hitze- und UV-Warnungen des DWD tragen eigene Stufen außerhalb dieser Skala und gelten als unbekannt.
+    """
+    try:
+        level = _DWD_LEVELS.get(int(data.get("level")), 0)
+    except (TypeError, ValueError):
+        level = 0
+    return level or _CAP_SEVERITIES.get(str(data.get("severity") or "").strip().casefold(), 0)
+
+
+def online_item_summary(item: dict) -> dict:
+    """Kennung, Herausgeber, Titel, Beschreibung, Art, Stufe und Zeiten einer Meldung (ohne Abruf)."""
+    payload = item.get("payload") if isinstance(item.get("payload"), dict) else {}
+    data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
+    provider = _alert_provider(item)
+    title = _alert_title(item)
+    warning_id = _warning_id_from_item(item)
+    if provider == "DWD":
+        # Der DWD vergibt je Kreis eine eigene Kennung für dieselbe Warnlage: nach Titel zusammenfassen
+        warning_id = "dwd:" + hashlib.sha1(title.casefold().encode("utf-8")).hexdigest()[:20]
+    raw_type = f"{data.get('msgType') or ''} {payload.get('type') or ''}".casefold()
+    msg_type = "cancel" if "cancel" in raw_type else "update" if "update" in raw_type else "alert"
+    return {
+        "id": warning_id,
+        "provider": provider,
+        "title": title,
+        "description": _description_from_payload(item),
+        "area": _area_from_payload(item),
+        "msg_type": msg_type,
+        "severity": _severity_level(data),
+        "sent": item.get("sent") or item.get("effective") or None,
+        "expires": item.get("expires") or None,
+    }
+
+
+def build_warning_messages_for_ars(ars: str, label: str, max_alerts: int = 5,
+                                   include_detail: bool = False) -> list[str]:
+    """Mesh-taugliche Antwortteile für einen Kreis (!warning <Kreis>)."""
+    items = fetch_alerts_for_ars(normalize_nina_ars(ars))
+    header = f"📍 {label}"
+    if not items:
+        none_msg = WARNING_OFFLINE_MSG if ONLINE_STATE["ok"] is False else WARNING_NONE_MSG
+        return _split_mesh_chunks(f"{header}\n{none_msg}")
+    blocks = [header]
+    for item in items[:max_alerts]:
+        blocks.append(_format_warning_block(item, include_detail=include_detail))
+    if len(items) > max_alerts:
+        blocks.append(f"+{len(items) - max_alerts} weitere")
+    return _pack_mesh_blocks(blocks)
 
 
 def _clean_html(text: str) -> str:
@@ -303,12 +381,14 @@ def _dwd_item_to_dashboard(cell_id: str, item: dict, index: int = 0) -> dict:
                 "description": desc,
                 "instruction": instr,
                 "provider": "DWD",
+                # Warnstufe des DWD (2 Wetterwarnung, 3 markantes Wetter, 4 Unwetter, 5 extremes Unwetter)
+                "level": item.get("level"),
             },
         },
     }
 
 
-def fetch_dwd_alerts_for_ars(ars: str) -> list[dict]:
+def fetch_dwd_alerts_for_ars(ars: str, *, raise_on_error: bool = False) -> list[dict]:
     """Active DWD weather alerts for the Kreis, as NINA-shaped dashboard items."""
     cell_ids = dwd_cell_ids_for_ars(ars)
     if not cell_ids:
@@ -317,6 +397,8 @@ def fetch_dwd_alerts_for_ars(ars: str) -> list[dict]:
         warnings = fetch_dwd_warnapp_warnings()
     except Exception as exc:
         logger.warning(f"DWD warnings fetch failed for ARS {ars}: {exc}")
+        if raise_on_error:
+            raise
         return []
 
     kreis = kreis_code_from_ars(ars)
@@ -381,13 +463,22 @@ def merge_alert_items(*groups: list) -> list[dict]:
 def fetch_alerts_for_ars(ars: str) -> list[dict]:
     """NINA Kreis-dashboard plus DWD warnapp fallback for the same Kreis."""
     nina_items: list[dict] = []
+    nina_ok = True
     try:
         data = fetch_nina_dashboard(ars)
         nina_items = [item for item in data if isinstance(item, dict)]
     except Exception as exc:
+        nina_ok = False
         logger.warning(f"NINA DE alerts for ARS {ars}: {exc}")
-    dwd_items = fetch_dwd_alerts_for_ars(ars)
-    return merge_alert_items(nina_items, dwd_items)
+    dwd_ok = True
+    try:
+        dwd_items = fetch_dwd_alerts_for_ars(ars, raise_on_error=True)
+    except Exception:
+        dwd_ok = False
+        dwd_items = []
+    merged = merge_alert_items(nina_items, dwd_items)
+    _note_online(nina_ok and dwd_ok, merged)
+    return merged
 
 
 def _alert_title(item: dict) -> str:
@@ -426,9 +517,13 @@ def _alert_provider(item: dict) -> str:
 
 
 def _load_gemeinden_points() -> list[tuple[float, float, str]]:
-    global _gemeinden_points
+    global _gemeinden_points, _gemeinden_failed_at
     if _gemeinden_points is not None:
         return _gemeinden_points
+    # Nach einem Fehlschlag (z. B. Start ohne Internet) nicht bei jedem Befehl
+    # neu laden, aber auch nicht bis zum Neustart aufgeben.
+    if _gemeinden_failed_at and time.time() - _gemeinden_failed_at < _GEMEINDEN_RETRY_SEC:
+        return []
     try:
         response = requests.get(
             GEMEINDEN_JSON_URL, timeout=urlTimeoutSeconds, headers=_HTTP_HEADERS
@@ -437,8 +532,9 @@ def _load_gemeinden_points() -> list[tuple[float, float, str]]:
         raw = response.json()
     except Exception as exc:
         logger.warning(f"NINA gemeinden lookup failed: {exc}")
-        _gemeinden_points = []
-        return _gemeinden_points
+        _gemeinden_failed_at = time.time()
+        _note_online(False)
+        return []
     points: list[tuple[float, float, str]] = []
     entries = raw.values() if isinstance(raw, dict) else raw
     for entry in entries:
@@ -807,7 +903,8 @@ def build_warning_messages(
     items = _fetch_warning_items(lat, lon)
 
     if not items:
-        body = f"{header}\n{WARNING_NONE_MSG}".strip() if header else WARNING_NONE_MSG
+        none_msg = WARNING_OFFLINE_MSG if ONLINE_STATE["ok"] is False else WARNING_NONE_MSG
+        body = f"{header}\n{none_msg}".strip() if header else none_msg
         return _split_mesh_chunks(body)
 
     blocks: list[str] = []

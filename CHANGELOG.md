@@ -6,6 +6,9 @@ Notable changes for Hessenbot (Meshhessen). Format inspired by [Keep a Changelog
 
 ### Added
 
+- **Warnspeicher und DAB+-Warnungen:** Gateway-Listener (`[warnings]`, `[warnIngest]`, Default aus), Speicher `data/warnings.db`, Modi `disabled`/`shadow`/`manual`/`automatic`, ACP **Warnungen**. Neue Befehle `!warning <ID>`, `!warning details <ID>`, `!warning status`. Abhängigkeit `jsonschema`. Anleitung: [docs/dab-warnungen.md](docs/dab-warnungen.md).
+- **Kanal-Übersicht für Warnungen:** ACP Warnungen → Kanäle: Quelle je Kanal (MoWaS, Katwarn, NINA, DWD, DAB+, DAB+-Test) und „ohne Freigabe senden“. Onlinequellen über denselben Speicher (`onlinePollMin`). DWD-Mindeststufe je Kanal.
+- **Kreisgrenzen:** 27 hessische Kreise (BKG VG250). `regionDistricts`, `!warning <Kreis>`, Kreisnamen in Online-Funknachrichten.
 - **MQTT-Mithörer fürs Lagebild:** Der Bot kann den MQTT-Broker selbst abonnieren (nur lesend, `[mqttListener]`, Default aus) und sieht damit auch Traceroutes zwischen fremden Nodes — der Funk-Node reicht dem Bot nur Broadcasts und Pakete an den Bot weiter. Entschlüsselt wird mit den Kanalschlüsseln des Funk-Nodes, ausgewertet nur `TRACEROUTE_APP`. Gateways laden hoch, was sie über Funk hören; der Mithörer ergänzt jede Route um den Empfang am hochladenden Gateway. Broker-Zugang auf Wunsch aus dem MQTT-Modul des Funk-Nodes (`fromNode`). Neue Abhängigkeiten `paho-mqtt` und `cryptography`; ohne sie bleibt der Mithörer aus. Mesh-Store Schema v8 (`traceroute_paths`: `packet_id`, `request_id`, `gateway_id`, `source`)
 - **!trace / ACP Traceroute (#134 Phase B):** Job-Historie `traceroute_jobs` (Mesh-Store Schema v7, Retention wie `packet_retain_days`); Lifecycle an der seriellen Queue; Mesh-Admin `!trace status` (Queue/Cooldown, 24 h + Top-3); ACP-Tab `/traceroute` (Status, Auslösen, wartend/laufend, 30‑d-Historie); Rechte Admin+Manager RW / User RO; keine Failures im Lagebild
 
@@ -18,6 +21,7 @@ Notable changes for Hessenbot (Meshhessen). Format inspired by [Keep a Changelog
 
 ### Fixed
 
+- **!warning ohne Internet:** Scheitert NINA oder DWD, antwortet der Bot „NINA/DWD nicht erreichbar - keine Aussage zu Online-Warnungen“ statt „Keine Aktiven Nina oder Katwarn Meldungen“. Gemeindeliste nach Fehlschlag alle fünf Minuten neu.
 - **ACP Einstellungen:** Channel-Test und `blitzwatch_db` zeigen die hinterlegte Beschreibung statt des allgemeinen Tooltip-Fallbacks.
 - **!trace:** Warte-Timeout 45 s, Cooldown 60 s (Cooldown überdauert den laufenden Trace). Gleicher Nutzer bei laufendem Trace: „Dein Trace läuft noch — bitte auf die Antwort warten.“ Steht der eigene Auftrag nur in der Queue: weiterhin „Warteschlange“. Nächster Trace startet erst nach Erfolg oder Timeout — nie zwei gleichzeitig.
 - **Lagebild Detail-Regler:** toten Detail-Slider aus der Steuerung entfernt (fest Detail 100); zugehörige Prefs/CSS-Stufen/JS-Tier-Helfer aufgeräumt; API-Default `detail=100`; Cache-Bust `lagebild.css?v=22`, `lagebild-geo.js?v=16`, `lagebild-vector-layers.js?v=15`, `lagebild-radar.js?v=29`

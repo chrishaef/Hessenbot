@@ -6,6 +6,7 @@
 |--|--|
 | Installation (Detail) | [INSTALL.md](INSTALL.md) · [docs/betrieb.md](docs/betrieb.md) |
 | Architektur | [docs/architektur.md](docs/architektur.md) |
+| Warnspeicher / DAB+-Warnungen | [docs/dab-warnungen.md](docs/dab-warnungen.md) |
 | Module | [modules/README.md](modules/README.md) |
 | Konfiguration | [config.template](config.template) → `config.ini` |
 | Mitwirken / Sicherheit / Änderungen | [CONTRIBUTING.md](CONTRIBUTING.md) · [SECURITY.md](SECURITY.md) · [CHANGELOG.md](CHANGELOG.md) |

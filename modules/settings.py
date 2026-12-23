@@ -312,6 +312,70 @@ if 'interface9' in config:
 else:
     interface9_enabled = False
 
+def read_warning_settings(cfg) -> dict:
+    """[warnings] und [warnIngest] lesen (Attributname → Wert).
+
+    Warnspeicher für externe Warnquellen (DAB+-Gateways). Die Namen warn_<feld>
+    entsprechen den Feldern von modules.warnhub.config.HubConfig.
+    """
+    def _int(section, key, default, low, high):
+        raw = (cfg.get(section, key, fallback='') or '').strip()
+        try:
+            return max(low, min(high, int(raw))) if raw else default
+        except ValueError:
+            return default
+
+    def _ints(section, key):
+        out = []
+        for part in (cfg.get(section, key, fallback='') or '').replace(';', ',').split(','):
+            if part.strip().isdigit():
+                out.append(int(part.strip()))
+        return out
+
+    def _text(section, key, default=''):
+        return (cfg.get(section, key, fallback=default) or '').strip()
+
+    test_channel = _text('warnings', 'testChannel')
+    return {
+        'warn_enabled': cfg.getboolean('warnings', 'enabled', fallback=False),
+        'warn_db_path': _text('warnings', 'db', 'data/warnings.db') or 'data/warnings.db',
+        'warn_mode': _text('warnings', 'mode', 'shadow').lower() or 'shadow',
+        'warn_dispatcher': cfg.getboolean('warnings', 'dispatcher', fallback=True),
+        'warn_channels': _ints('warnings', 'channels'),
+        'warn_interface': _int('warnings', 'interface', 1, 1, 9),
+        'warn_test_channel': int(test_channel) if test_channel.isdigit() else None,
+        'warn_max_bytes': _int('warnings', 'maxBytes', 200, 60, 228),
+        'warn_min_interval_s': _int('warnings', 'minIntervalSec', 60, 0, 86400),
+        'warn_max_per_hour': _int('warnings', 'maxPerHour', 6, 0, 1000),
+        'warn_max_age_min': _int('warnings', 'maxAgeMin', 60, 1, 10080),
+        'warn_region_file': _text('warnings', 'regionFile'),
+        'warn_region_districts': [
+            k.strip() for k in _text('warnings', 'regionDistricts').split(',') if k.strip()
+        ],
+        'warn_online_poll_min': _int('warnings', 'onlinePollMin', 10, 0, 1440),
+        'warn_status_stale_s': _int('warnings', 'statusStaleSec', 180, 30, 86400),
+        'warn_active_hold_min': _int('warnings', 'activeHoldMin', 120, 1, 10080),
+        'warn_list_hours': _int('warnings', 'listHours', 12, 1, 720),
+        'warn_duplicate_policy': _text('warnings', 'duplicatePolicy', 'hold').lower() or 'hold',
+        'warn_allowed_aux_methods': [
+            m.strip() for m in _text('warnings', 'allowedAuxMethods').split(',') if m.strip()
+        ],
+        'warn_auto_partial': cfg.getboolean('warnings', 'autoPartial', fallback=False),
+        'warn_auto_ensemble_scope': cfg.getboolean('warnings', 'autoEnsembleScope', fallback=False),
+        'warn_retain_days': _int('warnings', 'retainDays', 365, 1, 3650),
+        'warn_retain_irrelevant_days': _int('warnings', 'retainIrrelevantDays', 14, 1, 3650),
+        'warn_retain_function_test_days': _int('warnings', 'retainFunctionTestDays', 2, 1, 3650),
+        'warn_ingest_enabled': cfg.getboolean('warnIngest', 'enabled', fallback=True),
+        'warn_host': _text('warnIngest', 'host', '127.0.0.1') or '127.0.0.1',
+        'warn_port': _int('warnIngest', 'port', 8443, 1, 65535),
+        'warn_tls_cert': _text('warnIngest', 'tlsCert'),
+        'warn_tls_key': _text('warnIngest', 'tlsKey'),
+        'warn_allow_insecure_http': cfg.getboolean('warnIngest', 'allowInsecureHttp', fallback=False),
+        'warn_max_request_bytes': _int('warnIngest', 'maxRequestBytes', 262144, 16384, 16777216),
+        'warn_rate_limit_per_min': _int('warnIngest', 'rateLimitPerMin', 600, 0, 100000),
+    }
+
+
 multiple_interface = False
 if interface2_enabled or interface3_enabled or interface4_enabled or interface5_enabled or interface6_enabled or interface7_enabled or interface8_enabled or interface9_enabled:
     multiple_interface = True
@@ -901,6 +965,12 @@ try:
     mqtt_listener_tls = _mqtt_listener_cfg['mqtt_listener_tls']
     mqtt_listener_root = _mqtt_listener_cfg['mqtt_listener_root']
     mqtt_listener_client_id = _mqtt_listener_cfg['mqtt_listener_client_id']
+
+    # Warnspeicher für externe Warnquellen (DAB+-Gateways): [warnings] und [warnIngest].
+    # Legt die Attribute warn_* an (siehe read_warning_settings).
+    _warn_cfg = read_warning_settings(config)
+    globals().update(_warn_cfg)
+    warn_enabled = _warn_cfg['warn_enabled']
 except Exception as e:
     print(f"System: Error reading config file: {e}")
     print("System: Check the config.ini against config.template file for missing sections or values.")

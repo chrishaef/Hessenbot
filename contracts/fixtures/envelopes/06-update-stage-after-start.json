@@ -1,0 +1,962 @@
+[
+  {
+    "alert_id": "55c52472-7631-5018-b63e-d7a30414dde7",
+    "event_id": "b0262573-64b7-5eed-b4bd-f480901c99c6",
+    "event_type": "warning.observed",
+    "evidence": {
+      "notes": [],
+      "original_text_sha256": null,
+      "raw_ref": "gw:mh-dab-01:alert:55c52472-7631-5018-b63e-d7a30414dde7",
+      "raw_sha256": "861cff1997445cbbe4e407e69b6b567a90509bdfcca6aa6905f78e706c6fd4a6"
+    },
+    "gateway_id": "mh-dab-01",
+    "mode": "replay",
+    "observed_at": "2026-12-22T13:44:12Z",
+    "processor": null,
+    "reception": {
+      "fib_crc_failed": 0,
+      "fib_crc_ok": 40,
+      "frequency_offset_hz": 12.0,
+      "gain_db": null,
+      "measurement_at": "2026-12-22T13:44:00Z",
+      "metric_window_s": 10.0,
+      "rf_locked": true,
+      "signal_dbfs": null,
+      "snr_db": 18.5
+    },
+    "revision": 1,
+    "schema_version": "1.0",
+    "source": {
+      "broadcaster": null,
+      "cap_identifier": null,
+      "channel": "5C",
+      "decoder_commit": null,
+      "decoder_name": "dabgw-fic",
+      "decoder_version": "0.1.0+fixture-d921143a5b02",
+      "ecc": "E0",
+      "ensemble_id": "10BC",
+      "ensemble_label": "TEST ENSEMBLE",
+      "frequency_hz": 178352000,
+      "incident_id": 8,
+      "other_ensemble_id": null,
+      "phase": "trigger",
+      "service_id": "D001",
+      "service_label": "ASA TEST",
+      "stage_raw": 0,
+      "subchannel_id": 5,
+      "transport": "dab_asa"
+    },
+    "time_quality": "synced",
+    "warning": {
+      "area": {
+        "description": null,
+        "geometry": {
+          "coordinates": [
+            [
+              [
+                [
+                  13.5,
+                  51.75
+                ],
+                [
+                  14.0625,
+                  51.75
+                ],
+                [
+                  14.0625,
+                  52.3125
+                ],
+                [
+                  13.5,
+                  52.3125
+                ],
+                [
+                  13.5,
+                  51.75
+                ]
+              ]
+            ]
+          ],
+          "type": "MultiPolygon"
+        },
+        "location_codes": [
+          "Z1:92C"
+        ],
+        "scope": "coded",
+        "status": "known"
+      },
+      "authority": null,
+      "certainty": null,
+      "content_status": "absent",
+      "description": null,
+      "event": null,
+      "expires_at": null,
+      "headline": null,
+      "instruction": null,
+      "issued_at": null,
+      "kind": "alert",
+      "language": null,
+      "onset_at": null,
+      "original_text": null,
+      "severity": null,
+      "test_status": "actual",
+      "text_origin": "none",
+      "urgency": null
+    }
+  },
+  {
+    "alert_id": "55c52472-7631-5018-b63e-d7a30414dde7",
+    "event_id": "bfa742b6-b8d5-5153-9a57-e4bdb8392922",
+    "event_type": "warning.updated",
+    "evidence": {
+      "notes": [
+        "content_hint:test_marker:Übung:ruleset=1",
+        "test_status_conflict: signalled as actual, text calls the message a test"
+      ],
+      "original_text_sha256": "56400d7dd8af2537535bf858bb1b522e03168b32e5afa728ca1b5ee8ab404775",
+      "raw_ref": "gw:mh-dab-01:alert:55c52472-7631-5018-b63e-d7a30414dde7",
+      "raw_sha256": "861cff1997445cbbe4e407e69b6b567a90509bdfcca6aa6905f78e706c6fd4a6"
+    },
+    "gateway_id": "mh-dab-01",
+    "mode": "replay",
+    "observed_at": "2026-12-22T13:44:20Z",
+    "processor": null,
+    "reception": {
+      "fib_crc_failed": 0,
+      "fib_crc_ok": 60,
+      "frequency_offset_hz": null,
+      "gain_db": null,
+      "measurement_at": "2026-12-22T13:44:19Z",
+      "metric_window_s": 10.0,
+      "rf_locked": true,
+      "signal_dbfs": null,
+      "snr_db": null
+    },
+    "revision": 2,
+    "schema_version": "1.0",
+    "source": {
+      "broadcaster": null,
+      "cap_identifier": null,
+      "channel": "5C",
+      "decoder_commit": null,
+      "decoder_name": "dabgw-fic",
+      "decoder_version": "0.1.0+fixture-d921143a5b02",
+      "ecc": "E0",
+      "ensemble_id": "10BC",
+      "ensemble_label": "TEST ENSEMBLE",
+      "frequency_hz": 178352000,
+      "incident_id": 8,
+      "other_ensemble_id": null,
+      "phase": "sustain",
+      "service_id": "D001",
+      "service_label": "ASA TEST",
+      "stage_raw": 0,
+      "subchannel_id": 5,
+      "transport": "dab_asa"
+    },
+    "time_quality": "synced",
+    "warning": {
+      "area": {
+        "description": null,
+        "geometry": {
+          "coordinates": [
+            [
+              [
+                [
+                  13.5,
+                  51.75
+                ],
+                [
+                  14.0625,
+                  51.75
+                ],
+                [
+                  14.0625,
+                  52.3125
+                ],
+                [
+                  13.5,
+                  52.3125
+                ],
+                [
+                  13.5,
+                  51.75
+                ]
+              ]
+            ]
+          ],
+          "type": "MultiPolygon"
+        },
+        "location_codes": [
+          "Z1:92C"
+        ],
+        "scope": "coded",
+        "status": "known"
+      },
+      "authority": null,
+      "certainty": null,
+      "content_status": "partial",
+      "description": null,
+      "event": null,
+      "expires_at": null,
+      "headline": null,
+      "instruction": null,
+      "issued_at": null,
+      "kind": "alert",
+      "language": "de",
+      "onset_at": null,
+      "original_text": "Übung: Unwetter in Musterstadt. Bleiben Sie in Gebäuden.",
+      "severity": null,
+      "test_status": "unknown",
+      "text_origin": "dls",
+      "urgency": null
+    }
+  },
+  {
+    "alert_id": "55c52472-7631-5018-b63e-d7a30414dde7",
+    "event_id": "c7b18260-7a6c-517d-a82d-0ef042b1f57f",
+    "event_type": "warning.updated",
+    "evidence": {
+      "notes": [
+        "content_hint:test_marker:Übung:ruleset=1",
+        "test_status_conflict: signalled as actual, text calls the message a test"
+      ],
+      "original_text_sha256": "56400d7dd8af2537535bf858bb1b522e03168b32e5afa728ca1b5ee8ab404775",
+      "raw_ref": "gw:mh-dab-01:alert:55c52472-7631-5018-b63e-d7a30414dde7",
+      "raw_sha256": "861cff1997445cbbe4e407e69b6b567a90509bdfcca6aa6905f78e706c6fd4a6"
+    },
+    "gateway_id": "mh-dab-01",
+    "mode": "replay",
+    "observed_at": "2026-12-22T13:44:25Z",
+    "processor": null,
+    "reception": {
+      "fib_crc_failed": 0,
+      "fib_crc_ok": 50,
+      "frequency_offset_hz": null,
+      "gain_db": null,
+      "measurement_at": "2026-12-22T13:44:25Z",
+      "metric_window_s": 10.0,
+      "rf_locked": true,
+      "signal_dbfs": null,
+      "snr_db": null
+    },
+    "revision": 3,
+    "schema_version": "1.0",
+    "source": {
+      "broadcaster": null,
+      "cap_identifier": null,
+      "channel": "5C",
+      "decoder_commit": null,
+      "decoder_name": "dabgw-fic",
+      "decoder_version": "0.1.0+fixture-d921143a5b02",
+      "ecc": "E0",
+      "ensemble_id": "10BC",
+      "ensemble_label": "TEST ENSEMBLE",
+      "frequency_hz": 178352000,
+      "incident_id": 8,
+      "other_ensemble_id": null,
+      "phase": "sustain",
+      "service_id": "D001",
+      "service_label": "ASA TEST",
+      "stage_raw": 0,
+      "subchannel_id": 5,
+      "transport": "dab_asa"
+    },
+    "time_quality": "synced",
+    "warning": {
+      "area": {
+        "description": null,
+        "geometry": {
+          "coordinates": [
+            [
+              [
+                [
+                  13.5,
+                  51.75
+                ],
+                [
+                  14.0625,
+                  51.75
+                ],
+                [
+                  14.0625,
+                  52.3125
+                ],
+                [
+                  13.5,
+                  52.3125
+                ],
+                [
+                  13.5,
+                  51.75
+                ]
+              ]
+            ]
+          ],
+          "type": "MultiPolygon"
+        },
+        "location_codes": [
+          "Z1:92C"
+        ],
+        "scope": "coded",
+        "status": "known"
+      },
+      "authority": null,
+      "certainty": null,
+      "content_status": "complete",
+      "description": null,
+      "event": null,
+      "expires_at": null,
+      "headline": null,
+      "instruction": null,
+      "issued_at": null,
+      "kind": "alert",
+      "language": "de",
+      "onset_at": null,
+      "original_text": "Übung: Unwetter in Musterstadt. Bleiben Sie in Gebäuden.",
+      "severity": null,
+      "test_status": "unknown",
+      "text_origin": "dls",
+      "urgency": null
+    }
+  },
+  {
+    "alert_id": "55c52472-7631-5018-b63e-d7a30414dde7",
+    "event_id": "b2a54f4b-da41-5cee-b008-e0e891fdd686",
+    "event_type": "warning.transmission_ended",
+    "evidence": {
+      "notes": [
+        "transmission_ended_is_not_an_all_clear",
+        "content_hint:test_marker:Übung:ruleset=1",
+        "test_status_conflict: signalled as actual, text calls the message a test"
+      ],
+      "original_text_sha256": "56400d7dd8af2537535bf858bb1b522e03168b32e5afa728ca1b5ee8ab404775",
+      "raw_ref": "gw:mh-dab-01:alert:55c52472-7631-5018-b63e-d7a30414dde7",
+      "raw_sha256": "861cff1997445cbbe4e407e69b6b567a90509bdfcca6aa6905f78e706c6fd4a6"
+    },
+    "gateway_id": "mh-dab-01",
+    "mode": "replay",
+    "observed_at": "2026-12-22T13:44:25Z",
+    "processor": null,
+    "reception": {
+      "fib_crc_failed": 0,
+      "fib_crc_ok": 50,
+      "frequency_offset_hz": null,
+      "gain_db": null,
+      "measurement_at": "2026-12-22T13:44:25Z",
+      "metric_window_s": 10.0,
+      "rf_locked": true,
+      "signal_dbfs": null,
+      "snr_db": null
+    },
+    "revision": 4,
+    "schema_version": "1.0",
+    "source": {
+      "broadcaster": null,
+      "cap_identifier": null,
+      "channel": "5C",
+      "decoder_commit": null,
+      "decoder_name": "dabgw-fic",
+      "decoder_version": "0.1.0+fixture-d921143a5b02",
+      "ecc": "E0",
+      "ensemble_id": "10BC",
+      "ensemble_label": "TEST ENSEMBLE",
+      "frequency_hz": 178352000,
+      "incident_id": 8,
+      "other_ensemble_id": null,
+      "phase": "end",
+      "service_id": "D001",
+      "service_label": "ASA TEST",
+      "stage_raw": 0,
+      "subchannel_id": 5,
+      "transport": "dab_asa"
+    },
+    "time_quality": "synced",
+    "warning": {
+      "area": {
+        "description": null,
+        "geometry": {
+          "coordinates": [
+            [
+              [
+                [
+                  13.5,
+                  51.75
+                ],
+                [
+                  14.0625,
+                  51.75
+                ],
+                [
+                  14.0625,
+                  52.3125
+                ],
+                [
+                  13.5,
+                  52.3125
+                ],
+                [
+                  13.5,
+                  51.75
+                ]
+              ]
+            ]
+          ],
+          "type": "MultiPolygon"
+        },
+        "location_codes": [
+          "Z1:92C"
+        ],
+        "scope": "coded",
+        "status": "known"
+      },
+      "authority": null,
+      "certainty": null,
+      "content_status": "complete",
+      "description": null,
+      "event": null,
+      "expires_at": null,
+      "headline": null,
+      "instruction": null,
+      "issued_at": null,
+      "kind": "alert",
+      "language": "de",
+      "onset_at": null,
+      "original_text": "Übung: Unwetter in Musterstadt. Bleiben Sie in Gebäuden.",
+      "severity": null,
+      "test_status": "unknown",
+      "text_origin": "dls",
+      "urgency": null
+    }
+  },
+  {
+    "alert_id": "0a044166-d726-5b41-9167-8004c1868b84",
+    "event_id": "64e30a1d-af41-5f11-bab4-8249929a627e",
+    "event_type": "warning.observed",
+    "evidence": {
+      "notes": [],
+      "original_text_sha256": null,
+      "raw_ref": "gw:mh-dab-01:alert:0a044166-d726-5b41-9167-8004c1868b84",
+      "raw_sha256": "927038527ca827e4e75f212d450d169d6294c862881147781feca39dab2c1f38"
+    },
+    "gateway_id": "mh-dab-01",
+    "mode": "replay",
+    "observed_at": "2026-12-22T13:44:47Z",
+    "processor": null,
+    "reception": {
+      "fib_crc_failed": 0,
+      "fib_crc_ok": 40,
+      "frequency_offset_hz": null,
+      "gain_db": null,
+      "measurement_at": "2026-12-22T13:44:47Z",
+      "metric_window_s": 10.0,
+      "rf_locked": true,
+      "signal_dbfs": null,
+      "snr_db": null
+    },
+    "revision": 1,
+    "schema_version": "1.0",
+    "source": {
+      "broadcaster": null,
+      "cap_identifier": null,
+      "channel": "5C",
+      "decoder_commit": null,
+      "decoder_name": "dabgw-fic",
+      "decoder_version": "0.1.0+fixture-d921143a5b02",
+      "ecc": "E0",
+      "ensemble_id": "10BC",
+      "ensemble_label": "TEST ENSEMBLE",
+      "frequency_hz": 178352000,
+      "incident_id": 8,
+      "other_ensemble_id": null,
+      "phase": "trigger",
+      "service_id": "D001",
+      "service_label": "ASA TEST",
+      "stage_raw": 1,
+      "subchannel_id": 5,
+      "transport": "dab_asa"
+    },
+    "time_quality": "synced",
+    "warning": {
+      "area": {
+        "description": null,
+        "geometry": {
+          "coordinates": [
+            [
+              [
+                [
+                  13.5,
+                  51.75
+                ],
+                [
+                  14.0625,
+                  51.75
+                ],
+                [
+                  14.0625,
+                  52.3125
+                ],
+                [
+                  13.5,
+                  52.3125
+                ],
+                [
+                  13.5,
+                  51.75
+                ]
+              ]
+            ],
+            [
+              [
+                [
+                  14.0625,
+                  51.75
+                ],
+                [
+                  14.625,
+                  51.75
+                ],
+                [
+                  14.625,
+                  52.3125
+                ],
+                [
+                  14.0625,
+                  52.3125
+                ],
+                [
+                  14.0625,
+                  51.75
+                ]
+              ]
+            ]
+          ],
+          "type": "MultiPolygon"
+        },
+        "location_codes": [
+          "Z1:92C",
+          "Z1:92D"
+        ],
+        "scope": "coded",
+        "status": "known"
+      },
+      "authority": null,
+      "certainty": null,
+      "content_status": "absent",
+      "description": null,
+      "event": null,
+      "expires_at": null,
+      "headline": null,
+      "instruction": null,
+      "issued_at": null,
+      "kind": "update",
+      "language": null,
+      "onset_at": null,
+      "original_text": null,
+      "severity": null,
+      "test_status": "actual",
+      "text_origin": "none",
+      "urgency": null
+    }
+  },
+  {
+    "alert_id": "0a044166-d726-5b41-9167-8004c1868b84",
+    "event_id": "ba90902d-2c58-5ae7-886c-b4c0a1d5645e",
+    "event_type": "warning.updated",
+    "evidence": {
+      "notes": [
+        "content_hint:test_marker:Übung:ruleset=1",
+        "test_status_conflict: signalled as actual, text calls the message a test"
+      ],
+      "original_text_sha256": "d928142fd65f4e2217c335c972c6960aed86168aef58c6240a2a93add484e59d",
+      "raw_ref": "gw:mh-dab-01:alert:0a044166-d726-5b41-9167-8004c1868b84",
+      "raw_sha256": "927038527ca827e4e75f212d450d169d6294c862881147781feca39dab2c1f38"
+    },
+    "gateway_id": "mh-dab-01",
+    "mode": "replay",
+    "observed_at": "2026-12-22T13:44:55Z",
+    "processor": null,
+    "reception": {
+      "fib_crc_failed": 0,
+      "fib_crc_ok": 60,
+      "frequency_offset_hz": null,
+      "gain_db": null,
+      "measurement_at": "2026-12-22T13:44:54Z",
+      "metric_window_s": 10.0,
+      "rf_locked": true,
+      "signal_dbfs": null,
+      "snr_db": null
+    },
+    "revision": 2,
+    "schema_version": "1.0",
+    "source": {
+      "broadcaster": null,
+      "cap_identifier": null,
+      "channel": "5C",
+      "decoder_commit": null,
+      "decoder_name": "dabgw-fic",
+      "decoder_version": "0.1.0+fixture-d921143a5b02",
+      "ecc": "E0",
+      "ensemble_id": "10BC",
+      "ensemble_label": "TEST ENSEMBLE",
+      "frequency_hz": 178352000,
+      "incident_id": 8,
+      "other_ensemble_id": null,
+      "phase": "sustain",
+      "service_id": "D001",
+      "service_label": "ASA TEST",
+      "stage_raw": 1,
+      "subchannel_id": 5,
+      "transport": "dab_asa"
+    },
+    "time_quality": "synced",
+    "warning": {
+      "area": {
+        "description": null,
+        "geometry": {
+          "coordinates": [
+            [
+              [
+                [
+                  13.5,
+                  51.75
+                ],
+                [
+                  14.0625,
+                  51.75
+                ],
+                [
+                  14.0625,
+                  52.3125
+                ],
+                [
+                  13.5,
+                  52.3125
+                ],
+                [
+                  13.5,
+                  51.75
+                ]
+              ]
+            ],
+            [
+              [
+                [
+                  14.0625,
+                  51.75
+                ],
+                [
+                  14.625,
+                  51.75
+                ],
+                [
+                  14.625,
+                  52.3125
+                ],
+                [
+                  14.0625,
+                  52.3125
+                ],
+                [
+                  14.0625,
+                  51.75
+                ]
+              ]
+            ]
+          ],
+          "type": "MultiPolygon"
+        },
+        "location_codes": [
+          "Z1:92C",
+          "Z1:92D"
+        ],
+        "scope": "coded",
+        "status": "known"
+      },
+      "authority": null,
+      "certainty": null,
+      "content_status": "partial",
+      "description": null,
+      "event": null,
+      "expires_at": null,
+      "headline": null,
+      "instruction": null,
+      "issued_at": null,
+      "kind": "update",
+      "language": "de",
+      "onset_at": null,
+      "original_text": "Übung: Das Unwetter zieht nach Osten. Bleiben Sie weiter in Gebäuden.",
+      "severity": null,
+      "test_status": "unknown",
+      "text_origin": "dls",
+      "urgency": null
+    }
+  },
+  {
+    "alert_id": "0a044166-d726-5b41-9167-8004c1868b84",
+    "event_id": "61b2fd6e-31c8-537e-a2b5-367c6217aca3",
+    "event_type": "warning.updated",
+    "evidence": {
+      "notes": [
+        "content_hint:test_marker:Übung:ruleset=1",
+        "test_status_conflict: signalled as actual, text calls the message a test"
+      ],
+      "original_text_sha256": "d928142fd65f4e2217c335c972c6960aed86168aef58c6240a2a93add484e59d",
+      "raw_ref": "gw:mh-dab-01:alert:0a044166-d726-5b41-9167-8004c1868b84",
+      "raw_sha256": "927038527ca827e4e75f212d450d169d6294c862881147781feca39dab2c1f38"
+    },
+    "gateway_id": "mh-dab-01",
+    "mode": "replay",
+    "observed_at": "2026-12-22T13:45:00Z",
+    "processor": null,
+    "reception": {
+      "fib_crc_failed": 0,
+      "fib_crc_ok": 50,
+      "frequency_offset_hz": null,
+      "gain_db": null,
+      "measurement_at": "2026-12-22T13:45:00Z",
+      "metric_window_s": 10.0,
+      "rf_locked": true,
+      "signal_dbfs": null,
+      "snr_db": null
+    },
+    "revision": 3,
+    "schema_version": "1.0",
+    "source": {
+      "broadcaster": null,
+      "cap_identifier": null,
+      "channel": "5C",
+      "decoder_commit": null,
+      "decoder_name": "dabgw-fic",
+      "decoder_version": "0.1.0+fixture-d921143a5b02",
+      "ecc": "E0",
+      "ensemble_id": "10BC",
+      "ensemble_label": "TEST ENSEMBLE",
+      "frequency_hz": 178352000,
+      "incident_id": 8,
+      "other_ensemble_id": null,
+      "phase": "sustain",
+      "service_id": "D001",
+      "service_label": "ASA TEST",
+      "stage_raw": 1,
+      "subchannel_id": 5,
+      "transport": "dab_asa"
+    },
+    "time_quality": "synced",
+    "warning": {
+      "area": {
+        "description": null,
+        "geometry": {
+          "coordinates": [
+            [
+              [
+                [
+                  13.5,
+                  51.75
+                ],
+                [
+                  14.0625,
+                  51.75
+                ],
+                [
+                  14.0625,
+                  52.3125
+                ],
+                [
+                  13.5,
+                  52.3125
+                ],
+                [
+                  13.5,
+                  51.75
+                ]
+              ]
+            ],
+            [
+              [
+                [
+                  14.0625,
+                  51.75
+                ],
+                [
+                  14.625,
+                  51.75
+                ],
+                [
+                  14.625,
+                  52.3125
+                ],
+                [
+                  14.0625,
+                  52.3125
+                ],
+                [
+                  14.0625,
+                  51.75
+                ]
+              ]
+            ]
+          ],
+          "type": "MultiPolygon"
+        },
+        "location_codes": [
+          "Z1:92C",
+          "Z1:92D"
+        ],
+        "scope": "coded",
+        "status": "known"
+      },
+      "authority": null,
+      "certainty": null,
+      "content_status": "complete",
+      "description": null,
+      "event": null,
+      "expires_at": null,
+      "headline": null,
+      "instruction": null,
+      "issued_at": null,
+      "kind": "update",
+      "language": "de",
+      "onset_at": null,
+      "original_text": "Übung: Das Unwetter zieht nach Osten. Bleiben Sie weiter in Gebäuden.",
+      "severity": null,
+      "test_status": "unknown",
+      "text_origin": "dls",
+      "urgency": null
+    }
+  },
+  {
+    "alert_id": "0a044166-d726-5b41-9167-8004c1868b84",
+    "event_id": "ed6d3362-f939-59d8-8909-e385c9a8f83c",
+    "event_type": "warning.transmission_ended",
+    "evidence": {
+      "notes": [
+        "transmission_ended_is_not_an_all_clear",
+        "content_hint:test_marker:Übung:ruleset=1",
+        "test_status_conflict: signalled as actual, text calls the message a test"
+      ],
+      "original_text_sha256": "d928142fd65f4e2217c335c972c6960aed86168aef58c6240a2a93add484e59d",
+      "raw_ref": "gw:mh-dab-01:alert:0a044166-d726-5b41-9167-8004c1868b84",
+      "raw_sha256": "927038527ca827e4e75f212d450d169d6294c862881147781feca39dab2c1f38"
+    },
+    "gateway_id": "mh-dab-01",
+    "mode": "replay",
+    "observed_at": "2026-12-22T13:45:00Z",
+    "processor": null,
+    "reception": {
+      "fib_crc_failed": 0,
+      "fib_crc_ok": 50,
+      "frequency_offset_hz": null,
+      "gain_db": null,
+      "measurement_at": "2026-12-22T13:45:00Z",
+      "metric_window_s": 10.0,
+      "rf_locked": true,
+      "signal_dbfs": null,
+      "snr_db": null
+    },
+    "revision": 4,
+    "schema_version": "1.0",
+    "source": {
+      "broadcaster": null,
+      "cap_identifier": null,
+      "channel": "5C",
+      "decoder_commit": null,
+      "decoder_name": "dabgw-fic",
+      "decoder_version": "0.1.0+fixture-d921143a5b02",
+      "ecc": "E0",
+      "ensemble_id": "10BC",
+      "ensemble_label": "TEST ENSEMBLE",
+      "frequency_hz": 178352000,
+      "incident_id": 8,
+      "other_ensemble_id": null,
+      "phase": "end",
+      "service_id": "D001",
+      "service_label": "ASA TEST",
+      "stage_raw": 1,
+      "subchannel_id": 5,
+      "transport": "dab_asa"
+    },
+    "time_quality": "synced",
+    "warning": {
+      "area": {
+        "description": null,
+        "geometry": {
+          "coordinates": [
+            [
+              [
+                [
+                  13.5,
+                  51.75
+                ],
+                [
+                  14.0625,
+                  51.75
+                ],
+                [
+                  14.0625,
+                  52.3125
+                ],
+                [
+                  13.5,
+                  52.3125
+                ],
+                [
+                  13.5,
+                  51.75
+                ]
+              ]
+            ],
+            [
+              [
+                [
+                  14.0625,
+                  51.75
+                ],
+                [
+                  14.625,
+                  51.75
+                ],
+                [
+                  14.625,
+                  52.3125
+                ],
+                [
+                  14.0625,
+                  52.3125
+                ],
+                [
+                  14.0625,
+                  51.75
+                ]
+              ]
+            ]
+          ],
+          "type": "MultiPolygon"
+        },
+        "location_codes": [
+          "Z1:92C",
+          "Z1:92D"
+        ],
+        "scope": "coded",
+        "status": "known"
+      },
+      "authority": null,
+      "certainty": null,
+      "content_status": "complete",
+      "description": null,
+      "event": null,
+      "expires_at": null,
+      "headline": null,
+      "instruction": null,
+      "issued_at": null,
+      "kind": "update",
+      "language": "de",
+      "onset_at": null,
+      "original_text": "Übung: Das Unwetter zieht nach Osten. Bleiben Sie weiter in Gebäuden.",
+      "severity": null,
+      "test_status": "unknown",
+      "text_origin": "dls",
+      "urgency": null
+    }
+  }
+]

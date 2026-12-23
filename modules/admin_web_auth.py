@@ -134,6 +134,18 @@ TAB_ACCESS: Dict[str, Dict[str, Optional[str]]] = {
         ROLE_MANAGER: None,
         ROLE_USER: None,
     },
+    # Warnungsverwaltung: lesen = ansehen, schreiben = freigeben/bearbeiten.
+    "warnings": {
+        ROLE_ADMINISTRATOR: ACCESS_RW,
+        ROLE_MANAGER: ACCESS_RO,
+        ROLE_USER: None,
+    },
+    # Quellen, Tokens, Betriebsmodus und Sperre der Aussendung.
+    "warnings_admin": {
+        ROLE_ADMINISTRATOR: ACCESS_RW,
+        ROLE_MANAGER: None,
+        ROLE_USER: None,
+    },
     "bbs": {
         ROLE_ADMINISTRATOR: ACCESS_RW,
         ROLE_MANAGER: ACCESS_RW,
@@ -198,6 +210,8 @@ TAB_LABELS_DE: Dict[str, str] = {
     "channeltest": "Channel-Test",
     "traceroute": "Traceroute",
     "blitzwatch": "Blitzwatch",
+    "warnings": "Warnungen",
+    "warnings_admin": "Warnungen: Quellen & Sperre",
     "bbs": "BBS",
     "polls": "Umfragen",
     "settings": "Einstellungen",
@@ -253,6 +267,7 @@ ENDPOINT_TAB: Dict[str, Tuple[str, bool]] = {
     "api_traceroute_history": ("traceroute", False),
     "api_traceroute_start": ("traceroute", True),
     "blitzwatch_admin_index": ("blitzwatch", False),
+    "warnings_admin_index": ("warnings", False),
     "bbs_index": ("bbs", False),
     "bbs_read": ("bbs", False),
     "bbs_new": ("bbs", False),

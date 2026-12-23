@@ -1,0 +1,157 @@
+openapi: 3.1.0
+info:
+  title: Hessenbot Warning Ingest API
+  version: 1.0.0
+  summary: Schnittstelle MeshHessen DAB+ Warning Gateway -> Hessenbot (API v1)
+  description: |
+    Führender Vertrag für beide Entwicklungsaufträge (Gateway-Auftrag Abschnitt 5).
+    Der Vertrag transportiert empfangene Informationen, keine fertig formatierten
+    Bot-Befehle. Eine Quelle kann über diese Schnittstelle weder einen Sendebefehl
+    noch einen Funkkanal vorgeben.
+
+    Kompatibilität innerhalb von v1: Erweiterungen sind ausschließlich additiv
+    (neue optionale Felder). Empfänger MÜSSEN unbekannte Felder ignorieren.
+    Enum-Werte sind innerhalb von v1 abgeschlossen. Jede inkompatible Änderung
+    benötigt einen neuen Pfad (/api/v2/...) und eine neue Major-Version.
+
+    JSON null bedeutet immer: unbekannt bzw. nicht empfangen.
+servers:
+  - url: https://hessenbot.lan:8443
+    description: Lokal erreichbarer Hessenbot (TLS mit lokaler CA). Keine öffentliche Exposition.
+security:
+  - gatewayToken: []
+paths:
+  /api/v1/warnings/ingest:
+    post:
+      operationId: ingestWarningEvent
+      summary: Persistente Übernahme einer Warnrevision oder eines Aufbereitungsergebnisses
+      description: |
+        Ein POST pro Event, kompaktes UTF-8-JSON, höchstens 256 KiB (konfigurierbar).
+        Keine binären IQ-/Audio-Daten. `evidence.raw_ref` ist eine opake lokale Referenz
+        und keine Aufforderung, irgendetwas abzurufen.
+
+        Das Gateway sendet zuerst die Originalrevision und danach optional ein
+        `warning.enriched`-Event. Die Reihenfolge je `alert_id` bleibt erhalten;
+        Wiederholungen tragen dieselbe `event_id` und denselben Inhalt.
+
+        Die Antwort wird erst nach persistenter Übernahme gegeben. Sie bestätigt
+        keine Aussendefreigabe und keine LoRa-Zustellung.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ../schema/warning-envelope-v1.schema.json
+      responses:
+        "201":
+          description: Neue Revision bzw. neues Event persistent angenommen.
+          content:
+            application/json:
+              schema:
+                $ref: ../schema/ingest-ack-v1.schema.json
+        "200":
+          description: Identische event_id mit identischem Inhalt war bereits gespeichert (duplicate = true).
+          content:
+            application/json:
+              schema:
+                $ref: ../schema/ingest-ack-v1.schema.json
+        "400":
+          description: Kein gültiges UTF-8-JSON. Gateway - Dead Letter mit Ursache, kein Endlos-Retry.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          description: Token fehlt oder ist unbekannt. Gateway - Alarm in der Oberfläche, verzögerter neuer Versuch.
+        "403":
+          description: gateway_id gehört nicht zum Token.
+        "409":
+          description: |
+            event_id mit anderem Inhalt, oder dieselbe Revision unter einer anderen event_id.
+            Der Bot schreibt ein Konfliktprotokoll und überschreibt nichts. Gateway - Zustand
+            "conflict", manuelle Klärung.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "413":
+          description: Request überschreitet das Limit. Gateway - Dead Letter.
+        "422":
+          description: Schema- oder semantischer Vertragsfehler. Gateway - Dead Letter mit Ursache.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "429":
+          description: Zu viele Anfragen. Gateway wiederholt mit Backoff und beachtet Retry-After.
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+                minimum: 0
+        "5XX":
+          description: Vorübergehender Fehler. Gateway wiederholt mit Backoff (1, 2, 4 ... höchstens 60 s plus Jitter).
+  /api/v1/warnings/receivers/status:
+    post:
+      operationId: postReceiverStatus
+      summary: Empfängerzustand / Heartbeat (keine Warnung, nie auf LoRa)
+      description: |
+        Konfigurierbarer Takt (Standard 60 s). Der neueste Status ersetzt ältere; bei
+        Fehlern wird nichts aufgestaut. `sequence` zählt je `boot_id`. Der Bot speichert
+        zusätzlich seine eigene Empfangszeit und zeigt veraltete Meldungen als stale an.
+        Während aktiver Warnsignalisierung ist normgemäß kein Heartbeat vorhanden;
+        Liveness ergibt sich aus gültigen ASA-Signalen und FIC-Aktivität.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ../schema/receiver-status-v1.schema.json
+      responses:
+        "200":
+          description: Status übernommen.
+        "401":
+          description: Token fehlt oder ist unbekannt.
+        "403":
+          description: gateway_id gehört nicht zum Token.
+        "422":
+          description: Schemafehler.
+  /api/v1/warnings/health:
+    get:
+      operationId: getIngestHealth
+      summary: Authentifizierter Dienstzustand ohne vertrauliche Daten
+      description: Wird vom Gateway für "API-Verbindung testen" verwendet.
+      responses:
+        "200":
+          description: Dienst erreichbar, Token akzeptiert.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status:
+                    const: ok
+                  api:
+                    type: string
+        "401":
+          description: Token fehlt oder ist unbekannt.
+components:
+  securitySchemes:
+    gatewayToken:
+      type: http
+      scheme: bearer
+      description: |
+        Pro Gateway provisionierter Token, an genau eine gateway_id gebunden. Er belegt
+        den internen Transportabsender, nicht die Echtheit des Rundfunkinhalts. Tokens
+        erscheinen nie in Logs, Oberflächen oder Exporten.
+  schemas:
+    Error:
+      type: object
+      properties:
+        error:
+          type: string
+        details:
+          type: array
+          items:
+            type: string

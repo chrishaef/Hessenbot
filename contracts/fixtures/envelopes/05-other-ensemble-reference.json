@@ -1,0 +1,109 @@
+[
+  {
+    "alert_id": "f6eb5155-5bc0-54ea-bd73-94713904839c",
+    "event_id": "67898c8e-a065-52b0-8d40-1bd0659fd620",
+    "event_type": "warning.observed",
+    "evidence": {
+      "notes": [
+        "other_ensemble_reference: alert is carried in ensemble 1234; its text was not received and its end cannot be observed here"
+      ],
+      "original_text_sha256": null,
+      "raw_ref": "gw:mh-dab-01:alert:f6eb5155-5bc0-54ea-bd73-94713904839c",
+      "raw_sha256": "91e35ab8b256eb9c8b1a7bd7e9aef39b304c26ff344c4d2659eeb49c4225ea4f"
+    },
+    "gateway_id": "mh-dab-01",
+    "mode": "replay",
+    "observed_at": "2026-12-22T13:44:12Z",
+    "processor": null,
+    "reception": {
+      "fib_crc_failed": 0,
+      "fib_crc_ok": 40,
+      "frequency_offset_hz": 12.0,
+      "gain_db": null,
+      "measurement_at": "2026-12-22T13:44:00Z",
+      "metric_window_s": 10.0,
+      "rf_locked": true,
+      "signal_dbfs": null,
+      "snr_db": 18.5
+    },
+    "revision": 1,
+    "schema_version": "1.0",
+    "source": {
+      "broadcaster": null,
+      "cap_identifier": null,
+      "channel": "5C",
+      "decoder_commit": null,
+      "decoder_name": "dabgw-fic",
+      "decoder_version": "0.1.0+fixture-b736bd92282e",
+      "ecc": "E0",
+      "ensemble_id": "10BC",
+      "ensemble_label": "TEST ENSEMBLE",
+      "frequency_hz": 178352000,
+      "incident_id": 2,
+      "other_ensemble_id": "1234",
+      "phase": "trigger",
+      "service_id": null,
+      "service_label": null,
+      "stage_raw": 4,
+      "subchannel_id": null,
+      "transport": "dab_asa"
+    },
+    "time_quality": "synced",
+    "warning": {
+      "area": {
+        "description": null,
+        "geometry": {
+          "coordinates": [
+            [
+              [
+                [
+                  13.5,
+                  51.75
+                ],
+                [
+                  15.75,
+                  51.75
+                ],
+                [
+                  15.75,
+                  54.0
+                ],
+                [
+                  13.5,
+                  54.0
+                ],
+                [
+                  13.5,
+                  51.75
+                ]
+              ]
+            ]
+          ],
+          "type": "MultiPolygon"
+        },
+        "location_codes": [
+          "Z1:92"
+        ],
+        "scope": "coded",
+        "status": "known"
+      },
+      "authority": null,
+      "certainty": null,
+      "content_status": "absent",
+      "description": null,
+      "event": null,
+      "expires_at": null,
+      "headline": null,
+      "instruction": null,
+      "issued_at": null,
+      "kind": "alert",
+      "language": null,
+      "onset_at": null,
+      "original_text": null,
+      "severity": null,
+      "test_status": "actual",
+      "text_origin": "none",
+      "urgency": null
+    }
+  }
+]

@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:meshhessen:dab-warning:v1:ingest-ack",
+  "title": "Ingest acknowledgement (Hessenbot -> Gateway, API v1)",
+  "description": "Returned with 201 (new) or 200 (identical event_id and payload already stored), only after the event is persisted. It does not confirm any LoRa delivery.",
+  "type": "object",
+  "required": ["event_id", "status", "stored", "duplicate"],
+  "properties": {
+    "event_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "status": { "enum": ["accepted"] },
+    "stored": { "const": true },
+    "duplicate": { "type": "boolean" }
+  }
+}

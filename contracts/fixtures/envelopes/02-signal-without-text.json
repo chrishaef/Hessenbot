@@ -1,0 +1,264 @@
+[
+  {
+    "alert_id": "8051779d-c6a2-5e1f-809c-ca9c2908897a",
+    "event_id": "e3603a84-d233-5d32-bd3d-f95600ff50f8",
+    "event_type": "warning.observed",
+    "evidence": {
+      "notes": [],
+      "original_text_sha256": null,
+      "raw_ref": "gw:mh-dab-01:alert:8051779d-c6a2-5e1f-809c-ca9c2908897a",
+      "raw_sha256": "73b4144679fea022289d697ca0e26ade7219d5dc598ced53c9bf554119fc5d60"
+    },
+    "gateway_id": "mh-dab-01",
+    "mode": "replay",
+    "observed_at": "2026-12-22T13:44:12Z",
+    "processor": null,
+    "reception": {
+      "fib_crc_failed": 0,
+      "fib_crc_ok": 40,
+      "frequency_offset_hz": 12.0,
+      "gain_db": null,
+      "measurement_at": "2026-12-22T13:44:00Z",
+      "metric_window_s": 10.0,
+      "rf_locked": true,
+      "signal_dbfs": null,
+      "snr_db": 18.5
+    },
+    "revision": 1,
+    "schema_version": "1.0",
+    "source": {
+      "broadcaster": null,
+      "cap_identifier": null,
+      "channel": "5C",
+      "decoder_commit": null,
+      "decoder_name": "dabgw-fic",
+      "decoder_version": "0.1.0+fixture-b5f6e54c2238",
+      "ecc": "E0",
+      "ensemble_id": "10BC",
+      "ensemble_label": "TEST ENSEMBLE",
+      "frequency_hz": 178352000,
+      "incident_id": 5,
+      "other_ensemble_id": null,
+      "phase": "trigger",
+      "service_id": "D001",
+      "service_label": "ASA TEST",
+      "stage_raw": 0,
+      "subchannel_id": 5,
+      "transport": "dab_asa"
+    },
+    "time_quality": "synced",
+    "warning": {
+      "area": {
+        "description": null,
+        "geometry": {
+          "coordinates": [
+            [
+              [
+                [
+                  13.5,
+                  51.75
+                ],
+                [
+                  14.0625,
+                  51.75
+                ],
+                [
+                  14.0625,
+                  52.3125
+                ],
+                [
+                  13.5,
+                  52.3125
+                ],
+                [
+                  13.5,
+                  51.75
+                ]
+              ]
+            ],
+            [
+              [
+                [
+                  14.0625,
+                  51.75
+                ],
+                [
+                  14.625,
+                  51.75
+                ],
+                [
+                  14.625,
+                  52.3125
+                ],
+                [
+                  14.0625,
+                  52.3125
+                ],
+                [
+                  14.0625,
+                  51.75
+                ]
+              ]
+            ]
+          ],
+          "type": "MultiPolygon"
+        },
+        "location_codes": [
+          "Z1:92C",
+          "Z1:92D"
+        ],
+        "scope": "coded",
+        "status": "known"
+      },
+      "authority": null,
+      "certainty": null,
+      "content_status": "absent",
+      "description": null,
+      "event": null,
+      "expires_at": null,
+      "headline": null,
+      "instruction": null,
+      "issued_at": null,
+      "kind": "alert",
+      "language": null,
+      "onset_at": null,
+      "original_text": null,
+      "severity": null,
+      "test_status": "actual",
+      "text_origin": "none",
+      "urgency": null
+    }
+  },
+  {
+    "alert_id": "8051779d-c6a2-5e1f-809c-ca9c2908897a",
+    "event_id": "ee876fab-3298-5a43-9b38-057230df8491",
+    "event_type": "warning.transmission_ended",
+    "evidence": {
+      "notes": [
+        "transmission_ended_is_not_an_all_clear"
+      ],
+      "original_text_sha256": null,
+      "raw_ref": "gw:mh-dab-01:alert:8051779d-c6a2-5e1f-809c-ca9c2908897a",
+      "raw_sha256": "73b4144679fea022289d697ca0e26ade7219d5dc598ced53c9bf554119fc5d60"
+    },
+    "gateway_id": "mh-dab-01",
+    "mode": "replay",
+    "observed_at": "2026-12-22T13:44:27Z",
+    "processor": null,
+    "reception": {
+      "fib_crc_failed": 0,
+      "fib_crc_ok": 42,
+      "frequency_offset_hz": null,
+      "gain_db": null,
+      "measurement_at": "2026-12-22T13:44:27Z",
+      "metric_window_s": 10.0,
+      "rf_locked": true,
+      "signal_dbfs": null,
+      "snr_db": null
+    },
+    "revision": 2,
+    "schema_version": "1.0",
+    "source": {
+      "broadcaster": null,
+      "cap_identifier": null,
+      "channel": "5C",
+      "decoder_commit": null,
+      "decoder_name": "dabgw-fic",
+      "decoder_version": "0.1.0+fixture-b5f6e54c2238",
+      "ecc": "E0",
+      "ensemble_id": "10BC",
+      "ensemble_label": "TEST ENSEMBLE",
+      "frequency_hz": 178352000,
+      "incident_id": 5,
+      "other_ensemble_id": null,
+      "phase": "end",
+      "service_id": "D001",
+      "service_label": "ASA TEST",
+      "stage_raw": 0,
+      "subchannel_id": 5,
+      "transport": "dab_asa"
+    },
+    "time_quality": "synced",
+    "warning": {
+      "area": {
+        "description": null,
+        "geometry": {
+          "coordinates": [
+            [
+              [
+                [
+                  13.5,
+                  51.75
+                ],
+                [
+                  14.0625,
+                  51.75
+                ],
+                [
+                  14.0625,
+                  52.3125
+                ],
+                [
+                  13.5,
+                  52.3125
+                ],
+                [
+                  13.5,
+                  51.75
+                ]
+              ]
+            ],
+            [
+              [
+                [
+                  14.0625,
+                  51.75
+                ],
+                [
+                  14.625,
+                  51.75
+                ],
+                [
+                  14.625,
+                  52.3125
+                ],
+                [
+                  14.0625,
+                  52.3125
+                ],
+                [
+                  14.0625,
+                  51.75
+                ]
+              ]
+            ]
+          ],
+          "type": "MultiPolygon"
+        },
+        "location_codes": [
+          "Z1:92C",
+          "Z1:92D"
+        ],
+        "scope": "coded",
+        "status": "known"
+      },
+      "authority": null,
+      "certainty": null,
+      "content_status": "absent",
+      "description": null,
+      "event": null,
+      "expires_at": null,
+      "headline": null,
+      "instruction": null,
+      "issued_at": null,
+      "kind": "alert",
+      "language": null,
+      "onset_at": null,
+      "original_text": null,
+      "severity": null,
+      "test_status": "actual",
+      "text_origin": "none",
+      "urgency": null
+    }
+  }
+]

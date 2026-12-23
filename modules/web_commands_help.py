@@ -306,13 +306,32 @@ def _sections() -> List[CommandSection]:
                 _cmd(
                     f"{p}warning",
                     "Kompakte NINA/Katwarn/DWD-Warnungen für deinen Standort (Kreis); per DM mit Kurzdetail. "
-                    "Optional Ort/Coords/Grid: !warning Friedberg · !warning 50.34 8.76 · !warning JO40AA",
-                    enabled=lambda: getattr(st, "enableDEalerts", False),
+                    "Optional Ort/Coords/Grid: !warning Friedberg · !warning 50.34 8.76 · !warning JO40AA. "
+                    "Bei Warnspeicher zusätzlich lokale Warnungen, Kreis (!warning Wetteraukreis) und Kennung. "
+                    "Schlägt die Online-Abfrage fehl: „NINA/DWD nicht erreichbar - keine Aussage zu Online-Warnungen“.",
+                    enabled=lambda: getattr(st, "enableDEalerts", False) or getattr(st, "warn_enabled", False),
                 ),
                 _cmd(
                     f"{p}warning?",
-                    "Kurzhilfe zu !warning (Standort vs. Ort-Angabe).",
-                    enabled=lambda: getattr(st, "enableDEalerts", False),
+                    "Kurzhilfe zu !warning (Standort, Ort, bei Warnspeicher auch Kreis, Kennung und Status).",
+                    enabled=lambda: getattr(st, "enableDEalerts", False) or getattr(st, "warn_enabled", False),
+                ),
+                _cmd(
+                    f"{p}warning <ID> · details <ID>",
+                    "Lokal empfangene DAB+-Warnung: Kurzfassung zur ID aus der Funkmeldung (z. B. W7F2); "
+                    "mit details den Originaltext seitenweise (nur per DM). Geht ohne Internet.",
+                    enabled=lambda: getattr(st, "warn_enabled", False),
+                ),
+                _cmd(
+                    f"{p}warning status",
+                    "Zustand der Warnquellen: DAB+-Empfang, Onlinequellen, Zahl der lokalen Warnungen.",
+                    enabled=lambda: getattr(st, "warn_enabled", False),
+                ),
+                _cmd(
+                    f"{p}warning <Kreis>",
+                    "Warnungen für einen ganzen Kreis: !warning Wetteraukreis · !warning Kreis Offenbach · "
+                    "!warning Landkreis Kassel.",
+                    enabled=lambda: getattr(st, "warn_enabled", False),
                 ),
                 _cmd(
                     f"{p}dealert",
@@ -327,7 +346,8 @@ def _sections() -> List[CommandSection]:
                 ),
             ),
             section_enabled=lambda: getattr(st, "location_enabled", False)
-            or getattr(st, "enableDEalerts", False),
+            or getattr(st, "enableDEalerts", False)
+            or getattr(st, "warn_enabled", False),
             intro_html=True,
         ),
         CommandSection(
