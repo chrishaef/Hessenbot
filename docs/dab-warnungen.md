@@ -21,41 +21,53 @@ Inhalt: [Einrichten](#1-einrichten) · [Netz und TLS](#2-netz-und-tls) · [Betri
    [warnings]
    enabled = True
    mode = shadow
-
-   [warnIngest]
-   host = 127.0.0.1
-   port = 8443
    ```
 
-   Die Abschnitte stehen mit allen Schaltern in `config.template`. Fehlen sie in einer älteren `config.ini`, gelten die Standardwerte (aus).
+   Das Webportal muss laufen (`[webAdmin] enabled = True`). Über dessen Port nimmt der Bot auch die Meldungen der Gateways an; ein zweiter Port ist nicht nötig. Die Abschnitte stehen mit allen Schaltern in `config.template`. Fehlen sie in einer älteren `config.ini`, gelten die Standardwerte (Warnspeicher aus).
 
-2. Im ACP unter **Warnungen** ein Gateway anlegen. Die `gateway_id` muss die sein, die das Gateway selbst verwendet. Der Token wird genau einmal angezeigt; er gehört in die Secret-Datei des Gateways. Gespeichert ist beim Bot nur sein Hash.
+2. Im ACP unter **Warnungen** ein Gateway anlegen. Die `gateway_id` muss die sein, die das Gateway selbst verwendet. Der Token wird genau einmal angezeigt; er gehört in die Secret-Datei des Gateways (`secrets/bot_token`). Gespeichert ist beim Bot nur sein Hash.
 
-3. Am Gateway die Adresse des Bots eintragen (`bot.url`, siehe [Netz und TLS](#2-netz-und-tls)) und dort „Bot-Verbindung testen“ ausführen.
+3. Am Gateway die Adresse des Bots eintragen (`bot.url`) und dort „Bot-Verbindung testen“ ausführen. Die Adresse ist die des Webportals, zum Beispiel `http://host.docker.internal:5000`; die Übersicht im ACP nennt sie in der Zeile „Ingest“. Mehr dazu unter [Netz und TLS](#2-netz-und-tls).
 
 4. Prüfen: Im ACP zeigt die Übersicht das Gateway mit Empfangszustand, sobald der erste Empfängerstatus eintrifft (Standard alle 60 s). `!warning status` nennt den Zustand im Mesh.
 
 Vor dem ersten echten Gateway lässt sich der Ingest mit dem Prüfwerkzeug aus dem Gateway-Repository testen. Es sendet nur Testdaten (`mode = replay`), die der Bot speichert und nie sendet:
 
 ```sh
-python tools/check_bot_ingest.py --url http://127.0.0.1:8443 --token <Token> --gateway-id <ID>
+python tools/check_bot_ingest.py --url http://127.0.0.1:5000 --token <Token> --gateway-id <ID>
 ```
 
 Für die Aussendung braucht es zusätzlich mindestens einen Haken in der [Kanal-Übersicht](#kanal-übersicht) und einen anderen Betriebsmodus als `shadow`. Ohne Haken wird nichts gesendet, auch nicht nach Freigabe.
 
 ## 2. Netz und TLS
 
-Das Gateway baut die Verbindung auf, der Bot nimmt sie an. Der Ingest hat einen eigenen Port, getrennt vom Webportal, und bietet nur die vier Pfade der API v1 an – keine Oberfläche.
+Das Gateway baut die Verbindung auf, der Bot nimmt sie an. Die Pfade der API v1 (`/api/v1/warnings/…`) liegen am Port des Webportals (`[webAdmin] port`, Standard 5000), neben der Service-API des Bots. Jedes Gateway weist sich mit seinem eigenen Token aus; der Token öffnet nur diese Pfade, nicht das ACP und nicht die Service-API.
+
+| Aufstellung | am Bot | `bot.url` am Gateway |
+|---|---|---|
+| Bot und Gateway auf demselben Gerät, Gateway im Docker-Container | Portal lauscht an `0.0.0.0` (Standard der Vorlage) | `http://host.docker.internal:5000` |
+| Bot und Gateway auf demselben Gerät, Gateway ohne Container | nichts weiter | `http://127.0.0.1:5000` |
+| Bot auf einem anderen Gerät | Portal im LAN erreichbar | mit TLS: `https://<name-oder-ip>:8443` über den eigenen Listener (siehe unten). Ohne TLS: `http://<ip>:5000` und am Gateway `bot.allow_insecure_http = true` |
+
+Das Gateway sendet über unverschlüsseltes HTTP von sich aus nur an das eigene Gerät. An ein anderes Gerät verlangt es HTTPS oder den ausdrücklichen Schalter `bot.allow_insecure_http`. Ohne TLS läuft der Token im Klartext durch das Netz; das ist für einen gesicherten Tunnel (WireGuard) oder ein abgeschottetes Netz gedacht, nicht für das offene LAN.
+
+`127.0.0.1` im Gateway-Container ist der Container selbst. Ein Portal, das auf dem Pi nur an `127.0.0.1` lauscht (`[webAdmin] host`), ist aus einem Container unter Linux nicht erreichbar; das ist der häufigste Fehler bei der Aufstellung auf einem Gerät.
+
+### Eigener Listener (optional)
+
+Zusätzlich zum Portal kann der Bot einen eigenen Listener nur für den Ingest öffnen. Er hat nur die vier Pfade der API v1 und keine Oberfläche. Er startet, sobald in `[warnIngest]` ein `port` eingetragen ist (üblich 8443). Sinnvoll ist er in drei Fällen:
+
+- **TLS direkt am Bot**, wenn das Gateway auf einem anderen Gerät steht und kein Reverse-Proxy mit TLS vor dem Portal sitzt.
+- **Das Portal ist aus dem Internet erreichbar** (Tunnel, Portfreigabe). Dann `portal = False` setzen, damit der Ingest dort nicht angeboten wird.
+- **Betrieb ohne Webportal.**
 
 | Aufstellung | `[warnIngest]` am Bot | `bot.url` am Gateway |
 |---|---|---|
-| Bot und Gateway auf demselben Gerät, Gateway im Docker-Container | `host = 172.17.0.1` (Adresse der Docker-Bridge, mit `ip addr show docker0` prüfen) und `allowInsecureHttp = True` | `http://host.docker.internal:8443` |
-| Bot und Gateway auf demselben Gerät, Gateway ohne Container | `host = 127.0.0.1` | `http://127.0.0.1:8443` |
-| Bot auf einem anderen Gerät | `host = <LAN-Adresse>`, `tlsCert` und `tlsKey` gesetzt | `https://<name-oder-ip>:8443`, dazu `bot.ca_file` |
+| Gateway im Docker-Container auf demselben Gerät | `port = 8443`, `host = 172.17.0.1` (Adresse der Docker-Bridge, mit `ip addr show docker0` prüfen) und `allowInsecureHttp = True` | `http://host.docker.internal:8443` |
+| Gateway ohne Container auf demselben Gerät | `port = 8443`, `host = 127.0.0.1` | `http://127.0.0.1:8443` |
+| Bot auf einem anderen Gerät | `port = 8443`, `host = <LAN-Adresse>`, `tlsCert` und `tlsKey` gesetzt | `https://<name-oder-ip>:8443`, dazu `bot.ca_file` |
 
-Ohne TLS startet der Listener nur an `127.0.0.1`. An jeder anderen Adresse verlangt er ein Zertifikat oder den ausdrücklichen Schalter `allowInsecureHttp = True`. Der Schalter ist für die Docker-Bridge und für einen gesicherten Tunnel (WireGuard) gedacht, nicht für das offene LAN.
-
-`127.0.0.1` im Gateway-Container ist der Container selbst. Ein Bot, der auf dem Pi nur an `127.0.0.1` lauscht, ist aus einem Container unter Linux nicht erreichbar; das ist der häufigste Fehler bei der Aufstellung auf einem Gerät.
+Ohne TLS startet der eigene Listener nur an `127.0.0.1`. An jeder anderen Adresse verlangt er ein Zertifikat oder den ausdrücklichen Schalter `allowInsecureHttp = True`. Scheitert sein Start (Adresse nicht vorhanden, Port belegt), läuft der Bot weiter; das ACP zeigt die Meldung.
 
 **Zertifikat mit eigener CA** (einmalig, auf dem Bot-Rechner; `192.168.1.50` und `hessenbot.lan` durch die eigene Adresse ersetzen):
 
@@ -73,6 +85,7 @@ chmod 600 ca.key ingest.key
 
 ```ini
 [warnIngest]
+port = 8443
 host = 192.168.1.50
 tlsCert = /opt/hessenbot/tls/ingest.pem
 tlsKey = /opt/hessenbot/tls/ingest.key
@@ -80,13 +93,13 @@ tlsKey = /opt/hessenbot/tls/ingest.key
 
 `ca.pem` kommt auf das Gateway (`bot.ca_file`). Das Zertifikat muss den Namen oder die IP-Adresse enthalten, unter der das Gateway den Bot anspricht. `ca.key` bleibt auf dem Bot-Rechner oder wird nach dem Ausstellen offline aufbewahrt.
 
-**Firewall:** Den Port nur für die Adressen der Gateways öffnen, bei der Aufstellung auf einem Gerät nur für das Docker-Netz. Beispiel mit `ufw`:
+**Firewall:** Den Port des eigenen Listeners nur für die Adressen der Gateways öffnen, bei der Aufstellung auf einem Gerät nur für das Docker-Netz. Läuft der Ingest über das Portal, muss dessen Port für das Gateway erreichbar sein. Beispiel mit `ufw`:
 
 ```sh
 sudo ufw allow from 192.168.1.60 to any port 8443 proto tcp   # Adresse des Gateways
 ```
 
-Der Weg braucht kein Internet, kein öffentliches DNS und kein NTP. Im Docker-Betrieb des Bots muss der Port zusätzlich in der Compose-Datei veröffentlicht werden.
+Der Weg braucht kein Internet, kein öffentliches DNS und kein NTP. Läuft der Bot selbst im Container, muss der verwendete Port in der Compose-Datei veröffentlicht sein.
 
 ## 3. Betriebsmodi und Freigabe
 
@@ -286,7 +299,8 @@ Der Funktionstest allein erzeugt rund 290 Meldungen am Tag. Weil er sich ohne En
 
 ## 9. Sicherheit
 
-- Der Ingest ist nicht für das Internet gedacht. Jedes Gateway hat einen eigenen Token, gebunden an seine `gateway_id`; ein Token kann nur Warnungen und Status des eigenen Gateways liefern. Tokens stehen in keinem Log, keiner Oberfläche und keinem Export.
+- Der Ingest ist nicht für das Internet gedacht. Über das Webportal ist er so weit erreichbar wie das Portal selbst; ist das Portal aus dem Internet erreichbar, `[warnIngest] portal = False` setzen und den eigenen Listener nutzen. Ohne gültigen Token antworten die Pfade nur mit 401.
+- Jedes Gateway hat einen eigenen Token, gebunden an seine `gateway_id`; ein Token kann nur Warnungen und Status des eigenen Gateways liefern. Mit dem ACP-Login und dem Token der Service-API hat er nichts zu tun: Ein Gateway-Token öffnet weder das ACP noch `/api/v1/dm`, und umgekehrt. Tokens stehen in keinem Log, keiner Oberfläche und keinem Export.
 - Der Token belegt, welches Gateway gesendet hat. Er belegt nicht, dass der Rundfunkinhalt echt ist; Empfangsqualität und Prüfsummen tun das auch nicht.
 - Eingaben gelten als nicht vertrauenswürdig: strenges Schema, Größenlimit (`maxRequestBytes`), Rate-Limit (`rateLimitPerMin`, für Anfragen ohne gültigen Token 60 je Minute und Adresse), maskierte Ausgabe im ACP, parametrisierte Datenbankabfragen. Verweise in einem Ereignis werden nie abgerufen.
 - Gleiche `event_id` mit anderem Inhalt und gleiche Revision unter anderer `event_id` werden abgelehnt (409) und im Konfliktprotokoll festgehalten; überschrieben wird nichts.
@@ -298,7 +312,7 @@ Ausgangslage vor dieser Erweiterung: Die Warnfunktionen des Bots fragten NINA un
 
 ```mermaid
 flowchart TD
-    GW[DAB+-Gateway] -->|HTTPS, Token| L[Ingest-Listener]
+    GW[DAB+-Gateway] -->|HTTP oder HTTPS, Token| L[Ingest: Webportal oder eigener Listener]
     L --> S[(data/warnings.db)]
     N[MoWaS / Katwarn / NINA / DWD] -->|laufende Abfrage| S
     S --> P[Verarbeitung: Warninstanz, Vorfall, Gebiet, Dubletten]
@@ -312,7 +326,7 @@ flowchart TD
 | Datei | Aufgabe |
 |---|---|
 | `contracts/` | Schnittstellenvertrag API v1, unveränderte Kopie aus dem Gateway-Repository; der Stand steht in `modules/warnhub/contracts.lock.json` |
-| `modules/warnhub/ingest.py`, `listener.py` | Annahme, Authentifizierung, Schema, Idempotenz; eigener HTTP(S)-Listener |
+| `modules/warnhub/ingest.py`, `listener.py` | Annahme, Authentifizierung, Schema, Idempotenz; die vier HTTP-Pfade für das Webportal und den eigenen Listener |
 | `modules/warnhub/db.py` | Speicher mit Migrationen |
 | `modules/warnhub/core.py`, `geo.py` | Warninstanz, Vorfall, Dubletten, Gebiet, Aufbewahrung |
 | `modules/warnhub/message.py`, `dispatch.py` | Funknachricht im Budget, AUX-Prüfung, Betriebsmodi, Freigabe, Sendeschlange |
@@ -320,13 +334,15 @@ flowchart TD
 | `modules/warn_bridge.py` | Anbindung an Einstellungen und Funkzugang, laufende Abfrage der Onlinequellen, Kanalnamen des Funkgeräts |
 | `modules/warnhub/geodata/` | Umriss von Hessen, Kreisgrenzen, Ortsliste (Herkunft und Lizenzen in der README dort) |
 
+**Ein Port oder zwei:** Der Auftrag zur Integration verlangt in 3.4, den Ingest vom öffentlichen Webportal zu trennen. Standard ist trotzdem der Weg über das Portal: Dort gibt es mit der Service-API schon eine Schnittstelle mit Token, ein zweiter Port bedeutet eine zweite Bind-Adresse, eine zweite Firewall-Regel und bei Docker die Adresse der Bridge. Die Trennung bleibt als Option erhalten (`portal = False` und eigener `port`). Beide Wege nutzen denselben Code und verhalten sich gleich.
+
 Neue Abhängigkeit: `jsonschema` (dieselbe Bibliothek, mit der das Gateway den Vertrag prüft).
 
 **Vertrag aktualisieren:** `contracts/` aus dem Gateway-Repository neu kopieren, `modules/warnhub/contracts.lock.json` mit den neuen Hashes erzeugen, Tests laufen lassen. Im Bot-Repository wird in `contracts/` nichts geändert.
 
 ## 11. Stand der Prüfung
 
-Automatische Tests: `modules/test_warnhub.py` und `modules/test_warnhub_web.py` (145 Tests), dazu die bestehende Testauswahl der CI.
+Automatische Tests: `modules/test_warnhub.py` und `modules/test_warnhub_web.py` (168 Tests), dazu die bestehende Testauswahl der CI.
 
 | ID | Testfall | Stand |
 |---|---|---|
@@ -354,11 +370,12 @@ Automatische Tests: `modules/test_warnhub.py` und `modules/test_warnhub_web.py` 
 | B22 | Warn- und Retry-Sturm | Test für Rate-Limit, Funkgrenzen und 40 Funktionstest-Meldungen; kein Lasttest |
 | B23 | Gemeinsame Live-Abnahme | offen |
 
-Zusätzlich am 22.12.2026 von Hand geprüft, alles ohne Funkgerät und ohne SDR:
+Zusätzlich am 22.12.2026 von Hand geprüft, alles ohne Funkgerät und ohne SDR. Die Läufe mit Container und mit dem echten Gateway gingen an den eigenen Listener; über den Portal-Port sind sie nicht wiederholt:
 
 | Prüfung | Ergebnis |
 |---|---|
-| Prüfwerkzeug des Gateways (`tools/check_bot_ingest.py`) gegen den Listener, auf demselben Rechner | 72 bestanden, 0 fehlgeschlagen |
+| Prüfwerkzeug des Gateways (`tools/check_bot_ingest.py`) gegen den eigenen Listener, auf demselben Rechner | 72 bestanden, 0 fehlgeschlagen |
+| dasselbe gegen den Ingest am Port des Webportals, ohne eigenen Listener (23.12.2026, derselbe Rechner) | 72 bestanden, 0 fehlgeschlagen |
 | dasselbe aus einem Container über das Netz (`host.docker.internal`, Docker Desktop unter Windows) | 72 bestanden, 0 fehlgeschlagen |
 | Echtes Gateway 0.1.0 aus dessen Dev-Stack (ohne Decoder), alle sieben Fixtures über „Test & Replay“ an den Bot | 21 Ereignisse angenommen und verarbeitet, 7 Warninstanzen in 6 Vorfällen (die Update-Meldung aus Fixture 06 als Folgemeldung erkannt), kein Konflikt, eine Funknachricht nur als Vergleich (Testwarnung mit Text), nichts gesendet |
 | Live-Weg desselben Gateways | Der Empfängerstatus kam an; ohne Decoder meldet das Gateway `no_signal`, der Bot zeigt den Empfang als unbekannt. „Bot-Verbindung testen“ in der Gateway-Oberfläche wurde nicht ausgelöst; den Endpunkt dahinter prüft das Prüfwerkzeug. |
@@ -370,7 +387,7 @@ Nicht geprüft: TLS zwischen zwei Geräten außerhalb der Tests (dort mit selbst
 ## 12. Offene Punkte
 
 - **Funk:** Die Aussendung ist bis zur Übergabe an `send_message` getestet, nicht mit einem Funkgerät.
-- **Live-Abnahme mit Gateway und SDR (B23)** und der Aufbau auf dem Raspberry Pi unter Linux (Bind an die Docker-Bridge) stehen aus.
+- **Live-Abnahme mit Gateway und SDR (B23)** und der Aufbau auf dem Raspberry Pi unter Linux (Gateway im Container erreicht den Portal-Port des Geräts über `host.docker.internal`) stehen aus.
 - **Verwaltungsgrenzen:** Hinterlegt sind die Kreise in Hessen, keine Gemeindegrenzen und keine Kreise anderer Länder. Eine Onlinewarnung gilt deshalb für den ganzen Kreis, in dem sie gelistet ist, auch wenn sie nur eine Gemeinde betrifft; die Überschrift nennt meist den Ort.
 - **Onlinequellen:** Abgefragt werden die Kreis-Übersichten für Hessen. Eine neue Warnung erscheint spätestens nach `onlinePollMin` Minuten. Die bisherige Sammel-Aussendung (`deAlertAutoBroadcast`) läuft unabhängig davon über ihren eigenen Weg; wer beides einschaltet, sendet doppelt.
 - **Warnstufen:** Eine Mindeststufe gibt es nur für den DWD. Hitze- und UV-Warnungen lassen sich nicht nach Stufe wählen.

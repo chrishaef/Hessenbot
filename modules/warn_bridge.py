@@ -72,6 +72,7 @@ def start():
         logger.error(f"System: Warnspeicher nicht gestartet: {error}")
         return None
     if hub is not None:
+        _log_ingest(hub, st)
         try:
             from modules import globalalert
 
@@ -83,6 +84,26 @@ def start():
             _poll_thread = threading.Thread(target=_poll_loop, daemon=True, name="warnhub_online")
             _poll_thread.start()
     return hub
+
+
+def _log_ingest(hub, st) -> None:
+    """Beim Start sagen, wo ein Gateway abliefern kann – oder dass es das nirgends kann."""
+    cfg = hub.config
+    if not cfg.ingest_enabled:
+        logger.info("System: Warn-Ingest aus ([warnIngest] enabled = False)")
+        return
+    ways = []
+    if cfg.via_portal and getattr(st, "web_admin_enabled", False):
+        ways.append(f"Webportal (Port {getattr(st, 'web_admin_port', '?')})")
+    if hub.listener.running:
+        ways.append(f"eigener Listener {hub.listener.url}")
+    if ways:
+        logger.info("System: Warn-Ingest erreichbar über " + " und ".join(ways))
+    elif cfg.via_portal and not cfg.own_listener:
+        logger.warning("System: Warn-Ingest nicht erreichbar: Das Webportal ist aus ([webAdmin] enabled). "
+                       "Portal einschalten oder in [warnIngest] einen eigenen port setzen.")
+    else:
+        logger.warning("System: Warn-Ingest nicht erreichbar (siehe Meldung des Ingest-Listeners)")
 
 
 # --------------------------------------------------------------------------- Onlinequellen

@@ -1034,6 +1034,9 @@ CSRF_EXEMPT_ENDPOINTS = frozenset(
         "faq_pki_check",
         "blitzwatch_public",
         "api_v1_dm",
+        # Ingest der Warn-Gateways: Bearer-Token je Gateway, keine Sitzung
+        "warn_ingest",
+        "warn_receiver_status",
     }
 )
 

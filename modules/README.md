@@ -24,7 +24,7 @@ Python-Module für `mesh_bot.py` und das Flask-Web-Portal. Konfiguration über `
 | `blitzwatch.py` | Nähe-Warnung — Home + Zusatzorte, Mesh + Web-PIN |
 | `antenna.py` | Antennenpflege — `ant …` per DM, Web-Code, lokale DB, Übertragung an den MQTT-Webadmin |
 | `mqtt_listener.py` | Eigener lesender MQTT-Zugang des Bots: Traceroutes fremder Nodes fürs Lagebild (`[mqttListener]`) |
-| `warnhub/` | Warnspeicher für externe Warnquellen (DAB+-Gateways): Ingest-Listener, Speicher, Vorfälle, Gebietsprüfung, Funknachricht, Sendeschlange (`[warnings]`, `[warnIngest]`); siehe [docs/dab-warnungen.md](../docs/dab-warnungen.md) |
+| `warnhub/` | Warnspeicher für externe Warnquellen (DAB+-Gateways): Ingest (über das Webportal oder einen eigenen Listener), Speicher, Vorfälle, Gebietsprüfung, Funknachricht, Sendeschlange (`[warnings]`, `[warnIngest]`); siehe [docs/dab-warnungen.md](../docs/dab-warnungen.md) |
 | `warn_bridge.py` | Anbindung des Warnspeichers an Einstellungen, Funkzugang, NINA/DWD und `!warning` |
 | `metar.py` | METAR-Flughafenwetter |
 | `locationdata.py` | Standort-Args, Map-Orte, Geocoding-Helfer |

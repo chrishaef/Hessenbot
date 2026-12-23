@@ -110,6 +110,7 @@ Abhängigkeiten: [`requirements.txt`](../requirements.txt). Pinning erfolgt übe
 | `GET /api/public/dashboard-live` | Live-Metriken Dashboard |
 | `POST /api/v1/dm` | Service-API: Text-DM |
 | `GET /api/v1/whoami` | Service-API: Bot-Node-IDs |
+| `POST /api/v1/warnings/ingest`, `POST /api/v1/warnings/receivers/status`, `GET /api/v1/warnings/health`, `GET /api/v1/warnings/active` | Ingest der Warn-Gateways (DAB+), eigener Token je Gateway; siehe [dab-warnungen.md](dab-warnungen.md) |
 
 Auth Service-API: `Authorization: Bearer <token>` oder `X-Api-Token`. Rate-Limit 30/min. Token-Hash in Config; Klartext nur einmal im Admin oder via `HESSENBOT_API_TOKEN`.
 

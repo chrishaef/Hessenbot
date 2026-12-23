@@ -261,7 +261,7 @@ def start_from_settings(settings: Any, send_fn: Optional[SendFn] = None,
         if not config.enabled:
             return None
         hub = WarnHub(config, send_fn=send_fn, gate=gate)
-        hub.start(listen=bool(getattr(settings, "warn_ingest_enabled", True)))
+        hub.start(listen=config.ingest_enabled and config.own_listener)
         _hub = hub
         logger.info("warnhub: Warnspeicher aktiv, Betriebsmodus %s, Zielregion %s", config.mode, hub.region.name)
         return hub

@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 from html import escape
 from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import urlsplit
 
 from . import geo
 from .config import DWD_MIN_CHOICES, MODES, ONLINE_SOURCES, ROUTE_KEYS, ROUTE_SOURCES, SEVERITY_LABELS
@@ -145,8 +146,9 @@ def not_enabled_html() -> str:
 
 def render(hub, args: Dict[str, str], *, csrf: str, url: str, can_write: bool, can_admin: bool,
            notice: str = "", channels: Optional[List[Tuple[int, str]]] = None,
-           hints: Optional[List[str]] = None) -> str:
-    """channels: (Nummer, Name) der Kanäle des Funkgeräts; hints: Hinweise des Bots zur Einrichtung."""
+           hints: Optional[List[str]] = None, portal_url: str = "") -> str:
+    """channels: (Nummer, Name) der Kanäle des Funkgeräts; hints: Hinweise des Bots zur Einrichtung;
+    portal_url: Adresse, unter der das Webportal gerade aufgerufen wird (für die Anzeige des Ingest)."""
     view = args.get("view") or ("detail" if args.get("id") else "overview")
     channels = channels or [(i, f"Kanal {i}") for i in range(8)]
     parts = ['<div class="p-3">', _nav(url, view)]
@@ -165,7 +167,7 @@ def render(hub, args: Dict[str, str], *, csrf: str, url: str, can_write: bool, c
     elif view == "logs":
         parts.append(_logs(hub))
     else:
-        parts.append(_overview(hub, csrf, url, can_admin, channels))
+        parts.append(_overview(hub, csrf, url, can_admin, channels, portal_url))
     parts.append("</div>")
     return "".join(parts)
 
@@ -254,7 +256,8 @@ def _channels(hub, csrf: str, url: str, can_admin: bool, channels: List[Tuple[in
     return "".join(out)
 
 
-def _overview(hub, csrf: str, url: str, can_admin: bool, channels: List[Tuple[int, str]]) -> str:
+def _overview(hub, csrf: str, url: str, can_admin: bool, channels: List[Tuple[int, str]],
+              portal_url: str = "") -> str:
     cfg = hub.config
     queue = hub.dispatcher.queue_info()
     out: List[str] = []
@@ -276,8 +279,7 @@ def _overview(hub, csrf: str, url: str, can_admin: bool, channels: List[Tuple[in
         f"<tr><th>Zielregion</th><td>{_e(hub.region.name)} "
         f"<small class=\"text-muted\">{_e(hub.region.source)}, Toleranz {hub.region.tolerance_km:g} km</small></td></tr>"
         f"<tr><th>Onlinequellen</th><td>{_e(_online_status(hub))}</td></tr>"
-        f"<tr><th>Ingest</th><td><code>{_e(hub.listener.url)}</code> "
-        f"<small class=\"text-muted\">{'TLS' if cfg.tls else 'ohne TLS'}</small></td></tr>"
+        f"<tr><th>Ingest</th><td>{_ingest_info(hub, portal_url)}</td></tr>"
         f"<tr><th>Sendeschlange</th><td>{queue['held']} zur Prüfung · {queue['approved']} freigegeben · "
         f"{queue['failed']} fehlgeschlagen · {queue['uncertain']} unklar · "
         f"{queue['sent_last_hour']} gesendet in der letzten Stunde (Grenze {cfg.max_per_hour})</td></tr>"
@@ -364,6 +366,32 @@ def _overview(hub, csrf: str, url: str, can_admin: bool, channels: List[Tuple[in
         out.append('<h2 class="h5 mt-4">Zähler</h2><p class="small">'
                    + " · ".join(f"{_e(k)}: {v}" for k, v in counters.items()) + "</p>")
     return "".join(out)
+
+
+def _ingest_info(hub, portal_url: str) -> str:
+    """Wo ein Gateway seine Meldungen abliefern kann (Wert für bot.url am Gateway)."""
+    cfg = hub.config
+    if not cfg.ingest_enabled:
+        return 'aus <small class="text-muted">([warnIngest] enabled = False)</small>'
+    lines: List[str] = []
+    if cfg.via_portal:
+        line = "über das Webportal"
+        if portal_url:
+            line += f': <code>{_e(portal_url)}</code> <small class="text-muted">dieselbe Adresse wie diese Seite</small>'
+            parts = urlsplit(portal_url)
+            if parts.scheme == "http" and parts.port:
+                line += (f'<br><small class="text-muted">Gateway im Docker-Container auf demselben Gerät: '
+                         f"<code>http://host.docker.internal:{parts.port}</code></small>")
+        lines.append(line)
+    if hub.listener.running:
+        lines.append(f'eigener Listener: <code>{_e(hub.listener.url)}</code> '
+                     f'<small class="text-muted">{"TLS" if cfg.tls else "ohne TLS"}</small>')
+    elif cfg.own_listener:
+        lines.append("eigener Listener: nicht gestartet")
+    if not lines:
+        return ('nirgends erreichbar <small class="text-muted">([warnIngest] portal = False und kein '
+                "eigener Port)</small>")
+    return "<br>".join(lines) + '<br><small class="text-muted">Diese Adresse am Gateway als bot.url eintragen.</small>'
 
 
 def _online_status(hub) -> str:

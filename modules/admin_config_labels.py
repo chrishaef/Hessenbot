@@ -52,7 +52,7 @@ SECTION_INTROS: Dict[str, str] = {
     "mqttListener": "Eigener lesender MQTT-Zugang des Bots, damit das Lagebild auch Traceroutes fremder Nodes sieht.",
     "lagebild": "Die Kartenseite im Portal: Zugriff, Ausschnitt und Kartenmaterial.",
     "warnings": "Warnspeicher für DAB+- und Onlinewarnungen. Standard aus; im Modus shadow wird nichts gesendet.",
-    "warnIngest": "Eigener Listener für die Warn-Gateways, getrennt vom Webportal.",
+    "warnIngest": "Annahme der Meldungen von den Warn-Gateways: über das Webportal oder an einem eigenen Port.",
     "webAdmin": "Web-Oberfläche, Anmeldung, Impressum und Datenschutz.",
 }
 
@@ -347,9 +347,10 @@ LABELS: Dict[LabelKey, str] = {
     ("warnings", "retainIrrelevantDays"): "Warnungen außerhalb aufbewahren (Tage)",
     ("warnings", "retainFunctionTestDays"): "ASA-Funktionstest aufbewahren (Tage)",
     # ── Warn-Ingest ──
-    ("warnIngest", "enabled"): "Ingest-Listener",
-    ("warnIngest", "host"): "Adresse",
-    ("warnIngest", "port"): "Port",
+    ("warnIngest", "enabled"): "Meldungen von Gateways annehmen",
+    ("warnIngest", "portal"): "Annahme über das Webportal",
+    ("warnIngest", "host"): "Eigener Listener: Adresse",
+    ("warnIngest", "port"): "Eigener Listener: Port",
     ("warnIngest", "tlsCert"): "TLS-Zertifikat",
     ("warnIngest", "tlsKey"): "TLS-Schlüssel",
     ("warnIngest", "allowInsecureHttp"): "HTTP ohne TLS erlauben",
