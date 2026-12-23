@@ -115,6 +115,21 @@ class LabelCoverageTests(unittest.TestCase):
         self.assertEqual(ac.humanize_key("SMTP_PORT"), "SMTP PORT")
         self.assertEqual(ac.field_label("general", "brandNewSwitch"), "Brand new switch")
 
+    def test_channel_test_and_blitzwatch_use_the_intended_descriptions(self):
+        """DESCRIPTIONS greift, auch wenn der Tooltip-Fallback schon Text liefert."""
+        enabled = ac.field_description("channelTest", "enabled", is_bool=True)
+        self.assertIn("bloßes", enabled)
+        self.assertIn("gewählten Kanälen", enabled)
+        self.assertNotIn("Steuert Aspekt", enabled)
+        self.assertIn("kommagetrennt", ac.field_description("channelTest", "channels"))
+        self.assertNotIn("Steuert Aspekt", ac.field_description("channelTest", "channels"))
+        self.assertIn("1=long", ac.field_description("channelTest", "modes"))
+        self.assertNotIn("Steuert Aspekt", ac.field_description("channelTest", "modes"))
+        self.assertEqual(
+            ac.field_description("location", "blitzwatch_db"),
+            "Datei, in der Blitzwatch Standorte und Einstellungen der Nodes speichert.",
+        )
+
     def test_switch_descriptions_speak_of_on_and_off(self):
         text = ac.field_description("general", "autoPingInChannel", is_bool=True)
         self.assertTrue(text.startswith("An: "))
@@ -134,6 +149,9 @@ class SettingsPageTests(unittest.TestCase):
         self.assertIn(">Befehle im Kanal nur mit „!“</label>", self.html)
         self.assertIn('<p class="cfg-row__desc">An: Im Kanal nur mit führendem !.', self.html)
         self.assertIn(">cmdBang</code>", self.html)
+        self.assertIn("Auf ein bloßes", self.html)
+        self.assertIn("Datei, in der Blitzwatch Standorte und Einstellungen der Nodes speichert.", self.html)
+        self.assertNotIn("Steuert Aspekt", self.html)
         # nichts Wichtiges mehr hinter einem Tooltip
         self.assertNotIn('data-bs-toggle="tooltip"', self.html)
         self.assertNotIn("bi-info-circle", self.html)

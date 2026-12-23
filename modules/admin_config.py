@@ -324,10 +324,11 @@ def field_label(section: str, key: str) -> str:
 def field_description(section: str, key: str, *, is_bool: bool = False) -> str:
     """Was die Einstellung bewirkt — Text, der auf der Seite direkt unter dem Namen steht."""
     lookup = _label_section(section)
-    text = field_tooltip(lookup, key).strip()
+    key_l = key.lower()
+    # DESCRIPTIONS vor dem Tooltip: field_tooltip liefert sonst immer einen Fallback-Text.
+    text = next((d for (sec, opt), d in DESCRIPTIONS.items() if sec == lookup and opt.lower() == key_l), "")
     if not text:
-        key_l = key.lower()
-        text = next((d for (sec, opt), d in DESCRIPTIONS.items() if sec == lookup and opt.lower() == key_l), "")
+        text = field_tooltip(lookup, key).strip()
     if is_bool and text:
         # Die Beschreibungen stammen aus der Zeit der True/False-Auswahl; der Schalter kennt An und Aus.
         text = re.sub(r"\bTrue\b", "An", text)

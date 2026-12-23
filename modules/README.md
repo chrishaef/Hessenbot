@@ -41,7 +41,7 @@ Python-Module für `mesh_bot.py` und das Flask-Web-Portal. Konfiguration über `
 | `web_antenna.py` | `/antenne` (Formular + Erklärung zur Antennenpflege) |
 | `web_faq_help.py` | `/faq` |
 | `web_legal.py` | `/impressum`, `/datenschutz` |
-| `admin_config.py` / `admin_config_tooltips.py` | Einstellungsformular + Tooltips |
+| `admin_config.py` / `admin_config_labels.py` / `admin_config_tooltips.py` | Einstellungsseite: Namen, Erklärungen, Speichern |
 
 Aktivierung: `[webAdmin] enabled = True` in `config.ini`. Logs liegen unter `logs/` (Anzeige im Admin-Tab **Logs**). Zusätzliche ACP-Benutzer: Tab **Benutzer**, DB unter `[webAdmin] users_db` (Default `data/web_admin_users.db`); optionale Rechte-Overrides pro Benutzer (`permissions_json`).
 
