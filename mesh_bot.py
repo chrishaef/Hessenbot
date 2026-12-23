@@ -2283,6 +2283,9 @@ if __name__ == "__main__":
         asyncio.run(main())
     except KeyboardInterrupt:
         exit_handler()
-    except SystemExit:
-        pass
+    except SystemExit as exc:
+        # sys.exit(0) / None bleibt ein orderly shutdown. Ein Bind-Fehler mit sys.exit(1)
+        # darf nicht als erfolgreicher Prozess-Exit durchgehen.
+        if exc.code not in (0, None):
+            raise
 # EOF

@@ -107,6 +107,16 @@ class ListenerSocketTests(unittest.TestCase):
             self.assertFalse(hub.listener.start())
         self.assertIn("Zertifikat", hub.listener.error)
 
+    def test_unbindable_host_does_not_exit_the_process(self):
+        """Werkzeug make_server beendet bei Bind-Fehler mit sys.exit; der Listener fängt das ab."""
+        # 192.0.2.1 ist TEST-NET-1 und liegt auf keinem normalen Host.
+        hub = self._hub(host="192.0.2.1", allow_insecure_http=True)
+        with self.assertLogs("warnhub", level="ERROR") as captured:
+            self.assertFalse(hub.listener.start())
+        self.assertIsNone(hub.listener._server)
+        self.assertIn("nicht verfügbar", hub.listener.error)
+        self.assertTrue(any("nicht verfügbar" in line for line in captured.output))
+
     def test_real_socket_roundtrip(self):
         hub = self._hub()
         token = hub.ingest.add_gateway("gw-a")
@@ -537,6 +547,23 @@ class BridgeStartTests(unittest.TestCase):
             with mock.patch.multiple(st, create=True, maxBuffer=200, **dict(values, warn_db_path=td)),                     mock.patch.object(warn_bridge.logger, "error") as logged:
                 self.assertIsNone(warn_bridge.start())
             self.assertIn("nicht gestartet", logged.call_args[0][0])
+            # Ingest-Bind auf eine Adresse, die es auf dem Gerät nicht gibt: Hub bleibt, Bot auch
+            bad_bind = dict(values, warn_ingest_enabled=True, warn_host="192.0.2.1",
+                            warn_allow_insecure_http=True, warn_port=0)
+            with mock.patch.multiple(st, create=True, maxBuffer=200, **bad_bind), \
+                    mock.patch.object(globalalert, "item_observers", []), \
+                    self.assertLogs("warnhub", level="ERROR") as captured:
+                hub = warn_bridge.start()
+                try:
+                    self.assertIsNotNone(hub)
+                    self.assertTrue(warn_bridge.active())
+                    self.assertIsNone(hub.listener._server)
+                    self.assertIn("nicht verfügbar", hub.listener.error)
+                    self.assertTrue(any("nicht verfügbar" in line for line in captured.output))
+                finally:
+                    if hub is not None:
+                        hub.stop()
+                    hub_module.set_hub(None)
         self.assertTrue(os.path.isabs(path_in_repo("data/warnings.db")))
 
 

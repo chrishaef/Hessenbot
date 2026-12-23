@@ -164,6 +164,15 @@ class IngestListener:
             self.error = f"Ingest-Listener nicht gestartet: {cfg.host}:{cfg.port} nicht verfügbar ({error})"
             logger.error("warnhub: %s", self.error)
             return False
+        except SystemExit:
+            # Werkzeug make_server: Bind-Fehler (z. B. EADDRNOTAVAIL) → strerror auf stderr, sys.exit(1).
+            # Das darf den Bot nicht beenden; Mesh und Webportal laufen ohne Ingest weiter.
+            self.error = (
+                f"Ingest-Listener nicht gestartet: {cfg.host}:{cfg.port} nicht verfügbar "
+                "(Adresse nicht lokal oder Port belegt)"
+            )
+            logger.error("warnhub: %s", self.error)
+            return False
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True, name="warnhub_ingest")
         self._thread.start()
         logger.info("warnhub: Ingest lauscht auf %s", self.url)
