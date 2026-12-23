@@ -21,6 +21,7 @@ Notable changes for Hessenbot (Meshhessen). Format inspired by [Keep a Changelog
 
 ### Fixed
 
+- **Warnspeicher-Ingest:** Scheitert das Binden von `[warnIngest] host`/`port` (Adresse nicht lokal oder Port belegt), bleibt der Bot mit Mesh und Webportal aktiv; nur der Gateway-Listener bleibt aus.
 - **!warning ohne Internet:** Scheitert NINA oder DWD, antwortet der Bot „NINA/DWD nicht erreichbar - keine Aussage zu Online-Warnungen“ statt „Keine Aktiven Nina oder Katwarn Meldungen“. Gemeindeliste nach Fehlschlag alle fünf Minuten neu.
 - **ACP Einstellungen:** Channel-Test und `blitzwatch_db` zeigen die hinterlegte Beschreibung statt des allgemeinen Tooltip-Fallbacks.
 - **!trace:** Warte-Timeout 45 s, Cooldown 60 s (Cooldown überdauert den laufenden Trace). Gleicher Nutzer bei laufendem Trace: „Dein Trace läuft noch — bitte auf die Antwort warten.“ Steht der eigene Auftrag nur in der Queue: weiterhin „Warteschlange“. Nächster Trace startet erst nach Erfolg oder Timeout — nie zwei gleichzeitig.
