@@ -1236,29 +1236,47 @@ def _esc(v: Any) -> str:
 
 
 def build_tab_nav_html(current: str, *, base_url: str, excluded: Iterable[str] = ()) -> str:
+    """Zweite Navigationsebene der Node Settings: Gruppen mit ihren Bereichen (wie auf der Seite Einstellungen)."""
     excluded_set = set(excluded)
     sep = "&" if "?" in base_url else "?"
-    rows: List[str] = []
+    parts: List[str] = ['<nav class="acp-subnav node-settings-tabs" aria-label="Bereiche der Node Settings">']
     tabs = available_tabs()
     for group, label in TAB_GROUP_LABELS.items():
-        items = []
-        for spec in tabs:
-            if spec.group != group:
-                continue
+        members = [spec for spec in tabs if spec.group == group]
+        if not members:
+            continue
+        parts.append(f'<div class="acp-subnav__group">{_esc(label)}</div>')
+        for spec in members:
             active = spec.key == current
-            cls = "nav-link py-1 px-2" + (" active" if active else "")
+            cls = "acp-subnav__link" + (" acp-subnav__link--active" if active else "")
             aria = ' aria-current="page"' if active else ""
-            muted = ' <span class="badge bg-secondary">n/v</span>' if spec.key in excluded_set else ""
-            items.append(
-                f'<li class="nav-item"><a class="{cls}" href="{_esc(base_url)}{sep}tab={_esc(spec.key)}"'
-                f"{aria}>{_esc(spec.label)}{muted}</a></li>"
+            muted = ""
+            if spec.key in excluded_set:
+                muted = ('<span class="acp-subnav__badge" title="Von dieser Firmware nicht unterstützt">'
+                         "nicht verfügbar</span>")
+            parts.append(
+                f'<a class="{cls}" href="{_esc(base_url)}{sep}tab={_esc(spec.key)}"{aria}>'
+                f"<span>{_esc(spec.label)}</span>{muted}</a>"
             )
-        rows.append(
-            f'<div class="d-flex flex-wrap align-items-center gap-2 mb-1">'
-            f'<span class="small text-muted" style="min-width:9rem">{_esc(label)}</span>'
-            f'<ul class="nav nav-pills small flex-wrap">{"".join(items)}</ul></div>'
-        )
-    return f'<div class="node-settings-tabs mb-3">{"".join(rows)}</div><hr class="mt-2 mb-3">'
+    parts.append("</nav>")
+    return "".join(parts)
+
+
+# Auf schmalen Bildschirmen ist die Navigation eine Leiste zum Wischen: den aktiven Eintrag sichtbar machen.
+SUBNAV_SCRIPT = """
+<script>
+(function () {
+  var nav = document.querySelector('.acp-subnav');
+  var active = nav && nav.querySelector('.acp-subnav__link--active');
+  if (active && nav.scrollWidth > nav.clientWidth) nav.scrollLeft = Math.max(0, active.offsetLeft - nav.offsetLeft - 24);
+})();
+</script>
+"""
+
+
+def _split_layout(nav: str, content: str) -> str:
+    """Navigation links, Inhalt rechts."""
+    return f'<div class="acp-split">{nav}<div class="acp-split__main">{content}</div></div>{SUBNAV_SCRIPT}'
 
 
 def excluded_tab_keys(node: Any) -> List[str]:
@@ -1665,24 +1683,30 @@ def _build_tab_page(tab_key: Optional[str], *, iface_id: int, base_url: str,
     excluded = excluded_tab_keys(node) if node is not None else []
     nav = build_tab_nav_html(spec.key, base_url=base_url, excluded=excluded)
     if err:
-        return nav + f'<p class="alert alert-danger">{_esc(err)}</p>'
+        return _split_layout(nav, f'<p class="alert alert-danger">{_esc(err)}</p>')
 
     if spec.key == "overview":
         read_err, settings = ops.fetch_local_node_settings(iface_id)
         if read_err or not settings:
-            return nav + f'<p class="alert alert-danger">{_esc(read_err or "Unbekannter Fehler")}</p>'
-        return nav + ops.build_node_settings_html(settings, iface_id=iface_id)
-    if spec.key == "channels":
+            content = f'<p class="alert alert-danger">{_esc(read_err or "Unbekannter Fehler")}</p>'
+        else:
+            content = ops.build_node_settings_html(settings, iface_id=iface_id)
+    elif spec.key == "channels":
         ch_err, channels = ops.fetch_local_channels(iface_id)
         if ch_err:
-            return nav + f'<h5>Mesh-Kanäle</h5><p class="alert alert-warning">{_esc(ch_err)}</p>'
-        channels_html = ops.build_channels_settings_html(channels or [], iface_id=iface_id, form_action=base_url)
-        return nav + channels_html.strip().removeprefix('<hr class="my-4">')
-    if spec.key == "user":
-        return nav + build_user_tab_html(_my_user(node), iface_id=iface_id)
-    if spec.key == "admin":
-        return nav + build_admin_tab_html(node, iface_id=iface_id)
-    return nav + build_config_tab_html(spec, node, iface_id=iface_id, refresh=refresh, read_strings=read_strings)
+            content = f'<h5>Mesh-Kanäle</h5><p class="alert alert-warning">{_esc(ch_err)}</p>'
+        else:
+            channels_html = ops.build_channels_settings_html(channels or [], iface_id=iface_id,
+                                                             form_action=base_url)
+            content = channels_html.strip().removeprefix('<hr class="my-4">')
+    elif spec.key == "user":
+        content = build_user_tab_html(_my_user(node), iface_id=iface_id)
+    elif spec.key == "admin":
+        content = build_admin_tab_html(node, iface_id=iface_id)
+    else:
+        content = build_config_tab_html(spec, node, iface_id=iface_id, refresh=refresh,
+                                        read_strings=read_strings)
+    return _split_layout(nav, content)
 
 
 def dispatch_post(iface_id: int, form: Any, session: Any) -> Tuple[bool, str]:

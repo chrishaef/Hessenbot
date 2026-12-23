@@ -720,7 +720,16 @@ class StringsAndAdminTests(NodeConfigTestBase):
 
     def test_nav_marks_active_tab(self) -> None:
         nav = anc.build_tab_nav_html("lora", base_url="/node-settings")
-        self.assertIn('class="nav-link py-1 px-2 active" href="/node-settings?tab=lora"', nav)
+        self.assertIn('class="acp-subnav__link acp-subnav__link--active" href="/node-settings?tab=lora" '
+                      'aria-current="page"', nav)
+        self.assertEqual(nav.count("acp-subnav__link--active"), 1)
+        # Gruppen als Überschriften, jeder Bereich genau einmal
+        for label in anc.TAB_GROUP_LABELS.values():
+            self.assertIn(f'<div class="acp-subnav__group">{label}</div>', nav)
+        for spec in anc.available_tabs():
+            self.assertEqual(nav.count(f"tab={spec.key}\""), 1, spec.key)
+        marked = anc.build_tab_nav_html("lora", base_url="/node-settings", excluded=["bluetooth"])
+        self.assertEqual(marked.count("nicht verfügbar"), 1)
         self.assertNotIn("iface=", nav)
         self.assertNotIn("Schnittstelle", nav)
 
