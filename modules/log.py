@@ -1,5 +1,6 @@
 import logging
 import os
+import re
 from logging.handlers import TimedRotatingFileHandler
 
 import modules.settings as my_settings
@@ -38,9 +39,17 @@ class CustomFormatter(logging.Formatter):
 
     def format(self, record):
         log_fmt = self.FORMATS.get(record.levelno)
-        formatter = logging.Formatter(log_fmt)
+        formatter = _ConsoleLineFormatter(log_fmt)
         return formatter.format(record)
-    
+
+
+class _ConsoleLineFormatter(logging.Formatter):
+    """Konsole: Steuerzeichen aus dem Meldungstext entschärfen, eigene Farbcodes behalten."""
+
+    def formatMessage(self, record):
+        return sanitize_console_text(super().formatMessage(record))
+
+
 class plainFormatter(logging.Formatter):
     ansi_codes = [
         '\x1b[38;21m', '\x1b[38;5;231m', '\x1b[38;5;39m', '\x1b[38;5;226m',
@@ -52,7 +61,39 @@ class plainFormatter(logging.Formatter):
         message = super().format(record)
         for code in self.ansi_codes:
             message = message.replace(code, '')
-        return message
+        # Ein Logeintrag ist immer genau eine Zeile: Text aus dem Mesh (Nachrichten,
+        # Node-Namen, Wegpunkte) kann sonst mit einem Zeilenumbruch Zeilen fälschen, die
+        # Dashboard und ACP aus meshbot.log lesen. Gilt auch für Tracebacks.
+        return sanitize_log_text(message)
+
+
+# Steuerzeichen, die eine Logzeile zerreißen oder ein Terminal umsteuern: C0 (ohne Tab und
+# BEL), DEL, C1 und die Unicode-Zeilentrenner. BEL bleibt stehen: Alarm-DMs tragen es
+# (modules.mesh_alert), und die ACP liest DM-Texte so aus meshbot.log zurück.
+_LOG_CTRL_RE = re.compile('[\x00-\x06\x08\x0a-\x1f\x7f-\x9f\u2028\u2029]')
+_LOG_CTRL_NAMES = {'\n': '\\n', '\r': '\\r'}
+_OWN_ANSI_RE = re.compile('(' + '|'.join(re.escape(code) for code in plainFormatter.ansi_codes) + ')')
+
+
+def _escape_log_ctrl(match):
+    ch = match.group(0)
+    named = _LOG_CTRL_NAMES.get(ch)
+    if named:
+        return named
+    code = ord(ch)
+    return f"\\x{code:02x}" if code < 0x100 else f"\\u{code:04x}"
+
+
+def sanitize_log_text(text):
+    """Steuerzeichen sichtbar maskieren (Zeilenumbruch, ESC, …), damit ein Eintrag eine Zeile bleibt."""
+    return _LOG_CTRL_RE.sub(_escape_log_ctrl, str(text))
+
+
+def sanitize_console_text(text):
+    """Wie sanitize_log_text, lässt aber die Farbcodes des Bots (CustomFormatter) stehen."""
+    parts = _OWN_ANSI_RE.split(str(text))
+    return ''.join(part if idx % 2 else sanitize_log_text(part) for idx, part in enumerate(parts))
+
 
 # Create logger
 logger = logging.getLogger("MeshBot System Logger")
@@ -122,7 +163,7 @@ if my_settings.log_messages_to_file:
         msgLogger,
         "logs/messages.log",
         level=logging.INFO,
-        formatter=logging.Formatter(msgLogFormat),
+        formatter=plainFormatter(msgLogFormat),
         label="messages.log",
     )
 

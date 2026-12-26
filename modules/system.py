@@ -2160,6 +2160,11 @@ def _is_per_message_send_error(exc) -> bool:
     return "payload too big" in str(exc).lower()
 
 
+def _log_one_line(text) -> str:
+    """Nachrichtentext für die Logzeile: Zeilenumbrüche (auch CR) als Leerzeichen."""
+    return re.sub(r'[\r\n]+', ' ', str(text))
+
+
 def send_message(
     message,
     ch,
@@ -2261,12 +2266,12 @@ def send_message(
                 if nodeid == 0:
                     logger.info(
                         f"Device:{nodeInt} {format_channel_log(ch, nodeInt)} {ack_tag}"
-                        f"Chunker{chunk_of} SendingChannel: {CustomFormatter.white}{m.replace(chr(10), ' ')}"
+                        f"Chunker{chunk_of} SendingChannel: {CustomFormatter.white}{_log_one_line(m)}"
                     )
                 else:
                     logger.info(
                         f"Device:{nodeInt} {ack_tag}Chunker{chunk_of} Sending DM: {CustomFormatter.white}"
-                        f"{m.replace(chr(10), ' ')}{CustomFormatter.purple} To: {CustomFormatter.white}"
+                        f"{_log_one_line(m)}{CustomFormatter.purple} To: {CustomFormatter.white}"
                         f"{format_dm_peer_for_log(nodeid, nodeInt)}"
                     )
                 chunk_ok, sent = _send_chunk_or_drop(m, send_kwargs)
@@ -2305,12 +2310,12 @@ def send_message(
             if nodeid == 0:
                 logger.info(
                     f"Device:{nodeInt} {format_channel_log(ch, nodeInt)} {ack_tag}"
-                    f"SendingChannel: {CustomFormatter.white}{message.replace(chr(10), ' ')}"
+                    f"SendingChannel: {CustomFormatter.white}{_log_one_line(message)}"
                 )
             else:
                 logger.info(
                     f"Device:{nodeInt} {ack_tag}Sending DM: {CustomFormatter.white}"
-                    f"{message.replace(chr(10), ' ')}{CustomFormatter.purple} To: {CustomFormatter.white}"
+                    f"{_log_one_line(message)}{CustomFormatter.purple} To: {CustomFormatter.white}"
                     f"{format_dm_peer_for_log(nodeid, nodeInt)}"
                 )
             chunk_ok, sent = _send_chunk_or_drop(message, send_kwargs)
