@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import hmac
 import json
 import secrets
@@ -308,6 +309,8 @@ _ACCESS_LEVELS = frozenset({ACCESS_NONE, ACCESS_RO, ACCESS_RW})
 
 _store_lock = threading.Lock()
 
+_META_BOOTSTRAP_EPOCH = "bootstrap_session_epoch"
+
 
 def utc_now_iso() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
@@ -529,7 +532,11 @@ class AdminUser(UserMixin):
         enabled: bool = True,
         db_id: Optional[int] = None,
         permissions: Optional[Dict[str, str]] = None,
+        session_epoch: int = 0,
     ) -> None:
+        # Zähler aus der Benutzer-DB; steigt bei Logout und Passwortwechsel und
+        # macht damit ältere Sitzungen ungültig (siehe session_stamp).
+        self.session_epoch = int(session_epoch or 0)
         self.id = uid
         self.username = username
         self.role = normalize_role(role) or ROLE_USER
@@ -619,6 +626,18 @@ class WebUserStore:
                     conn.execute(
                         "ALTER TABLE web_users ADD COLUMN permissions_json TEXT"
                     )
+                # Sitzungszähler je Benutzer (Logout / Passwortwechsel beenden Sitzungen).
+                if "session_epoch" not in cols:
+                    conn.execute(
+                        "ALTER TABLE web_users ADD COLUMN session_epoch "
+                        "INTEGER NOT NULL DEFAULT 0"
+                    )
+                # Kleine Schlüssel/Wert-Tabelle, u. a. für den Sitzungszähler des
+                # Bootstrap-Admins (der keine Zeile in web_users hat).
+                conn.execute(
+                    "CREATE TABLE IF NOT EXISTS web_meta ("
+                    "key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+                )
                 conn.commit()
             finally:
                 conn.close()
@@ -645,7 +664,7 @@ class WebUserStore:
         try:
             row = conn.execute(
                 "SELECT id, username, password_hash, role, enabled, created_at, updated_at, "
-                "permissions_json FROM web_users WHERE id = ?",
+                "permissions_json, session_epoch FROM web_users WHERE id = ?",
                 (int(user_id),),
             ).fetchone()
             return self._row_to_dict(row) if row else None
@@ -660,7 +679,7 @@ class WebUserStore:
         try:
             row = conn.execute(
                 "SELECT id, username, password_hash, role, enabled, created_at, updated_at, "
-                "permissions_json FROM web_users WHERE username = ? COLLATE NOCASE",
+                "permissions_json, session_epoch FROM web_users WHERE username = ? COLLATE NOCASE",
                 (name,),
             ).fetchone()
             return self._row_to_dict(row) if row else None
@@ -761,10 +780,13 @@ class WebUserStore:
             # Allowed: config bootstrap still works. Soft message only.
             pass
         pw_hash = row["password_hash"]
+        epoch_step = 0
         if password is not None and password != "":
             if len(password) < 8:
                 return False, "Passwort muss mindestens 8 Zeichen haben."
             pw_hash = generate_password_hash(password)
+            # Neues Passwort beendet alle bestehenden Sitzungen dieses Benutzers.
+            epoch_step = 1
         # Permissions: administrator role always clears overrides; otherwise
         # update only when explicitly requested (form save / reset).
         if new_role == ROLE_ADMINISTRATOR or clear_permissions:
@@ -781,11 +803,59 @@ class WebUserStore:
             try:
                 conn.execute(
                     "UPDATE web_users SET role = ?, enabled = ?, password_hash = ?, "
-                    "permissions_json = ?, updated_at = ? WHERE id = ?",
-                    (new_role, new_enabled, pw_hash, perms_json, now, int(user_id)),
+                    "permissions_json = ?, updated_at = ?, "
+                    "session_epoch = session_epoch + ? WHERE id = ?",
+                    (new_role, new_enabled, pw_hash, perms_json, now, epoch_step, int(user_id)),
                 )
                 conn.commit()
                 return True, "Benutzer gespeichert."
+            finally:
+                conn.close()
+
+    def bump_session_epoch(self, user_id: int) -> None:
+        """Alle Sitzungen eines DB-Benutzers beenden (Logout)."""
+        with _store_lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    "UPDATE web_users SET session_epoch = session_epoch + 1 WHERE id = ?",
+                    (int(user_id),),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+    def bootstrap_session_epoch(self) -> int:
+        """Sitzungszähler des Bootstrap-Admins (steigt bei dessen Logout)."""
+        conn = self._connect()
+        try:
+            row = conn.execute(
+                "SELECT value FROM web_meta WHERE key = ?", (_META_BOOTSTRAP_EPOCH,)
+            ).fetchone()
+        finally:
+            conn.close()
+        try:
+            return int(row["value"]) if row else 0
+        except (TypeError, ValueError):
+            return 0
+
+    def bump_bootstrap_session_epoch(self) -> None:
+        """Alle Sitzungen des Bootstrap-Admins beenden (Logout)."""
+        with _store_lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    "SELECT value FROM web_meta WHERE key = ?", (_META_BOOTSTRAP_EPOCH,)
+                ).fetchone()
+                try:
+                    current = int(row["value"]) if row else 0
+                except (TypeError, ValueError):
+                    current = 0
+                conn.execute(
+                    "INSERT OR REPLACE INTO web_meta (key, value) VALUES (?, ?)",
+                    (_META_BOOTSTRAP_EPOCH, str(current + 1)),
+                )
+                conn.commit()
             finally:
                 conn.close()
 
@@ -820,6 +890,7 @@ class WebUserStore:
             enabled=True,
             db_id=int(row["id"]),
             permissions=row.get("permissions") or {},
+            session_epoch=int(row.get("session_epoch") or 0),
         )
 
     def load_admin_user(self, user_id: str) -> Optional[AdminUser]:
@@ -840,7 +911,44 @@ class WebUserStore:
             enabled=True,
             db_id=int(row["id"]),
             permissions=row.get("permissions") or {},
+            session_epoch=int(row.get("session_epoch") or 0),
         )
+
+
+# Sitzungsschlüssel für den Stempel aus session_stamp()
+SESSION_STAMP_KEY = "_hb_stamp"
+
+
+def session_stamp(
+    user: AdminUser,
+    *,
+    store: WebUserStore,
+    bootstrap_password: str,
+    secret_key: Any,
+) -> str:
+    """Stempel, der beim Login in die Sitzung kommt und bei jedem Request passen muss.
+
+    DB-Benutzer: Zähler aus der Benutzer-DB (steigt bei Logout und Passwortwechsel).
+    Bootstrap-Admin: HMAC über Benutzername, Passwort (wie konfiguriert) und den
+    Logout-Zähler. Ein geändertes Bootstrap-Passwort beendet so alle alten
+    Sitzungen. Das Sitzungs-Cookie ist nur signiert, nicht verschlüsselt; der
+    HMAC mit dem Session-Secret gibt das Passwort nicht preis.
+    """
+    if getattr(user, "is_bootstrap", False):
+        key = secret_key if isinstance(secret_key, bytes) else str(secret_key or "").encode("utf-8")
+        msg = "\0".join(
+            ("hb-session", str(user.username), str(bootstrap_password or ""),
+             str(store.bootstrap_session_epoch()))
+        ).encode("utf-8")
+        return "cfg:" + hmac.new(key, msg, hashlib.sha256).hexdigest()[:32]
+    return f"db:{int(getattr(user, 'session_epoch', 0) or 0)}"
+
+
+def session_stamp_ok(stored: Any, expected: str) -> bool:
+    """True, wenn der Stempel der Sitzung zum aktuellen Stand des Benutzers passt."""
+    if not isinstance(stored, str) or not stored or not expected:
+        return False
+    return hmac.compare_digest(stored.encode("utf-8"), expected.encode("utf-8"))
 
 
 _HASH_PREFIXES = ("pbkdf2:", "scrypt:", "argon2:")

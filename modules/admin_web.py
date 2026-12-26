@@ -2,6 +2,7 @@
 # Small Flask admin UI: edit alert/news files, browse logs, live messages.log view.
 # Started in a background thread when [webAdmin] enabled in config.ini.
 
+import datetime
 import glob
 import json
 import os
@@ -139,6 +140,7 @@ def create_app(
     trust_cloudflare_headers: bool = True,
     security_headers: bool = True,
     auth_fail_log: bool = True,
+    session_hours: float = 12,
 ):
     app = Flask(
         __name__,
@@ -154,6 +156,14 @@ def create_app(
     # Secure is applied per-request when the request is HTTPS (incl. behind cloudflared).
     app.config["SESSION_COOKIE_SECURE"] = False
     app.config["REMEMBER_COOKIE_SECURE"] = False
+    # Sitzungen laufen nach so vielen Stunden ohne Aktivität ab ([webAdmin] sessionHours).
+    try:
+        session_hours = float(session_hours)
+    except (TypeError, ValueError):
+        session_hours = 12.0
+    if not 0 < session_hours <= 24 * 31:
+        session_hours = 12.0
+    app.config["PERMANENT_SESSION_LIFETIME"] = datetime.timedelta(hours=session_hours)
     app.config["HB_TRUST_CLOUDFLARE_HEADERS"] = bool(trust_cloudflare_headers)
     app.config["HB_SECURITY_HEADERS"] = bool(security_headers)
     app.config["HB_AUTH_FAIL_LOG"] = bool(auth_fail_log)
@@ -176,13 +186,28 @@ def create_app(
     login_manager.init_app(app)
     login_manager.login_view = "admin_login"
 
+    def _session_stamp(user) -> str:
+        return awa.session_stamp(
+            user,
+            store=user_store,
+            bootstrap_password=admin_password,
+            secret_key=app.secret_key,
+        )
+
     @login_manager.user_loader
     def load_user(user_id):
-        return awa.resolve_user_loader(
+        user = awa.resolve_user_loader(
             user_id,
             bootstrap_username=admin_username,
             store=user_store,
         )
+        if user is None:
+            return None
+        # Sitzung gilt nur, solange ihr Stempel zum Benutzer passt: Logout und
+        # Passwortwechsel (auch des Bootstrap-Admins) beenden alte Sitzungen.
+        if not awa.session_stamp_ok(session.get(awa.SESSION_STAMP_KEY), _session_stamp(user)):
+            return None
+        return user
 
     def _trust_cf() -> bool:
         return bool(app.config.get("HB_TRUST_CLOUDFLARE_HEADERS", True))
@@ -228,8 +253,14 @@ def create_app(
                 f'<a href="{url_for(endpoint)}" class="{cls}">{html_escape(label)}</a>'
             )
         parts.append('<span class="admin-tab-spacer"></span>')
+        # Logout ist ein POST mit CSRF-Token (ein Link ließe sich von fremden Seiten auslösen).
         parts.append(
-            f'<a href="{url_for("logout")}" class="admin-tab admin-tab--logout">Logout</a>'
+            f'<form method="post" action="{url_for("logout")}" class="d-flex m-0">'
+            f'<input type="hidden" name="csrf_token" '
+            f'value="{html_escape(awa.ensure_csrf_token(session), quote=True)}">'
+            '<button type="submit" class="admin-tab admin-tab--logout" '
+            'style="border-top:0;border-left:0;border-right:0;background:transparent">'
+            "Logout</button></form>"
         )
         parts.append("</nav>")
         return "".join(parts)
@@ -926,6 +957,9 @@ def create_app(
                 )
             if user is not None:
                 login_user(user)
+                session[awa.SESSION_STAMP_KEY] = _session_stamp(user)
+                # Ablauf nach PERMANENT_SESSION_LIFETIME ohne Aktivität
+                session.permanent = True
                 return redirect(url_for("choose"))
             websec.log_login_failure(
                 log_dir=str(app.config.get("HB_LOG_DIR") or log_dir),
@@ -5245,13 +5279,39 @@ def create_app(
         flash(msg, "success" if ok else "error")
         return redirect(url_for("users_index"))
 
-    @app.route("/logout")
+    @app.route("/logout", methods=["GET", "POST"])
     @login_required
     def logout():
+        # Abmelden nur per POST (CSRF-geprüft in before_request). Ein GET, etwa aus
+        # einem alten Lesezeichen oder von einer fremden Seite, meldet nicht ab.
+        if request.method != "POST":
+            return redirect(url_for("choose"))
+        # Zähler erhöhen: damit sind alle Sitzungen dieses Kontos beendet, auch
+        # kopierte Cookies und andere Geräte.
+        try:
+            if getattr(current_user, "is_bootstrap", False):
+                user_store.bump_bootstrap_session_epoch()
+            elif getattr(current_user, "db_id", None) is not None:
+                user_store.bump_session_epoch(int(current_user.db_id))
+        except Exception:
+            from modules.log import logger
+
+            logger.exception("Web admin: Sitzungszähler beim Logout nicht erhöht")
         logout_user()
+        session.pop(awa.SESSION_STAMP_KEY, None)
         return redirect(url_for("index_dashboard"))
 
     return app
+
+
+def _configured_session_hours(settings_mod) -> float:
+    """[webAdmin] sessionHours (Standard 12); ungültige Werte fallen auf 12 zurück."""
+    try:
+        raw = settings_mod.config["webAdmin"].get("sessionHours", "12")
+        hours = float(str(raw).strip() or "12")
+    except Exception:
+        return 12.0
+    return hours if 0 < hours <= 24 * 31 else 12.0
 
 
 def start_admin_web_background():
@@ -5316,6 +5376,7 @@ def start_admin_web_background():
         ),
         security_headers=bool(getattr(my_settings, "web_admin_security_headers", True)),
         auth_fail_log=bool(getattr(my_settings, "web_admin_auth_fail_log", True)),
+        session_hours=_configured_session_hours(my_settings),
     )
 
     host = my_settings.web_admin_host

@@ -117,6 +117,7 @@ FIELD_LABELS = {
     ("webAdmin", "trustCloudflareHeaders"): "Cloudflare-Header hinter Loopback vertrauen",
     ("webAdmin", "securityHeaders"): "Security-Header senden",
     ("webAdmin", "authFailLog"): "Login-Fehlversuche loggen (fail2ban)",
+    ("webAdmin", "sessionHours"): "Sitzungsdauer (Stunden)",
     ("webAdmin", "impressumOperator"): "Impressum: Betreiber / Name",
     ("webAdmin", "impressumAddress"): "Impressum: Anschrift",
     ("webAdmin", "impressumEmail"): "Impressum: E-Mail",

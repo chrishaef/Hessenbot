@@ -759,6 +759,9 @@ trustCloudflareHeaders = True
 securityHeaders = True
 # Fehlgeschlagene /admin-Logins nach logs/web_auth.log (fail2ban-lesbar). Keine Passwörter.
 authFailLog = True
+# ACP-Sitzung läuft nach so vielen Stunden ohne Aktivität ab (Standard 12). Logout und
+# Passwortwechsel beenden alle Sitzungen des Kontos sofort.
+sessionHours = 12
 
 # Impressum für die öffentliche Webseite (/impressum) — Pflichtangaben des Betreibers
 impressumOperator =
