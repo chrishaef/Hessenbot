@@ -645,6 +645,11 @@ maxBytes = 200
 # dann Katwarn und NINA, dann DWD (höhere Stufe zuerst), zuletzt Testwarnungen.
 minIntervalSec = 60
 maxPerHour = 6
+# Höchstzahl der Meldungen, die je DAB+-Gateway und Stunde ohne Freigabe rausgehen
+# (gezählt je Kanal); 0 = keine Höchstzahl. Was darüber liegt, wartet im ACP auf
+# Freigabe und geht nicht verloren. Ein einzelnes Gateway kann die Sendeschlange
+# so nicht füllen; die Reihenfolge der Quellen bleibt davon unberührt.
+gatewayAutoPerHour = 10
 # Ältere Ereignisse (z. B. nach einem Ausfall nachgeliefert) werden nicht
 # automatisch gesendet; eine Freigabe verfällt nach dieser Zeit.
 maxAgeMin = 60
@@ -681,6 +686,9 @@ enabled = True
 # True: Annahme über das Webportal, also am Port aus [webAdmin] (Standard 5000),
 # unter /api/v1/warnings/… — kein zweiter Port nötig. Am Gateway:
 # bot.url = http://<adresse>:5000
+# Ohne HTTPS nimmt das Portal Meldungen nur von diesem Gerät und aus privaten
+# Netzen an (192.168.x, 10.x, 172.16–31.x, Docker-Bridge, Tailscale). Von einer
+# öffentlichen Adresse nur über HTTPS, sonst 403 (siehe allowInsecureHttp).
 portal = True
 # Zusätzlich ein eigener Listener nur für den Ingest. Läuft nur, wenn port gesetzt
 # ist (üblich: 8443). Gedacht für: TLS direkt am Bot, ein vom Internet erreichbares
@@ -693,10 +701,16 @@ port =
 tlsCert =
 tlsKey =
 # Ohne TLS an einer von außen erreichbaren Adresse lauschen. Nur für die
-# Docker-Bridge oder einen gesicherten Tunnel (z. B. WireGuard).
+# Docker-Bridge oder einen gesicherten Tunnel (z. B. WireGuard). Gilt auch für
+# das Webportal: True nimmt dort Meldungen ohne HTTPS von jeder Adresse an; der
+# Token des Gateways geht dann im Klartext über die Leitung.
 allowInsecureHttp = False
 maxRequestBytes = 262144
 rateLimitPerMin = 600
+# Höchstens so viele Byte speichert der Bot je Gateway und Tag (UTC); 0 = keine
+# Grenze. Darüber antwortet er mit 429, das Gateway behält seine Ereignisse und
+# liefert sie am nächsten Tag nach. Standard: 50 MB.
+maxBytesPerDay = 52428800
 
 [lagebild]
 # Portal Lagebild page + API. True shows Nav/Route (empty until meshStore enabled).

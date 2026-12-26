@@ -341,6 +341,7 @@ LABELS: Dict[LabelKey, str] = {
     ("warnings", "maxBytes"): "Größte Funknachricht (Byte)",
     ("warnings", "minIntervalSec"): "Mindestabstand zwischen Sendungen (s)",
     ("warnings", "maxPerHour"): "Höchstzahl Wetterwarnungen je Stunde",
+    ("warnings", "gatewayAutoPerHour"): "Automatische Sendungen je Gateway und Stunde",
     ("warnings", "maxAgeMin"): "Höchstalter für automatischen Versand (Min.)",
     ("warnings", "regionDistricts"): "Zielkreise",
     ("warnings", "regionFile"): "Eigene Gebietsdatei",
@@ -364,6 +365,7 @@ LABELS: Dict[LabelKey, str] = {
     ("warnIngest", "allowInsecureHttp"): "HTTP ohne TLS erlauben",
     ("warnIngest", "maxRequestBytes"): "Größte Anfrage (Byte)",
     ("warnIngest", "rateLimitPerMin"): "Anfragen je Minute",
+    ("warnIngest", "maxBytesPerDay"): "Gespeicherte Byte je Gateway und Tag",
     # ── Web ──
     ("webAdmin", "enabled"): "Web-Oberfläche",
     ("webAdmin", "host"): "Adresse, an der der Webserver lauscht",

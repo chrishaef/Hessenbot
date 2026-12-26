@@ -11,6 +11,7 @@ verlangen zusätzlich den Bereich "Warnungen: Quellen & Sperre".
 from __future__ import annotations
 
 import json
+import logging
 from html import escape
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlsplit
@@ -18,6 +19,8 @@ from urllib.parse import urlsplit
 from . import geo
 from .config import DWD_MIN_CHOICES, MODES, ONLINE_SOURCES, ROUTE_KEYS, ROUTE_SOURCES, SEVERITY_LABELS
 from .util import age_seconds, local_hm
+
+logger = logging.getLogger("warnhub")
 
 STATE_LABELS = {
     "active": ("aktiv", "danger"),
@@ -79,6 +82,9 @@ REASONS = {
     "channel_manual": "dieser Kanal sendet nur nach Freigabe",
     "channel_unrouted": "Quelle in diesem Kanal abgewählt",
     "already_sent_from_other_source": "dieselbe Warnung geht in diesem Kanal schon über eine andere Quelle raus",
+    "all_clear_other_source": "Entwarnung aus anderer Quelle als die Warnung",
+    "gateway_budget": "Gateway hat das Stundenkontingent für automatische Aussendungen erreicht",
+    "gateway_disabled": "Gateway wurde gesperrt oder gelöscht",
 }
 LINK_REASONS = {
     "new": "eigener Vorfall",
@@ -87,6 +93,8 @@ LINK_REASONS = {
     "identical_repeat": "Wiederholung mit gleichem Gebiet",
     "continuation_hint": "Fortsetzung laut Gateway",
     "split_text_differs": "abgetrennt: gleiche Signalisierung, anderer Text",
+    "cap_identifier": "dieselbe amtliche Kennung, ähnlicher Text und überlappendes Gebiet",
+    "split_cap_differs": "abgetrennt: gleiche amtliche Kennung, anderer Inhalt",
 }
 
 
@@ -123,6 +131,20 @@ def _form(url: str, csrf: str, action: str, fields: Dict[str, Any], label: str, 
     )
 
 
+def _section(name: str, build) -> str:
+    """Einen datenabhängigen Abschnitt darstellen.
+
+    Was ein Gateway liefert, kann die Darstellung zum Scheitern bringen. Das darf nie die
+    ganze Seite kosten: Sperre, Betriebsmodus und Gateway-Verwaltung müssen erreichbar bleiben.
+    """
+    try:
+        return build()
+    except Exception:
+        logger.exception("warnhub: ACP-Abschnitt „%s“ nicht darstellbar", name)
+        return (f'<p class="alert alert-warning">Abschnitt nicht darstellbar: {_e(name)}. '
+                "Einzelheiten stehen im Log des Bots.</p>")
+
+
 def _nav(url: str, view: str) -> str:
     items = [("overview", "Übersicht"), ("channels", "Kanäle"), ("list", "Warnungen"),
              ("queue", "Sendeschlange"), ("logs", "Protokolle")]
@@ -157,15 +179,15 @@ def render(hub, args: Dict[str, str], *, csrf: str, url: str, can_write: bool, c
     for hint in hints or []:
         parts.append(f'<p class="alert alert-warning">{_e(hint)}</p>')
     if view == "channels":
-        parts.append(_channels(hub, csrf, url, can_admin, channels))
+        parts.append(_section("Kanäle", lambda: _channels(hub, csrf, url, can_admin, channels)))
     elif view == "detail":
-        parts.append(_detail(hub, args.get("id", ""), csrf, url, can_write))
+        parts.append(_section("Warnung", lambda: _detail(hub, args.get("id", ""), csrf, url, can_write)))
     elif view == "list":
-        parts.append(_list(hub, args, url))
+        parts.append(_section("Warnungen", lambda: _list(hub, args, url)))
     elif view == "queue":
-        parts.append(_queue(hub, csrf, url, can_write))
+        parts.append(_section("Sendeschlange", lambda: _queue(hub, csrf, url, can_write)))
     elif view == "logs":
-        parts.append(_logs(hub))
+        parts.append(_section("Protokolle", lambda: _logs(hub)))
     else:
         parts.append(_overview(hub, csrf, url, can_admin, channels, portal_url))
     parts.append("</div>")
@@ -262,6 +284,37 @@ def _channels(hub, csrf: str, url: str, can_admin: bool, channels: List[Tuple[in
 
 def _overview(hub, csrf: str, url: str, can_admin: bool, channels: List[Tuple[int, str]],
               portal_url: str = "") -> str:
+    """Übersicht. Die Schalter (Sperre, Modus, Gateways) hängen von keinem der Datenabschnitte ab."""
+    out = [_section("Zustand", lambda: _overview_status(hub, url, channels, portal_url))]
+    if can_admin:
+        out.append(_overview_switches(hub, csrf, url))
+    out.append('<h2 class="h5 mt-4">Gateways</h2>')
+    out.append(_overview_gateways(hub, csrf, url, can_admin))
+    if can_admin:
+        out.append(
+            f'<form method="post" action="{_e(url)}" class="row g-2 align-items-end mb-4">'
+            f'<input type="hidden" name="csrf_token" value="{_e(csrf)}">'
+            '<input type="hidden" name="action" value="add_gateway">'
+            '<div class="col-auto"><label class="form-label small mb-0">gateway_id</label>'
+            '<input name="gateway_id" class="form-control form-control-sm" required pattern="[A-Za-z0-9][A-Za-z0-9._-]{1,62}"></div>'
+            '<div class="col-auto"><label class="form-label small mb-0">Bezeichnung</label>'
+            '<input name="label" class="form-control form-control-sm" maxlength="80"></div>'
+            '<div class="col-auto"><button class="btn btn-sm btn-success" type="submit">Gateway anlegen</button></div>'
+            "</form>"
+        )
+    out.append(_section("Zähler", lambda: _counters(hub)))
+    return "".join(out)
+
+
+def _counters(hub) -> str:
+    counters = hub.store.counters()
+    if not counters:
+        return ""
+    return ('<h2 class="h5 mt-4">Zähler</h2><p class="small">'
+            + " · ".join(f"{_e(k)}: {v}" for k, v in counters.items()) + "</p>")
+
+
+def _overview_status(hub, url: str, channels: List[Tuple[int, str]], portal_url: str) -> str:
     cfg = hub.config
     queue = hub.dispatcher.queue_info()
     out: List[str] = []
@@ -290,86 +343,100 @@ def _overview(hub, csrf: str, url: str, can_admin: bool, channels: List[Tuple[in
         f"Wetterwarnungen (Grenze {cfg.max_per_hour or 'keine'})</td></tr>"
         "</tbody></table>"
     )
-    if can_admin:
-        out.append('<div class="mb-3">')
-        if queue["blocked"]:
-            out.append(_form(url, csrf, "unblock", {}, "Sperre aufheben", "success",
-                             "Aussendung wieder zulassen?"))
-        else:
-            out.append(_form(url, csrf, "block", {}, "Aussendung sofort sperren", "danger"))
-        options = "".join(f'<option value="{m}"{" selected" if m == cfg.mode else ""}>{m}</option>' for m in MODES)
-        out.append(
-            f' <form method="post" action="{_e(url)}" class="d-inline ms-3">'
-            f'<input type="hidden" name="csrf_token" value="{_e(csrf)}">'
-            '<input type="hidden" name="action" value="set_mode">'
-            f'<select name="mode" class="form-select form-select-sm d-inline w-auto">{options}</select> '
-            '<button class="btn btn-sm btn-outline-secondary" type="submit">Modus setzen</button></form>'
-        )
-        override = hub.store.get_meta("mode_override")
-        if override:
-            out.append(f' <small class="text-muted">im ACP gesetzt; config.ini wird überschrieben</small> '
-                       + _form(url, csrf, "reset_mode", {}, "auf config.ini zurücksetzen"))
-        out.append("</div>")
+    return "".join(out)
 
-    out.append('<h2 class="h5 mt-4">Gateways</h2>')
-    views = hub.gateway_views()
-    if not views:
-        out.append('<p class="text-muted">Noch kein Gateway eingerichtet.</p>')
+
+def _overview_switches(hub, csrf: str, url: str) -> str:
+    """Sperre und Betriebsmodus. Liest nur die beiden Schalter selbst, keine Daten aus Quellen."""
+    cfg = hub.config
+    out = ['<div class="mb-3">']
+    if hub.dispatcher.blocked():
+        out.append(_form(url, csrf, "unblock", {}, "Sperre aufheben", "success",
+                         "Aussendung wieder zulassen?"))
     else:
-        out.append('<div class="table-responsive"><table class="table table-sm align-middle"><thead><tr>'
-                   "<th>Gateway</th><th>Empfang</th><th>Status vom</th><th>Kanal</th><th>SNR</th>"
-                   "<th>letzter FIB / ASA</th><th>Funktionstest</th><th>Laufzeit</th><th>offen beim Gateway</th>"
-                   "<th>Software</th><th></th></tr></thead><tbody>")
-        for gw in views:
-            report = gw["report"] or {}
-            tone = "success" if gw["reception"] == "receiving" else "warning" if gw["reception"] == "degraded" else "secondary"
-            label = {"receive_unknown": "unbekannt"}.get(gw["reception"], gw["reception"])
-            uptime = report.get("uptime_s")
-            actions = ""
-            if can_admin:
-                gid = {"gateway_id": gw["gateway_id"]}
-                actions = (
-                    _form(url, csrf, "rotate_token", gid, "Token erneuern", confirm="Der alte Token gilt sofort nicht mehr. Fortfahren?")
-                    + " " + (_form(url, csrf, "disable_gateway", gid, "Sperren") if gw["enabled"]
-                             else _form(url, csrf, "enable_gateway", gid, "Entsperren", "outline-success"))
-                    + " " + _form(url, csrf, "remove_gateway", gid, "Löschen", "outline-danger",
-                                  "Zugang löschen? Gespeicherte Warnungen bleiben erhalten.")
-                )
-            out.append(
-                f"<tr><td><strong>{_e(gw['gateway_id'])}</strong><br><small>{_e(gw['label'])}"
-                f"{'' if gw['enabled'] else ' · ' + _badge('gesperrt', 'danger')}</small></td>"
-                f"<td>{_badge(label, tone)}<br><small>{_e(gw['reception_note'])}</small></td>"
-                f"<td>{_e(local_hm(gw['status_received_at'])) if gw['status_received_at'] else '—'}"
-                f"{' ' + _badge('veraltet', 'warning') if gw['stale'] and gw['status_received_at'] else ''}</td>"
-                f"<td>{_e(report.get('channel') or '—')} <small>{_e(report.get('ensemble_id') or '')}</small></td>"
-                f"<td>{_e(report.get('snr_db') if report.get('snr_db') is not None else '—')}</td>"
-                f"<td>{_e(local_hm(report.get('last_valid_fib_at')) if report.get('last_valid_fib_at') else '—')} / "
-                f"{_e(local_hm(report.get('last_asa_signal_at')) if report.get('last_asa_signal_at') else '—')}</td>"
-                f"<td>{_e(local_hm(gw['last_function_test_at'])) if gw.get('last_function_test_at') else '—'}</td>"
-                f"<td>{_e(_duration(uptime)) if uptime is not None else '—'}</td>"
-                f"<td>{_e(report.get('outbox_pending') if report.get('outbox_pending') is not None else '—')}</td>"
-                f"<td><small>{_e(report.get('software_version') or '—')}</small></td><td>{actions}</td></tr>"
-            )
-        out.append("</tbody></table></div>")
-        out.append('<p class="small text-muted">Ein aktueller Status heißt nur: Der Empfänger läuft. Er sagt nichts '
-                   "darüber, ob gerade eine Warnung vorliegt oder Warntext mitgesendet wird. Ein verstummtes "
-                   "Gateway ist keine Entwarnung.</p>")
-    if can_admin:
+        out.append(_form(url, csrf, "block", {}, "Aussendung sofort sperren", "danger"))
+    options = "".join(f'<option value="{m}"{" selected" if m == cfg.mode else ""}>{m}</option>' for m in MODES)
+    out.append(
+        f' <form method="post" action="{_e(url)}" class="d-inline ms-3">'
+        f'<input type="hidden" name="csrf_token" value="{_e(csrf)}">'
+        '<input type="hidden" name="action" value="set_mode">'
+        f'<select name="mode" class="form-select form-select-sm d-inline w-auto">{options}</select> '
+        '<button class="btn btn-sm btn-outline-secondary" type="submit">Modus setzen</button></form>'
+    )
+    override = hub.store.get_meta("mode_override")
+    if override:
+        out.append(f' <small class="text-muted">im ACP gesetzt; config.ini wird überschrieben</small> '
+                   + _form(url, csrf, "reset_mode", {}, "auf config.ini zurücksetzen"))
+    out.append("</div>")
+    return "".join(out)
+
+
+def _gateway_actions(gateway_id: str, enabled: Any, csrf: str, url: str) -> str:
+    gid = {"gateway_id": gateway_id}
+    return (
+        _form(url, csrf, "rotate_token", gid, "Token erneuern", confirm="Der alte Token gilt sofort nicht mehr. Fortfahren?")
+        + " " + (_form(url, csrf, "disable_gateway", gid, "Sperren") if enabled
+                 else _form(url, csrf, "enable_gateway", gid, "Entsperren", "outline-success"))
+        + " " + _form(url, csrf, "remove_gateway", gid, "Löschen", "outline-danger",
+                      "Zugang löschen? Gespeicherte Warnungen bleiben erhalten.")
+    )
+
+
+def _gateway_cells(gw: dict) -> str:
+    """Empfangszustand eines Gateways: alles hier stammt aus dessen Statusmeldung."""
+    report = gw["report"] or {}
+    tone = "success" if gw["reception"] == "receiving" else "warning" if gw["reception"] == "degraded" else "secondary"
+    label = {"receive_unknown": "unbekannt"}.get(gw["reception"], gw["reception"])
+    uptime = report.get("uptime_s")
+    return (
+        f"<td>{_badge(label, tone)}<br><small>{_e(gw['reception_note'])}</small></td>"
+        f"<td>{_e(local_hm(gw['status_received_at'])) if gw['status_received_at'] else '—'}"
+        f"{' ' + _badge('veraltet', 'warning') if gw['stale'] and gw['status_received_at'] else ''}</td>"
+        f"<td>{_e(report.get('channel') or '—')} <small>{_e(report.get('ensemble_id') or '')}</small></td>"
+        f"<td>{_e(report.get('snr_db') if report.get('snr_db') is not None else '—')}</td>"
+        f"<td>{_e(local_hm(report.get('last_valid_fib_at')) if report.get('last_valid_fib_at') else '—')} / "
+        f"{_e(local_hm(report.get('last_asa_signal_at')) if report.get('last_asa_signal_at') else '—')}</td>"
+        f"<td>{_e(local_hm(gw['last_function_test_at'])) if gw.get('last_function_test_at') else '—'}</td>"
+        f"<td>{_e(_duration(uptime)) if uptime is not None else '—'}</td>"
+        f"<td>{_e(report.get('outbox_pending') if report.get('outbox_pending') is not None else '—')}</td>"
+        f"<td><small>{_e(report.get('software_version') or '—')}</small></td>"
+    )
+
+
+def _overview_gateways(hub, csrf: str, url: str, can_admin: bool) -> str:
+    """Tabelle der Gateways. Sperren, Löschen und Token erneuern stehen auch dann da, wenn sich
+
+    der Zustand eines Gateways nicht darstellen lässt: Gerade dann werden sie gebraucht.
+    """
+    broken = '<td colspan="9"><small class="text-warning">Abschnitt nicht darstellbar (siehe Log des Bots)</small></td>'
+    try:
+        views = hub.gateway_views()
+    except Exception:
+        logger.exception("warnhub: ACP-Abschnitt „Gateways“ nicht darstellbar")
+        views = [dict(row, report=None) for row in hub.store.all(
+            "SELECT gateway_id, label, enabled FROM gateways ORDER BY gateway_id")]
+    if not views:
+        return '<p class="text-muted">Noch kein Gateway eingerichtet.</p>'
+    out = ['<div class="table-responsive"><table class="table table-sm align-middle"><thead><tr>'
+           "<th>Gateway</th><th>Empfang</th><th>Status vom</th><th>Kanal</th><th>SNR</th>"
+           "<th>letzter FIB / ASA</th><th>Funktionstest</th><th>Laufzeit</th><th>offen beim Gateway</th>"
+           "<th>Software</th><th></th></tr></thead><tbody>"]
+    for gw in views:
+        actions = _gateway_actions(gw["gateway_id"], gw["enabled"], csrf, url) if can_admin else ""
+        try:
+            cells = _gateway_cells(gw)
+        except Exception:
+            logger.exception("warnhub: Zustand des Gateways %s nicht darstellbar", gw["gateway_id"])
+            cells = broken
         out.append(
-            f'<form method="post" action="{_e(url)}" class="row g-2 align-items-end mb-4">'
-            f'<input type="hidden" name="csrf_token" value="{_e(csrf)}">'
-            '<input type="hidden" name="action" value="add_gateway">'
-            '<div class="col-auto"><label class="form-label small mb-0">gateway_id</label>'
-            '<input name="gateway_id" class="form-control form-control-sm" required pattern="[A-Za-z0-9][A-Za-z0-9._-]{1,62}"></div>'
-            '<div class="col-auto"><label class="form-label small mb-0">Bezeichnung</label>'
-            '<input name="label" class="form-control form-control-sm" maxlength="80"></div>'
-            '<div class="col-auto"><button class="btn btn-sm btn-success" type="submit">Gateway anlegen</button></div>'
-            "</form>"
+            f"<tr><td><strong>{_e(gw['gateway_id'])}</strong><br><small>{_e(gw['label'])}"
+            f"{'' if gw['enabled'] else ' · ' + _badge('gesperrt', 'danger')}</small></td>"
+            f"{cells}<td>{actions}</td></tr>"
         )
-    counters = hub.store.counters()
-    if counters:
-        out.append('<h2 class="h5 mt-4">Zähler</h2><p class="small">'
-                   + " · ".join(f"{_e(k)}: {v}" for k, v in counters.items()) + "</p>")
+    out.append("</tbody></table></div>")
+    out.append('<p class="small text-muted">Ein aktueller Status heißt nur: Der Empfänger läuft. Er sagt nichts '
+               "darüber, ob gerade eine Warnung vorliegt oder Warntext mitgesendet wird. Ein verstummtes "
+               "Gateway ist keine Entwarnung.</p>")
     return "".join(out)
 
 
@@ -387,6 +454,9 @@ def _ingest_info(hub, portal_url: str) -> str:
             if parts.scheme == "http" and parts.port:
                 line += (f'<br><small class="text-muted">Gateway im Docker-Container auf demselben Gerät: '
                          f"<code>http://host.docker.internal:{parts.port}</code></small>")
+        if not cfg.allow_insecure_http:
+            line += ('<br><small class="text-muted">Ohne HTTPS nur von diesem Gerät und aus privaten Netzen; '
+                     "aus dem Internet nur über HTTPS.</small>")
         lines.append(line)
     if hub.listener.running:
         lines.append(f'eigener Listener: <code>{_e(hub.listener.url)}</code> '
@@ -557,7 +627,7 @@ def _detail(hub, short_id: str, csrf: str, url: str, can_write: bool) -> str:
         if touched:
             out.append(f"<p>Berührte Kreise: {_e(', '.join(touched))}</p>")
         if geometry:
-            out.append(area_svg(hub.region, geometry, districts=hub.districts))
+            out.append(_section("Karte", lambda: area_svg(hub.region, geometry, districts=hub.districts)))
             out.append('<p class="small text-muted">Dargestellt sind die signalisierten Zellen, keine '
                        "Verwaltungsgrenzen. Die Ortsangabe nennt die größten Orte in diesen Zellen.</p>")
         else:
