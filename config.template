@@ -36,6 +36,8 @@ packetDedupHopWaitMs = 800
 respond_by_dm_only = True
 # Allows auto-ping feature in a channel, False forces to 1 ping only
 autoPingInChannel = False
+# Höchstzahl der Auto-Pings je Anfrage (ping <Zahl> / test <Zahl>); größere Zahlen werden auf diesen Wert gekürzt
+autoPingMax = 10
 # defaultChannel is the meshtastic default public channel, e.g. LongFast (if none use -1)
 defaultChannel = 0
 # ignoreDefaultChannel, the bot will ignore the default channel set above
@@ -219,6 +221,13 @@ bbsDmNotifySender = True
 bbsGroupDmMaxRecipients = 20
 # Group-DM: Pause zwischen Einzelzustellungen in Sekunden (Airtime)
 bbsGroupDmSendGapSeconds = 5
+# Nie zugestellte BBS-DMs (Empfänger wurde nie gehört) nach so vielen Tagen aus der Warteschlange
+# entfernen; der Absender bekommt einen Hinweis. 0 = nie löschen
+dmQueueMaxDays = 0
+# Admin-Befehle aus dem Mesh (bannode, motd $, echo c=, bbsdelete fremder Beiträge, x: …) nur
+# annehmen, wenn sie als PKI-verschlüsselte DM an den Bot ankommen. Absendernummern lassen sich
+# fälschen; False = wie früher nur die Nummer aus bbs_admin_list prüfen (nicht empfohlen).
+adminRequirePki = True
 
 [polls]
 # Einfache Umfragen: !poll im Mesh, Verwaltung im Admin-Backend (/umfragen)
@@ -484,6 +493,10 @@ SMTP_AUTH = True
 SMTP_USERNAME = none@gmail.com
 SMTP_PASSWORD = none
 EMAIL_SUBJECT = Meshtastic✉️
+# Tageslimit für E-Mails/SMS, die Mesh-Nutzer auslösen (email:, sms:): je Node und insgesamt.
+# Betreiber-Mails (Notruf, Sentry) zählen nicht. 0 = kein Limit
+maxMailsPerNodePerDay = 10
+maxMailsPerDay = 50
 
 # IMAP not implimented yet
 IMAP_SERVER = imap.gmail.com
@@ -509,6 +522,11 @@ wantAckOnDm = True
 dmDeliveryFailAlertThreshold = 3
 # Max limit buffer for radio testing in bytes
 maxBuffer = 200
+# Höchstzahl der Teile (Funkpakete) je Befehlsantwort; längere Antworten enden mit „… gekürzt“. 0 = aus
+maxReplyChunks = 6
+# Gesamtbudget: so viele Antwortpakete auf Befehle/DMs je Minute über alle Nodes. Ist es erschöpft,
+# bleibt der Bot für Befehle still. Warnungen und andere Rundsendungen zählen nicht. 0 = aus
+maxReplyPacketsPerMin = 40
 #Enable Extra logging of Hop count data
 enableHopLogs = True
 # Tunneled RX (MQTT/Gateway/TCP meshtasticd): use NodeDB/trace fallbacks when hop metadata is 0. Off = packet fields only. Local serial/BLE always uses packet metadata.
@@ -590,6 +608,10 @@ tls = False
 rootTopic =
 # Leer = automatisch. Nur setzen, wenn der Broker eine bestimmte Client-ID verlangt.
 clientId =
+# True: auch unverschlüsselt hochgeladene Pakete auswerten (Gateways ohne MQTT-Verschlüsselung).
+# Solche Pakete sind an keinen Kanalschlüssel gebunden: wer am Broker veröffentlichen darf,
+# kann damit beliebige Traceroutes ins Lagebild bringen. Standard False.
+acceptPlaintext = False
 
 [warnings]
 # Warnspeicher für externe Warnquellen. Erste Quelle: DAB+ (ASA) über ein

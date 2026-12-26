@@ -359,9 +359,15 @@ def process_checklist_command(nodeID, message, name="none", location="none"):
     if str(nodeID) in bbs_ban_list:
         logger.warning("System: Checklist attempt from the ban list")
         return "unable to process command"
+    # Admin-Aktionen (approvecl/denycl) nur für angemeldete Admins: DM + PKI
     is_admin = False
+    admin_refusal = ""
     if str(nodeID) in bbs_admin_list:
-        is_admin = True
+        from modules.system import ADMIN_AUTH_REFUSED, is_authenticated_admin
+
+        is_admin = is_authenticated_admin(nodeID)
+        if not is_admin:
+            admin_refusal = ADMIN_AUTH_REFUSED
     
     message_lower = message.lower()
     parts = message.split()
@@ -418,7 +424,7 @@ def process_checklist_command(nodeID, message, name="none", location="none"):
     
     elif "approvecl " in message_lower:
         if not is_admin:
-            return "You do not have permission to approve check-ins."
+            return admin_refusal or "You do not have permission to approve check-ins."
         try:
             checkin_id = int(parts[1])
             return approve_checkin(checkin_id)
@@ -427,7 +433,7 @@ def process_checklist_command(nodeID, message, name="none", location="none"):
 
     elif "denycl " in message_lower:
         if not is_admin:
-            return "You do not have permission to deny check-ins."
+            return admin_refusal or "You do not have permission to deny check-ins."
         try:
             checkin_id = int(parts[1])
             return deny_checkin(checkin_id)

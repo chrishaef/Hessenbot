@@ -594,6 +594,16 @@ def clear_cart(user_id):
         logger.error(f"Inventory: Error clearing cart: {e}")
         return "Error clearing cart."
 
+def _admin_only_refusal(nodeID) -> str:
+    """itemremove/itemreset: nur für angemeldete Admins (DM an den Bot + PKI). '' = erlaubt."""
+    from modules.system import admin_auth_refusal, is_authenticated_admin
+
+    if is_authenticated_admin(nodeID):
+        return ""
+    logger.warning(f"System: Inventory admin command from {nodeID} refused")
+    return admin_auth_refusal(nodeID) or "Nur für Admins."
+
+
 def process_inventory_command(nodeID, message, name="none"):
     """Process inventory and POS commands"""
     # Check ban list
@@ -632,10 +642,16 @@ def process_inventory_command(nodeID, message, name="none"):
             return add_item(item_name, price, quantity, location)
         
         elif message_lower.startswith("itemremove "):
+            refusal = _admin_only_refusal(nodeID)
+            if refusal:
+                return refusal
             item_name = " ".join(parts[1:])
             return remove_item(item_name)
         
         elif message_lower.startswith("itemreset "):
+            refusal = _admin_only_refusal(nodeID)
+            if refusal:
+                return refusal
             # itemreset name [price=X] [quantity=Y]
             if len(parts) < 2:
                 return "Usage: itemreset <name> [price=X] [quantity=Y]"

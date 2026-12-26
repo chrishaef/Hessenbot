@@ -67,9 +67,9 @@ def check_command_throttle(
             return None
     else:
         try:
-            from modules.system import isNodeAdmin
+            from modules.system import is_authenticated_admin
 
-            if isNodeAdmin(node_key):
+            if is_authenticated_admin(node_key):
                 return None
         except Exception:
             pass

@@ -26,6 +26,7 @@ BEHAVIOR: Dict[TooltipKey, str] = {
     ("general", "packetDedupHopWaitMs"): "Wartezeit (ms) auf UDP-Dublette mit besseren Hop-Daten, wenn MQTT zuerst kommt (0 = aus).",
     ("general", "respond_by_dm_only"): "Antworten gehen als DM an die anfragende Node — auch wenn der Befehl im Kanal kam.",
     ("general", "autoPingInChannel"): "True: !ping kann mehrere Folge-Pings auslösen; False: nur eine Antwort.",
+    ("general", "autoPingMax"): "Höchstzahl der Folge-Pings je Anfrage (ping <Zahl>, test <Zahl>). Größere Zahlen werden auf diesen Wert gekürzt (Default 10).",
     ("general", "defaultChannel"): "Nummer des öffentlichen Meshtastic-Kanals (LongFast oft 0). -1 = kein Standardkanal.",
     ("general", "ignoreDefaultChannel"): "True: Nachrichten/Befehle auf dem Standardkanal werden ignoriert.",
     ("general", "ignoreChannels"): "Diese Kanalnummern werden vom Bot komplett ignoriert (kommagetrennt).",
@@ -113,6 +114,8 @@ BEHAVIOR: Dict[TooltipKey, str] = {
     ("bbs", "bbsDmNotifySender"): "True: Absender erhält Status-DMs (eingereiht, Versuch, Node-Empfang, Nutzer-ACK, Ablauf).",
     ("bbs", "bbsGroupDmMaxRecipients"): "Maximale Empfängerzahl einer Group-DM (Default 20).",
     ("bbs", "bbsGroupDmSendGapSeconds"): "Pause in Sekunden zwischen den Einzelzustellungen einer Group-DM (Default 5).",
+    ("bbs", "dmQueueMaxDays"): "Wartende BBS-DMs, deren Empfänger nie gehört wurde, nach so vielen Tagen entfernen (der Absender bekommt einen Hinweis). 0 = nie löschen (Default).",
+    ("bbs", "adminRequirePki"): "True: Admin-Befehle aus dem Mesh gelten nur, wenn sie als PKI-verschlüsselte DM an den Bot ankommen (Absendernummern sind fälschbar). Im Kanal werden sie immer abgelehnt. False: nur die Nummer aus der Admin-Liste zählt (nicht empfohlen).",
     # ── polls ──
     ("polls", "enabled"): "True: Umfragen mit !poll im Mesh; Ergebnis im Admin unter Umfragen.",
     ("polls", "max_options"): "Maximal so viele Antwortoptionen pro Umfrage.",
@@ -124,7 +127,7 @@ BEHAVIOR: Dict[TooltipKey, str] = {
     ("location", "locationRequestEnabled"): "True: Bei fehlendem Node-GPS Positionsanfrage per Mesh, dann Befehl automatisch nachholen.",
     ("location", "locationRequestTimeoutSec"): "Wartezeit in Sekunden auf GPS nach Positionsanfrage (danach Hinweis Ort/Koordinaten).",
     ("location", "locationRequestCooldownSec"): "Mindestabstand zwischen Positionsanfragen an dieselbe Node.",
-    ("location", "fuzzConfigLocation"): "True: Nur dieser Config-Standort wird leicht zufällig verfälscht (Privatsphäre).",
+    ("location", "fuzzConfigLocation"): "True: Der konfigurierte Bot-Standort wird über Funk nur gerundet preisgegeben: Ort und Locator in Ping-/Test-Antworten aus der auf 2 Dezimalstellen gerundeten Position, Sentry-Entfernungen auf 100 m (Privatsphäre).",
     ("location", "fuzzItAll"): "True: Alle Standortangaben in Antworten werden verfälscht.",
     ("location", "locations_db"): "Datei für gespeicherte öffentliche/private Orte (!loc save …).",
     ("location", "public_location_admin_manage"): "True: Nur Admins dürfen öffentliche Orte anlegen.",
@@ -240,6 +243,8 @@ BEHAVIOR: Dict[TooltipKey, str] = {
     ("smtp", "IMAP_USERNAME"): "IMAP-Benutzername.",
     ("smtp", "IMAP_PASSWORD"): "IMAP-Passwort.",
     ("smtp", "IMAP_FOLDER"): "IMAP-Ordner (z. B. inbox).",
+    ("smtp", "maxMailsPerNodePerDay"): "So viele E-Mails/SMS darf eine Node je Tag über email:/sms: auslösen (Default 10). Betreiber-Mails (Notruf, Sentry) zählen nicht. 0 = kein Limit.",
+    ("smtp", "maxMailsPerDay"): "So viele E-Mails/SMS dürfen alle Nodes zusammen je Tag auslösen (Default 50). 0 = kein Limit.",
     # ── messagingSettings ──
     ("messagingSettings", "responseDelay"): "Sekunden Wartezeit vor jeder Bot-Antwort (weniger Kollisionen).",
     ("messagingSettings", "splitDelay"): "Pause zwischen Teilen einer langen mehrteiligen Antwort.",
@@ -268,6 +273,8 @@ BEHAVIOR: Dict[TooltipKey, str] = {
     ("messagingSettings", "cmdRateLimitNotifyOnce"): "True: Nur eine Hinweis-DM pro Fenster, danach still (kein weiteres Mesh-Paket).",
     ("messagingSettings", "cmdExpensiveCooldownSec"): "Mindestabstand in Sekunden für teure Befehle (!wx, !warning, …); 0 = aus.",
     ("messagingSettings", "cmdExpensiveCommands"): "Kommagetrennte Befehlswörter ohne ! für Extra-Cooldown.",
+    ("messagingSettings", "maxReplyChunks"): "Höchstzahl der Teile (Funkpakete) je Befehlsantwort. Längere Antworten werden gekürzt und enden mit „… gekürzt“. Rundsendungen und Warnungen sind nicht betroffen. 0 = aus (Default 6).",
+    ("messagingSettings", "maxReplyPacketsPerMin"): "Gesamtbudget für Antworten auf Befehle und DMs: so viele Funkpakete je Minute über alle Nodes. Ist es erschöpft, bleibt der Bot für Befehle still (eine Logzeile je Minute). Warnungen, Rundsendungen und per PKI-DM angemeldete Admins sind ausgenommen. 0 = aus (Default 40).",
     # ── dataPersistence ──
     ("dataPersistence", "enabled"): "True: BBS/Umfragen/Leaderboard werden periodisch auf Disk gesichert.",
     ("dataPersistence", "interval"): "Sekunden zwischen automatischen Speicher-Läufen.",
@@ -306,6 +313,7 @@ BEHAVIOR: Dict[TooltipKey, str] = {
     ("mqttListener", "tls"): "True: verschlüsselte Verbindung zum Broker (Systemzertifikate).",
     ("mqttListener", "rootTopic"): "Topic-Wurzel vor /2/e/…, z. B. msh/EU_868. Leer = Root des Funk-Nodes.",
     ("mqttListener", "clientId"): "Feste MQTT-Client-ID. Leer = automatisch (hessenbot-lagebild-…). Nur setzen, wenn der Broker es verlangt.",
+    ("mqttListener", "acceptPlaintext"): "True: auch unverschlüsselt hochgeladene Pakete auswerten (Gateways ohne MQTT-Verschlüsselung). Diese sind an keinen Kanalschlüssel gebunden; wer am Broker veröffentlichen darf, kann damit beliebige Traceroutes ins Lagebild bringen. Default False.",
     # ── antenna ──
     ("antenna", "enabled"): "True: Befehl ant (per DM) und Portalseite /antenne. Node-Besitzer pflegen Höhe, Gewinn, Art und Platzierung ihrer Antenne.",
     ("antenna", "antenna_db"): "Pfad zur lokalen Antennen-Datenbank (relativ zum Repo oder absolut). Nicht committen.",

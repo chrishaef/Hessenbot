@@ -691,14 +691,36 @@ def bbs_purge_retained_dms(now: Optional[float] = None) -> int:
         return removed
 
 
-def bbs_list_messages():
+BBS_LIST_PAGE_SIZE = 10
+
+
+def parse_list_page(message, keyword) -> int:
+    """Seitenzahl aus „<keyword> 2“ lesen; ohne Zahl Seite 1."""
+    words = str(message or "").lower().replace("!", " ").split()
+    if keyword in words:
+        rest = words[words.index(keyword) + 1:]
+        if rest and rest[0].lstrip("#").isdigit():
+            return max(1, int(rest[0].lstrip("#")))
+    return 1
+
+
+def bbs_list_messages(message=""):
     #print (f"System: raw bbs_messages: {bbs_messages}")
     # return a string with new line for each message subject in the list bbs_messages
+    # Seitenweise (10 je Seite): eine kurze Anfrage darf nicht beliebig viele Pakete auslösen
+    pages = max(1, -(-len(bbs_messages) // BBS_LIST_PAGE_SIZE))
+    page = min(parse_list_page(message, "bbslist"), pages)
+    start = (page - 1) * BBS_LIST_PAGE_SIZE
     message_list = ""
-    for message in bbs_messages:
+    for message in bbs_messages[start:start + BBS_LIST_PAGE_SIZE]:
         # message[0] is the messageID, message[1] is the subject
         message_list += "[#" + str(message[0]) + "] " + message[1] + "\n"
 
+    if pages > 1:
+        message_list += f"Seite {page}/{pages}"
+        if page < pages:
+            message_list += f" · weiter: bbslist {page + 1}"
+        return message_list
     # last newline removed
     message_list = message_list[:-1]
     return message_list
@@ -710,8 +732,17 @@ def bbs_delete_message(messageID = 0, fromNode = 0):
     
     # delete a message from the bbsdb
     if messageID > 0:
-        # if same user wrote message they can delete it
-        if fromNode == bbs_messages[messageID - 1][3] or str(fromNode) in bbs_admin_list:
+        # if same user wrote message they can delete it; Admins nur angemeldet (DM + PKI)
+        is_author = fromNode == bbs_messages[messageID - 1][3]
+        is_admin = False
+        if not is_author and str(fromNode) in bbs_admin_list:
+            from modules.system import ADMIN_AUTH_REFUSED, is_authenticated_admin
+
+            is_admin = is_authenticated_admin(fromNode)
+            if not is_admin:
+                logger.warning(f"System: node {fromNode}, admin delete of BBS #{messageID} without authenticated DM refused.")
+                return ADMIN_AUTH_REFUSED
+        if is_author or is_admin:
             bbs_messages.pop(messageID - 1)
             # reset the messageID
             for i in range(len(bbs_messages)):
@@ -744,8 +775,21 @@ def bbs_delete_message_system(message_id: int):
     return True, f"Nachricht #{message_id} gelöscht."
 
 
+BBS_SUBJECT_MAX_CHARS = 60
+BBS_SUBJECT_MAX_BYTES = 120
+
+
+def cap_bbs_subject(subject) -> str:
+    """Betreff auf eine Zeile, höchstens 60 Zeichen und 120 Byte kürzen (bbslist bleibt sendbar)."""
+    text = " ".join(str(subject or "").split())[:BBS_SUBJECT_MAX_CHARS]
+    while len(text.encode("utf-8", errors="replace")) > BBS_SUBJECT_MAX_BYTES:
+        text = text[:-1]
+    return text.rstrip()
+
+
 def bbs_post_message(subject, message, fromNode, threadID=0, replytoID=0):
     # post a message to the bbsdb
+    subject = cap_bbs_subject(subject)
     now = _bbs_now_str()
     thread = threadID
     replyto = replytoID
@@ -851,12 +895,13 @@ def bbs_post_dm(
     fromNode,
     require_user_ack: bool = False,
     *,
-    public: bool = True,
+    public: bool = False,
     alert_bell: bool = False,
 ):
     """Queue a BBS DM. require_user_ack enables Lesebestätigung (Issue #9).
 
-    ``public=False`` keeps the DM Admin-only (hidden from the public portal).
+    ``public=False`` (Standard, gilt für DMs aus dem Mesh) keeps the DM Admin-only
+    (hidden from the public portal); das Portal übergibt ``public`` ausdrücklich.
     ``alert_bell`` prepends ASCII BEL to the wire text on delivery.
     """
     global bbs_dm
@@ -1269,12 +1314,51 @@ def bbs_try_deliver_for_node(to_node: int, device_id: int = 1, channel: int = 0)
         return None
 
 
+def _dm_queue_max_days() -> int:
+    import modules.settings as st
+
+    try:
+        return max(0, int(getattr(st, "bbs_dm_queue_max_days", 0) or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def bbs_expire_queued_dms(device_id: int = 1, now: Optional[float] = None) -> int:
+    """[bbs] dmQueueMaxDays > 0: nie zugestellte, wartende DMs nach so vielen Tagen entfernen.
+
+    0 (Standard) = nie; Post an Nodes, die es nicht gibt, bleibt dann wie bisher liegen.
+    """
+    days = _dm_queue_max_days()
+    if days <= 0:
+        return 0
+    with _bbs_dm_lock:
+        now = _dm_now() if now is None else now
+        removed = 0
+        for idx, msg in list(enumerate(bbs_dm)):
+            if is_placeholder_dm(msg, idx) or not isinstance(msg, dict):
+                continue
+            if dm_state(msg) != DM_STATE_QUEUED:
+                continue
+            try:
+                created = float(msg.get("created_at") or now)
+            except (TypeError, ValueError):
+                created = now
+            if (now - created) < days * 86400:
+                continue
+            _expire_and_remove_dm(msg, device_id)
+            removed += 1
+        if removed:
+            logger.info(f"System: BBS DM queue expiry removed {removed} undelivered row(s) older than {days} d")
+        return removed
+
+
 def bbs_ack_maintenance_tick(device_id: int = 1) -> None:
     """Periodic: purge 24h retention, expire/retry ACK-mails. Non-ACK wait for heard."""
     with _bbs_dm_lock:
         if not bbs_dm:
             return
         bbs_purge_retained_dms()
+        bbs_expire_queued_dms(device_id)
         ack_enabled, _, _, _, _ = _bbs_ack_settings()
         if not ack_enabled:
             return

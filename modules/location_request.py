@@ -15,6 +15,7 @@ BuildResponseFn = Callable[[float, float, str, str], str]
 _lock = threading.RLock()
 _pending: dict[str, dict[str, Any]] = {}
 _last_request_ts: dict[str, float] = {}
+LAST_REQUEST_MAX = 2000
 
 _cmd_ctx = threading.local()
 
@@ -362,6 +363,12 @@ def resolve_or_request_location(
             "started": now,
         }
         _last_request_ts[node_key] = now
+        # abgelaufene Cooldown-Einträge entfernen, Tabelle begrenzen (Absender sind fälschbar)
+        if len(_last_request_ts) > 256:
+            for key in [k for k, ts in _last_request_ts.items() if (now - ts) >= cd]:
+                del _last_request_ts[key]
+            while len(_last_request_ts) > LAST_REQUEST_MAX:
+                del _last_request_ts[min(_last_request_ts, key=_last_request_ts.get)]
 
     _send_ack(nid, did, ch, dm)
     threading.Thread(
