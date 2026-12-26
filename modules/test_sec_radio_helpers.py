@@ -127,3 +127,87 @@ class FakeRadio:
         for name, value in self._saved.items():
             setattr(self.sysmod, name, value)
         return False
+
+
+class TCPInterface(FakeInterface):
+    """Attrappe mit dem Klassennamen, an dem onReceive die Schnittstelle 1 erkennt."""
+
+    def __init__(self):
+        super().__init__()
+        self.hostname = "test"
+        self.ip = None
+
+
+_packet_seq = [1000]
+
+
+def text_packet(from_id, to_id, text, *, pki=False, channel=0):
+    """Empfangenes Textpaket, wie es die Meshtastic-Bibliothek an onReceive übergibt."""
+    _packet_seq[0] += 1
+    packet = {
+        "from": int(from_id),
+        "to": int(to_id),
+        "id": _packet_seq[0],
+        "channel": channel,
+        "decoded": {
+            "portnum": "TEXT_MESSAGE_APP",
+            "payload": text.encode("utf-8"),
+            "text": text,
+        },
+    }
+    if pki:
+        packet["pkiEncrypted"] = True
+        packet["publicKey"] = "dGVzdA=="
+    return packet
+
+
+class RxHarness:
+    """Lässt Pakete durch mesh_bot.onReceive laufen und sammelt die gesendeten Antworten."""
+
+    def __init__(self, my_node_num=4242):
+        self.sysmod = load_system()
+        self.bot = load_bot()
+        self.my_node_num = my_node_num
+        self.iface = TCPInterface()
+        self._saved = {}
+        self._patches = []
+
+    def __enter__(self):
+        from unittest.mock import patch
+
+        s, b = self.sysmod, self.bot
+        for name in ("interface1", "interface1_enabled", "retry_int1", "myNodeNum1"):
+            self._saved[name] = getattr(s, name, None)
+        s.interface1 = self.iface
+        s.interface1_enabled = True
+        s.retry_int1 = False
+        s.myNodeNum1 = self.my_node_num
+        # mesh_bot hält eigene Kopien der Node-Nummern (from modules.system import *)
+        self._bot_num = getattr(b, "myNodeNum1", None)
+        b.myNodeNum1 = self.my_node_num
+        self._patches = [
+            patch("time.sleep", lambda *_a, **_k: None),
+            patch.object(b.my_settings, "mesh_store_enabled", False),
+            patch.object(b, "bbs_enabled", False),
+        ]
+        for p in self._patches:
+            p.start()
+        s.reset_rate_limit()
+        return self
+
+    def __exit__(self, *exc):
+        for p in reversed(self._patches):
+            p.stop()
+        self.bot.myNodeNum1 = self._bot_num
+        for name, value in self._saved.items():
+            setattr(self.sysmod, name, value)
+        self.sysmod.reset_rate_limit()
+        self.sysmod.clear_rx_context()
+        return False
+
+    def receive(self, from_id, text, *, dm=True, pki=False, channel=0):
+        """Paket einspeisen; liefert die danach neu gesendeten Texte."""
+        before = len(self.iface.sent)
+        to_id = self.my_node_num if dm else 0xFFFFFFFF
+        self.bot.onReceive(text_packet(from_id, to_id, text, pki=pki, channel=channel), self.iface)
+        return [payload.decode("utf-8") for payload, _ in self.iface.sent[before:]]

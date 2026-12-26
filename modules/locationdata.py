@@ -1112,8 +1112,8 @@ def save_location_to_db(location_name, lat, lon, description="", userID="", is_p
         
         # Check if public locations are admin-only and user is not admin
         if is_public and get_public_location_admin_manage():
-            from modules.system import isNodeAdmin
-            if not isNodeAdmin(userID):
+            from modules.system import is_authenticated_admin
+            if not is_authenticated_admin(userID):
                 return False, "Only admins can save public locations.", None
         
         conn = sqlite3.connect(my_settings.locations_db)
@@ -1361,8 +1361,8 @@ def delete_location_from_db(location_name, userID=""):
         # Admins can delete any location if delete_public_locations_admins_only is enabled
         is_admin = False
         if get_delete_public_locations_admins_only():
-            from modules.system import isNodeAdmin
-            is_admin = isNodeAdmin(userID)
+            from modules.system import is_authenticated_admin
+            is_admin = is_authenticated_admin(userID)
         
         # Check if user owns this location
         is_owner = (str(location_userID) == str(userID))

@@ -710,8 +710,17 @@ def bbs_delete_message(messageID = 0, fromNode = 0):
     
     # delete a message from the bbsdb
     if messageID > 0:
-        # if same user wrote message they can delete it
-        if fromNode == bbs_messages[messageID - 1][3] or str(fromNode) in bbs_admin_list:
+        # if same user wrote message they can delete it; Admins nur angemeldet (DM + PKI)
+        is_author = fromNode == bbs_messages[messageID - 1][3]
+        is_admin = False
+        if not is_author and str(fromNode) in bbs_admin_list:
+            from modules.system import ADMIN_AUTH_REFUSED, is_authenticated_admin
+
+            is_admin = is_authenticated_admin(fromNode)
+            if not is_admin:
+                logger.warning(f"System: node {fromNode}, admin delete of BBS #{messageID} without authenticated DM refused.")
+                return ADMIN_AUTH_REFUSED
+        if is_author or is_admin:
             bbs_messages.pop(messageID - 1)
             # reset the messageID
             for i in range(len(bbs_messages)):

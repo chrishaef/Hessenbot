@@ -2446,8 +2446,8 @@ def api_throttle(node_id, rxInterface=None, channel=None, apiName=""):
     current_time = time.time()
     node_id_str = str(node_id)
 
-    if isNodeAdmin(node_id_str):
-        return False  # Do not throttle admin nodes
+    if is_authenticated_admin(node_id_str):
+        return False  # Do not throttle admin nodes (nur angemeldet: DM + PKI)
     
     # Find or create the apiThrottleList entry
     node_entry = next((entry for entry in apiThrottleList if entry['node_id'] == node_id_str), None)
@@ -2567,12 +2567,12 @@ from modules.cmd_throttle import (
 
 
 def is_cmd_rate_limited(node_id) -> bool:
-    return _is_cmd_rate_limited(node_id, is_admin=isNodeAdmin)
+    return _is_cmd_rate_limited(node_id, is_admin=is_authenticated_admin)
 
 
 def check_command_throttle(node_id, command_token=None):
     return _check_command_throttle(
-        node_id, command_token=command_token, is_admin=isNodeAdmin
+        node_id, command_token=command_token, is_admin=is_authenticated_admin
     )
 
 
@@ -2685,6 +2685,69 @@ def isNodeAdmin(nodeID):
                 return True
     return False
 
+# --- Admin-Anmeldung für Befehle aus dem Mesh -------------------------------------
+# Absendernummern lassen sich fälschen. Der Empfangspfad (mesh_bot.onReceive) hinterlegt
+# deshalb je Nachricht, von wem sie kam, ob sie eine DM an den Bot war und ob die
+# Meshtastic-Bibliothek das Paket als PKI-verschlüsselt meldet. Admin-Aktionen fragen
+# is_authenticated_admin() statt nur die Nummer zu vergleichen.
+ADMIN_AUTH_REFUSED = "Admin-Befehl nur per verschlüsselter DM (PKI)."
+_rx_ctx = threading.local()
+
+
+def packet_is_pki_encrypted(packet) -> bool:
+    """True nur, wenn das empfangene Paket als PKI-verschlüsselt gemeldet wird."""
+    return isinstance(packet, dict) and packet.get('pkiEncrypted') is True
+
+
+def set_rx_context(node_id=0, is_dm=False, pki=False, device_id=1) -> None:
+    """Vom Empfangspfad je Textnachricht gesetzt (gilt für den laufenden Thread)."""
+    _rx_ctx.data = {
+        "node_id": node_id,
+        "is_dm": bool(is_dm),
+        "pki": pki is True,
+        "device_id": device_id,
+    }
+
+
+def clear_rx_context() -> None:
+    _rx_ctx.data = None
+
+
+def get_rx_context() -> dict:
+    return dict(getattr(_rx_ctx, "data", None) or {})
+
+
+def is_authenticated_admin(node_id=None) -> bool:
+    """True nur für eine Admin-Node aus bbs_admin_list, deren laufende Nachricht eine DM an
+    den Bot ist und – mit [bbs] adminRequirePki = True – PKI-verschlüsselt ankam.
+
+    Ohne Empfangskontext (Scheduler, Web, Tests ohne set_rx_context) immer False.
+    """
+    ctx = get_rx_context()
+    if not ctx:
+        return False
+    if node_id is None:
+        node_id = ctx.get("node_id")
+    if not isNodeAdmin(node_id):
+        return False
+    if str(node_id) != str(ctx.get("node_id")):
+        return False
+    if not ctx.get("is_dm"):
+        return False
+    import modules.settings as st
+
+    if getattr(st, "bbs_admin_require_pki", True) and not ctx.get("pki"):
+        return False
+    return True
+
+
+def admin_auth_refusal(node_id) -> str:
+    """Hinweistext, wenn eine Admin-Nummer ohne gültige Anmeldung einen Admin-Befehl schickt, sonst ''."""
+    if isNodeAdmin(node_id) and not is_authenticated_admin(node_id):
+        return ADMIN_AUTH_REFUSED
+    return ""
+
+
 def isNodeBanned(nodeID):
     # check if the nodeID is in the bbs_ban_list
     for banned in bbs_ban_list:
@@ -2697,8 +2760,8 @@ def handle_bbsban(message, message_from_id, isDM):
     msg = ""
     if not isDM:
         return "🤖only available in a Direct Message📵"
-    if not isNodeAdmin(message_from_id):
-        return NO_ALERTS
+    if not is_authenticated_admin(message_from_id):
+        return admin_auth_refusal(message_from_id) or NO_ALERTS
     if "?" in message:
         return "Ban or unban a node from posting to the BBS. Example: bannode add 1234567890 or bannode remove 1234567890"
 
@@ -4219,7 +4282,9 @@ def get_mesh_leaderboard(msg, fromID, deviceID):
     global meshLeaderboard
     result = "📊 Bestenliste 📊\n"
 
-    if "reset" in msg.lower() and str(fromID) in bbs_admin_list:
+    if "reset" in msg.lower() and isNodeAdmin(fromID):
+        if not is_authenticated_admin(fromID):
+            return ADMIN_AUTH_REFUSED
         initializeMeshLeaderboard()
         return "✅ Bestenliste wurde zurückgesetzt."
 

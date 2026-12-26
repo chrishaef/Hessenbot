@@ -637,6 +637,8 @@ try:
     bbsdb = config['bbs'].get('bbsdb', 'data/bbsdb.pkl')
     bbs_ban_list = config['bbs'].get('bbs_ban_list', '').split(',')
     bbs_admin_list = config['bbs'].get('bbs_admin_list', '').split(',')
+    # Admin-Befehle aus dem Mesh nur per PKI-verschlüsselter DM (Absendernummern sind fälschbar)
+    bbs_admin_require_pki = config['bbs'].getboolean('adminRequirePki', True)
     bbs_link_enabled = config['bbs'].getboolean('bbslink_enabled', False)
     bbs_link_whitelist = config['bbs'].get('bbslink_whitelist', '').split(',')
     bbsAPI_enabled = config['bbs'].getboolean('bbsAPI_enabled', False)

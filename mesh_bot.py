@@ -334,6 +334,8 @@ def handle_motd(message, message_from_id, isDM):
     if  "?" in message:
         msg = "Tagesnachricht (MOTD). Admin: motd $ Dein Text"
     elif "$" in message and isAdmin:
+        if not is_authenticated_admin(message_from_id):
+            return ADMIN_AUTH_REFUSED
         my_settings.MOTD = message.split("$")[1]
         my_settings.MOTD = my_settings.MOTD.rstrip()
         logger.debug(f"System: {message_from_id} temporarly changed my_settings.MOTD: {my_settings.MOTD}")
@@ -344,8 +346,10 @@ def handle_echo(message, message_from_id, deviceID, isDM, channel_number):
     if not my_settings.enableEcho:
         # [general] enableEcho = False: auch für Admins kein Echo
         return ''
-    # Check if user is admin
-    isAdmin = isNodeAdmin(message_from_id)
+    # Check if user is admin (nur angemeldet: DM + PKI, siehe is_authenticated_admin)
+    isAdmin = is_authenticated_admin(message_from_id)
+    if not isAdmin and isNodeAdmin(message_from_id) and re.search(r"(^|\s)[cd]=\d+(\s|$)", message):
+        return ADMIN_AUTH_REFUSED
 
     # Admin extended syntax: echo <string> c=<channel> d=<device>
     if isAdmin and message.strip().lower().startswith("echo ") and not message.strip().endswith("?"):
@@ -938,7 +942,7 @@ def sysinfo(message, message_from_id, deviceID, isDM):
                 # no data returned from the script
                 shellData = "Shell-Skript lieferte keine Daten"
             # Local IP only for admin DMs (Public IP removed; portal URL comes from config)
-            if (str(message_from_id) not in bbs_admin_list) or (not isDM):
+            if not (isDM and is_authenticated_admin(message_from_id)):
                 shell_lines = shellData.splitlines()
                 filtered_lines = [line for line in shell_lines if 'IP:' not in line]
                 shellData = "\n".join(filtered_lines)
@@ -985,7 +989,7 @@ def handle_history(message, nodeid, deviceID, isDM, lheard=False):
             prettyTime = getPrettyTime(cmdTime)
 
             # history display output
-            if str(nodeid) in bbs_admin_list and cmdHistory[i]['nodeID'] not in lheardCmdIgnoreNode:
+            if is_authenticated_admin(nodeid) and cmdHistory[i]['nodeID'] not in lheardCmdIgnoreNode:
                 buffer.append((get_name_from_number(cmdHistory[i]['nodeID'], 'short', deviceID), cmdHistory[i]['cmd'], prettyTime))
             elif cmdHistory[i]['nodeID'] == nodeid and cmdHistory[i]['nodeID'] not in lheardCmdIgnoreNode:
                 buffer.append((get_name_from_number(nodeid, 'short', deviceID), cmdHistory[i]['cmd'], prettyTime))
@@ -1152,6 +1156,8 @@ def handle_trace(message, message_from_id, deviceID, channel_number):
     if words and words[0].lower().rstrip("?") == "status":
         if not is_bbs_trace_admin(message_from_id):
             return "Trace-Status nur für Mesh-Admins."
+        if not is_authenticated_admin(message_from_id):
+            return ADMIN_AUTH_REFUSED
         return format_trace_admin_status(deviceID)
 
     dest_id, err = resolve_mesh_node_target(message, deviceID, default_id=message_from_id)
@@ -1339,7 +1345,7 @@ def handle_whois(message, deviceID, channel_number, message_from_id):
             msg = "Gültige Knoten-ID, !hex oder Kurzname angeben"
         else:
             # if the user is an admin show the channel and interface and location
-            if str(message_from_id) in bbs_admin_list:
+            if is_authenticated_admin(message_from_id):
                 location = get_node_location(seenNodes[i]['nodeID'], deviceID, channel_number)
                 msg += f"Ch: {seenNodes[i]['channel']}, Int: {seenNodes[i]['rxInterface']}"
                 msg += f"Lat: {location[0]}, Lon: {location[1]}\n"
@@ -1677,7 +1683,8 @@ def onReceive(packet, interface):
         if my_settings.mesh_store_enabled:
             try:
                 from modules.mesh_store.ingest import try_ingest_after_dedup
-                from modules.system import messageTrap
+                # messageTrap kommt aus dem Modul-Import oben: ein lokaler Import hier machte den
+                # Namen funktionslokal und ließ jede Textnachricht ohne meshStore scheitern.
 
                 _directed = None
                 _dec = packet.get("decoded") if isinstance(packet.get("decoded"), dict) else {}
@@ -1830,7 +1837,6 @@ def onReceive(packet, interface):
             if my_settings.mesh_store_enabled:
                 try:
                     from modules.mesh_store.ingest import try_ingest_after_dedup
-                    from modules.system import messageTrap
 
                     _to = packet.get("to")
                     _is_dm_us = _to in _my_nodes
@@ -1915,6 +1921,15 @@ def onReceive(packet, interface):
                     f"Device:{rxNode} {format_channel_log(channel_number, rxNode)} | "
                     f"{_msg_peer}{_msg_kind}{message_log_string}{via_log}"
                 )
+
+            # Admin-Anmeldung: Absender, DM-an-den-Bot und PKI-Status für die Befehls-Handler
+            # dieser Nachricht hinterlegen (is_authenticated_admin); wird unten wieder gelöscht.
+            set_rx_context(
+                node_id=message_from_id,
+                is_dm=_is_dm_to_us,
+                pki=packet_is_pki_encrypted(packet),
+                device_id=rxNode,
+            )
 
             # If the packet is a DM (Direct Message) respond to it, otherwise validate its a message for us on the channel
             if _is_dm_to_us:
@@ -2169,6 +2184,8 @@ def onReceive(packet, interface):
     except Exception as e:
         logger.exception(f"System: Error processing packet: {e} Device:{rxNode}")
         logger.debug(f"System: Error Packet = {packet}")
+    finally:
+        clear_rx_context()
 
 async def start_rx():
     # Start the receive subscriber using pubsub via meshtastic library

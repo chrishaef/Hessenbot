@@ -220,6 +220,10 @@ bbsDmNotifySender = True
 bbsGroupDmMaxRecipients = 20
 # Group-DM: Pause zwischen Einzelzustellungen in Sekunden (Airtime)
 bbsGroupDmSendGapSeconds = 5
+# Admin-Befehle aus dem Mesh (bannode, motd $, echo c=, bbsdelete fremder Beiträge, x: …) nur
+# annehmen, wenn sie als PKI-verschlüsselte DM an den Bot ankommen. Absendernummern lassen sich
+# fälschen; False = wie früher nur die Nummer aus bbs_admin_list prüfen (nicht empfohlen).
+adminRequirePki = True
 
 [polls]
 # Einfache Umfragen: !poll im Mesh, Verwaltung im Admin-Backend (/umfragen)
