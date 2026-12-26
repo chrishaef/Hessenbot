@@ -895,12 +895,13 @@ def bbs_post_dm(
     fromNode,
     require_user_ack: bool = False,
     *,
-    public: bool = True,
+    public: bool = False,
     alert_bell: bool = False,
 ):
     """Queue a BBS DM. require_user_ack enables Lesebestätigung (Issue #9).
 
-    ``public=False`` keeps the DM Admin-only (hidden from the public portal).
+    ``public=False`` (Standard, gilt für DMs aus dem Mesh) keeps the DM Admin-only
+    (hidden from the public portal); das Portal übergibt ``public`` ausdrücklich.
     ``alert_bell`` prepends ASCII BEL to the wire text on delivery.
     """
     global bbs_dm
@@ -1313,12 +1314,51 @@ def bbs_try_deliver_for_node(to_node: int, device_id: int = 1, channel: int = 0)
         return None
 
 
+def _dm_queue_max_days() -> int:
+    import modules.settings as st
+
+    try:
+        return max(0, int(getattr(st, "bbs_dm_queue_max_days", 0) or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def bbs_expire_queued_dms(device_id: int = 1, now: Optional[float] = None) -> int:
+    """[bbs] dmQueueMaxDays > 0: nie zugestellte, wartende DMs nach so vielen Tagen entfernen.
+
+    0 (Standard) = nie; Post an Nodes, die es nicht gibt, bleibt dann wie bisher liegen.
+    """
+    days = _dm_queue_max_days()
+    if days <= 0:
+        return 0
+    with _bbs_dm_lock:
+        now = _dm_now() if now is None else now
+        removed = 0
+        for idx, msg in list(enumerate(bbs_dm)):
+            if is_placeholder_dm(msg, idx) or not isinstance(msg, dict):
+                continue
+            if dm_state(msg) != DM_STATE_QUEUED:
+                continue
+            try:
+                created = float(msg.get("created_at") or now)
+            except (TypeError, ValueError):
+                created = now
+            if (now - created) < days * 86400:
+                continue
+            _expire_and_remove_dm(msg, device_id)
+            removed += 1
+        if removed:
+            logger.info(f"System: BBS DM queue expiry removed {removed} undelivered row(s) older than {days} d")
+        return removed
+
+
 def bbs_ack_maintenance_tick(device_id: int = 1) -> None:
     """Periodic: purge 24h retention, expire/retry ACK-mails. Non-ACK wait for heard."""
     with _bbs_dm_lock:
         if not bbs_dm:
             return
         bbs_purge_retained_dms()
+        bbs_expire_queued_dms(device_id)
         ack_enabled, _, _, _, _ = _bbs_ack_settings()
         if not ack_enabled:
             return

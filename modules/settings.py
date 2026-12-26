@@ -649,6 +649,7 @@ try:
     bbs_dm_notify_sender = config['bbs'].getboolean('bbsDmNotifySender', True)
     bbs_group_dm_max_recipients = config['bbs'].getint('bbsGroupDmMaxRecipients', 20)
     bbs_group_dm_send_gap_seconds = config['bbs'].getint('bbsGroupDmSendGapSeconds', 5)
+    bbs_dm_queue_max_days = max(0, config['bbs'].getint('dmQueueMaxDays', 0)) # 0 = nie zugestellte Post nie löschen
 
     # Umfragen
     polls_enabled = config['polls'].getboolean('enabled', True)

@@ -114,6 +114,7 @@ BEHAVIOR: Dict[TooltipKey, str] = {
     ("bbs", "bbsDmNotifySender"): "True: Absender erhält Status-DMs (eingereiht, Versuch, Node-Empfang, Nutzer-ACK, Ablauf).",
     ("bbs", "bbsGroupDmMaxRecipients"): "Maximale Empfängerzahl einer Group-DM (Default 20).",
     ("bbs", "bbsGroupDmSendGapSeconds"): "Pause in Sekunden zwischen den Einzelzustellungen einer Group-DM (Default 5).",
+    ("bbs", "dmQueueMaxDays"): "Wartende BBS-DMs, deren Empfänger nie gehört wurde, nach so vielen Tagen entfernen (der Absender bekommt einen Hinweis). 0 = nie löschen (Default).",
     ("bbs", "adminRequirePki"): "True: Admin-Befehle aus dem Mesh gelten nur, wenn sie als PKI-verschlüsselte DM an den Bot ankommen (Absendernummern sind fälschbar). Im Kanal werden sie immer abgelehnt. False: nur die Nummer aus der Admin-Liste zählt (nicht empfohlen).",
     # ── polls ──
     ("polls", "enabled"): "True: Umfragen mit !poll im Mesh; Ergebnis im Admin unter Umfragen.",

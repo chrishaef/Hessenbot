@@ -154,6 +154,7 @@ LABELS: Dict[LabelKey, str] = {
     ("bbs", "bbsDmAckExpireSeconds"): "DM verfällt nach (s)",
     ("bbs", "bbsDmNotifySender"): "Absender über den Stand informieren",
     ("bbs", "adminRequirePki"): "Admin-Befehle nur per verschlüsselter DM",
+    ("bbs", "dmQueueMaxDays"): "Unzustellbare DMs löschen nach (Tagen)",
     # ── Umfragen ──
     ("polls", "enabled"): "Umfragen",
     ("polls", "max_options"): "Antwortoptionen höchstens",

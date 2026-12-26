@@ -1652,8 +1652,13 @@ def onReceive(packet, interface):
             if node.get('nodeID') == message_from_id:
                 node['lastSeen'] = time.time()
                 break
+    # Gesperrte Nodes: keine Zustellung gespeicherter Post (Sperrprüfung vor der Zustellung)
+    _sender_banned = (
+        str(message_from_id) in my_settings.bbs_ban_list
+        or str(message_from_id) in my_settings.autoBanlist
+    )
     # BBS DM MAIL CHECKER (NodeDB/packet trigger; ACK-mails stay until user ack / expire)
-    if bbs_enabled and decoded:
+    if bbs_enabled and decoded and not _sender_banned:
         try:
             from modules.bbstools import bbs_try_deliver_for_node
 
@@ -1678,7 +1683,7 @@ def onReceive(packet, interface):
             logger.error(f"System: BBS DM delivery error: {e}")
 
     # CHECK with ban_hammer() if the node is banned
-    if str(message_from_id) in my_settings.bbs_ban_list or str(message_from_id) in my_settings.autoBanlist:
+    if _sender_banned:
         # Lagebild: gebannte Nodes trotzdem erfassen (exaktes Abbild); keine Antwort.
         if my_settings.mesh_store_enabled:
             try:

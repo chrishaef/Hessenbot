@@ -220,6 +220,9 @@ bbsDmNotifySender = True
 bbsGroupDmMaxRecipients = 20
 # Group-DM: Pause zwischen Einzelzustellungen in Sekunden (Airtime)
 bbsGroupDmSendGapSeconds = 5
+# Nie zugestellte BBS-DMs (Empfänger wurde nie gehört) nach so vielen Tagen aus der Warteschlange
+# entfernen; der Absender bekommt einen Hinweis. 0 = nie löschen
+dmQueueMaxDays = 0
 # Admin-Befehle aus dem Mesh (bannode, motd $, echo c=, bbsdelete fremder Beiträge, x: …) nur
 # annehmen, wenn sie als PKI-verschlüsselte DM an den Bot ankommen. Absendernummern lassen sich
 # fälschen; False = wie früher nur die Nummer aus bbs_admin_list prüfen (nicht empfohlen).
