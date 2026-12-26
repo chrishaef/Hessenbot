@@ -364,6 +364,10 @@ def read_warning_settings(cfg) -> dict:
         'warn_allowed_aux_methods': [
             m.strip() for m in _text('warnings', 'allowedAuxMethods').split(',') if m.strip()
         ],
+        'warn_multipart': cfg.getboolean('warnings', 'multipart', fallback=False),
+        'warn_max_parts': _int('warnings', 'maxParts', 4, 1, 4),
+        'warn_part_delay_s': _int('warnings', 'partDelaySec', 10, 0, 600),
+        'warn_send_incomplete': cfg.getboolean('warnings', 'sendIncomplete', fallback=False),
         'warn_auto_partial': cfg.getboolean('warnings', 'autoPartial', fallback=False),
         'warn_auto_ensemble_scope': cfg.getboolean('warnings', 'autoEnsembleScope', fallback=False),
         'warn_retain_days': _int('warnings', 'retainDays', 365, 1, 3650),

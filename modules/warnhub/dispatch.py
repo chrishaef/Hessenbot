@@ -7,11 +7,19 @@ Zustände eines Kandidaten:
   held                   wartet auf Prüfung durch den Betreiber
   approved               freigegeben (Betreiber oder Regel), wartet auf den Versand
   attempted              an den Funkzugang übergeben, Ergebnis noch offen
+  sending                Sendeauftrag aus mehreren Nachrichten läuft: ein Teil ist raus, weitere folgen
   accepted_by_transport  vom Funkzugang angenommen (keine Empfangsbestätigung)
   failed                 Übergabe fehlgeschlagen
   uncertain              Ausgang unbekannt (z. B. Neustart während der Übergabe)
+  aborted                Sendeauftrag aus mehreren Nachrichten abgebrochen, nachdem ein Teil raus war
   superseded             durch neueren Stand ersetzt
   cancelled              vom Betreiber verworfen
+
+Ein AUX-Kurztext aus mehreren Funknachrichten ist ein Kandidat je Kanal und damit ein
+Sendeauftrag: parts hält die fertigen Nachrichten in Sendereihenfolge, parts_sent den
+Fortschritt. Freigabe, Rücknahme und Verwerfen gelten dem ganzen Ergebnis. Vor jeder
+einzelnen Nachricht wird geprüft, ob der Auftrag noch gilt (_job_problem); jede Übergabe
+steht für sich in dispatch_attempts.
 
 Die Kanal-Übersicht legt fest, welche Quelle in welchem Kanal ausgespielt wird
 (MoWaS, Katwarn, übrige NINA-Meldungen, DWD, DAB+, DAB+-Testwarnungen), und je
@@ -35,8 +43,9 @@ from .util import age_seconds, canonical_json, iso, now_iso, now_utc, sha256_hex
 
 logger = logging.getLogger("warnhub")
 
-SENT_STATES = ("attempted", "accepted_by_transport", "uncertain")
+SENT_STATES = ("attempted", "sending", "accepted_by_transport", "uncertain", "aborted")
 OPEN_STATES = ("shadow", "candidate", "held", "approved", "failed")
+SENDING_MODES = ("manual", "automatic")
 
 # Sendefunktion: (text, channel, interface, packet_ids_out) -> True, wenn der Funkzugang angenommen hat
 SendFn = Callable[[str, int, int, list], bool]
@@ -90,6 +99,11 @@ class Dispatcher:
         with self.store.tx():
             self.store.set_meta("dispatch_blocked", "1" if blocked else "0")
             self.store.audit(actor, "dispatch_blocked" if blocked else "dispatch_unblocked")
+            if blocked:
+                # Ein laufender Auftrag aus mehreren Nachrichten wird nicht angehalten, sondern
+                # abgebrochen: Seine übrigen Nachrichten gehen auch nach dem Aufheben nicht mehr raus.
+                for row in self._in_progress():
+                    self._abort(row, "kill_switch")
 
     # ------------------------------------------------------------ Kanal-Übersicht
 
@@ -205,8 +219,12 @@ class Dispatcher:
             return channels
         return [-1]  # DAB+ ohne Kanal: Kandidat zum Vergleich, nicht sendbar
 
-    def _blockers(self, sw: dict, built_reasons: List[str], complete: bool, channel: int) -> List[str]:
+    def _blockers(self, sw: dict, built_reasons: List[str], complete: bool, channel: int,
+                  messages: int = 1) -> List[str]:
         """Gründe, aus denen ein Kandidat nicht automatisch freigegeben wird.
+
+        messages: Zahl der Funknachrichten des Kandidaten. Jede zählt für das Stundenkontingent
+        des Gateways voll; passen nicht alle hinein, wird nicht begonnen.
 
         Die Art der Meldung ist kein Grund: Testwarnungen und Entwarnungen gehen
         in einem Kanal mit „ohne Freigabe senden“ von selbst raus wie jede andere
@@ -250,7 +268,7 @@ class Dispatcher:
         # Ein einzelnes Gateway darf die Sendeschlange nicht füllen: Über seinem Stundenkontingent
         # wartet eine Meldung auf Freigabe. Onlinequellen betrifft das nicht.
         if sw["transport"] != TRANSPORT_ONLINE and cfg.gateway_auto_per_hour > 0 \
-                and self.auto_approved_last_hour(sw["gateway_id"]) >= cfg.gateway_auto_per_hour:
+                and self.auto_approved_last_hour(sw["gateway_id"]) + max(1, messages) > cfg.gateway_auto_per_hour:
             out.append("gateway_budget")
         if sw["kind"] == "all_clear" and self._clear_from_other_source(sw):
             out.append("all_clear_other_source")
@@ -294,9 +312,13 @@ class Dispatcher:
         return out
 
     def auto_approved_last_hour(self, gateway_id: str) -> int:
-        """Kandidaten eines Gateways, die in der letzten Stunde ohne Betreiber freigegeben wurden."""
+        """Funknachrichten eines Gateways, die in der letzten Stunde ohne Betreiber freigegeben wurden.
+
+        Ein Kandidat aus mehreren Nachrichten zählt mit jeder einzelnen.
+        """
         return int(self.store.scalar(
-            "SELECT COUNT(*) FROM dispatch_candidates c JOIN source_warnings s ON s.id = c.source_warning_id"
+            "SELECT COALESCE(SUM(c.parts_total), 0) FROM dispatch_candidates c"
+            " JOIN source_warnings s ON s.id = c.source_warning_id"
             " WHERE s.transport != ? AND s.gateway_id = ? AND c.approved_by = 'policy:auto' AND c.approved_at >= ?",
             (TRANSPORT_ONLINE, gateway_id, iso(now_utc() - timedelta(hours=1))),
         ) or 0)
@@ -359,14 +381,14 @@ class Dispatcher:
                 "SELECT * FROM dispatch_candidates WHERE source_warning_id = ? AND origin != 'signal_info'",
                 (sw_id,),
             )
-            sent_before = [c for c in existing if c["state"] in SENT_STATES]
+            sent_before = [c for c in existing if self._on_air(c)]
             # Dieselben Fakten einer anderen Warninstanz derselben Quelle (Wiederholung, zweites Gateway)
             siblings = self.store.all(
                 "SELECT c.* FROM dispatch_candidates c JOIN source_warnings s ON s.id = c.source_warning_id"
                 " WHERE c.incident_id = ? AND c.source_warning_id != ? AND s.transport = ?"
                 " AND c.origin != 'signal_info'", (incident["id"], sw_id, sw["transport"]),
             )
-            sent_before += [c for c in siblings if c["state"] in SENT_STATES]
+            sent_before += [c for c in siblings if self._on_air(c)]
             kind = sw["kind"] if sw["kind"] in ("alert", "update", "all_clear") else "alert"
             if kind == "alert" and any(c["facts_sha256"] != facts for c in sent_before):
                 kind = "update"  # Inhalt weicht von bereits Gesendetem ab
@@ -378,7 +400,7 @@ class Dispatcher:
                                       self.area_label(sw, True), cfg.max_bytes, source=self._source(sw))
             for old in existing + siblings:
                 if old["state"] in OPEN_STATES and old["facts_sha256"] != facts:
-                    self._set_state(old["id"], "superseded", ["newer_revision"])
+                    self._withdraw(old, "newer_revision")
             if not built.ok:
                 self.store.audit("system", "candidate_not_built", incident["short_id"], ", ".join(built.reasons))
                 return None
@@ -401,13 +423,19 @@ class Dispatcher:
             return first
 
     def evaluate_enrichment(self, event_id: str) -> Optional[int]:
-        """Kandidat aus einem geprüften AUX-Ergebnis (state valid oder review)."""
+        """Kandidat aus einem geprüften AUX-Ergebnis (state valid, review oder incomplete).
+
+        Ein Ergebnis aus einer Nachricht wird wie bisher zu einer Funknachricht im Format des
+        Message Builders. Ein Ergebnis aus mehreren Nachrichten wird ein Kandidat je Kanal, der
+        alle fertigen Nachrichten in Sendereihenfolge hält; summary allein wird dann nie gesendet.
+        Ist der Mehrteil-Versand aus, entsteht kein Kandidat.
+        """
         cfg = self.config
         if cfg.mode == "disabled":
             return None
         with self.store.tx():
             enrichment = self.store.one("SELECT * FROM enrichments WHERE event_id = ?", (event_id,))
-            if enrichment is None or enrichment["state"] not in ("valid", "review"):
+            if enrichment is None or enrichment["state"] not in ("valid", "review", "incomplete"):
                 return None
             sw = self.store.one("SELECT * FROM source_warnings WHERE id = ?", (enrichment["source_warning_id"],))
             if sw is None or sw["relevance"] == geo.OUTSIDE or not sw["text"]:
@@ -416,31 +444,65 @@ class Dispatcher:
             facts = self._facts(sw)
             existing = self.store.all("SELECT * FROM dispatch_candidates WHERE incident_id = ?", (incident["id"],))
             kind = sw["kind"] if sw["kind"] in ("alert", "update", "all_clear") else "alert"
-            label = self.area_label(sw)
-            text = (message.prefix_for(incident["short_id"], kind, sw["test_status"])
-                    + (f"{label}: " if label else "") + message.normalize_text(enrichment["summary"]))
+            messages = json.loads(enrichment["parts"] or "[]") or [enrichment["summary"] or ""]
+            # Nur von Hand freizugeben: Verfahren nicht zugelassen oder Sprachmodell beteiligt
+            manual_only = [r for r in json.loads(enrichment["reasons"] or "[]") if r in message.REVIEW_REASONS]
+            job = {"input_sha256": enrichment["input_sha256"], "job_id": enrichment["job_id"],
+                   "enrichment_event_id": event_id, "src_kind": sw["kind"], "src_test_status": sw["test_status"]}
+            parts: Optional[List[str]] = None
+            incomplete = False
+            if len(messages) > 1:
+                if not cfg.multipart:
+                    return None  # Mehrteil-Versand aus: nur Archiv und ACP, auch summary allein geht nicht raus
+                # Unvollständig bleibt unvollständig: jede Nachricht trägt das "+", auch nach Freigabe von Hand.
+                incomplete = enrichment["state"] == "incomplete"
+                parts = message.build_parts(incident["short_id"], kind, sw["test_status"], messages, incomplete)
+                text = "\n".join(parts)
+            else:
+                label = self.area_label(sw)
+                text = (message.prefix_for(incident["short_id"], kind, sw["test_status"])
+                        + (f"{label}: " if label else "") + message.normalize_text(messages[0]))
             first = None
             for channel in self._channels(sw):
                 sent_same = any(c["facts_sha256"] == facts and c["channel"] == channel
-                                and c["state"] in SENT_STATES for c in existing)
-                blockers = self._blockers(sw, [], True, channel)
-                if enrichment["state"] == "review":
-                    blockers.append("method_not_released")
-                if utf8_len(text) > cfg.max_bytes:
+                                and self._on_air(c) for c in existing)
+                blockers = self._blockers(sw, [], True, channel, messages=len(messages))
+                blockers.extend(manual_only)
+                if parts is None and utf8_len(text) > cfg.max_bytes:
                     blockers.append("over_budget")
-                # Ein neuer Kurztext ohne neue amtliche Fakten löst keine zweite Funkmeldung aus.
+                if parts is not None and any(utf8_len(part) > cfg.max_bytes for part in parts):
+                    blockers.append("part_over_budget")
+                if incomplete and not cfg.send_incomplete:
+                    blockers.append("incomplete")
+                # Ein neuer Kurztext ohne neue amtliche Fakten löst keine zweite Funkmeldung aus. Dasselbe
+                # Ergebnis für eine neue Revision (gleicher Originaltext, gleiche Nachrichten) trägt denselben
+                # Sendeschlüssel wie der gesendete oder laufende Auftrag und legt gar nichts Neues an.
                 state = "superseded" if sent_same else self._state_for(sw, blockers, channel)
                 reasons = self._reasons(sw, ["facts_already_sent"] if sent_same else [], blockers, state, channel)
-                candidate_id = self._insert(incident["id"], sw, kind, "enrichment", text, True, facts, channel,
-                                            state, reasons, "policy:auto" if state == "approved" else None)
+                candidate_id = self._insert(incident["id"], sw, kind, "enrichment", text, not incomplete, facts,
+                                            channel, state, reasons, "policy:auto" if state == "approved" else None,
+                                            parts=parts, job=job)
                 first = first or candidate_id
             return first
 
+    @staticmethod
+    def _on_air(candidate: dict) -> bool:
+        """Ist von diesem Kandidaten etwas auf Funk gegangen oder gerade unterwegs?"""
+        return candidate["state"] in SENT_STATES or (candidate.get("parts_sent") or 0) > 0
+
     def _insert(self, incident_id: str, sw: dict, kind: str, origin: str, text: str, complete: bool, facts: str,
-                channel: int, state: str, reasons: List[str], approved_by: Optional[str]) -> Optional[int]:
+                channel: int, state: str, reasons: List[str], approved_by: Optional[str],
+                parts: Optional[List[str]] = None, job: Optional[Dict[str, Any]] = None) -> Optional[int]:
+        """Kandidaten anlegen. parts: die fertigen Funknachrichten eines mehrteiligen Kurztextes;
+        job: woran ein Kandidat aus einem AUX-Ergebnis gebunden ist."""
+        job = job or {}
         text_hash = sha256_hex(text)
         key = "|".join([incident_id, str(sw["id"]), origin, facts, text_hash, str(channel),
                         str(self.config.interface)])
+        if parts:
+            # Sendeschlüssel eines Auftrags aus mehreren Nachrichten: zusätzlich der Hash des Originaltextes.
+            # Die Nummer des Teils kommt je Übergabe hinzu (dispatch_attempts.send_key).
+            key += "|" + str(job.get("input_sha256") or "")
         now = now_iso()
         known = self.store.one("SELECT id, state, reasons FROM dispatch_candidates WHERE dedupe_key = ?", (key,))
         if known is not None:
@@ -453,13 +515,18 @@ class Dispatcher:
                 )
                 return known["id"]
             return None
+        size = sum(utf8_len(part) for part in parts) if parts else utf8_len(text)
         candidate_id = self.store.execute(
             "INSERT INTO dispatch_candidates (dedupe_key, incident_id, source_warning_id, revision, kind, origin,"
             " text, text_sha256, bytes, complete, facts_sha256, channel, interface, state, reasons, created_at,"
-            " updated_at, approved_by, approved_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (key, incident_id, sw["id"], sw["revision"], kind, origin, text, text_hash, utf8_len(text),
+            " updated_at, approved_by, approved_at, parts, parts_total, input_sha256, job_id,"
+            " enrichment_event_id, src_kind, src_test_status)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (key, incident_id, sw["id"], sw["revision"], kind, origin, text, text_hash, size,
              int(complete), facts, channel, self.config.interface, state, canonical_json(reasons), now, now,
-             approved_by, now if approved_by else None),
+             approved_by, now if approved_by else None, canonical_json(parts) if parts else None,
+             len(parts) if parts else 1, job.get("input_sha256"), job.get("job_id"),
+             job.get("enrichment_event_id"), job.get("src_kind"), job.get("src_test_status")),
         ).lastrowid
         self.store.count(f"candidates_{state}")
         return candidate_id
@@ -475,6 +542,21 @@ class Dispatcher:
             (state, canonical_json(reasons), now_iso(), candidate_id),
         )
 
+    def _withdraw(self, candidate: dict, reason: str) -> None:
+        """Kandidaten zurückziehen. Ging schon ein Teil auf Funk, gilt der Auftrag als abgebrochen."""
+        if (candidate.get("parts_sent") or 0) > 0:
+            self._abort(candidate, reason)
+        else:
+            self._set_state(candidate["id"], "superseded", [reason])
+
+    def _abort(self, candidate: dict, reason: str) -> None:
+        """Begonnenen Sendeauftrag abbrechen: Die übrigen Nachrichten werden nicht gesendet."""
+        self._set_state(candidate["id"], "aborted", [reason])
+        self.store.audit("system", "job_aborted", str(candidate["id"]),
+                         {"reason": reason, "sent": candidate.get("parts_sent") or 0,
+                          "of": candidate.get("parts_total") or 1})
+        self.store.count("jobs_aborted")
+
     def reevaluate_open(self) -> int:
         """Nach einer Änderung der Kanal-Übersicht: laufende Warnungen neu bewerten.
 
@@ -485,12 +567,12 @@ class Dispatcher:
         count = 0
         with self.store.tx():
             for candidate in self.store.all(
-                "SELECT c.id, c.channel, c.source_warning_id FROM dispatch_candidates c"
-                " WHERE c.state IN ('candidate', 'held', 'approved', 'failed') AND c.channel >= 0"
+                "SELECT c.* FROM dispatch_candidates c"
+                " WHERE c.state IN ('candidate', 'held', 'approved', 'failed', 'sending') AND c.channel >= 0"
             ):
                 sw = self.store.one("SELECT * FROM source_warnings WHERE id = ?", (candidate["source_warning_id"],))
                 if sw is None or not self.routed(sw, candidate["channel"]):
-                    self._set_state(candidate["id"], "superseded", ["channel_unrouted"])
+                    self._withdraw(candidate, "channel_unrouted")
             hold = iso(now_utc() - timedelta(minutes=self.config.active_hold_min))
             for sw in self.store.all(
                 "SELECT id FROM source_warnings WHERE ended_at IS NULL AND last_observed_at >= ?", (hold,)
@@ -519,10 +601,28 @@ class Dispatcher:
                 problems.append("die Quelle ist in diesem Kanal nicht (mehr) für diese Warnung angehakt")
         if candidate["origin"] != "signal_info" and candidate["facts_sha256"] != self._facts(sw):
             problems.append("die Warnung hat inzwischen einen neueren Stand")
+        if candidate.get("parts"):
+            # Kurztext aus mehreren Nachrichten: Auch von Hand geht nur raus, was der Bot senden darf.
+            parts = json.loads(candidate["parts"])
+            if not self.config.multipart:
+                problems.append("der Mehrteil-Versand ist ausgeschaltet ([warnings] multipart)")
+            if len(parts) > self.config.max_parts:
+                problems.append(f"{len(parts)} Nachrichten, erlaubt sind {self.config.max_parts}")
+            for number, part in enumerate(parts, 1):
+                if utf8_len(part) > self.config.max_bytes:
+                    problems.append(f"Nachricht {number} hat {utf8_len(part)} Byte, erlaubt sind "
+                                    f"{self.config.max_bytes}")
+            reason = self._job_problem(candidate)
+            if reason and reason not in ("multipart_disabled", "mode_not_live"):
+                problems.append(JOB_PROBLEMS.get(reason, reason))
         return problems
 
     def approve(self, candidate_id: int, actor: str, expected_sha256: str) -> List[str]:
-        """Freigabe für genau diesen Text und Kanal. Gibt Hinderungsgründe zurück (leer = freigegeben)."""
+        """Freigabe für genau diesen Text und Kanal. Gibt Hinderungsgründe zurück (leer = freigegeben).
+
+        Bei einem Kurztext aus mehreren Nachrichten gilt die Freigabe dem ganzen Ergebnis:
+        text_sha256 deckt alle Nachrichten in ihrer Reihenfolge.
+        """
         with self.store.tx():
             candidate = self.store.one("SELECT * FROM dispatch_candidates WHERE id = ?", (candidate_id,))
             if candidate is None:
@@ -538,15 +638,24 @@ class Dispatcher:
                 " updated_at = ? WHERE id = ?", (actor, now_iso(), now_iso(), candidate_id),
             )
             self.store.audit(actor, "candidate_approved", str(candidate_id),
-                             {"text_sha256": candidate["text_sha256"], "channel": candidate["channel"]})
+                             {"text_sha256": candidate["text_sha256"], "channel": candidate["channel"],
+                              "messages": candidate["parts_total"]})
         return []
 
     def revoke(self, candidate_id: int, actor: str) -> bool:
-        """Freigabe zurücknehmen, solange noch nicht gesendet wurde."""
+        """Freigabe zurücknehmen, solange noch nicht gesendet wurde.
+
+        Läuft ein Auftrag aus mehreren Nachrichten schon, bricht die Rücknahme ihn ab: Die
+        übrigen Nachrichten gehen nicht mehr raus, und er lässt sich nicht erneut freigeben.
+        """
         with self.store.tx():
             candidate = self.store.one("SELECT * FROM dispatch_candidates WHERE id = ?", (candidate_id,))
-            if candidate is None or candidate["state"] not in ("approved", "failed"):
+            if candidate is None or candidate["state"] not in ("approved", "failed", "sending"):
                 return False
+            if (candidate["parts_sent"] or 0) > 0:
+                self._abort(candidate, "revoked")
+                self.store.audit(actor, "candidate_revoked", str(candidate_id))
+                return True
             self.store.execute(
                 "UPDATE dispatch_candidates SET approved_by = NULL, approved_at = NULL WHERE id = ?",
                 (candidate_id,),
@@ -558,9 +667,12 @@ class Dispatcher:
     def cancel(self, candidate_id: int, actor: str) -> bool:
         with self.store.tx():
             candidate = self.store.one("SELECT * FROM dispatch_candidates WHERE id = ?", (candidate_id,))
-            if candidate is None or candidate["state"] not in OPEN_STATES + ("uncertain",):
+            if candidate is None or candidate["state"] not in OPEN_STATES + ("uncertain", "sending"):
                 return False
-            self._set_state(candidate_id, "cancelled")
+            if candidate["state"] == "sending":
+                self._abort(candidate, "cancelled")     # ein Teil ist schon raus: abgebrochen, nicht verworfen
+            else:
+                self._set_state(candidate_id, "cancelled")
             self.store.audit(actor, "candidate_cancelled", str(candidate_id))
         return True
 
@@ -570,6 +682,9 @@ class Dispatcher:
             candidate = self.store.one("SELECT * FROM dispatch_candidates WHERE id = ?", (candidate_id,))
             if candidate is None or candidate["state"] not in ("held", "candidate"):
                 return ["Kandidat lässt sich in diesem Zustand nicht bearbeiten"]
+            if candidate["parts"]:
+                return ["ein Kurztext aus mehreren Nachrichten lässt sich nicht bearbeiten; freigegeben oder "
+                        "verworfen wird das Ergebnis als Ganzes"]
             sw = self.store.one("SELECT * FROM source_warnings WHERE id = ?", (candidate["source_warning_id"],))
             incident = self.store.one("SELECT * FROM incidents WHERE id = ?", (candidate["incident_id"],))
             # Geprüft wird die Eingabe selbst: Steuer- und unsichtbare Zeichen werden abgelehnt, nicht entfernt.
@@ -623,7 +738,13 @@ class Dispatcher:
     # ------------------------------------------------------------ Versand
 
     def recover(self) -> int:
-        """Nach einem Neustart: offene Übergaben sind von unbekanntem Ausgang, kein blinder zweiter Versuch."""
+        """Nach einem Neustart: offene Übergaben sind von unbekanntem Ausgang, kein blinder zweiter Versuch.
+
+        Das gilt auch für eine einzelne Nachricht eines mehrteiligen Auftrags: War sie gerade in
+        der Übergabe, ist ihr Verbleib unklar, und die folgenden gehen nicht mehr raus. Ein
+        Auftrag, der zwischen zwei Nachrichten stand (sending), bleibt, wie er ist, und wird
+        mit der nächsten nicht gesendeten Nachricht fortgesetzt.
+        """
         with self.store.tx():
             rows = self.store.all("SELECT id FROM dispatch_candidates WHERE state = 'attempted'")
             for row in rows:
@@ -643,6 +764,7 @@ class Dispatcher:
             "approved": self.store.scalar("SELECT COUNT(*) FROM dispatch_candidates WHERE state = 'approved'"),
             "held": self.store.scalar("SELECT COUNT(*) FROM dispatch_candidates WHERE state = 'held'"),
             "failed": self.store.scalar("SELECT COUNT(*) FROM dispatch_candidates WHERE state = 'failed'"),
+            "sending": self.store.scalar("SELECT COUNT(*) FROM dispatch_candidates WHERE state = 'sending'"),
             "uncertain": self.store.scalar("SELECT COUNT(*) FROM dispatch_candidates WHERE state = 'uncertain'"),
             "sent_last_hour": self.store.scalar(
                 "SELECT COUNT(*) FROM dispatch_attempts WHERE result = 'accepted' AND finished_at >= ?", (hour_ago,)),
@@ -659,80 +781,271 @@ class Dispatcher:
         return sum(1 for row in rows if is_weather(row))
 
     def run_once(self, send_fn: SendFn) -> int:
-        """Freigegebene Kandidaten senden, soweit Schalter und Grenzen es erlauben."""
+        """Freigegebene Kandidaten senden, soweit Schalter und Grenzen es erlauben.
+
+        Gibt die Zahl der angenommenen Funknachrichten zurück. Ein Kandidat aus mehreren
+        Nachrichten wird Nachricht für Nachricht übergeben; zwischen zweien liegt
+        part_delay_s, und vor jeder wird neu geprüft, ob der Auftrag noch gilt.
+        """
         cfg = self.config
-        if not cfg.dispatcher or cfg.mode not in ("manual", "automatic"):
-            return 0
         if not self._send_lock.acquire(blocking=False):
             return 0
         sent = 0
         passed_over: Set[int] = set()
         try:
+            self._sweep_running()
+            if not cfg.dispatcher or cfg.mode not in SENDING_MODES:
+                return 0
             while True:
                 if self.blocked() or (self.gate is not None and not self.gate()):
                     return sent
                 candidate = self._next(cfg)
                 if candidate is None or candidate["id"] in passed_over:
                     return sent
+                multi = bool(candidate["parts"])
+                number = (candidate["parts_sent"] or 0) + 1 if multi else 1
+                total = candidate["parts_total"] or 1
+                text = json.loads(candidate["parts"])[number - 1] if multi else candidate["text"]
                 # Übernahme in einem Schritt: Zwischen der Auswahl und hier kann der Betreiber gesperrt,
                 # verworfen oder die Freigabe zurückgenommen haben. Gesendet wird nur, was in diesem
-                # Augenblick noch freigegeben ist.
+                # Augenblick noch freigegeben ist. Für jede Nachricht eines mehrteiligen Auftrags wird
+                # hier außerdem geprüft, ob er noch gilt.
+                attempt_id = None
                 with self.store.tx():
                     if self.blocked():
                         return sent
-                    claimed = self.store.execute(
-                        "UPDATE dispatch_candidates SET state = 'attempted', updated_at = ? WHERE id = ?"
-                        " AND state IN ('approved', 'failed') AND approved_by IS NOT NULL",
-                        (now_iso(), candidate["id"]),
-                    ).rowcount
-                    if claimed:
-                        attempt_id = self.store.execute(
-                            "INSERT INTO dispatch_attempts (candidate_id, started_at) VALUES (?, ?)",
-                            (candidate["id"], now_iso()),
-                        ).lastrowid
+                    problem = self._job_problem(candidate) if multi else None
+                    if problem is None and multi and self._handed_over(candidate, number, total):
+                        problem = "part_already_handed_over"
+                    if problem is not None:
+                        self._stop_job(candidate, problem)
+                        claimed = 0
+                    else:
+                        claimed = self.store.execute(
+                            "UPDATE dispatch_candidates SET state = 'attempted', updated_at = ? WHERE id = ?"
+                            " AND state IN ('approved', 'failed', 'sending') AND approved_by IS NOT NULL"
+                            " AND parts_sent = ?",
+                            (now_iso(), candidate["id"], candidate["parts_sent"] or 0),
+                        ).rowcount
+                        if claimed:
+                            attempt_id = self._record_attempt(candidate, number, total, text)
                 if not claimed:
                     passed_over.add(candidate["id"])
                     continue
                 packet_ids: list = []
                 error = None
                 try:
-                    ok: Optional[bool] = bool(
-                        send_fn(candidate["text"], candidate["channel"], candidate["interface"], packet_ids)
-                    )
+                    ok: Optional[bool] = bool(send_fn(text, candidate["channel"], candidate["interface"], packet_ids))
                 except Exception as exc:  # Ausgang unbekannt: nicht blind wiederholen
                     ok, error = None, f"{type(exc).__name__}: {exc}"
                 result = "accepted" if ok else "failed" if ok is False else "unknown"
                 state = {"accepted": "accepted_by_transport", "failed": "failed", "unknown": "uncertain"}[result]
+                if result == "accepted" and number < total:
+                    state = "sending"       # weitere Nachrichten dieses Auftrags stehen aus
                 with self.store.tx():
                     self.store.execute(
                         "UPDATE dispatch_attempts SET finished_at = ?, result = ?, packet_ids = ?, error = ?"
                         " WHERE id = ?", (now_iso(), result, canonical_json(packet_ids), error, attempt_id),
                     )
+                    if result == "accepted":
+                        self.store.execute(
+                            "UPDATE dispatch_candidates SET parts_sent = ? WHERE id = ?", (number, candidate["id"]))
                     self._set_state(candidate["id"], state)
                     self.store.count(f"dispatch_{result}")
                     if result == "accepted":
-                        # Andere Fassungen derselben Fakten auf demselben Kanal sind damit erledigt.
-                        for sibling in self.store.all(
-                            "SELECT id FROM dispatch_candidates WHERE incident_id = ? AND facts_sha256 = ?"
-                            " AND channel = ? AND id != ? AND state IN ('held', 'approved', 'candidate', 'failed')"
-                            " AND origin != 'signal_info'",
-                            (candidate["incident_id"], candidate["facts_sha256"], candidate["channel"],
-                             candidate["id"]),
-                        ):
-                            self._set_state(sibling["id"], "superseded", ["sibling_sent"])
+                        if number == 1:
+                            # Andere Fassungen derselben Fakten auf demselben Kanal sind damit erledigt.
+                            # Bei mehreren Nachrichten gilt das ab der ersten: Sonst ginge daneben noch
+                            # die gekürzte Fassung des Originals raus.
+                            for sibling in self.store.all(
+                                "SELECT id FROM dispatch_candidates WHERE incident_id = ? AND facts_sha256 = ?"
+                                " AND channel = ? AND id != ? AND state IN ('held', 'approved', 'candidate', 'failed')"
+                                " AND origin != 'signal_info' AND parts_sent = 0",
+                                (candidate["incident_id"], candidate["facts_sha256"], candidate["channel"],
+                                 candidate["id"]),
+                            ):
+                                self._set_state(sibling["id"], "superseded", ["sibling_sent"])
                         sent += 1
-                logger.info("warnhub: Kandidat %s Kanal %s: %s", candidate["id"], candidate["channel"], result)
+                logger.info("warnhub: Kandidat %s Kanal %s Nachricht %s/%s: %s", candidate["id"],
+                            candidate["channel"], number, total, result)
         finally:
             self._send_lock.release()
 
+    def _record_attempt(self, candidate: dict, number: int, total: int, text: str) -> int:
+        """Die Übergabe einer Funknachricht festhalten, bevor sie beginnt.
+
+        Je Nachricht: Warninstanz und Revision, Auftrag des Processors, Hash des Originaltextes,
+        Teil k von N, der exakt gesendete Text samt Präfix mit Hash und Bytezahl, Kanal, Zeit.
+        Das Ergebnis des Funkzugangs kommt danach in dieselbe Zeile.
+        """
+        sw = self.store.one("SELECT alert_id FROM source_warnings WHERE id = ?", (candidate["source_warning_id"],))
+        return self.store.execute(
+            "INSERT INTO dispatch_attempts (candidate_id, started_at, part, parts_total, text, text_sha256, bytes,"
+            " channel, alert_id, revision, job_id, input_sha256, send_key)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (candidate["id"], now_iso(), number, total, text, sha256_hex(text), utf8_len(text),
+             candidate["channel"], (sw or {}).get("alert_id"), candidate["revision"], candidate["job_id"],
+             candidate["input_sha256"], self._send_key(candidate, number, total)),
+        ).lastrowid
+
+    @staticmethod
+    def _send_key(candidate: dict, number: int, total: int) -> str:
+        """Sendeschlüssel einer einzelnen Nachricht: Schlüssel des Kandidaten, Originaltext, Teil."""
+        return "|".join([candidate["dedupe_key"], candidate["input_sha256"] or "", f"{number}/{total}"])
+
+    def _handed_over(self, candidate: dict, number: int, total: int) -> bool:
+        """Wurde genau diese Nachricht schon übergeben (angenommen, unklar oder noch offen)?
+
+        Kein Teil geht zweimal raus, auch wenn Fortschritt und Protokoll einmal auseinanderlaufen.
+        """
+        return bool(self.store.one(
+            "SELECT 1 FROM dispatch_attempts WHERE send_key = ?"
+            " AND (result IS NULL OR result IN ('accepted', 'unknown')) LIMIT 1",
+            (self._send_key(candidate, number, total),)))
+
+    # ------------------------------------------------------------ Aufträge aus mehreren Nachrichten
+
+    def _job_problem(self, candidate: dict) -> Optional[str]:
+        """Gilt ein Sendeauftrag aus mehreren Nachrichten noch? Grund, aus dem nicht; sonst None.
+
+        Geprüft vor jeder einzelnen Nachricht: Der Originaltext ist derselbe (eine neue Revision
+        mit gleichem Text, etwa das Ende der Aussendung, bricht nicht ab), Art und Teststatus
+        sind unverändert, es liegt keine Entwarnung vor, die Daten sind live, und der
+        Mehrteil-Versand ist eingeschaltet. Sperre, Betriebsmodus und Rücknahme prüft der Versand.
+        """
+        if not self.config.multipart:
+            return "multipart_disabled"
+        sw = self.store.one("SELECT * FROM source_warnings WHERE id = ?", (candidate["source_warning_id"],))
+        if sw is None:
+            return "source_gone"
+        if sw["mode"] != "live":
+            return "mode_not_live"
+        if not candidate["input_sha256"] or candidate["input_sha256"] != sw["text_sha256"]:
+            return "text_changed"
+        if (candidate["src_kind"], candidate["src_test_status"]) != (sw["kind"], sw["test_status"]):
+            return "kind_or_test_status_changed"
+        if candidate["kind"] != "all_clear" and self._cleared(sw):
+            return "all_clear_received"
+        return None
+
+    def _cleared(self, sw: dict) -> bool:
+        """Liegt zu dieser Warnung eine Entwarnung vor?
+
+        Es zählt die Entwarnung der eigenen Quelle (gleicher Übertragungsweg, gleiches Gateway)
+        und der als amtlich entwarnt geführte Vorfall. Die Entwarnung einer anderen Quelle, die
+        dem Vorfall nicht sicher zugeordnet ist, bricht nichts ab: Sie wartet selbst auf Freigabe.
+        Das Ende der Aussendung ist keine Entwarnung.
+        """
+        incident = self.store.one("SELECT status FROM incidents WHERE id = ?", (sw["incident_id"],))
+        if incident is not None and incident["status"] == "official_all_clear":
+            return True
+        return bool(self.store.one(
+            "SELECT 1 FROM source_warnings WHERE incident_id = ? AND transport = ? AND gateway_id = ?"
+            " AND (kind = 'all_clear' OR status = 'official_all_clear') LIMIT 1",
+            (sw["incident_id"], sw["transport"], sw["gateway_id"])))
+
+    def _stop_job(self, candidate: dict, reason: str) -> None:
+        """Einen Auftrag aus mehreren Nachrichten anhalten, der nicht mehr gilt.
+
+        Ist schon eine Nachricht raus, wird er abgebrochen. Sonst wird nicht begonnen: Ist nur
+        der Versand nicht (mehr) zulässig, wartet er wieder auf Prüfung; hat sich die Warnung
+        geändert, ist er ersetzt.
+        """
+        if (candidate["parts_sent"] or 0) > 0:
+            self._abort(candidate, reason)
+        elif reason in ("multipart_disabled", "mode_not_live"):
+            self.store.execute(
+                "UPDATE dispatch_candidates SET approved_by = NULL, approved_at = NULL WHERE id = ?",
+                (candidate["id"],))
+            self._set_state(candidate["id"], "held", [reason])
+        else:
+            self._set_state(candidate["id"], "superseded", [reason])
+
+    def _part_attempts(self, candidate: dict) -> List[dict]:
+        """Übergaben der Nachricht, die als nächste dran ist; die jüngste zuerst."""
+        return self.store.all(
+            "SELECT finished_at FROM dispatch_attempts WHERE candidate_id = ? AND COALESCE(part, 1) = ?"
+            " ORDER BY id DESC", (candidate["id"], (candidate["parts_sent"] or 0) + 1))
+
+    def _in_progress(self) -> List[dict]:
+        """Begonnene Aufträge aus mehreren Nachrichten, bei denen noch etwas zu senden ist.
+
+        Das sind Aufträge zwischen zwei Nachrichten und solche, deren nächste Nachricht
+        gescheitert ist und noch wiederholt wird. Ist das Retry-Limit erreicht, ist der Auftrag
+        nicht mehr unterwegs: Er bleibt als teilweise gesendet stehen.
+        """
+        rows = self.store.all(
+            "SELECT * FROM dispatch_candidates WHERE parts_total > 1 AND parts_sent > 0 AND parts_sent < parts_total"
+            " AND state IN ('sending', 'failed') AND approved_by IS NOT NULL ORDER BY id")
+        return [row for row in rows
+                if row["state"] == "sending" or len(self._part_attempts(row)) <= self.config.retry_limit]
+
+    def _sweep_running(self) -> None:
+        """Begonnene Aufträge abbrechen, die nicht mehr gelten. Die übrigen Nachrichten entfallen.
+
+        Läuft vor jedem Versand, damit ein Abbruch sofort sichtbar ist und nicht erst, wenn die
+        nächste Nachricht fällig wäre. Gründe: Sperre, kein sendender Betriebsmodus mehr,
+        abgelaufene Freigabe (max_age_min) und alles aus _job_problem.
+        """
+        cfg = self.config
+        rows = self._in_progress()
+        if not rows:
+            return
+        with self.store.tx():
+            for row in rows:
+                if not cfg.dispatcher or cfg.mode not in SENDING_MODES:
+                    reason: Optional[str] = "sending_disabled"
+                elif self.blocked():
+                    reason = "kill_switch"
+                elif (age_seconds(row["approved_at"]) or 0) > cfg.max_age_min * 60:
+                    reason = "approval_expired"
+                else:
+                    reason = self._job_problem(row)
+                if reason is not None:
+                    self._abort(row, reason)
+
+    def _running(self) -> Optional[Tuple[dict, float]]:
+        """Der laufende Auftrag und die Sekunden, bis seine nächste Nachricht fällig ist.
+
+        Zwischen zwei Nachrichten eines Auftrags liegt part_delay_s (statt min_interval_s), vor
+        der Wiederholung einer gescheiterten Nachricht retry_delay_s.
+        """
+        cfg = self.config
+        for row in self._in_progress():
+            if row["state"] == "sending":
+                last = self.store.one(
+                    "SELECT finished_at FROM dispatch_attempts WHERE candidate_id = ? AND result = 'accepted'"
+                    " ORDER BY id DESC LIMIT 1", (row["id"],))
+                waited = age_seconds(last["finished_at"]) if last else None
+                return row, cfg.part_delay_s - (cfg.part_delay_s if waited is None else waited)
+            attempts = self._part_attempts(row)
+            waited = age_seconds(attempts[0]["finished_at"]) if attempts else None
+            return row, cfg.retry_delay_s - (cfg.retry_delay_s if waited is None else waited)
+        return None
+
+    def seconds_until_due(self) -> Optional[float]:
+        """Sekunden, bis die nächste Nachricht eines laufenden Auftrags fällig ist. None: keiner läuft."""
+        cfg = self.config
+        if not cfg.dispatcher or cfg.mode not in SENDING_MODES or self.blocked():
+            return None
+        running = self._running()
+        return None if running is None else max(0.0, running[1])
+
     def _next(self, cfg: HubConfig) -> Optional[dict]:
         """Nächster sendbarer Kandidat oder None (auch bei erreichter Grenze).
+
+        Ein begonnener Auftrag aus mehreren Nachrichten wird zu Ende gebracht, bevor ein
+        anderer Kandidat beginnt; solange seine nächste Nachricht nicht fällig ist, wird
+        nichts gesendet. Nach seiner letzten Nachricht gilt wieder der Mindestabstand.
 
         Der Mindestabstand gilt für jede Aussendung. Die Höchstzahl je Stunde
         gilt nur für Wetterwarnungen: Eine Gefahrenwarnung darf nie warten, weil
         Wetterwarnungen das Kontingent verbraucht haben. Gesendet wird in der
         Reihenfolge von send_rank, innerhalb gleicher Stufe nach Eingang.
         """
+        running = self._running()
+        if running is not None:
+            return running[0] if running[1] <= 0 else None
         hour_ago = iso(now_utc() - timedelta(hours=1))
         last = self.store.one(
             "SELECT finished_at FROM dispatch_attempts WHERE result = 'accepted' AND finished_at >= ?"
@@ -760,12 +1073,29 @@ class Dispatcher:
             consider(row, 0)
         for failed in self.store.all("SELECT * FROM dispatch_candidates WHERE state = 'failed'"
                                      " AND approved_by IS NOT NULL ORDER BY id"):
-            attempts = self.store.all(
-                "SELECT finished_at FROM dispatch_attempts WHERE candidate_id = ? ORDER BY id DESC", (failed["id"],)
-            )
+            # Je Nachricht gilt das Retry-Limit für sich. Ist es erreicht, bleibt der Kandidat stehen;
+            # bei mehreren Nachrichten gehen die folgenden dann nicht mehr raus.
+            attempts = self._part_attempts(failed)
             if len(attempts) > cfg.retry_limit:
                 continue
             if attempts and (age_seconds(attempts[0]["finished_at"]) or 0) < cfg.retry_delay_s:
                 continue
             consider(failed, 1)
         return min(ready, key=lambda entry: entry[:3])[3] if ready else None
+
+
+# Gründe, aus denen ein Auftrag aus mehreren Nachrichten nicht (weiter) gesendet wird, in Worten
+JOB_PROBLEMS = {
+    "multipart_disabled": "der Mehrteil-Versand ist ausgeschaltet",
+    "source_gone": "die Warnung ist nicht mehr gespeichert",
+    "mode_not_live": "Test-/Replay-Daten sind nie sendefähig",
+    "text_changed": "der Originaltext hat sich geändert",
+    "kind_or_test_status_changed": "Art oder Teststatus der Warnung haben sich geändert",
+    "all_clear_received": "zu dieser Warnung liegt eine Entwarnung vor",
+    "part_already_handed_over": "diese Nachricht wurde schon einmal übergeben",
+    "kill_switch": "die Aussendung wurde gesperrt",
+    "sending_disabled": "der Betriebsmodus lässt keine Aussendung mehr zu",
+    "approval_expired": "die Freigabe ist abgelaufen",
+    "revoked": "die Freigabe wurde zurückgenommen",
+    "cancelled": "vom Betreiber verworfen",
+}

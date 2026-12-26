@@ -246,6 +246,44 @@ MIGRATIONS: List[str] = [
     -- Wetterwarnungen des DWD erst ab dieser Stufe in den Kanal (1 = alle)
     ALTER TABLE channel_settings ADD COLUMN dwd_min INTEGER NOT NULL DEFAULT 1;
     """,
+    # ---- Version 4: Kurztexte aus mehreren Funknachrichten -------------------
+    """
+    -- Nachrichten eines AUX-Ergebnisses in Sendereihenfolge (JSON-Liste): parts, sonst summary allein
+    ALTER TABLE enrichments ADD COLUMN parts TEXT;
+    -- so viele Nachrichten bräuchte das vollständige Ergebnis (NULL: nicht gemeldet)
+    ALTER TABLE enrichments ADD COLUMN parts_needed INTEGER;
+    ALTER TABLE enrichments ADD COLUMN input_sha256 TEXT;
+    ALTER TABLE enrichments ADD COLUMN job_id TEXT;
+    ALTER TABLE enrichments ADD COLUMN model_id TEXT;
+    -- Ein Kandidat aus mehreren Nachrichten ist ein Sendeauftrag: parts hält die fertigen
+    -- Funknachrichten samt Präfix (JSON-Liste), parts_sent den Fortschritt. text ist dann die
+    -- Liste zeilenweise; an text_sha256 hängt die Freigabe des ganzen Ergebnisses.
+    ALTER TABLE dispatch_candidates ADD COLUMN parts TEXT;
+    ALTER TABLE dispatch_candidates ADD COLUMN parts_total INTEGER NOT NULL DEFAULT 1;
+    ALTER TABLE dispatch_candidates ADD COLUMN parts_sent INTEGER NOT NULL DEFAULT 0;
+    -- Woran ein Kandidat aus einem AUX-Ergebnis gebunden ist: Hash des Originaltextes, Auftrag
+    -- des Processors, Ereignis des Ergebnisses, Art und Teststatus der Warnung bei der Bildung
+    ALTER TABLE dispatch_candidates ADD COLUMN input_sha256 TEXT;
+    ALTER TABLE dispatch_candidates ADD COLUMN job_id TEXT;
+    ALTER TABLE dispatch_candidates ADD COLUMN enrichment_event_id TEXT;
+    ALTER TABLE dispatch_candidates ADD COLUMN src_kind TEXT;
+    ALTER TABLE dispatch_candidates ADD COLUMN src_test_status TEXT;
+    -- Jede Übergabe einer Funknachricht für sich: Teil k von N, der gesendete Text samt Präfix,
+    -- sein Hash, Bytezahl, Kanal und wozu er gehört. Einträge von vor Version 4 bleiben leer.
+    ALTER TABLE dispatch_attempts ADD COLUMN part INTEGER;
+    ALTER TABLE dispatch_attempts ADD COLUMN parts_total INTEGER;
+    ALTER TABLE dispatch_attempts ADD COLUMN text TEXT;
+    ALTER TABLE dispatch_attempts ADD COLUMN text_sha256 TEXT;
+    ALTER TABLE dispatch_attempts ADD COLUMN bytes INTEGER;
+    ALTER TABLE dispatch_attempts ADD COLUMN channel INTEGER;
+    ALTER TABLE dispatch_attempts ADD COLUMN alert_id TEXT;
+    ALTER TABLE dispatch_attempts ADD COLUMN revision INTEGER;
+    ALTER TABLE dispatch_attempts ADD COLUMN job_id TEXT;
+    ALTER TABLE dispatch_attempts ADD COLUMN input_sha256 TEXT;
+    -- Sendeschlüssel: Schlüssel des Kandidaten, Hash des Originaltextes, Teil k/N
+    ALTER TABLE dispatch_attempts ADD COLUMN send_key TEXT;
+    CREATE INDEX dispatch_attempts_candidate ON dispatch_attempts (candidate_id);
+    """,
 ]
 
 SCHEMA_VERSION = len(MIGRATIONS)

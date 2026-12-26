@@ -20,6 +20,8 @@ from .util import age_seconds, now_iso
 logger = logging.getLogger("warnhub")
 
 PRUNE_EVERY_S = 6 * 3600
+IDLE_WAIT_S = 15.0          # Abstand der Durchläufe, wenn nichts ansteht
+MIN_WAIT_S = 1.0            # kürzer wartet die Schleife nie, auch wenn eine Nachricht schon fällig ist
 
 
 class WarnHub:
@@ -88,9 +90,25 @@ class WarnHub:
             self.store.set_meta("last_prune", now_iso())
             self.processor.prune()
 
+    def _idle_timeout(self) -> float:
+        """So lange wartet die Schleife bis zum nächsten Durchlauf.
+
+        Läuft ein Sendeauftrag aus mehreren Nachrichten, wacht sie auf, sobald dessen nächste
+        Nachricht fällig ist, statt erst nach IDLE_WAIT_S: Der Abstand zwischen zwei Nachrichten
+        (partDelaySec) soll gelten und nicht auf den nächsten Durchlauf aufgerundet werden.
+        """
+        if self.send_fn is None:
+            return IDLE_WAIT_S
+        try:
+            due = self.dispatcher.seconds_until_due()
+        except Exception:
+            logger.exception("warnhub: Fälligkeit der nächsten Nachricht nicht bestimmbar")
+            return IDLE_WAIT_S
+        return IDLE_WAIT_S if due is None else min(IDLE_WAIT_S, max(MIN_WAIT_S, due + 0.05))
+
     def _loop(self) -> None:
         while not self._stop.is_set():
-            self._wake.wait(timeout=15)
+            self._wake.wait(timeout=self._idle_timeout())
             self._wake.clear()
             if self._stop.is_set():
                 return

@@ -503,7 +503,7 @@ class SettingsTests(unittest.TestCase):
         self.assertFalse(read_warning_settings(parser)["warn_enabled"])     # alte config.ini ohne die Abschnitte
         parser.read_string(
             "[warnings]\nenabled = True\nmode = AUTOMATIC\nchannels = 2, 4;x\ntestChannel = 7\nmaxBytes = 9999\n"
-            "allowedAuxMethods = extractive_rules@1, other\nregionDistricts = Wetteraukreis, 06435\n"
+            "allowedAuxMethods = aux-test/extractive_rules@1, other\nregionDistricts = Wetteraukreis, 06435\n"
             "onlinePollMin = 5\n[warnIngest]\nhost = 172.17.0.1\nport = abc\n"
             "allowInsecureHttp = True\n"
         )
@@ -511,7 +511,7 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual((values["warn_mode"], values["warn_channels"], values["warn_test_channel"]),
                          ("automatic", [2, 4], 7))
         self.assertEqual((values["warn_max_bytes"], values["warn_port"], values["warn_host"]), (228, 8443, "172.17.0.1"))
-        self.assertEqual(values["warn_allowed_aux_methods"], ["extractive_rules@1", "other"])
+        self.assertEqual(values["warn_allowed_aux_methods"], ["aux-test/extractive_rules@1", "other"])
         self.assertEqual((values["warn_region_districts"], values["warn_online_poll_min"]),
                          (["Wetteraukreis", "06435"], 5))
         self.assertEqual(HubConfig(mode="unsinn").normalized().mode, "shadow")
