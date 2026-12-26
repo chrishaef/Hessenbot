@@ -162,7 +162,7 @@ class Processor:
                 self.store.count("processing_errors")
             return "error"
         finally:
-            self._areas.clear()
+            self._areas.pop(row.get("event_id"), None)
 
     def _area(self, envelope: dict) -> Tuple[Optional[dict], str, str]:
         """Fläche eines Ereignisses und ihre Relevanz für die Zielregion: (Geometrie, Relevanz, Vermerk).
