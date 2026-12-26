@@ -25,7 +25,7 @@ from datetime import timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
 from . import TRANSPORT_DAB, TRANSPORT_ONLINE, geo, message
-from .config import HubConfig
+from .config import HubConfig, online_source_key
 from .db import Store
 from .ingest import ORIGINAL_EVENTS
 from .util import age_seconds, canonical_json, iso, now_iso, now_utc, parse_iso, sha256_hex
@@ -485,6 +485,13 @@ class Processor:
 
         complete: Die Abfrage hat alle Kreise erreicht. Nur dann gelten nicht
         mehr gelistete Warnungen als beendet — das ist keine Entwarnung.
+
+        Wetterwarnungen des DWD tragen als Kennung ihre Überschrift (der DWD
+        vergibt je Kreis eine eigene). Dieselbe Überschrift kommt deshalb bei
+        jeder neuen Warnlage wieder. War eine Wetterwarnung länger als
+        weather_gap_min nicht gelistet, beginnt mit ihrem Wiederauftauchen eine
+        neue Warninstanz mit eigenem Vorfall — sonst bliebe jede spätere
+        Warnlage gleichen Namens stumm.
         """
         now = now_iso()
         stats = {"new": 0, "changed": 0, "unchanged": 0, "ended": 0}
@@ -496,7 +503,6 @@ class Processor:
                 title = message.normalize_text(item.get("title"))[:300]
                 if not warning_id or not title:
                     continue
-                seen.add((provider, warning_id))
                 description = str(item.get("description") or "").strip()[:8000]
                 ars = sorted({str(a)[:5] for a in item.get("ars") or [] if str(a)[:5].isdigit()})
                 msg_type = str(item.get("msg_type") or "").casefold()
@@ -507,11 +513,26 @@ class Processor:
                 except (TypeError, ValueError):
                     severity = 0
                 content = sha256_hex(canonical_json([title, description, ars, kind, expires, severity]))
-                current = self.store.one(
-                    "SELECT id, revision, content_sha256, area_codes, text, headline, severity FROM source_warnings"
-                    " WHERE transport = ? AND gateway_id = ? AND alert_id = ?",
-                    (TRANSPORT_ONLINE, provider, warning_id),
-                )
+                columns = "id, alert_id, revision, content_sha256, area_codes, text, headline, severity, last_observed_at"
+                if online_source_key(provider) == "dwd":
+                    # jüngste Warnlage unter dieser Überschrift
+                    current = self.store.one(
+                        f"SELECT {columns} FROM source_warnings WHERE transport = ? AND gateway_id = ?"
+                        " AND (alert_id = ? OR substr(alert_id, 1, ?) = ?) ORDER BY id DESC LIMIT 1",
+                        (TRANSPORT_ONLINE, provider, warning_id, len(warning_id) + 1, warning_id + "@"),
+                    )
+                    gap_s = max(int(self.config.weather_gap_min), 3 * int(self.config.online_poll_min)) * 60
+                    if current is not None and (age_seconds(current["last_observed_at"]) or 0) > gap_s:
+                        current = None
+                        warning_id = f"{warning_id}@{now}"
+                    elif current is not None:
+                        warning_id = current["alert_id"]
+                else:
+                    current = self.store.one(
+                        f"SELECT {columns} FROM source_warnings WHERE transport = ? AND gateway_id = ? AND alert_id = ?",
+                        (TRANSPORT_ONLINE, provider, warning_id),
+                    )
+                seen.add((provider, warning_id))
                 if current is not None and not complete:
                     # Teilabfrage (ein Kreis, ohne Beschreibung): Bekanntes ergänzen, nie verkürzen
                     known = [c[4:] for c in json.loads(current["area_codes"] or "[]") if c.startswith("ARS:")]

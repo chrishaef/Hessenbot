@@ -25,7 +25,7 @@ import json
 import logging
 import threading
 from datetime import timedelta
-from typing import Any, Callable, Dict, Iterable, List, Optional, Set
+from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 
 from . import TRANSPORT_ONLINE, geo, message
 from .config import ROUTE_KEYS, SOURCE_DAB, SOURCE_DAB_TEST, HubConfig, online_source_key
@@ -46,6 +46,27 @@ def source_key(sw: dict) -> str:
     if sw.get("transport") == TRANSPORT_ONLINE:
         return online_source_key(sw.get("gateway_id") or "")
     return SOURCE_DAB_TEST if sw.get("test_status") == "test" else SOURCE_DAB
+
+
+# Reihenfolge in der Sendeschlange: Gefahrenwarnungen vor Wetter, Tests zuletzt.
+# Das ist eine Reihenfolge nach Quelle, keine Einstufung der Gefahr.
+_SEND_ORDER = {SOURCE_DAB: 0, "mowas": 0, "katwarn": 1, "nina": 1, "dwd": 2, SOURCE_DAB_TEST: 3}
+
+
+def is_weather(sw: Optional[dict]) -> bool:
+    return bool(sw) and source_key(sw) == "dwd"
+
+
+def send_rank(sw: Optional[dict]) -> Tuple[int, int]:
+    """Sortierschlüssel einer Warninstanz für die Sendeschlange (kleiner = früher).
+
+    DAB+ und MoWaS zuerst, dann Katwarn und übrige NINA-Meldungen, dann
+    Wetterwarnungen des DWD (höhere Stufe zuerst), zuletzt Testwarnungen.
+    """
+    if not sw:
+        return (len(_SEND_ORDER), 0)
+    key = source_key(sw)
+    return (_SEND_ORDER.get(key, 1), -int(sw.get("severity") or 0) if key == "dwd" else 0)
 
 
 class Dispatcher:
@@ -571,7 +592,17 @@ class Dispatcher:
             "uncertain": self.store.scalar("SELECT COUNT(*) FROM dispatch_candidates WHERE state = 'uncertain'"),
             "sent_last_hour": self.store.scalar(
                 "SELECT COUNT(*) FROM dispatch_attempts WHERE result = 'accepted' AND finished_at >= ?", (hour_ago,)),
+            "weather_last_hour": self._weather_sent_since(hour_ago),
         }
+
+    def _weather_sent_since(self, since: str) -> int:
+        """Angenommene Aussendungen von Wetterwarnungen seit einem Zeitpunkt."""
+        rows = self.store.all(
+            "SELECT s.transport, s.gateway_id, s.test_status FROM dispatch_attempts a"
+            " JOIN dispatch_candidates c ON c.id = a.candidate_id"
+            " JOIN source_warnings s ON s.id = c.source_warning_id"
+            " WHERE a.result = 'accepted' AND a.finished_at >= ?", (since,))
+        return sum(1 for row in rows if is_weather(row))
 
     def run_once(self, send_fn: SendFn) -> int:
         """Freigegebene Kandidaten senden, soweit Schalter und Grenzen es erlauben."""
@@ -627,16 +658,29 @@ class Dispatcher:
             self._send_lock.release()
 
     def _next(self, cfg: HubConfig) -> Optional[dict]:
-        """Nächster sendbarer Kandidat oder None (auch bei erreichter Grenze)."""
+        """Nächster sendbarer Kandidat oder None (auch bei erreichter Grenze).
+
+        Der Mindestabstand gilt für jede Aussendung. Die Höchstzahl je Stunde
+        gilt nur für Wetterwarnungen: Eine Gefahrenwarnung darf nie warten, weil
+        Wetterwarnungen das Kontingent verbraucht haben. Gesendet wird in der
+        Reihenfolge von send_rank, innerhalb gleicher Stufe nach Eingang.
+        """
         hour_ago = iso(now_utc() - timedelta(hours=1))
-        recent = self.store.all(
+        last = self.store.one(
             "SELECT finished_at FROM dispatch_attempts WHERE result = 'accepted' AND finished_at >= ?"
-            " ORDER BY finished_at DESC", (hour_ago,),
+            " ORDER BY finished_at DESC LIMIT 1", (hour_ago,),
         )
-        if cfg.max_per_hour > 0 and len(recent) >= cfg.max_per_hour:
+        if last and (age_seconds(last["finished_at"]) or 0) < cfg.min_interval_s:
             return None
-        if recent and (age_seconds(recent[0]["finished_at"]) or 0) < cfg.min_interval_s:
-            return None
+        weather_full = cfg.max_per_hour > 0 and self._weather_sent_since(hour_ago) >= cfg.max_per_hour
+        ready: List[Tuple[Tuple[int, int], int, int, dict]] = []
+
+        def consider(row: dict, retry: int) -> None:
+            sw = self.store.one("SELECT * FROM source_warnings WHERE id = ?", (row["source_warning_id"],))
+            if weather_full and is_weather(sw):
+                return  # bleibt freigegeben in der Schlange
+            ready.append((send_rank(sw), retry, row["id"], row))
+
         for row in self.store.all("SELECT * FROM dispatch_candidates WHERE state = 'approved' ORDER BY id"):
             # Eine Freigabe gilt nicht unbegrenzt: Lag sie zu lange in der Schlange
             # (Sperre, Grenzen, Ausfall), muss neu entschieden werden.
@@ -645,7 +689,7 @@ class Dispatcher:
                     self._set_state(row["id"], "held", ["approval_expired"])
                     self.store.audit("system", "approval_expired", str(row["id"]))
                 continue
-            return row
+            consider(row, 0)
         for failed in self.store.all("SELECT * FROM dispatch_candidates WHERE state = 'failed'"
                                      " AND approved_by IS NOT NULL ORDER BY id"):
             attempts = self.store.all(
@@ -655,5 +699,5 @@ class Dispatcher:
                 continue
             if attempts and (age_seconds(attempts[0]["finished_at"]) or 0) < cfg.retry_delay_s:
                 continue
-            return failed
-        return None
+            consider(failed, 1)
+        return min(ready, key=lambda entry: entry[:3])[3] if ready else None

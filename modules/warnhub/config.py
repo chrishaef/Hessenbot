@@ -70,6 +70,7 @@ class HubConfig:
     region_file: str = ""
     region_districts: List[str] = field(default_factory=list)
     online_poll_min: int = 10
+    weather_gap_min: int = 60        # so lange nicht gelistet: gleiche Überschrift ist eine neue Wetterwarnung
     status_stale_s: int = 180
     active_hold_min: int = 120
     list_hours: int = 12

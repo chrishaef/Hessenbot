@@ -614,7 +614,11 @@ interface = 1
 onlinePollMin = 10
 # Budget der kompletten Funknachricht in UTF-8-Byte (höchstens maxBuffer).
 maxBytes = 200
-# Mindestabstand zwischen zwei Aussendungen und Höchstzahl je Stunde.
+# Mindestabstand zwischen zwei Aussendungen (gilt für jede Quelle) und
+# Höchstzahl der Wetterwarnungen (DWD) je Stunde; 0 = keine Höchstzahl.
+# Gefahrenwarnungen (DAB+, MoWaS, Katwarn, NINA) zählen nicht mit und warten
+# nie auf dieses Kontingent. Reihenfolge in der Sendeschlange: DAB+ und MoWaS,
+# dann Katwarn und NINA, dann DWD (höhere Stufe zuerst), zuletzt Testwarnungen.
 minIntervalSec = 60
 maxPerHour = 6
 # Ältere Ereignisse (z. B. nach einem Ausfall nachgeliefert) werden nicht

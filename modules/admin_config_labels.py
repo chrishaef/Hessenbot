@@ -332,7 +332,7 @@ LABELS: Dict[LabelKey, str] = {
     ("warnings", "onlinePollMin"): "Abstand der Online-Abfrage (Min.)",
     ("warnings", "maxBytes"): "Größte Funknachricht (Byte)",
     ("warnings", "minIntervalSec"): "Mindestabstand zwischen Sendungen (s)",
-    ("warnings", "maxPerHour"): "Höchstzahl Sendungen je Stunde",
+    ("warnings", "maxPerHour"): "Höchstzahl Wetterwarnungen je Stunde",
     ("warnings", "maxAgeMin"): "Höchstalter für automatischen Versand (Min.)",
     ("warnings", "regionDistricts"): "Zielkreise",
     ("warnings", "regionFile"): "Eigene Gebietsdatei",

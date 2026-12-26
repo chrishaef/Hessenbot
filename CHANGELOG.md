@@ -14,6 +14,7 @@ Notable changes for Hessenbot (Meshhessen). Format inspired by [Keep a Changelog
 
 ### Changed
 
+- **Warnspeicher, Sendeschlange:** Freigegebene Meldungen gehen nach Quelle geordnet raus statt nach Eingang: DAB+ und MoWaS, dann Katwarn und NINA, dann DWD (höhere Stufe zuerst), zuletzt Testwarnungen. `maxPerHour` begrenzt nur noch Wetterwarnungen des DWD; bisher konnte eine Gefahrenwarnung bis zu einer Stunde warten, wenn Wetterwarnungen das Kontingent verbraucht hatten. `minIntervalSec` gilt weiter für jede Aussendung.
 - **Warn-Ingest über das Webportal:** Gateways liefern jetzt am Port des Portals ab (`/api/v1/warnings/…`, Standard 5000), neben der Service-API; ein zweiter Port ist nicht mehr nötig. Der eigene Listener startet nur noch, wenn in `[warnIngest]` ein `port` eingetragen ist (bisher immer auf 8443). Neuer Schalter `[warnIngest] portal` (Standard an; aus für ein vom Internet erreichbares Portal). Wer `port = 8443` in der `config.ini` hat, behält den Listener; ohne den Eintrag am Gateway `bot.url` auf den Portal-Port umstellen. Das ACP nennt die Adresse in der Übersicht.
 - **ACP Einstellungen:** Neue Seite statt Akkordeon mit Rohnamen. Links die Abschnitte in Gruppen mit Suche, rechts je Einstellung ein lesbarer Name, die Erklärung im Klartext (bisher nur im Tooltip) und klein der Schlüssel aus `config.ini`. Alle gut 300 Einstellungen der Vorlage haben jetzt einen Namen. Schalter statt `True`/`False`, Auswahllisten für feste Werte, Hinweis auf den Standardwert bei Abweichung, Zähler für ungespeicherte Änderungen. Gespeichert wird wie bisher in einem Formular.
 - **ACP Node Settings:** Die Bereiche (Radio-Konfiguration, Module, Administration) stehen als Navigation links im selben Stil wie die Reiter oben statt als blaue Link-Zeilen; auf schmalen Bildschirmen als Leiste zum Wischen.
@@ -22,6 +23,7 @@ Notable changes for Hessenbot (Meshhessen). Format inspired by [Keep a Changelog
 
 ### Fixed
 
+- **Wetterwarnungen des DWD:** Eine neue Warnlage mit derselben Überschrift wie eine frühere („Amtliche WARNUNG vor DAUERREGEN“) blieb in einem Kanal stumm, in dem die frühere schon gemeldet war. War die Überschrift länger als eine Stunde nicht gelistet, beginnt jetzt eine neue Warnung mit eigener Kennung.
 - **Warnspeicher-Ingest:** Scheitert das Binden von `[warnIngest] host`/`port` (Adresse nicht lokal oder Port belegt), bleibt der Bot mit Mesh und Webportal aktiv; nur der Gateway-Listener bleibt aus.
 - **!warning ohne Internet:** Scheitert NINA oder DWD, antwortet der Bot „NINA/DWD nicht erreichbar - keine Aussage zu Online-Warnungen“ statt „Keine Aktiven Nina oder Katwarn Meldungen“. Gemeindeliste nach Fehlschlag alle fünf Minuten neu.
 - **ACP Einstellungen:** Channel-Test und `blitzwatch_db` zeigen die hinterlegte Beschreibung statt des allgemeinen Tooltip-Fallbacks.

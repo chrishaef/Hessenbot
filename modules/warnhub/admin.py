@@ -59,7 +59,7 @@ REASONS = {
     "content_absent": "kein Text",
     "time_uncertain": "Zeit des Gateways unsicher",
     "time_in_future": "Zeitstempel liegt in der Zukunft",
-    "stale_event": "Ereignis ist alt (nachgeliefert)",
+    "stale_event": "älter als maxAgeMin (nachgeliefert oder lief schon, als der Kanal angehakt wurde)",
     "approval_expired": "Freigabe abgelaufen",
     "no_channel": "kein Zielkanal konfiguriert",
     "possible_duplicate": "mögliche Dublette einer anderen Warnung",
@@ -282,7 +282,8 @@ def _overview(hub, csrf: str, url: str, can_admin: bool, channels: List[Tuple[in
         f"<tr><th>Ingest</th><td>{_ingest_info(hub, portal_url)}</td></tr>"
         f"<tr><th>Sendeschlange</th><td>{queue['held']} zur Prüfung · {queue['approved']} freigegeben · "
         f"{queue['failed']} fehlgeschlagen · {queue['uncertain']} unklar · "
-        f"{queue['sent_last_hour']} gesendet in der letzten Stunde (Grenze {cfg.max_per_hour})</td></tr>"
+        f"{queue['sent_last_hour']} gesendet in der letzten Stunde, davon {queue['weather_last_hour']} "
+        f"Wetterwarnungen (Grenze {cfg.max_per_hour or 'keine'})</td></tr>"
         "</tbody></table>"
     )
     if can_admin:

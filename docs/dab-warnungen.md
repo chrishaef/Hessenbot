@@ -167,7 +167,21 @@ Schalter lockern zwei dieser Punkte: `autoPartial` (gekürzte Meldung als „Tei
 
 **Mehrere Bots:** In einem Funkgebiet darf nur eine Instanz `dispatcher = True` haben. Jede andere nimmt an, speichert und beantwortet Abfragen, sendet aber nie. Die Übernahme bei einem Ausfall ist eine Entscheidung des Betreibers: `dispatcher` an der Ersatzinstanz einschalten. Im Cluster-Betrieb (Branch `clusterbot`) sendet zusätzlich nur die handelnde Instanz. Empfangen zwei Gateways dieselbe Aussendung, entsteht daraus ein Vorfall und eine Funknachricht.
 
-**Grenzen der Funklast:** `minIntervalSec` und `maxPerHour`. Was darüber liegt, bleibt freigegeben in der Schlange und ist im ACP sichtbar; nichts wird stillschweigend verworfen.
+**Reihenfolge und Grenzen der Funklast.** Warten mehrere freigegebene Meldungen, gehen sie in dieser Reihenfolge raus:
+
+| Rang | Quelle |
+|---|---|
+| 1 | DAB+ und MoWaS |
+| 2 | Katwarn und NINA (übrige) |
+| 3 | DWD Wetter, höhere Stufe zuerst |
+| 4 | DAB+ Testwarnungen |
+
+Innerhalb eines Rangs entscheidet der Eingang. Das ist eine Reihenfolge nach Quelle, keine Einstufung der Gefahr: Eine Warnstufe für MoWaS, Katwarn und NINA leitet der Bot nicht ab.
+
+- `minIntervalSec` (Standard 60) ist der Abstand zwischen zwei Aussendungen und gilt für jede Quelle.
+- `maxPerHour` (Standard 6) begrenzt nur die Wetterwarnungen des DWD. Gefahrenwarnungen zählen nicht mit und warten nie auf dieses Kontingent; für sie gilt allein der Mindestabstand.
+
+Was über einer Grenze liegt, bleibt freigegeben in der Schlange und ist im ACP sichtbar; nichts wird stillschweigend verworfen. Die Übersicht nennt die Aussendungen der letzten Stunde und den Anteil der Wetterwarnungen.
 
 ## 4. Wie der Bot entscheidet
 
@@ -207,7 +221,7 @@ Der Incident Identifier allein führt nie zusammen: Er hat 16 Werte und wird wie
 
 - Verschwindet eine Warnung aus der Liste der Quelle, gilt sie als „nicht mehr gelistet“. Das ist keine Entwarnung. Eine Entwarnung gibt es nur, wenn die Quelle die Warnung ausdrücklich aufhebt; die zugehörige Funknachricht wartet immer auf Freigabe.
 - Gelang die Abfrage nicht für alle Kreise, wird aus dem Fehlen einer Warnung nichts gefolgert.
-- Der DWD vergibt je Kreis eine eigene Kennung und verschiebt Warngebiete laufend. Der Bot fasst gleichlautende Wetterwarnungen zu einer Warnlage zusammen und sendet je Warnlage eine Meldung; wandert das Gebiet, wird das gespeichert, aber nicht erneut gesendet.
+- Der DWD vergibt je Kreis eine eigene Kennung und verschiebt Warngebiete laufend. Der Bot fasst gleichlautende Wetterwarnungen zu einer Warnlage zusammen und sendet je Warnlage eine Meldung; wandert das Gebiet, wird das gespeichert, aber nicht erneut gesendet. War eine Überschrift länger als eine Stunde nirgends in Hessen gelistet und taucht dann wieder auf, ist das eine neue Warnlage mit eigener Kennung und eigener Meldung.
 
 **Dubletten.** Ähnliche Warnungen anderer Vorfälle, gleich aus welcher Quelle, werden bei ähnlichem Text und überlappendem Gebiet als mögliche Dublette vorgemerkt und im ACP gezeigt, aber nie automatisch zusammengeführt. Solange eine solche Zuordnung offen ist, wartet die Aussendung auf Prüfung (`duplicatePolicy = hold`). Sicher dieselbe Warnung ist es nur bei gleicher CAP-Kennung: Dann gehören DAB+- und Onlinewarnung zu einem Vorfall, und was in einem Kanal über die eine Quelle schon raus ist, geht über die andere dort nicht noch einmal von selbst raus. Alle Originale bleiben erhalten.
 
@@ -342,7 +356,7 @@ Neue Abhängigkeit: `jsonschema` (dieselbe Bibliothek, mit der das Gateway den V
 
 ## 11. Stand der Prüfung
 
-Automatische Tests: `modules/test_warnhub.py` und `modules/test_warnhub_web.py` (168 Tests), dazu die bestehende Testauswahl der CI.
+Automatische Tests: `modules/test_warnhub.py` und `modules/test_warnhub_web.py` (171 Tests), dazu die bestehende Testauswahl der CI.
 
 | ID | Testfall | Stand |
 |---|---|---|
