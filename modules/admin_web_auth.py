@@ -237,8 +237,11 @@ ENDPOINT_TAB: Dict[str, Tuple[str, bool]] = {
     "api_admin_host_update_status": ("host_update", False),
     "api_admin_host_update_log": ("host_update", False),
     "edit_dm": ("dm", False),
-    "edit_alert_text": ("dm", False),
+    # Alert-Text steht unter „Einstellungen“ und speist den Datei-Monitor (Aussendung).
+    "edit_alert_text": ("settings", False),
     "edit": ("dm", False),
+    # Die drei Mesh-Endpunkte bedienen Mesh-DM und Kanal-Chat; welches Recht gilt,
+    # entscheidet enforce_endpoint_access je Anfrage (DM → dm, Kanal → messages).
     "api_mesh_messages": ("dm", False),
     "api_mesh_send": ("dm", True),
     "api_mesh_channels": ("dm", False),
@@ -303,6 +306,47 @@ ENDPOINT_TAB: Dict[str, Tuple[str, bool]] = {
     "users_delete": ("users", True),
     "users_reset_permissions": ("users", True),
 }
+
+# Endpunkte ohne ACP-Recht: öffentliche Seiten, Login/Logout und Token-APIs.
+# Jeder andere Endpunkt, der nicht in ENDPOINT_TAB steht, ist für angemeldete
+# Nicht-Administratoren gesperrt. Eine neue Route gehört also in eine der beiden
+# Listen (der Test test_every_route_is_classified prüft das).
+PUBLIC_ENDPOINTS = frozenset(
+    {
+        "static",
+        # Login / Logout
+        "admin_login",
+        "login_legacy_redirect",
+        "logout",
+        # Öffentliches Portal
+        "index_dashboard",
+        "public_bbs",
+        "public_nodedb",
+        "faq_help",
+        "faq_pki_check",
+        "commands_help",
+        "impressum_page",
+        "datenschutz_page",
+        "blitzwatch_public",
+        "antenna_public",
+        "api_public_dashboard_live",
+        # Lagebild: eigene Zugangsprüfung ([lagebild] access)
+        "lagebild_page",
+        "api_public_lagebild",
+        "api_public_lagebild_tile",
+        "api_public_lagebild_vector_glyphs",
+        "api_public_lagebild_vector_sprite",
+        "api_public_lagebild_vector_style",
+        "api_public_lagebild_vector_tile",
+        # Token-APIs (Service-Token bzw. Gateway-Token, keine Sitzung)
+        "api_v1_dm",
+        "api_v1_whoami",
+        "warn_ingest",
+        "warn_receiver_status",
+        "warn_health",
+        "warn_active",
+    }
+)
 
 _WRITE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 _ACCESS_LEVELS = frozenset({ACCESS_NONE, ACCESS_RO, ACCESS_RW})
@@ -1093,17 +1137,51 @@ def require_tab(tab_id: str, *, write: Optional[bool] = None) -> Callable:
     return decorator
 
 
-def enforce_endpoint_access(endpoint: Optional[str]) -> Optional[Any]:
-    """before_request helper: role-gate only ACP endpoints listed in ENDPOINT_TAB.
+def _is_administrator(user: Any) -> bool:
+    return bool(getattr(user, "is_bootstrap", False)) or (
+        getattr(user, "role", "") == ROLE_ADMINISTRATOR
+    )
 
-    Public portal routes (``/``, ``/befehle``, ``/faq``, …) and token APIs are
-    intentionally unmapped and stay open for everyone — including logged-in
-    Manager/User sessions. ACP views still use ``@login_required``; capability
-    checks apply only when the endpoint is registered in ``ENDPOINT_TAB``.
-    """
-    if not endpoint or endpoint == "static":
+
+def _truthy_form_flag(value: Any) -> bool:
+    return str(value or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _mesh_endpoint_denied(endpoint: str) -> Optional[Any]:
+    """Recht für die gemeinsamen Mesh-Endpunkte: DM → ``dm``, Kanal → ``messages``."""
+    if endpoint == "api_mesh_send":
+        form = request.form
+        # Gleiche Entscheidung wie in der Route: Empfänger oder BBS-DM = Direktnachricht.
+        is_dm = (
+            (form.get("kind") or "").strip().lower() == "dm"
+            or bool((form.get("dest_node") or "").strip())
+            or _truthy_form_flag(form.get("bbs_dm"))
+        )
+        return check_tab_access("dm" if is_dm else "messages", write=True)
+    if endpoint == "api_mesh_messages":
+        kind = (request.args.get("kind") or "").strip().lower()
+        if kind == "dm":
+            return check_tab_access("dm")
+        if kind == "channel":
+            return check_tab_access("messages")
+        # Ohne Filter kommen DMs und Kanalnachrichten zurück: beide Rechte nötig.
+        return check_tab_access("dm") or check_tab_access("messages")
+    # api_mesh_channels: Kanalliste für beide Tabs
+    if current_user.can_access("dm") or current_user.can_access("messages"):
         return None
-    if endpoint in ("logout", "admin_login", "login_legacy_redirect"):
+    return check_tab_access("messages")
+
+
+def enforce_endpoint_access(endpoint: Optional[str]) -> Optional[Any]:
+    """before_request helper: Rechteprüfung für angemeldete Benutzer.
+
+    ACP-Endpunkte stehen in ``ENDPOINT_TAB`` und brauchen das dort genannte
+    Recht. Öffentliche Seiten, Login/Logout und Token-APIs stehen in
+    ``PUBLIC_ENDPOINTS`` und bleiben für alle offen, auch für angemeldete
+    Manager/User. Alles andere (eine Route, die in keiner der beiden Listen
+    steht) ist nur für Administratoren erreichbar.
+    """
+    if not endpoint or endpoint in PUBLIC_ENDPOINTS:
         return None
     if not current_user.is_authenticated:
         return None
@@ -1118,10 +1196,15 @@ def enforce_endpoint_access(endpoint: Optional[str]) -> Optional[Any]:
             return None
         return check_tab_access("dm", write=need_write)
 
+    if endpoint in ("api_mesh_send", "api_mesh_messages", "api_mesh_channels"):
+        return _mesh_endpoint_denied(endpoint)
+
     mapped = ENDPOINT_TAB.get(endpoint)
     if mapped is None:
-        # Not an ACP capability route (public pages, service APIs, …).
-        return None
+        # Weder ACP-Recht noch öffentlich eingetragen: nur Administratoren.
+        if _is_administrator(current_user):
+            return None
+        return deny_access(write=request.method in _WRITE_METHODS)
     tab_id, force_write = mapped
     need_write = True if force_write else (request.method in _WRITE_METHODS)
     return check_tab_access(tab_id, write=need_write)

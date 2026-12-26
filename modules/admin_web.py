@@ -1052,7 +1052,15 @@ def create_app(
         from modules import host_power
 
         dash = collect_dashboard(log_dir)
-        alerts_html = render_admin_log_alerts_html(dash["log"])
+        # Logzeilen (mit Nachrichtentexten) nur für Benutzer mit dem Recht „Logs“.
+        alerts_block = ""
+        if getattr(current_user, "can_access", lambda _t: False)("logs"):
+            alerts_block = (
+                '<hr class="my-3">\n'
+                '<h3 class="h6 section-title mb-2"><i class="bi bi-exclamation-triangle me-2 '
+                'text-warning"></i>Log-Warnungen &amp; Fehler</h3>\n'
+                + render_admin_log_alerts_html(dash["log"])
+            )
         can_control = bool(
             getattr(current_user, "can_write", lambda _t: False)("link_control")
         )
@@ -1207,9 +1215,7 @@ def create_app(
 <h3 class="h6 section-title mb-2"><i class="bi bi-pc-display me-2 text-success"></i>Host</h3>
 {host_metrics}
 {system_block}
-<hr class="my-3">
-<h3 class="h6 section-title mb-2"><i class="bi bi-exclamation-triangle me-2 text-warning"></i>Log-Warnungen &amp; Fehler</h3>
-{alerts_html}
+{alerts_block}
 """
         return _render_admin_html(
             host_block
