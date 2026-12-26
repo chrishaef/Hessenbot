@@ -23,6 +23,8 @@ STATE_WORDS = {
     "unknown": "Stand unbekannt",
 }
 DETAIL_PAGE_BYTES = 170
+# Die Kurzfassung nennt höchstens so viele Byte des Textes; der Rest steht in !warning details <ID>.
+SUMMARY_BODY_BYTES = 300
 
 HELP = (
     "🤖 !warning — Warnungen für den Standort (NINA/Katwarn/DWD und lokal empfangene DAB+-Warnungen).\n"
@@ -57,7 +59,8 @@ def handle(hub, args: str, is_dm: bool) -> Optional[str]:
     if action == "status":
         return status_text(hub)
     view = hub.incident_by_short_id(short_id)
-    if view is None:
+    # Über Funk gibt es nur echte Warnungen. Replay- und Simulationsdaten stehen allein im ACP.
+    if view is None or view["mode"] != "live":
         return None if action == "short" else f"Warnung {short_id} ist lokal nicht bekannt."
     if action == "short":
         return summary_text(hub, view)
@@ -113,6 +116,23 @@ def _flags(view: dict) -> str:
     return (" " + " ".join(f"[{f}]" for f in flags)) if flags else ""
 
 
+def summary_body(text: str, short_id: str, max_bytes: int = SUMMARY_BODY_BYTES) -> str:
+    """Anfang eines Textes für die Kurzfassung: ganze Sätze bis max_bytes, dann der Verweis auf die Details.
+
+    Ein Text, der passt, bleibt unverändert. Die Antwort auf !warning <ID> geht über Funk;
+    ihr Umfang darf nicht von der Länge des gespeicherten Textes abhängen.
+    """
+    if utf8_len(text) <= max_bytes:
+        return text
+    kept: List[str] = []
+    for sentence in message.split_sentences(text):
+        if utf8_len(" ".join(kept + [sentence])) > max_bytes:
+            break
+        kept.append(sentence)
+    start = " ".join(kept) if kept else paginate(text, max_bytes)[0]    # kein Satz passt: an einer Wortgrenze
+    return f"{start} … weiter: !warning details {short_id}"
+
+
 def summary_text(hub, view: dict) -> str:
     primary = view["primary"] or {}
     area = view["area_label"] or "Gebiet unbekannt"
@@ -120,10 +140,10 @@ def summary_text(hub, view: dict) -> str:
     text = message.normalize_text(primary.get("text"))
     if not text:
         body = "Warnsignal ohne Text empfangen, Inhalt nicht bekannt."
-    elif primary.get("content_status") != "complete":
-        body = text + " (Text evtl. unvollständig)"
     else:
-        body = text
+        body = summary_body(text, view["short_id"])
+        if primary.get("content_status") != "complete":
+            body += " (Text evtl. unvollständig)"
     foot = f"{area} · Stand {local_hm(view['last_observed_at'])} · {view['state_note']}"
     return f"{head}\n{body}\n{foot}"
 

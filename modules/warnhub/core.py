@@ -37,6 +37,7 @@ FOLLOWUP_STAGES = (1, 2, 3, 5, 6)  # Update, Repeat, Critical
 TEST_STAGE = 7
 FUNCTION_TEST_NOTE = "asa_function_test"
 AREA_LABEL_BYTES = 36
+ENSEMBLE_LABEL_BYTES = 40   # Name des Sendegebiets, wie ihn das Gateway meldet
 ONLINE_AREA_BYTES = 90   # Onlinewarnungen haben kurze Überschriften: Platz für die Namen der Kreise
 
 # Zuordnungen, die auf einer festen Regel beruhen (keine Ähnlichkeitsvermutung)
@@ -779,8 +780,10 @@ class Processor:
         elif sw.get("area_description"):
             label = message.normalize_text(sw["area_description"])[:60]
         elif sw.get("area_scope") == "ensemble":
-            name = (sw.get("ensemble_label") or "").strip() or sw.get("channel") or sw.get("ensemble_id") or ""
-            label = f"Sendegebiet {name}".strip()
+            # Der Name kommt vom Gateway: einzeilig und kurz, sonst trüge er eigene Zeilen in die Funknachricht.
+            name = (message.normalize_text(sw.get("ensemble_label")) or message.normalize_text(sw.get("channel"))
+                    or message.normalize_text(sw.get("ensemble_id")))
+            label = f"Sendegebiet {message.clip_bytes(name, ENSEMBLE_LABEL_BYTES).strip()}".strip()
         elif sw.get("geometry"):
             geometry = json.loads(sw["geometry"])
             names = self.places.within(geometry, 3)

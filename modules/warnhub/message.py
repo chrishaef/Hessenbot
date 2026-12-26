@@ -41,6 +41,11 @@ def normalize_text(text: Optional[str]) -> str:
     return " ".join((text or "").split())
 
 
+def clip_bytes(text: str, max_bytes: int) -> str:
+    """Text auf höchstens max_bytes UTF-8-Byte kürzen, ohne ein Zeichen zu zerteilen."""
+    return text.encode("utf-8")[:max_bytes].decode("utf-8", "ignore")
+
+
 def split_sentences(text: str) -> List[str]:
     return [s.strip() for s in _SENTENCE_END.split(normalize_text(text)) if s.strip()]
 
