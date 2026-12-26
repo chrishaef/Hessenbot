@@ -246,10 +246,9 @@ def handle_ping(message_from_id, deviceID,  message, hop, snr, rssi, isDM, chann
     if " " in message:
         # if stop multi ping
         if "stop" in message.lower():
-            for i in range(0, len(multiPingList)):
-                if multiPingList[i].get('message_from_id') == message_from_id:
-                    multiPingList.pop(i)
-                    msg = "🛑 Auto-Ping gestoppt"
+            if any(job.get('message_from_id') == message_from_id for job in multiPingList):
+                multiPingList[:] = [job for job in multiPingList if job.get('message_from_id') != message_from_id]
+                msg = "🛑 Auto-Ping gestoppt"
 
         # if 3 or more entries (2 or more active), throttle the multi-ping for congestion
         if len(multiPingList) > 2:
@@ -265,19 +264,23 @@ def handle_ping(message_from_id, deviceID,  message, hop, snr, rssi, isDM, chann
                     # no autoping in channels
                     pingCount = 1
 
-                if pingCount > 51 and pingCount <= 101:
-                    pingCount = 50
-                if pingCount > 800:
-                    ban_hammer(message_from_id, deviceID, reason="Excessive auto-ping request")
-                    return "🚫⛔️ Auto-Ping abgelehnt."
+                # Obergrenze [general] autoPingMax: größere Zahlen werden gekürzt, nie gesperrt
+                ping_max = max(1, int(getattr(my_settings, "autoPingMax", 10)))
+                if pingCount > ping_max:
+                    pingCount = ping_max
             except ValueError:
                 pingCount = -1
-    
+
+        if pingCount > 1 and any(job.get('message_from_id') == message_from_id for job in multiPingList):
+            # je anfragender Node läuft höchstens ein Auto-Ping
+            msg = "🚫 Auto-Ping läuft bereits. Stoppen: ping stop"
+            pingCount = -1
+
         if pingCount > 1:
             multiPingList.append({'message_from_id': message_from_id, 'count': pingCount + 1, 'type': type, 'deviceID': deviceID, 'channel_number': channel_number, 'startCount': pingCount})
             logger.info(f"System: Starting auto-ping of type {type} for {pingCount} pings to {get_name_from_number(message_from_id, 'short', deviceID)}")
             if type == "🎙TEST":
-                msg = f"🛜 Puffertest: ~{int(maxBuffer // pingCount)} Zeichen/Teil, max {maxBuffer} in {pingCount} Nachrichten"
+                msg = f"🛜 Puffertest: ~{int(buffer_test_limit() // pingCount)} Zeichen/Teil, max {buffer_test_limit()} in {pingCount} Nachrichten"
             else:
                 msg = f"🚦 Starte {pingCount} Auto-Pings"
 

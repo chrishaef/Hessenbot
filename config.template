@@ -36,6 +36,8 @@ packetDedupHopWaitMs = 800
 respond_by_dm_only = True
 # Allows auto-ping feature in a channel, False forces to 1 ping only
 autoPingInChannel = False
+# Höchstzahl der Auto-Pings je Anfrage (ping <Zahl> / test <Zahl>); größere Zahlen werden auf diesen Wert gekürzt
+autoPingMax = 10
 # defaultChannel is the meshtastic default public channel, e.g. LongFast (if none use -1)
 defaultChannel = 0
 # ignoreDefaultChannel, the bot will ignore the default channel set above

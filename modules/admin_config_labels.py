@@ -70,6 +70,7 @@ LABELS: Dict[LabelKey, str] = {
     # ── Allgemein ──
     ("general", "packetDedupHopWaitMs"): "Wartezeit auf die UDP-Kopie (ms)",
     ("general", "autoPingInChannel"): "Mehrfach-Ping im Kanal",
+    ("general", "autoPingMax"): "Auto-Pings je Anfrage höchstens",
     ("general", "defaultChannel"): "Öffentlicher Standardkanal",
     ("general", "ignoreDefaultChannel"): "Standardkanal ignorieren",
     ("general", "ignoreChannels"): "Ignorierte Kanäle",

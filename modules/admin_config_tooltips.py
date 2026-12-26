@@ -26,6 +26,7 @@ BEHAVIOR: Dict[TooltipKey, str] = {
     ("general", "packetDedupHopWaitMs"): "Wartezeit (ms) auf UDP-Dublette mit besseren Hop-Daten, wenn MQTT zuerst kommt (0 = aus).",
     ("general", "respond_by_dm_only"): "Antworten gehen als DM an die anfragende Node — auch wenn der Befehl im Kanal kam.",
     ("general", "autoPingInChannel"): "True: !ping kann mehrere Folge-Pings auslösen; False: nur eine Antwort.",
+    ("general", "autoPingMax"): "Höchstzahl der Folge-Pings je Anfrage (ping <Zahl>, test <Zahl>). Größere Zahlen werden auf diesen Wert gekürzt (Default 10).",
     ("general", "defaultChannel"): "Nummer des öffentlichen Meshtastic-Kanals (LongFast oft 0). -1 = kein Standardkanal.",
     ("general", "ignoreDefaultChannel"): "True: Nachrichten/Befehle auf dem Standardkanal werden ignoriert.",
     ("general", "ignoreChannels"): "Diese Kanalnummern werden vom Bot komplett ignoriert (kommagetrennt).",

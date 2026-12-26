@@ -485,6 +485,7 @@ try:
     motd_enabled = config['general'].getboolean('motdEnabled', True)
     MOTD = config['general'].get('motd', MOTD)
     autoPingInChannel = config['general'].getboolean('autoPingInChannel', False)
+    autoPingMax = max(1, config['general'].getint('autoPingMax', 10)) # höchstens so viele Auto-Pings je Anfrage
     enableCmdHistory = config['general'].getboolean('enableCmdHistory', True)
     # Template: lheardCmdIgnoreNodes · älterer Name: lheardCmdIgnoreNode
     _lheard_ignore = config['general'].get(

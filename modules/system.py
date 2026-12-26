@@ -2476,6 +2476,11 @@ def api_throttle(node_id, rxInterface=None, channel=None, apiName=""):
     logger.debug(f"System: API Throttle check for Node {node_id} on API {apiName} count: {node_entry['api_throttle_count']}")
     return False  # Not throttled
 
+# Auto-Ban-Zähler je Node (str) -> {'first_seen', 'lastSeen', 'auto_ban_count'}
+_autoBanCounters = {}
+AUTOBAN_COUNTERS_MAX = 1000
+
+
 def ban_hammer(node_id, rxInterface=None, channel=None, reason=""):
     """
     Auto-ban nodes that exceed the message threshold within the timeframe.
@@ -2497,14 +2502,9 @@ def ban_hammer(node_id, rxInterface=None, channel=None, reason=""):
     if reason == "":
         return False
 
-    # Find or create the seenNodes entry (patched for missing 'node_id')
-    node_entry = next((entry for entry in seenNodes if entry.get('node_id') == node_id_str), None)
+    # Zähler in eigener Struktur: Einträge ohne 'nodeID' gehören nicht in seenNodes
+    node_entry = _autoBanCounters.get(node_id_str)
     if node_entry:
-        # Update interface and channel if provided
-        if rxInterface is not None:
-            node_entry['rxInterface'] = rxInterface
-        if channel is not None:
-            node_entry['channel'] = channel
         # Check if the timeframe has expired
         if (current_time - node_entry['lastSeen']) > autoBanTimeframe:
             node_entry['auto_ban_count'] = 1
@@ -2514,17 +2514,17 @@ def ban_hammer(node_id, rxInterface=None, channel=None, reason=""):
             node_entry['lastSeen'] = current_time
     else:
         # node not found, create a new entry
-        entry = {
-            'node_id': node_id_str,
+        if len(_autoBanCounters) >= AUTOBAN_COUNTERS_MAX:
+            for stale in [k for k, v in _autoBanCounters.items() if (current_time - v['lastSeen']) > autoBanTimeframe]:
+                del _autoBanCounters[stale]
+            while len(_autoBanCounters) >= AUTOBAN_COUNTERS_MAX:
+                del _autoBanCounters[min(_autoBanCounters, key=lambda k: _autoBanCounters[k]['lastSeen'])]
+        node_entry = {
             'first_seen': current_time,
             'lastSeen': current_time,
             'auto_ban_count': 3,  # start at 3 to trigger ban faster
-            'rxInterface': rxInterface,
-            'channel': channel,
-            'welcome': False
         }
-        seenNodes.append(entry)
-        node_entry = entry
+        _autoBanCounters[node_id_str] = node_entry
 
     # Check if the node has exceeded the ban threshold
     if node_entry['auto_ban_count'] < autoBanThreshold:
@@ -2532,10 +2532,12 @@ def ban_hammer(node_id, rxInterface=None, channel=None, reason=""):
         return False  # No ban applied
 
     # If the node has exceeded the ban threshold within the time window
-    autoBanlist.append(node_id_str)
-    save_autoBanList()
     logger.info(f"System: Node {node_id_str} exceeded auto-ban threshold with {node_entry['auto_ban_count']} messages")
     if autoBanEnabled:
+        # nur mit eingeschalteter Auto-Sperre wird die Node tatsächlich ignoriert
+        if node_id_str not in autoBanlist:
+            autoBanlist.append(node_id_str)
+            save_autoBanList()
         logger.warning(f"System: Auto-banned node {node_id_str} Reason: {reason}")
         if node_id_str not in bbs_ban_list:
             bbs_ban_list.append(node_id_str)
@@ -2732,6 +2734,25 @@ def handle_bbsban(message, message_from_id, isDM):
 
     return msg
 
+def buffer_test_limit() -> int:
+    """Größte Puffertest-Nachricht in Byte: maxBuffer, höchstens die Funkgrenze."""
+    try:
+        limit = int(maxBuffer)
+    except (TypeError, ValueError):
+        limit = MESH_CHUNK_TARGET_BYTES
+    return max(16, min(limit, MESH_PAYLOAD_MAX_BYTES))
+
+
+def buffer_test_message(step, steps) -> str:
+    """Puffertest-Teil ``step`` von ``steps``: wächst gleichmäßig bis zur Grenze, nie leer, nie darüber."""
+    steps = max(1, int(steps))
+    step = min(max(1, int(step)), steps)
+    total = max(12, (buffer_test_limit() * step) // steps)
+    head = f"🔂{total} "
+    fill = max(1, total - _utf8_len(head))
+    return head + ''.join(random.choice('01') for _ in range(fill))
+
+
 def handleMultiPing(nodeID=0, deviceID=1):
     global multiPingList
     if len(multiPingList) > 1:
@@ -2751,27 +2772,14 @@ def handleMultiPing(nodeID=0, deviceID=1):
                     if multiPingList[j]['message_from_id'] == message_id_from:
                         multiPingList[j]['count'] = count
 
-                # handle bufferTest
+                # handle bufferTest: Teil k von start_count, die Zahl ist die Länge in Byte
                 if type == '🎙TEST':
-                    buffer = ''.join(random.choice(['0', '1']) for i in range(maxBuffer))
-                    # divide buffer by start_count and get resolution
-                    resolution = maxBuffer // start_count
-                    slice = resolution * count
-                    if slice > maxBuffer:
-                        slice = maxBuffer
-                    # set the type as a portion of the buffer
-                    type = buffer[slice - resolution:]
-                    # if exceed the maxBuffer, remove the excess
-                    count = len(type + "🔂    ")
-                    if count > maxBuffer:
-                        type = type[:maxBuffer - count]
-                    # final length count of the message for display
-                    count = len(type + "🔂    ")
-                    if count < 99:
-                        count -= 1
+                    ping_text = buffer_test_message(start_count - count + 1, start_count)
+                else:
+                    ping_text = f"🔂{count} {type}"
 
                 # send the DM
-                send_message(f"🔂{count} {type}", channel_number, message_id_from, deviceID, bypassChuncking=True)
+                send_message(ping_text, channel_number, message_id_from, deviceID, bypassChuncking=True)
                 if count < 2:
                     # remove the item from the list
                     for j in range(len(multiPingList)):
