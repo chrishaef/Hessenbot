@@ -301,6 +301,8 @@ def handle_emergency(message_from_id, deviceID, message):
     if not my_settings.emergency_responder_enabled:
         # [emergencyHandler] enabled = False: kein Notruf-Broadcast, keine Antwort
         return ''
+    # Notrufmeldung und Antwort zählen nicht gegen das Antwortbudget (maxReplyPacketsPerMin)
+    exempt_reply_from_budget()
     myNodeNum = globals().get(f'myNodeNum{deviceID}', 777)
     # if user in bbs_ban_list return
     if str(message_from_id) in my_settings.bbs_ban_list:

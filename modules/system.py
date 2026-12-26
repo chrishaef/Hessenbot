@@ -2220,9 +2220,23 @@ def _is_budgeted_reply(bypassChuncking=False) -> bool:
     """True: dieser Sendevorgang ist eine Antwort auf Funkeingaben und zählt gegen Budget und Teilegrenze."""
     if bypassChuncking:
         return False
-    if not get_rx_context().get("reply"):
+    ctx = get_rx_context()
+    if not ctx.get("reply") or ctx.get("budget_exempt"):
         return False
     return not is_authenticated_admin()
+
+
+def exempt_reply_from_budget() -> None:
+    """Die laufende Nachricht vom Antwortbudget ausnehmen (Notruf-Handler)."""
+    data = getattr(_rx_ctx, "data", None)
+    if data:
+        data["budget_exempt"] = True
+
+
+def is_emergency_command(command_token) -> bool:
+    """True für ein Notruf-Schlüsselwort bei eingeschaltetem [emergencyHandler]."""
+    token = str(command_token or "").strip().lower().lstrip("!").rstrip("?")
+    return bool(token) and token in globals().get("trap_list_emergency", ())
 
 
 def _is_per_message_send_error(exc) -> bool:
@@ -2760,8 +2774,13 @@ def is_cmd_rate_limited(node_id) -> bool:
 
 
 def check_command_throttle(node_id, command_token=None):
-    # Globales Antwortbudget erschöpft: Befehl still übergehen (kein Handler, keine Antwort)
-    if not is_authenticated_admin(node_id) and reply_budget_exhausted():
+    # Globales Antwortbudget erschöpft: Befehl still übergehen (kein Handler, keine Antwort).
+    # Notruf-Schlüsselwörter bleiben davon ausgenommen.
+    if (
+        not is_authenticated_admin(node_id)
+        and not is_emergency_command(command_token)
+        and reply_budget_exhausted()
+    ):
         _log_reply_budget_exhausted()
         return ""
     return _check_command_throttle(

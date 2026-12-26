@@ -139,6 +139,24 @@ class GlobalReplyBudgetTests(_BudgetCase):
             self.assertTrue(sysmod.send_message("Admin-Antwort", 0, ADMIN, 1))
         self.assertEqual(iface.texts, ["a", "Admin-Antwort"])
 
+    def test_emergency_keywords_are_exempt(self):
+        bot.my_settings.maxReplyPacketsPerMin = 1
+        traps = tuple(sysmod.trap_list) + ("fire",)
+        with RxHarness() as rx, patch.object(sysmod, "trap_list", traps), patch.object(
+            sysmod, "trap_list_emergency", ("emergency", "fire"), create=True
+        ), patch.object(bot.my_settings, "emergency_responder_enabled", True), patch.object(
+            bot.my_settings, "emergency_responder_alert_channel", 2
+        ), patch.object(bot.my_settings, "emergency_responder_alert_interface", 1), patch.object(
+            bot.my_settings, "enableSMTP", False
+        ), patch.object(bot, "handle_ping", return_value="PONG"), patch.object(
+            bot, "get_node_location", return_value=[50.1, 8.6]
+        ):
+            self.assertEqual(rx.receive(NODE, "ping", dm=True), ["PONG"])
+            self.assertEqual(rx.receive(NODE + 1, "ping", dm=True), [], "Budget erschöpft")
+            replies = rx.receive(NODE + 2, "fire", dm=True)
+        self.assertEqual(len(replies), 2, "Notrufmeldung im Kanal und Antwort an den Absender")
+        self.assertIn("Möglicher Notruf", replies[0])
+
     def test_zero_switches_the_budget_off(self):
         bot.my_settings.maxReplyPacketsPerMin = 0
         self.reply_ctx()
