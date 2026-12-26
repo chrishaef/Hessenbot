@@ -67,7 +67,9 @@ write_status() {
 }
 
 # --- Trust checks -----------------------------------------------------------------------------------------------
-# TRUST_REASON says what is wrong, TRUST_KIND is symlink|owner|mode|path, TRUST_FIX is the command for root.
+# TRUST_PATH is the offending path, TRUST_REASON says what is wrong, TRUST_KIND is symlink|owner|mode|path,
+# TRUST_FIX is the command for root.
+TRUST_PATH=""
 TRUST_REASON=""
 TRUST_KIND=""
 TRUST_FIX=""
@@ -82,7 +84,7 @@ owner_trusted() {
 # A sticky directory (/tmp) passes: only the owner of an entry can replace it there, and that entry is checked itself.
 path_trusted() {
     local p="$1" uid="" mode="" owner=""
-    TRUST_REASON="" TRUST_KIND="" TRUST_FIX=""
+    TRUST_PATH="$p" TRUST_REASON="" TRUST_KIND="" TRUST_FIX=""
     if [[ -L "$p" ]]; then
         TRUST_KIND="symlink"
         TRUST_REASON="$p ist ein symbolischer Link"
@@ -114,6 +116,7 @@ path_trusted() {
 chain_trusted() {
     local d="$1"
     [[ "$d" == /* ]] || {
+        TRUST_PATH="$d"
         TRUST_KIND="path"
         TRUST_REASON="Pfad '$d' ist nicht absolut"
         TRUST_FIX="bash $HELPER install-helper --user $HB_USER --repo <Pfad zum Hessenbot>"
@@ -127,11 +130,11 @@ chain_trusted() {
 }
 
 # first_untrusted PATH...: first entry at or below the given paths that belongs to somebody else or is writable by
-# group or others (for a link only the owner counts). Links are not followed.
+# group or others (for a link only the owner counts). Links are not followed. Fails when the scan itself fails.
 first_untrusted() {
     local -a other=(! -uid 0)
     if [[ "${HB_ALLOW_NONROOT:-0}" == "1" ]]; then other+=(! -uid "$(id -u)"); fi
-    find -P "$@" \( \( "${other[@]}" \) -o \( ! -type l -perm /022 \) \) -print -quit 2>/dev/null || true
+    find -P "$@" \( \( "${other[@]}" \) -o \( ! -type l -perm /022 \) \) -print -quit 2>/dev/null
 }
 
 # What update.sh runs or feeds to an interpreter as root: git (hooks, config, refs), the venv (python, pip),
@@ -142,8 +145,9 @@ CODE_PATHS=(.git venv script etc modules requirements.txt config.template)
 # Checked: the path from REPO up to /, the update script, and everything below CODE_PATHS.
 # data/, logs/ and config.ini belong to the bot user and are not part of the check.
 repo_trusted() {
-    local repo="$1" script="$2" bot_user="${3:-$HB_USER}" real rel p
+    local repo="$1" script="$2" bot_user="${3:-$HB_USER}" real rel p ok=1
     local -a code=()
+    TRUST_PATH="$repo"
     if [[ "$repo" != /* ]]; then
         TRUST_KIND="path"
         TRUST_REASON="Repo-Pfad '$repo' ist nicht absolut"
@@ -157,35 +161,45 @@ repo_trusted() {
         TRUST_FIX="bash $HELPER install-helper --user $bot_user --repo ${real:-<Pfad zum Hessenbot>}"
         return 1
     fi
-    p=""
     if ! chain_trusted "$repo"; then
-        p="$repo"
+        ok=0
     elif [[ "$(dirname "$script")" != "$repo" ]] && ! chain_trusted "$(dirname "$script")"; then
-        p="$script"
+        ok=0
     elif ! path_trusted "$script"; then
-        p="$script"
+        ok=0
     else
         for rel in "${CODE_PATHS[@]}"; do
             [[ -e "$repo/$rel" || -L "$repo/$rel" ]] || continue
             # A link here would hide its target from the scan below.
             if ! path_trusted "$repo/$rel"; then
-                p="$repo/$rel"
+                ok=0
                 break
             fi
             code+=("$repo/$rel")
         done
-        if [[ -z "$p" ]] && ((${#code[@]})); then
-            p="$(first_untrusted "${code[@]}")"
-            if [[ -n "$p" ]] && path_trusted "$p"; then
-                # e.g. a sticky world-writable directory: fine above the tree, not inside the code
-                TRUST_KIND="mode"
-                TRUST_REASON="$p ist für Gruppe oder andere schreibbar"
-                TRUST_FIX="chmod go-w $p"
+        if ((ok)) && ((${#code[@]})); then
+            if ! p="$(first_untrusted "${code[@]}")"; then
+                ok=0
+                TRUST_PATH="$repo" TRUST_KIND="path"
+                TRUST_REASON="der Code unter $repo konnte nicht geprüft werden (find fehlgeschlagen)"
+                TRUST_FIX="find $repo ! -user root"
+            elif [[ -n "$p" ]]; then
+                ok=0
+                if [[ -L "$p" ]]; then
+                    TRUST_PATH="$p" TRUST_KIND="owner"
+                    TRUST_REASON="der symbolische Link $p gehört nicht root"
+                elif path_trusted "$p"; then
+                    # a sticky world-writable directory: fine above the tree, not inside the code
+                    TRUST_PATH="$p" TRUST_KIND="mode"
+                    TRUST_REASON="$p ist für Gruppe oder andere schreibbar"
+                    TRUST_FIX="chmod go-w $p"
+                fi
             fi
         fi
     fi
-    [[ -n "$p" ]] || return 0
+    ((ok)) && return 0
     # Inside the code tree the usual cause is a tree that belongs to the bot user: give the fix for the whole tree.
+    p="$TRUST_PATH"
     if [[ "$p" == "$repo" || "$p" == "$repo/"* ]]; then
         if [[ "$TRUST_KIND" == "owner" ]]; then
             TRUST_FIX="chown -R root:root $repo && bash $repo/etc/set-permissions.sh $bot_user $repo"

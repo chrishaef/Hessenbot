@@ -264,6 +264,29 @@ class HostUpdateTrustTests(unittest.TestCase):
         self._request("allfixed1")
         self.assertEqual(self._apply()["state"], "ok")
 
+    @unittest.skipUnless(_is_root() and _other_user(), "braucht root und einen zweiten Benutzer")
+    def test_directory_above_the_repo_owned_by_somebody_else_gets_its_own_fix(self):
+        parent = os.path.join(self.tmp, "srv")
+        repo = os.path.join(parent, "Hessenbot")
+        os.makedirs(repo)
+        self._write_update(repo, "nested-update")
+        self._install(repo)
+        shutil.chown(parent, _other_user())
+        self._request()
+        status = self._apply()
+        self._assert_refused(status, parent, f"chown root:root {parent}")
+        self.assertNotIn("chown -R", status["message"])
+
+    @unittest.skipUnless(_is_root() and _other_user(), "braucht root und einen zweiten Benutzer")
+    def test_refuses_bot_owned_link_in_the_code_tree(self):
+        self._install()
+        os.makedirs(os.path.join(self.repo, "script"))
+        link = os.path.join(self.repo, "script", "ensure_sqlite3_cli.sh")
+        os.symlink("/bin/true", link)
+        os.lchown(link, 1, 1)
+        self._request()
+        self._assert_refused(self._apply(), link, f"chown -R root:root {self.repo}")
+
     def test_refuses_code_directory_that_is_a_link(self):
         self._install()
         elsewhere = os.path.join(self.tmp, "elsewhere-venv")
