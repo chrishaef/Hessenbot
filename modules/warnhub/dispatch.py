@@ -814,10 +814,19 @@ class Dispatcher:
                 with self.store.tx():
                     if self.blocked():
                         return sent
-                    problem = self._job_problem(candidate) if multi else None
-                    if problem is None and multi and self._handed_over(candidate, number, total):
+                    # Der Stand von eben: Hat der Betreiber inzwischen eingegriffen, bleibt es dabei.
+                    current = self.store.one(
+                        "SELECT state, approved_by, parts_sent FROM dispatch_candidates WHERE id = ?",
+                        (candidate["id"],))
+                    claimable = (current is not None and current["approved_by"] is not None
+                                 and current["state"] in ("approved", "failed", "sending")
+                                 and (current["parts_sent"] or 0) == (candidate["parts_sent"] or 0))
+                    problem = self._job_problem(candidate) if multi and claimable else None
+                    if problem is None and multi and claimable and self._handed_over(candidate, number, total):
                         problem = "part_already_handed_over"
-                    if problem is not None:
+                    if not claimable:
+                        claimed = 0
+                    elif problem is not None:
                         self._stop_job(candidate, problem)
                         claimed = 0
                     else:
@@ -988,11 +997,10 @@ class Dispatcher:
         abgelaufene Freigabe (max_age_min) und alles aus _job_problem.
         """
         cfg = self.config
-        rows = self._in_progress()
-        if not rows:
-            return
+        if not self._in_progress():
+            return  # der Normalfall: nichts unterwegs, keine Transaktion nötig
         with self.store.tx():
-            for row in rows:
+            for row in self._in_progress():
                 if not cfg.dispatcher or cfg.mode not in SENDING_MODES:
                     reason: Optional[str] = "sending_disabled"
                 elif self.blocked():
