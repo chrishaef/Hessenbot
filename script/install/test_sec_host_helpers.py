@@ -57,6 +57,8 @@ def _run(script: Path, *args: str, env: dict) -> subprocess.CompletedProcess:
 @unittest.skipUnless(_POSIX and shutil.which("flock"), _SKIP_REASON)
 class HostUpdateTrustTests(unittest.TestCase):
     def setUp(self):
+        # modes decide the outcome: do not depend on the umask of the caller
+        self.addCleanup(os.umask, os.umask(0o022))
         self._td = tempfile.TemporaryDirectory()
         self.tmp = self._td.name
         os.chmod(self.tmp, 0o755)
@@ -245,7 +247,53 @@ class HostUpdateTrustTests(unittest.TestCase):
         os.makedirs(hooks)
         os.chmod(hooks, 0o777)
         self._request()
-        self._assert_refused(self._apply(), hooks)
+        self._assert_refused(self._apply(), hooks, f"chmod -R go-w {self.repo}/.git")
+
+    def test_refuses_writable_file_deep_in_the_code_tree(self):
+        self._install()
+        for rel in ("modules/warnhub/x.py", "venv/bin/pip", "script/install/lib/common.sh", "etc/set-permissions.sh"):
+            with self.subTest(rel=rel):
+                path = os.path.join(self.repo, rel)
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, "w", encoding="utf-8") as fh:
+                    fh.write("x\n")
+                os.chmod(path, 0o666)
+                self._request()
+                self._assert_refused(self._apply(), path, "chmod -R go-w")
+                os.chmod(path, 0o644)
+        self._request("allfixed1")
+        self.assertEqual(self._apply()["state"], "ok")
+
+    def test_refuses_code_directory_that_is_a_link(self):
+        self._install()
+        elsewhere = os.path.join(self.tmp, "elsewhere-venv")
+        os.makedirs(elsewhere)
+        os.symlink(elsewhere, os.path.join(self.repo, "venv"))
+        self._request()
+        self._assert_refused(self._apply(), "symbolischer Link")
+
+    def test_bot_owned_runtime_files_do_not_block_the_update(self):
+        self._install()
+        for rel in ("data/sub", "logs"):
+            os.makedirs(os.path.join(self.repo, rel))
+            os.chmod(os.path.join(self.repo, rel), 0o777)
+        for rel in ("config.ini", "data/news.txt", "logs/meshbot.log", "alert.txt"):
+            with open(os.path.join(self.repo, rel), "w", encoding="utf-8") as fh:
+                fh.write("x\n")
+            os.chmod(os.path.join(self.repo, rel), 0o666)
+        self._request()
+        self.assertEqual(self._apply()["state"], "ok")
+
+    @unittest.skipUnless(_is_root() and _other_user(), "braucht root und einen zweiten Benutzer")
+    def test_refuses_bot_owned_file_deep_in_the_code_tree(self):
+        self._install()
+        path = os.path.join(self.repo, "modules", "paths.py")
+        os.makedirs(os.path.dirname(path))
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("x\n")
+        shutil.chown(path, _other_user())
+        self._request()
+        self._assert_refused(self._apply(), path, f"chown -R root:root {self.repo}")
 
     def test_sticky_tmp_like_parent_is_accepted(self):
         parent = os.path.join(self.tmp, "sticky")

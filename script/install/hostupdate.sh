@@ -126,11 +126,24 @@ chain_trusted() {
     done
 }
 
+# first_untrusted PATH...: first entry at or below the given paths that belongs to somebody else or is writable by
+# group or others (for a link only the owner counts). Links are not followed.
+first_untrusted() {
+    local -a other=(! -uid 0)
+    if [[ "${HB_ALLOW_NONROOT:-0}" == "1" ]]; then other+=(! -uid "$(id -u)"); fi
+    find -P "$@" \( \( "${other[@]}" \) -o \( ! -type l -perm /022 \) \) -print -quit 2>/dev/null || true
+}
+
+# What update.sh runs or feeds to an interpreter as root: git (hooks, config, refs), the venv (python, pip),
+# the installer and helper scripts, the Python modules, the package list and the config template.
+CODE_PATHS=(.git venv script etc modules requirements.txt config.template)
+
 # repo_trusted REPO SCRIPT [BOT_USER]: nothing that the update runs as root can be changed by anybody but root.
-# Checked: the path from REPO up to /, the update script, and the code that update.sh itself starts as root
-# (git hooks and config, the venv interpreter, the installer scripts, the modules).
+# Checked: the path from REPO up to /, the update script, and everything below CODE_PATHS.
+# data/, logs/ and config.ini belong to the bot user and are not part of the check.
 repo_trusted() {
     local repo="$1" script="$2" bot_user="${3:-$HB_USER}" real rel p
+    local -a code=()
     if [[ "$repo" != /* ]]; then
         TRUST_KIND="path"
         TRUST_REASON="Repo-Pfad '$repo' ist nicht absolut"
@@ -152,18 +165,34 @@ repo_trusted() {
     elif ! path_trusted "$script"; then
         p="$script"
     else
-        for rel in .git .git/config .git/hooks venv venv/bin script script/install etc etc/set-permissions.sh modules; do
+        for rel in "${CODE_PATHS[@]}"; do
             [[ -e "$repo/$rel" || -L "$repo/$rel" ]] || continue
+            # A link here would hide its target from the scan below.
             if ! path_trusted "$repo/$rel"; then
                 p="$repo/$rel"
                 break
             fi
+            code+=("$repo/$rel")
         done
+        if [[ -z "$p" ]] && ((${#code[@]})); then
+            p="$(first_untrusted "${code[@]}")"
+            if [[ -n "$p" ]] && path_trusted "$p"; then
+                # e.g. a sticky world-writable directory: fine above the tree, not inside the code
+                TRUST_KIND="mode"
+                TRUST_REASON="$p ist für Gruppe oder andere schreibbar"
+                TRUST_FIX="chmod go-w $p"
+            fi
+        fi
     fi
     [[ -n "$p" ]] || return 0
-    # Inside the code tree the usual cause is a tree owned by the bot user: give the fix for the whole tree.
-    if [[ "$TRUST_KIND" == "owner" && "$TRUST_FIX" == "chown root:root $repo"* ]]; then
-        TRUST_FIX="chown -R root:root $repo && bash $repo/etc/set-permissions.sh $bot_user $repo"
+    # Inside the code tree the usual cause is a tree that belongs to the bot user: give the fix for the whole tree.
+    if [[ "$p" == "$repo" || "$p" == "$repo/"* ]]; then
+        if [[ "$TRUST_KIND" == "owner" ]]; then
+            TRUST_FIX="chown -R root:root $repo && bash $repo/etc/set-permissions.sh $bot_user $repo"
+        elif [[ "$TRUST_KIND" == "mode" && "$p" != "$repo" && "$p" != "$script" ]]; then
+            rel="${p#"$repo"/}"
+            TRUST_FIX="chmod -R go-w $repo/${rel%%/*}"
+        fi
     fi
     return 1
 }

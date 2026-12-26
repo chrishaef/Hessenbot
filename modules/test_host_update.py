@@ -253,6 +253,8 @@ class HostUpdateInstallScriptTests(unittest.TestCase):
 
         here = Path(__file__).resolve().parents[1]
         script = here / "script" / "install" / "hostupdate.sh"
+        # The helper refuses a repo that group/others can write: do not depend on the umask of the caller.
+        self.addCleanup(os.umask, os.umask(0o022))
         with tempfile.TemporaryDirectory() as tmp:
             repo = os.path.join(tmp, "repo")
             os.makedirs(repo)
