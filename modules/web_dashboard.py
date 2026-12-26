@@ -1750,7 +1750,7 @@ def _dashboard_channel_choices(selected: int) -> List[Dict[str, Any]]:
     """Publicly allowed radio channels for the Messages dropdown.
 
     Built from the allow-list only, so names of other (private) channels never
-    reach the page; always includes the selected index if it is allowed.
+    reach the page. Every allowed index is listed, also one the radio does not name.
     """
     allowed = _public_channel_allowlist()
     channels: List[Dict[str, Any]] = []
