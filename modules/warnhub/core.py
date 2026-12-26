@@ -107,6 +107,9 @@ class Processor:
         self.districts = districts if districts is not None else geo.Districts()
         # Gebietsprüfung eines Ereignisses, vor der Transaktion gerechnet (event_id → Ergebnis)
         self._areas: Dict[str, Tuple[Optional[dict], str, str]] = {}
+        # Ortsnamen zum Gebiet einer Warninstanz ((id, Revision) → Namen). Jede Ansicht eines
+        # Vorfalls braucht sie; gerechnet wird je Fassung nur einmal.
+        self._place_names: Dict[Tuple[Any, Any], List[str]] = {}
 
     # ------------------------------------------------------------ Schleife
 
@@ -790,7 +793,7 @@ class Processor:
             label = f"Sendegebiet {message.clip_bytes(name, ENSEMBLE_LABEL_BYTES).strip()}".strip()
         elif sw.get("geometry"):
             geometry = json.loads(sw["geometry"])
-            names = self.places.within(geometry, 3)
+            names = list(self._names_in(sw, geometry))
             # Höchstens so viele Orte, wie in rund 36 Byte passen: Die Angabe zählt zum Budget.
             while len(names) > 1 and len(("Raum " + "/".join(names)).encode("utf-8")) > AREA_LABEL_BYTES:
                 names.pop()
@@ -804,6 +807,18 @@ class Processor:
         if label and sw.get("area_status") == "partial":
             label += " (unvollst.)"
         return label
+
+    def _names_in(self, sw: dict, geometry: dict) -> List[str]:
+        """Die größten Orte im Gebiet einer Warninstanz, je Fassung einmal gerechnet."""
+        key = (sw.get("id"), sw.get("revision"))
+        if None in key:
+            return self.places.within(geometry, 3)
+        names = self._place_names.get(key)
+        if names is None:
+            if len(self._place_names) >= 2000:
+                self._place_names.clear()
+            names = self._place_names[key] = self.places.within(geometry, 3)
+        return names
 
     def incident_state(self, incident: dict, sws: List[dict]) -> Tuple[str, str]:
         """Fachlicher Zustand zum jetzigen Zeitpunkt, mit Erläuterung.

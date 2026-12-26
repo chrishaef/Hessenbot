@@ -347,7 +347,9 @@ class Places:
         if not rings:
             return []
         boxes = [bbox_of(r) for r in rings]
-        effort = effort if effort is not None else Effort(MAX_EFFORT // 4)
+        # Die größten Orte stehen vorn; ein Gebiet mit Orten ist nach wenigen Zeilen benannt.
+        # Der Vorrat begrenzt die Suche in Flächen, die keinen Ort enthalten.
+        effort = effort if effort is not None else Effort(MAX_OVERLAP_EFFORT)
         out: List[str] = []
         for name, lat, lon, _state, _pop in self.rows:
             if not effort.spend(len(rings) // 4 + 1):

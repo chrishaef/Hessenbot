@@ -268,7 +268,8 @@ class Dispatcher:
                 f" WHERE c.incident_id = ? AND c.channel = ? AND s.transport != ? AND c.state IN ({taken})",
                 (sw["incident_id"], channel, sw["transport"]),
             ):
-                if other["facts_sha256"] == facts                         or similarity(sw["text"], other["text"]) >= SIMILAR_CROSS_TRANSPORT:
+                same_text = similarity(sw["text"], other["text"]) >= SIMILAR_CROSS_TRANSPORT
+                if other["facts_sha256"] == facts or same_text:
                     out.append("already_sent_from_other_source")
                     break
         correlations = self.store.all("SELECT * FROM correlations WHERE source_warning_id = ?", (sw["id"],))

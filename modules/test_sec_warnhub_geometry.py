@@ -9,9 +9,10 @@ import json
 import threading
 import time
 import unittest
+from unittest import mock
 
 from modules.test_warnhub import HESSEN, TEXT, HubCase, env, online
-from modules.warnhub import geo
+from modules.warnhub import commands, geo
 
 
 def multipolygon(rings):
@@ -116,10 +117,21 @@ class GeometryLoadTests(HubCase):
             self.assertLess(took, 2.0, number)
             self.assertLess(waited, 1.0, number)
         self.assertEqual(self.hub.store.scalar("SELECT COUNT(*) FROM source_warnings WHERE geometry IS NULL"), 0)
+        # Jede Ansicht (ACP-Liste, !warning) nennt das Gebiet in Worten: je Fassung nur einmal gerechnet
         start = time.perf_counter()
-        for view in self.hub.incidents(scope="all"):                        # Gebietsangabe in Worten je Vorfall
+        views = self.hub.incidents(scope="all")
+        self.assertEqual(len(views), len(shapes))
+        with mock.patch.object(self.hub.places, "within", side_effect=AssertionError("erneut gerechnet")):
+            self.hub.incidents(scope="all")
+            commands.location_lines(self.hub, 50.11, 8.68)
+        self.assertLess(time.perf_counter() - start, 2.0)
+        for view in views:                                                  # ACP-Detailseite: berührte Kreise
+            start = time.perf_counter()
             self.hub.districts_touched(view["primary"])
-        self.assertLess(time.perf_counter() - start, 3.0)
+            self.assertLess(time.perf_counter() - start, 2.0)
+        start = time.perf_counter()
+        commands.district_lines(self.hub, self.hub.districts.lookup("Wetteraukreis"))
+        self.assertLess(time.perf_counter() - start, 2.0)
 
     def test_ordinary_areas_are_evaluated_as_before(self):
         inside = self.with_geometry(multipolygon([HESSEN[1]]))

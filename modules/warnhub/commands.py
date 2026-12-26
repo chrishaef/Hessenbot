@@ -78,7 +78,8 @@ def district_lines(hub, district) -> List[str]:
             continue
         geometry = json.loads(primary["geometry"]) if primary.get("geometry") else None
         if primary.get("area_scope") == "coded" and geometry:
-            effort = geo.Effort()   # reicht der Aufwand nicht, wird die Warnung genannt statt verschwiegen
+            # Reicht der Aufwand nicht, wird die Warnung genannt statt verschwiegen.
+            effort = geo.Effort(geo.MAX_OVERLAP_EFFORT)
             if not any(district.touches(ring, effort=effort) for ring in geo.rings_of(geometry) if len(ring) >= 4):
                 continue
             where = view["area_label"]
