@@ -901,8 +901,10 @@ def create_app(
     def login_legacy_redirect():
         return redirect(url_for("admin_login"), code=301)
 
-    @limiter.limit("5 per minute")
+    # Reihenfolge zählt: @app.route außen, sonst registriert Flask die Funktion
+    # ohne Limit. Gezählt werden nur Anmeldeversuche (POST), nicht Seitenaufrufe.
     @app.route("/admin", methods=["GET", "POST"])
+    @limiter.limit("5 per minute", methods=["POST"])
     def admin_login():
         if request.method == "GET" and current_user.is_authenticated:
             return redirect(url_for("choose"))
