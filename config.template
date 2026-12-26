@@ -621,6 +621,11 @@ maxBytes = 200
 # dann Katwarn und NINA, dann DWD (höhere Stufe zuerst), zuletzt Testwarnungen.
 minIntervalSec = 60
 maxPerHour = 6
+# Höchstzahl der Meldungen, die je DAB+-Gateway und Stunde ohne Freigabe rausgehen
+# (gezählt je Kanal); 0 = keine Höchstzahl. Was darüber liegt, wartet im ACP auf
+# Freigabe und geht nicht verloren. Ein einzelnes Gateway kann die Sendeschlange
+# so nicht füllen; die Reihenfolge der Quellen bleibt davon unberührt.
+gatewayAutoPerHour = 10
 # Ältere Ereignisse (z. B. nach einem Ausfall nachgeliefert) werden nicht
 # automatisch gesendet; eine Freigabe verfällt nach dieser Zeit.
 maxAgeMin = 60
@@ -673,6 +678,10 @@ tlsKey =
 allowInsecureHttp = False
 maxRequestBytes = 262144
 rateLimitPerMin = 600
+# Höchstens so viele Byte speichert der Bot je Gateway und Tag (UTC); 0 = keine
+# Grenze. Darüber antwortet er mit 429, das Gateway behält seine Ereignisse und
+# liefert sie am nächsten Tag nach. Standard: 50 MB.
+maxBytesPerDay = 52428800
 
 [lagebild]
 # Portal Lagebild page + API. True shows Nav/Route (empty until meshStore enabled).

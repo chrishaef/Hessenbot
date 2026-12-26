@@ -250,6 +250,10 @@ MIGRATIONS: List[str] = [
 
 SCHEMA_VERSION = len(MIGRATIONS)
 
+# Ein abgelehnter Inhalt wird im Konfliktprotokoll nur mit seinem Anfang festgehalten
+CONFLICT_PAYLOAD_BYTES = 2000
+CONFLICT_ROW_BYTES = 200   # angesetzter Platz für die übrigen Felder eines Eintrags
+
 
 class Store:
     def __init__(self, path: str = ":memory:") -> None:
@@ -388,12 +392,20 @@ class Store:
         return {r["name"]: r["value"] for r in self.all("SELECT name, value FROM counters ORDER BY name")}
 
     def conflict(self, gateway_id: Optional[str], event_id: Optional[str], reason: str,
-                 payload: Optional[str] = None) -> None:
+                 payload: Optional[str] = None) -> int:
+        """Konflikt festhalten. Vom abgelehnten Inhalt bleibt nur der Anfang (CONFLICT_PAYLOAD_BYTES).
+
+        Gibt die Zahl der dafür gespeicherten Byte zurück.
+        """
+        kept = None
+        if payload is not None:
+            kept = payload.encode("utf-8")[:CONFLICT_PAYLOAD_BYTES].decode("utf-8", "ignore")
         self.execute(
             "INSERT INTO conflicts (at, gateway_id, event_id, reason, payload) VALUES (?, ?, ?, ?, ?)",
-            (now_iso(), gateway_id, event_id, reason, payload),
+            (now_iso(), gateway_id, event_id, reason, kept),
         )
         self.count("ingest_conflicts")
+        return CONFLICT_ROW_BYTES + len((kept or "").encode("utf-8"))
 
 
 def _split_statements(script: str) -> List[str]:

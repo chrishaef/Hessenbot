@@ -350,6 +350,7 @@ def read_warning_settings(cfg) -> dict:
         'warn_max_bytes': _int('warnings', 'maxBytes', 200, 60, 228),
         'warn_min_interval_s': _int('warnings', 'minIntervalSec', 60, 0, 86400),
         'warn_max_per_hour': _int('warnings', 'maxPerHour', 6, 0, 1000),
+        'warn_gateway_auto_per_hour': _int('warnings', 'gatewayAutoPerHour', 10, 0, 1000),
         'warn_max_age_min': _int('warnings', 'maxAgeMin', 60, 1, 10080),
         'warn_region_file': _text('warnings', 'regionFile'),
         'warn_region_districts': [
@@ -378,6 +379,7 @@ def read_warning_settings(cfg) -> dict:
         'warn_allow_insecure_http': cfg.getboolean('warnIngest', 'allowInsecureHttp', fallback=False),
         'warn_max_request_bytes': _int('warnIngest', 'maxRequestBytes', 262144, 16384, 16777216),
         'warn_rate_limit_per_min': _int('warnIngest', 'rateLimitPerMin', 600, 0, 100000),
+        'warn_max_bytes_per_day': _int('warnIngest', 'maxBytesPerDay', 52428800, 0, 1099511627776),
     }
 
 

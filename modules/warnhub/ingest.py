@@ -1,8 +1,8 @@
 """Annahme der Ereignisse eines Gateways (API v1), unabhängig vom Web-Framework.
 
-Reihenfolge der Prüfungen: Rate-Limit, Token, Größe, JSON, Schema, Zuordnung
-Token → gateway_id, Idempotenz, Revisionskonflikt. Erst nach dem COMMIT gibt es
-ein ACK. Das ACK bestätigt die gespeicherte Übernahme, keine Aussendung.
+Reihenfolge der Prüfungen: Token, Rate-Limit, Tageskontingent, Größe, JSON, Schema,
+Zuordnung Token → gateway_id, Idempotenz, Revisionskonflikt. Erst nach dem COMMIT
+gibt es ein ACK. Das ACK bestätigt die gespeicherte Übernahme, keine Aussendung.
 
 Für vorübergehende Probleme gibt es nie einen 4xx-Code: Das Gateway legt solche
 Ereignisse sonst endgültig beiseite.
@@ -21,7 +21,7 @@ from typing import Any, Callable, Dict, Optional, Tuple
 from .config import HubConfig
 from .contracts import ENVELOPE, RECEIVER_STATUS, Contracts
 from .db import Store
-from .util import canonical_json, now_iso, sha256_hex
+from .util import canonical_json, now_iso, now_utc, sha256_hex
 
 Response = Tuple[int, Dict[str, Any], Dict[str, str]]
 
@@ -61,6 +61,45 @@ class IngestService:
         self.config = config
         self.on_stored = on_stored or (lambda: None)
         self.limiter = RateLimiter()
+        # Zähler abgelehnter Anfragen: im Speicher gesammelt, damit nicht jede Ablehnung
+        # einen Schreibvorgang auslöst (flush_counts schreibt sie gesammelt weg).
+        self._counts: Dict[str, int] = {}
+        self._counts_lock = threading.Lock()
+
+    # ------------------------------------------------------------ Zähler und Kontingent
+
+    def _note(self, name: str) -> None:
+        with self._counts_lock:
+            self._counts[name] = self._counts.get(name, 0) + 1
+
+    def flush_counts(self) -> None:
+        """Gesammelte Zähler in den Speicher schreiben (je Durchlauf und mit jedem angenommenen Ereignis)."""
+        with self._counts_lock:
+            counts, self._counts = self._counts, {}
+        if counts:
+            with self.store.tx():
+                for name, value in counts.items():
+                    self.store.count(name, value)
+
+    def stored_bytes_today(self, gateway_id: str) -> int:
+        """Byte, die heute (UTC) für dieses Gateway gespeichert wurden: Ereignisse und Konflikteinträge."""
+        day, _, used = self.store.get_meta(f"ingest_bytes:{gateway_id}").partition(":")
+        return int(used) if day == now_iso()[:10] and used.isdigit() else 0
+
+    def _add_stored_bytes(self, gateway_id: str, count: int) -> None:
+        self.store.set_meta(f"ingest_bytes:{gateway_id}",
+                            f"{now_iso()[:10]}:{self.stored_bytes_today(gateway_id) + int(count)}")
+
+    def _over_budget(self, gateway_id: str) -> Optional[Response]:
+        """429, wenn das Tageskontingent des Gateways aufgebraucht ist. Das Gateway behält seine Ereignisse."""
+        limit = int(self.config.max_bytes_per_day)
+        if limit <= 0 or self.stored_bytes_today(gateway_id) < limit:
+            return None
+        self._note("ingest_over_budget")
+        now = now_utc()
+        midnight = 86400 - (now.hour * 3600 + now.minute * 60 + now.second)
+        return (429, {"error": "daily storage budget of this gateway is used up", "limit": limit},
+                {"Retry-After": str(max(60, min(3600, midnight)))})
 
     # ------------------------------------------------------------ Gateways
 
@@ -116,7 +155,9 @@ class IngestService:
 
     # ------------------------------------------------------------ gemeinsame Vorprüfung
 
-    def _precheck(self, token: Optional[str], raw: bytes, remote: str) -> Tuple[Optional[Response], str]:
+    def _precheck(self, token: Optional[str], raw: bytes, remote: str,
+                  stores: bool = False) -> Tuple[Optional[Response], str]:
+        """stores: Die Anfrage legt etwas ab; dann gilt zusätzlich das Tageskontingent des Gateways."""
         gateway_id = self._gateway_for(token)
         if gateway_id is None:
             wait = self.limiter.check(f"unauth:{remote}", self.config.unauth_limit_per_min)
@@ -126,10 +167,14 @@ class IngestService:
             return (401, {"error": "unauthorized"}, {}), ""
         wait = self.limiter.check(f"gw:{gateway_id}", self.config.rate_limit_per_min)
         if wait is not None:
-            self.store.count("ingest_rate_limited")
+            self._note("ingest_rate_limited")
             return (429, {"error": "too many requests"}, {"Retry-After": str(wait)}), gateway_id
+        if stores:
+            over = self._over_budget(gateway_id)
+            if over is not None:
+                return over, gateway_id
         if len(raw) > self.config.max_request_bytes:
-            self.store.count("ingest_oversize")
+            self._note("ingest_oversize")
             return (413, {"error": "request too large", "limit": self.config.max_request_bytes}, {}), gateway_id
         return None, gateway_id
 
@@ -154,7 +199,7 @@ class IngestService:
 
     def ingest(self, token: Optional[str], raw: bytes, remote: str = "") -> Response:
         """POST /api/v1/warnings/ingest"""
-        early, gateway_id = self._precheck(token, raw, remote)
+        early, gateway_id = self._precheck(token, raw, remote, stores=True)
         if early is not None:
             return early
         envelope = self._parse(raw)
@@ -167,7 +212,9 @@ class IngestService:
             return 422, {"error": "schema violation", "details": errors}, {}
         event_id = envelope["event_id"]
         if envelope["gateway_id"] != gateway_id:
-            self.store.conflict(gateway_id, event_id, "gateway_id gehört nicht zum Token")
+            with self.store.tx():
+                self._add_stored_bytes(gateway_id, self.store.conflict(
+                    gateway_id, event_id, "gateway_id gehört nicht zum Token"))
             return 403, {"error": "gateway_id does not match the token"}, {}
 
         payload = canonical_json(envelope)
@@ -180,14 +227,16 @@ class IngestService:
                 if known["payload_sha256"] == digest:
                     self.store.count("ingest_duplicates")
                     return 200, _ack(event_id, duplicate=True), {}
-                self.store.conflict(gateway_id, event_id, "event_id mit anderem Inhalt erneut gesendet", payload)
+                self._add_stored_bytes(gateway_id, self.store.conflict(
+                    gateway_id, event_id, "event_id mit anderem Inhalt erneut gesendet", payload))
                 return 409, {"error": "event_id already stored with different content", "event_id": event_id}, {}
             if original:
                 if self.store.one(
                     "SELECT 1 FROM revisions WHERE gateway_id = ? AND alert_id = ? AND revision = ?",
                     (gateway_id, alert_id, revision),
                 ):
-                    self.store.conflict(gateway_id, event_id, "Revision liegt unter anderer event_id vor", payload)
+                    self._add_stored_bytes(gateway_id, self.store.conflict(
+                        gateway_id, event_id, "Revision liegt unter anderer event_id vor", payload))
                     return 409, {"error": "revision conflict", "alert_id": alert_id, "revision": revision}, {}
                 self.store.execute(
                     "INSERT INTO revisions (gateway_id, alert_id, revision, event_id, content_sha256)"
@@ -202,7 +251,9 @@ class IngestService:
                  digest, payload, now_iso()),
             )
             self.store.execute("UPDATE gateways SET last_seen_at = ? WHERE gateway_id = ?", (now_iso(), gateway_id))
+            self._add_stored_bytes(gateway_id, len(payload.encode("utf-8")))
             self.store.count("ingest_accepted")
+            self.flush_counts()
         # Ab hier ist das Ereignis dauerhaft gespeichert; die Verarbeitung läuft getrennt.
         try:
             self.on_stored()

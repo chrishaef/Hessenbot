@@ -45,7 +45,8 @@ SURE_LINKS = ("same_transmission", "incident_followup", "identical_repeat", "con
 
 _ID_LETTERS = "ABCDEFGHJKLMNPRSTUVWXYZ"
 _ID_DIGITS = "23456789"
-SHORT_ID_PATTERN = re.compile(r"^[A-HJ-NPR-Z][2-9][A-HJ-NPR-Z][2-9]$")
+# Üblich sind vier Zeichen (W7F2). Sind die knapp, wird die Kennung in derselben Art länger.
+SHORT_ID_PATTERN = re.compile(r"^(?:[A-HJ-NPR-Z][2-9]){2,4}$")
 
 _STOP_WORDS = frozenset(
     "eine einer einem einen eines der die das den dem des und oder nicht sie ihre ihren bitte werden wird "
@@ -294,13 +295,14 @@ class Processor:
 
     def _new_incident(self) -> str:
         incident_id = str(uuid.uuid4())
-        for _ in range(200):
-            short_id = (secrets.choice(_ID_LETTERS) + secrets.choice(_ID_DIGITS)
-                        + secrets.choice(_ID_LETTERS) + secrets.choice(_ID_DIGITS))
+        # Vier Zeichen, solange welche frei sind; sonst sechs, dann acht. Jede Kennung bleibt
+        # in der Art Buchstabe-Ziffer und damit über !warning <ID> abfragbar.
+        for pairs in (2,) * 200 + (3,) * 200 + (4,) * 2000:
+            short_id = "".join(secrets.choice(_ID_LETTERS) + secrets.choice(_ID_DIGITS) for _ in range(pairs))
             if not self.store.one("SELECT 1 FROM incidents WHERE short_id = ?", (short_id,)):
                 break
-        else:  # praktisch nie: dann eine längere, weiterhin eindeutige Kennung
-            short_id = "X" + secrets.token_hex(3).upper()
+        else:
+            raise RuntimeError("keine freie Kennung für einen neuen Vorfall")
         now = now_iso()
         self.store.execute(
             "INSERT INTO incidents (id, short_id, created_at, updated_at, status) VALUES (?, ?, ?, ?, 'active')",

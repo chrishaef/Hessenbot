@@ -80,6 +80,7 @@ REASONS = {
     "channel_unrouted": "Quelle in diesem Kanal abgewählt",
     "already_sent_from_other_source": "dieselbe Warnung geht in diesem Kanal schon über eine andere Quelle raus",
     "all_clear_other_source": "Entwarnung aus anderer Quelle als die Warnung",
+    "gateway_budget": "Gateway hat das Stundenkontingent für automatische Aussendungen erreicht",
 }
 LINK_REASONS = {
     "new": "eigener Vorfall",

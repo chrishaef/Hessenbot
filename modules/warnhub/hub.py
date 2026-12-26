@@ -80,6 +80,7 @@ class WarnHub:
 
     def tick(self) -> None:
         """Ein Durchlauf: verarbeiten, senden, gelegentlich aufräumen."""
+        self.ingest.flush_counts()
         self.processor.process_pending()
         if self.send_fn is not None:
             self.dispatcher.run_once(self.send_fn)

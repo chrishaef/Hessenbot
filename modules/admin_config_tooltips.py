@@ -324,6 +324,7 @@ BEHAVIOR: Dict[TooltipKey, str] = {
     ("warnings", "maxBytes"): "Budget der kompletten Funknachricht in UTF-8-Byte, höchstens maxBuffer.",
     ("warnings", "minIntervalSec"): "Mindestabstand in Sekunden zwischen zwei Warn-Aussendungen, gleich aus welcher Quelle.",
     ("warnings", "maxPerHour"): "Höchstzahl der Wetterwarnungen (DWD) je Stunde; 0 = keine. Gefahrenwarnungen (DAB+, MoWaS, Katwarn, NINA) zählen nicht mit und gehen in der Sendeschlange vor.",
+    ("warnings", "gatewayAutoPerHour"): "Höchstzahl der Meldungen, die je DAB+-Gateway und Stunde ohne Freigabe rausgehen (gezählt je Kanal); 0 = keine. Was darüber liegt, wartet im ACP auf Freigabe.",
     ("warnings", "maxAgeMin"): "Ältere Ereignisse werden nicht automatisch gesendet. Eine Freigabe verfällt nach dieser Zeit in Minuten.",
     ("warnings", "regionDistricts"): "Zielregion als Kreisnamen oder Schlüssel, kommagetrennt. Leer = ganz Hessen. Geht vor regionFile.",
     ("warnings", "regionFile"): "Eigene GeoJSON-Datei (Polygon/MultiPolygon) für die Zielregion. Leer = regionDistricts bzw. ganz Hessen.",
@@ -347,6 +348,7 @@ BEHAVIOR: Dict[TooltipKey, str] = {
     ("warnIngest", "allowInsecureHttp"): "True: ohne TLS an einer von außen erreichbaren Adresse lauschen. Nur für die Docker-Bridge oder einen gesicherten Tunnel.",
     ("warnIngest", "maxRequestBytes"): "Größte erlaubte Ingest-Anfrage in Byte.",
     ("warnIngest", "rateLimitPerMin"): "Höchstzahl der Ingest-Anfragen je Minute.",
+    ("warnIngest", "maxBytesPerDay"): "Höchstens so viele Byte werden je Gateway und Tag (UTC) gespeichert; 0 = keine Grenze. Darüber antwortet der Bot mit 429, das Gateway liefert später nach.",
     # ── webAdmin ──
     ("webAdmin", "enabled"): "True: Web-UI unter /admin (Login); / zeigt öffentliche Statistik.",
     ("webAdmin", "host"): "IP, an die der Webserver bindet (0.0.0.0 = von überall erreichbar).",

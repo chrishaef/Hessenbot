@@ -242,6 +242,11 @@ class Dispatcher:
             out.append("time_in_future")
         if channel < 0:
             out.append("no_channel")
+        # Ein einzelnes Gateway darf die Sendeschlange nicht füllen: Über seinem Stundenkontingent
+        # wartet eine Meldung auf Freigabe. Onlinequellen betrifft das nicht.
+        if sw["transport"] != TRANSPORT_ONLINE and cfg.gateway_auto_per_hour > 0 \
+                and self.auto_approved_last_hour(sw["gateway_id"]) >= cfg.gateway_auto_per_hour:
+            out.append("gateway_budget")
         if sw["kind"] == "all_clear" and self._clear_from_other_source(sw):
             out.append("all_clear_other_source")
         # Dieselbe Warnung (sicher zugeordnet, gleicher Inhalt) ging in diesem Kanal schon über eine
@@ -281,6 +286,14 @@ class Dispatcher:
             if sibling and (sibling["first_observed_at"] or "") <= legacy:
                 out.append("already_broadcast_online")
         return out
+
+    def auto_approved_last_hour(self, gateway_id: str) -> int:
+        """Kandidaten eines Gateways, die in der letzten Stunde ohne Betreiber freigegeben wurden."""
+        return int(self.store.scalar(
+            "SELECT COUNT(*) FROM dispatch_candidates c JOIN source_warnings s ON s.id = c.source_warning_id"
+            " WHERE s.transport != ? AND s.gateway_id = ? AND c.approved_by = 'policy:auto' AND c.approved_at >= ?",
+            (TRANSPORT_ONLINE, gateway_id, iso(now_utc() - timedelta(hours=1))),
+        ) or 0)
 
     def _clear_from_other_source(self, sw: dict) -> bool:
         """Stammt eine Entwarnung aus einer anderen Quelle als die Warnung, die sie aufhebt?
