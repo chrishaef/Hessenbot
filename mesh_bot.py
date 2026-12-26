@@ -314,7 +314,7 @@ def handle_emergency(message_from_id, deviceID, message):
         if not nodeLocation:
             nodeLocation = ["?", "?"]
         nodeInfo = (
-            f"{get_name_from_number(message_from_id, 'short', deviceID)} "
+            f"{clean_node_name(get_name_from_number(message_from_id, 'short', deviceID))} "
             f"via {get_name_from_number(myNodeNum, 'short', deviceID)} "
             f"GPS {nodeLocation[0]}, {nodeLocation[1]}"
         )

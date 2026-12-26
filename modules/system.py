@@ -1750,6 +1750,56 @@ async def get_closest_nodes(nodeInt=1,returnCount=3, channel=publicChannel):
             logger.warning(f"System: No nodes found in closest_nodes on interface {nodeInt}")
             return ERROR_FETCHING_DATA
     
+# --- Automatische Rundsendungen, die fremde Pakete auslösen (Highfly, Sentry) ----------
+# Positions- und NodeInfo-Pakete lassen sich fälschen. Je Node gab es schon Sperrzeiten;
+# mit wechselnden Absendern half das nicht. Deshalb zusätzlich ein Limit über alle Nodes.
+AUTO_ALERT_MAX = 4                 # Meldungen je Art ...
+AUTO_ALERT_WINDOW_SECONDS = 1800   # ... in 30 Minuten
+SENTRY_MIN_KNOWN_SECONDS = 600     # Sentry: Node muss dem Bot so lange bekannt sein
+NODE_NAME_MAX_BYTES = 40
+_auto_alert_times = {}
+_auto_alert_lock = threading.Lock()
+_NAME_CTRL_RE = re.compile('[\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]')
+
+
+def auto_alert_allowed(kind, now=None) -> bool:
+    """True und Zähler erhöht, solange in den letzten 30 min weniger als 4 Meldungen dieser Art liefen."""
+    now = time.time() if now is None else now
+    with _auto_alert_lock:
+        times = [t for t in _auto_alert_times.get(kind, []) if now - t < AUTO_ALERT_WINDOW_SECONDS]
+        allowed = len(times) < AUTO_ALERT_MAX
+        if allowed:
+            times.append(now)
+        _auto_alert_times[kind] = times
+        return allowed
+
+
+def clean_node_name(name, max_bytes=NODE_NAME_MAX_BYTES) -> str:
+    """Node-Name für automatische Rundsendungen: ohne Steuerzeichen, eine Zeile, höchstens 40 Byte."""
+    text = ' '.join(_NAME_CTRL_RE.sub(' ', str(name or '')).split())
+    while _utf8_len(text) > max_bytes:
+        text = text[:-1]
+    return text.rstrip()
+
+
+def node_known_long_enough(node_id, now=None) -> bool:
+    """Sentry: nur Nodes, die die persistente NodeDB seit mindestens 10 Minuten kennt."""
+    now = time.time() if now is None else now
+    try:
+        _ndb._ensure_nodedb_loaded()
+        entry = _ndb.get_node(node_id)
+        if not entry:
+            _ndb.update_node(node_id)  # ab jetzt läuft die Frist
+            return False
+        first_seen = entry.get('firstSeen')
+        if first_seen is None:
+            return True  # Altbestand ohne Zeitstempel
+        return (now - float(first_seen)) >= SENTRY_MIN_KNOWN_SECONDS
+    except Exception as e:
+        logger.debug(f"System: node_known_long_enough({node_id}) failed: {e}")
+        return False
+
+
 def handleFavoriteNode(nodeInt=1, nodeID=0, aor=False):
     # Add or remove a favorite node for the given interface. aor: True to add, False to remove.
     interface = globals()[f'interface{nodeInt}']
@@ -3998,6 +4048,10 @@ def consumeMetadata(packet, rxNode=0, channel=-1):
                 # Throttle same-node alerts (30 min); do not return early — still update packetCount.
                 if not _hf_skip and current_time - last_alert_time < 1800:
                     _hf_skip = True
+                # Limit über alle Nodes: gefälschte Absender umgehen die Sperrzeit je Node
+                if not _hf_skip and not auto_alert_allowed("highfly", current_time):
+                    logger.debug(f"System: Highfly alert limit reached, skip NodeID:{nodeID}")
+                    _hf_skip = True
 
                 if not _hf_skip:
                     logger.info(
@@ -4006,7 +4060,7 @@ def consumeMetadata(packet, rxNode=0, channel=-1):
                     )
                     positionMetadata[nodeID]['lastHighFlyAlert'] = current_time
                     prefer_icao = positionMetadata[nodeID].get('lastHighFlyIcao24')
-                    short_n = get_name_from_number(nodeID, 'short', rxNode)
+                    short_n = clean_node_name(get_name_from_number(nodeID, 'short', rxNode))
                     hex_n = decimal_to_hex(nodeID)
 
                     # OpenSky lookup is a blocking HTTP call; run on a background thread.
@@ -4125,7 +4179,7 @@ def consumeMetadata(packet, rxNode=0, channel=-1):
                 if logMetaStats:
                     logger.info(f"System: Detection Sensor Data from Device: {rxNode} Channel: {channel} NodeID:{nodeID} Text:{detction_text}")
                 if detctionSensorAlert:
-                    send_message(f"🚨Detection Sensor from Device: {rxNode} Channel: {channel} NodeID:{get_name_from_number(nodeID,'long',rxNode)} Alert:{detction_text}", secure_channel, 0, secure_interface)
+                    send_message(f"🚨Detection Sensor from Device: {rxNode} Channel: {channel} NodeID:{clean_node_name(get_name_from_number(nodeID,'long',rxNode))} Alert:{detction_text}", secure_channel, 0, secure_interface)
         except Exception as e:
             logger.debug(f"System: DETECTION_SENSOR_APP decode error: Device: {rxNode} Channel: {channel} {e} packet {packet}")
 
@@ -4770,19 +4824,30 @@ async def handleSentinel(deviceID):
 
         if str(node_id) in sentryIgnoreList:
             continue
+        # Neue Nodes lösen erst aus, wenn der Bot sie seit 10 Minuten kennt
+        if not node_known_long_enough(node_id):
+            continue
+        # frei wählbare Namen: ohne Steuerzeichen, höchstens 40 Byte
+        _long_n = clean_node_name(get_name_from_number(node_id, 'long', deviceID))
+        _short_n = clean_node_name(get_name_from_number(node_id, 'short', deviceID))
         # Message conditions
         if distance >= sentry_radius and str(node_id) and str(node_id) in sentryWatchList:
             # Outside zone
-            detectedNearby = f"{get_name_from_number(node_id, 'long', deviceID)}, {get_name_from_number(node_id, 'short', deviceID)}, {node_id}, {decimal_to_hex(node_id)} at {distance}m (OUTSIDE ZONE)"
+            detectedNearby = f"{_long_n}, {_short_n}, {node_id}, {decimal_to_hex(node_id)} at {distance}m (OUTSIDE ZONE)"
         elif distance <= sentry_radius and str(node_id) not in sentryWatchList:
             # Inside the zone
-            detectedNearby = f"{get_name_from_number(node_id, 'long', deviceID)}, {get_name_from_number(node_id, 'short', deviceID)}, {node_id}, {decimal_to_hex(node_id)} at {distance}m (INSIDE ZONE)"
+            detectedNearby = f"{_long_n}, {_short_n}, {node_id}, {decimal_to_hex(node_id)} at {distance}m (INSIDE ZONE)"
 
     #logger.debug(f"handleSentinel: loop={handleSentinel_loop}/{sentry_holdoff}, detectedNearby={detectedNearby} closest_nodes={closest_nodes}")
     if detectedNearby:
         handleSentinel_loop += 1
         #logger.debug(f"handleSentinel: detectedNearby={detectedNearby}, loop={handleSentinel_loop}/{sentry_holdoff}")
         if handleSentinel_loop >= sentry_holdoff:
+            # Limit über alle Nodes (höchstens 4 Sentry-Meldungen je 30 min)
+            if not auto_alert_allowed("sentry"):
+                logger.debug(f"System: Sentry alert limit reached, skip: {detectedNearby}")
+                handleSentinel_loop = 0
+                return
             # Get resolution if available
             if positionMetadata and node_id in positionMetadata:
                 metadata = positionMetadata[node_id]
