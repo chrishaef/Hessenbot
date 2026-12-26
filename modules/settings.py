@@ -809,6 +809,8 @@ try:
     wantAckOnDm = config['messagingSettings'].getboolean('wantAckOnDm', True) # default True — first DM chunk only
     dm_delivery_fail_alert_threshold = config['messagingSettings'].getint('dmDeliveryFailAlertThreshold', 3)
     maxBuffer = config['messagingSettings'].getint('maxBuffer', 200) # default 200 bytes
+    maxReplyChunks = max(0, config['messagingSettings'].getint('maxReplyChunks', 6)) # Teile je Befehlsantwort, 0 = aus
+    maxReplyPacketsPerMin = max(0, config['messagingSettings'].getint('maxReplyPacketsPerMin', 40)) # Antwortpakete/min gesamt, 0 = aus
     enableHopLogs = config['messagingSettings'].getboolean('enableHopLogs', False) # default False
     mqtt_hop_fallbacks = config['messagingSettings'].getboolean('mqttHopFallbacks', True) # tunneled RX only
     # Admin LoRa packetrate: poll own-node LocalStats over the API (no LoRa); 0 = off

@@ -48,7 +48,7 @@ def auto_response(message, snr, rssi, hop, pkiStatus, message_from_id, channel_n
     "bbshelp": bbs_help,
     "bbsinfo": lambda: get_bbs_stats(),
     "bbslink": lambda: bbs_sync_posts(message, message_from_id, deviceID),
-    "bbslist": bbs_list_messages,
+    "bbslist": lambda: bbs_list_messages(message),
     "bbspost": lambda: handle_bbspost(message, message_from_id, deviceID),
     "bbsread": lambda: handle_bbsread(message),
     "approvecl": lambda: handle_checklist(message, message_from_id, deviceID),
@@ -1929,6 +1929,12 @@ def onReceive(packet, interface):
                 is_dm=_is_dm_to_us,
                 pki=packet_is_pki_encrypted(packet),
                 device_id=rxNode,
+                # DMs und Kanalbefehle beantwortet der Bot: Sendebudget und Teilegrenze gelten
+                reply=bool(
+                    _is_dm_to_us
+                    or message_string.strip().lower() == "test"
+                    or messageTrap(message_string, require_bang=True)
+                ),
             )
 
             # If the packet is a DM (Direct Message) respond to it, otherwise validate its a message for us on the channel

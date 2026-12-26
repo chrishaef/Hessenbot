@@ -41,6 +41,9 @@ _TRACE_WATCHDOG_INTERVAL_S = 15.0
 # Join after hard-timeout unblock. Must cover the library wait so two traces never overlap.
 _TRACE_RADIO_DRAIN_S = _TRACE_LIB_WAIT_MAX_S
 
+# Höchstens so viele wartende Trace-Aufträge aus dem Mesh (je Anfragendem ohnehin nur einer)
+TRACE_QUEUE_MAX_WAITING = 10
+_DM_TRACE_QUEUE_FULL = "⏳ Trace-Warteschlange ist voll — bitte später erneut versuchen."
 _DM_TRACE_STILL_RUNNING = (
     "⏳ Dein Trace läuft noch — bitte auf die Antwort warten."
 )
@@ -1382,6 +1385,17 @@ def start_traceroute_to_requester(
     dest_label = _node_label(dest_id, node_int)
     now = time.monotonic()
     src = "acp" if str(source).lower() == "acp" else "mesh"
+    # Vor dem Anlegen prüfen: abgelehnte Anfragen (Duplikat, volle Warteschlange) bekommen
+    # keine DB-Zeile. Sonst füllen gefälschte Absender Tabelle und Warteschlange.
+    with _STATE_LOCK:
+        if requester_id in _PENDING_REQUESTERS:
+            dup_dm, _dup_note = _duplicate_trace_dm_unlocked(requester_id)
+            return dup_dm
+        if src == "mesh" and _QUEUE_DEPTH >= TRACE_QUEUE_MAX_WAITING:
+            logger.warning(
+                f"Trace: queue full ({_QUEUE_DEPTH} waiting) — request from {requester_id} refused"
+            )
+            return _DM_TRACE_QUEUE_FULL
     job = _TraceJob(
         dest_id=dest_id,
         requester_id=requester_id,

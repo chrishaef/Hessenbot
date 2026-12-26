@@ -1268,12 +1268,29 @@ def get_public_location_from_db(location_name):
         logger.error(f"Location: Failed to retrieve public location: {e}")
         return None
 
-def list_locations_from_db(userID=None):
+MAP_LIST_PAGE_SIZE = 10
+
+
+def parse_map_list_page(command):
+    """„list“ oder „list 2“ → Seitenzahl; sonst None (kein list-Befehl)."""
+    words = str(command or "").strip().lower().split()
+    if not words or words[0] != "list" or len(words) > 2:
+        return None
+    if len(words) == 2:
+        if not words[1].isdigit():
+            return None
+        return max(1, int(words[1]))
+    return 1
+
+
+def list_locations_from_db(userID=None, page=1):
     """List saved locations
     
     Shows:
         - User's private locations
         - All public locations
+
+    Seitenweise (10 je Seite), damit eine Anfrage nicht beliebig viele Pakete auslöst.
     """
     try:
         conn = sqlite3.connect(my_settings.locations_db)
@@ -1299,8 +1316,10 @@ def list_locations_from_db(userID=None):
             return "Keine gespeicherten Orte"
         
         locations_list = f"Saved Locations ({len(results)} total):\n"
-        # Return ALL results, not limited
-        for result in results:
+        pages = max(1, -(-len(results) // MAP_LIST_PAGE_SIZE))
+        page = min(max(1, int(page or 1)), pages)
+        start = (page - 1) * MAP_LIST_PAGE_SIZE
+        for result in results[start:start + MAP_LIST_PAGE_SIZE]:
             is_public = bool(result[5])
             visibility = "🌐Public" if is_public else "🔒Private"
             locations_list += f"  • {result[0]} ({result[1]:.5f}, {result[2]:.5f})"
@@ -1310,6 +1329,10 @@ def list_locations_from_db(userID=None):
             if result[4]:  # description
                 locations_list += f" - {result[4]}"
             locations_list += "\n"
+        if pages > 1:
+            locations_list += f"Seite {page}/{pages}"
+            if page < pages:
+                locations_list += f" · weiter: map list {page + 1}"
         return locations_list.strip()
     except Exception as e:
         logger.error(f"Location: Failed to list locations: {e}")
@@ -1487,7 +1510,7 @@ def mapHandler(userID, deviceID, channel_number, message, snr, rssi, hop):
         )
 
     cmd_l = command.lower().strip()
-    needs_gps = not (cmd_l == "list" or cmd_l.startswith("delete "))
+    needs_gps = not (parse_map_list_page(cmd_l) is not None or cmd_l.startswith("delete "))
 
     def _run_with_loc(lat, lon, location):
         return _map_handler_body(
@@ -1569,8 +1592,9 @@ def _map_handler_body(userID, deviceID, channel_number, command, snr, rssi, hop,
             return f"🚫{msg}"
     
     # Handle "list" command
-    if command.strip().lower() == "list":
-        return list_locations_from_db(str(userID))
+    list_page = parse_map_list_page(command)
+    if list_page is not None:
+        return list_locations_from_db(str(userID), page=list_page)
     
     # Handle "delete" command
     if command.lower().startswith("delete "):

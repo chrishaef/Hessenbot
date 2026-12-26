@@ -295,6 +295,8 @@ LABELS: Dict[LabelKey, str] = {
     ("messagingSettings", "autoBanThreshold"): "Verstöße bis zur Sperre",
     ("messagingSettings", "apiThrottleValue"): "Abrufe je Node bis zur Drosselung",
     ("messagingSettings", "autoBanTimeframe"): "Zeitfenster für Verstöße (s)",
+    ("messagingSettings", "maxReplyChunks"): "Teile je Antwort höchstens",
+    ("messagingSettings", "maxReplyPacketsPerMin"): "Antwortpakete je Minute höchstens",
     # ── Datenspeicher ──
     ("dataPersistence", "enabled"): "Daten regelmäßig sichern",
     ("dataPersistence", "interval"): "Abstand der Sicherung (s)",

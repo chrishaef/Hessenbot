@@ -2072,6 +2072,87 @@ def _extract_mesh_packet_id(packet):
         return None
 
 
+# --- Sendebudget für Antworten auf Funkeingaben ------------------------------------
+# Gilt nur, solange der Empfangspfad eine Nachricht bearbeitet, die der Bot beantwortet
+# (set_rx_context(..., reply=True)). Rundsendungen aus Scheduler, Watchdog und
+# Warnspeicher laufen in anderen Threads bzw. mit bypassChuncking und bleiben unberührt.
+REPLY_CUT_SUFFIX = "… gekürzt"
+_reply_tx_times = []          # Zeitstempel der Antwortpakete der letzten 60 s
+_reply_budget_lock = threading.Lock()
+_reply_budget_last_log = 0.0
+
+
+def _reply_setting(name, default) -> int:
+    import modules.settings as st
+
+    try:
+        return max(0, int(getattr(st, name, default)))
+    except (TypeError, ValueError):
+        return default
+
+
+def cap_reply_chunks(chunks):
+    """Antwort auf [messagingSettings] maxReplyChunks Teile kürzen (0 = aus); letzter Teil endet mit „… gekürzt“."""
+    cap = _reply_setting("maxReplyChunks", 6)
+    if cap <= 0 or len(chunks) <= cap:
+        return chunks
+    kept = list(chunks[:cap])
+    last = str(kept[-1]).rstrip()
+    max_bytes = chunk_byte_limit()
+    while last and (
+        len(last) + 1 + len(REPLY_CUT_SUFFIX) > MESSAGE_CHUNK_SIZE
+        or _utf8_len(last) + 1 + _utf8_len(REPLY_CUT_SUFFIX) > max_bytes
+    ):
+        last = last[:-1]
+    kept[-1] = (last.rstrip() + " " + REPLY_CUT_SUFFIX).strip()
+    logger.info(f"System: Antwort von {len(chunks)} auf {cap} Teile gekürzt (maxReplyChunks)")
+    return kept
+
+
+def reply_budget_exhausted(now=None) -> bool:
+    """True: in den letzten 60 s gingen schon maxReplyPacketsPerMin Antwortpakete raus (0 = aus)."""
+    limit = _reply_setting("maxReplyPacketsPerMin", 40)
+    if limit <= 0:
+        return False
+    now = time.time() if now is None else now
+    with _reply_budget_lock:
+        _reply_tx_times[:] = [t for t in _reply_tx_times if now - t < 60.0]
+        return len(_reply_tx_times) >= limit
+
+
+def _reply_budget_note(now=None) -> None:
+    with _reply_budget_lock:
+        _reply_tx_times.append(time.time() if now is None else now)
+
+
+def reset_reply_budget() -> None:
+    global _reply_budget_last_log
+    with _reply_budget_lock:
+        _reply_tx_times.clear()
+    _reply_budget_last_log = 0.0
+
+
+def _log_reply_budget_exhausted() -> None:
+    """Höchstens eine Logzeile je Minute, solange das Budget erschöpft ist."""
+    global _reply_budget_last_log
+    now = time.time()
+    if now - _reply_budget_last_log >= 60.0:
+        _reply_budget_last_log = now
+        logger.warning(
+            "System: Antwortbudget erschöpft (maxReplyPacketsPerMin="
+            f"{_reply_setting('maxReplyPacketsPerMin', 40)}) – Befehle bleiben vorerst unbeantwortet"
+        )
+
+
+def _is_budgeted_reply(bypassChuncking=False) -> bool:
+    """True: dieser Sendevorgang ist eine Antwort auf Funkeingaben und zählt gegen Budget und Teilegrenze."""
+    if bypassChuncking:
+        return False
+    if not get_rx_context().get("reply"):
+        return False
+    return not is_authenticated_admin()
+
+
 def _is_per_message_send_error(exc) -> bool:
     """True: der Fehler liegt an dieser Nachricht (nichts gesendet), nicht an der Verbindung."""
     if isinstance(exc, (ValueError, TypeError, UnicodeError)):
@@ -2093,6 +2174,12 @@ def send_message(
     interface = globals()[f'interface{nodeInt}']
     # Check if the message is empty
     if message == "" or message is None or len(message) == 0:
+        return False
+
+    # Antworten auf Funkeingaben: globales Paketbudget je Minute (Admins per PKI-DM ausgenommen)
+    budgeted_reply = _is_budgeted_reply(bypassChuncking)
+    if budgeted_reply and reply_budget_exhausted():
+        _log_reply_budget_exhausted()
         return False
 
     try:
@@ -2158,6 +2245,8 @@ def send_message(
             message_list = [message]
 
         if isinstance(message_list, list):
+            if get_rx_context().get("reply") and not bypassChuncking:
+                message_list = cap_reply_chunks(message_list)
             num_chunks = len(message_list)
             for idx, m in enumerate(message_list):
                 chunk_of = f"{idx + 1}/{num_chunks}"
@@ -2183,6 +2272,8 @@ def send_message(
                 chunk_ok, sent = _send_chunk_or_drop(m, send_kwargs)
                 if not chunk_ok:
                     continue
+                if budgeted_reply:
+                    _reply_budget_note()
                 try:
                     from modules.link_status import record_outbound
 
@@ -2225,6 +2316,8 @@ def send_message(
             chunk_ok, sent = _send_chunk_or_drop(message, send_kwargs)
             if not chunk_ok:
                 return False
+            if budgeted_reply:
+                _reply_budget_note()
             try:
                 from modules.link_status import record_outbound
 
@@ -2571,6 +2664,10 @@ def is_cmd_rate_limited(node_id) -> bool:
 
 
 def check_command_throttle(node_id, command_token=None):
+    # Globales Antwortbudget erschöpft: Befehl still übergehen (kein Handler, keine Antwort)
+    if not is_authenticated_admin(node_id) and reply_budget_exhausted():
+        _log_reply_budget_exhausted()
+        return ""
     return _check_command_throttle(
         node_id, command_token=command_token, is_admin=is_authenticated_admin
     )
@@ -2699,13 +2796,18 @@ def packet_is_pki_encrypted(packet) -> bool:
     return isinstance(packet, dict) and packet.get('pkiEncrypted') is True
 
 
-def set_rx_context(node_id=0, is_dm=False, pki=False, device_id=1) -> None:
-    """Vom Empfangspfad je Textnachricht gesetzt (gilt für den laufenden Thread)."""
+def set_rx_context(node_id=0, is_dm=False, pki=False, device_id=1, reply=False) -> None:
+    """Vom Empfangspfad je Textnachricht gesetzt (gilt für den laufenden Thread).
+
+    ``reply``: der Bot beantwortet diese Nachricht (DM oder Kanalbefehl); was er dabei
+    sendet, zählt gegen maxReplyChunks und maxReplyPacketsPerMin.
+    """
     _rx_ctx.data = {
         "node_id": node_id,
         "is_dm": bool(is_dm),
         "pki": pki is True,
         "device_id": device_id,
+        "reply": bool(reply),
     }
 
 

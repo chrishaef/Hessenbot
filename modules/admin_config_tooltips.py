@@ -270,6 +270,8 @@ BEHAVIOR: Dict[TooltipKey, str] = {
     ("messagingSettings", "cmdRateLimitNotifyOnce"): "True: Nur eine Hinweis-DM pro Fenster, danach still (kein weiteres Mesh-Paket).",
     ("messagingSettings", "cmdExpensiveCooldownSec"): "Mindestabstand in Sekunden für teure Befehle (!wx, !warning, …); 0 = aus.",
     ("messagingSettings", "cmdExpensiveCommands"): "Kommagetrennte Befehlswörter ohne ! für Extra-Cooldown.",
+    ("messagingSettings", "maxReplyChunks"): "Höchstzahl der Teile (Funkpakete) je Befehlsantwort. Längere Antworten werden gekürzt und enden mit „… gekürzt“. Rundsendungen und Warnungen sind nicht betroffen. 0 = aus (Default 6).",
+    ("messagingSettings", "maxReplyPacketsPerMin"): "Gesamtbudget für Antworten auf Befehle und DMs: so viele Funkpakete je Minute über alle Nodes. Ist es erschöpft, bleibt der Bot für Befehle still (eine Logzeile je Minute). Warnungen, Rundsendungen und per PKI-DM angemeldete Admins sind ausgenommen. 0 = aus (Default 40).",
     # ── dataPersistence ──
     ("dataPersistence", "enabled"): "True: BBS/Umfragen/Leaderboard werden periodisch auf Disk gesichert.",
     ("dataPersistence", "interval"): "Sekunden zwischen automatischen Speicher-Läufen.",

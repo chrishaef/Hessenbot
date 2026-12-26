@@ -691,14 +691,36 @@ def bbs_purge_retained_dms(now: Optional[float] = None) -> int:
         return removed
 
 
-def bbs_list_messages():
+BBS_LIST_PAGE_SIZE = 10
+
+
+def parse_list_page(message, keyword) -> int:
+    """Seitenzahl aus „<keyword> 2“ lesen; ohne Zahl Seite 1."""
+    words = str(message or "").lower().replace("!", " ").split()
+    if keyword in words:
+        rest = words[words.index(keyword) + 1:]
+        if rest and rest[0].lstrip("#").isdigit():
+            return max(1, int(rest[0].lstrip("#")))
+    return 1
+
+
+def bbs_list_messages(message=""):
     #print (f"System: raw bbs_messages: {bbs_messages}")
     # return a string with new line for each message subject in the list bbs_messages
+    # Seitenweise (10 je Seite): eine kurze Anfrage darf nicht beliebig viele Pakete auslösen
+    pages = max(1, -(-len(bbs_messages) // BBS_LIST_PAGE_SIZE))
+    page = min(parse_list_page(message, "bbslist"), pages)
+    start = (page - 1) * BBS_LIST_PAGE_SIZE
     message_list = ""
-    for message in bbs_messages:
+    for message in bbs_messages[start:start + BBS_LIST_PAGE_SIZE]:
         # message[0] is the messageID, message[1] is the subject
         message_list += "[#" + str(message[0]) + "] " + message[1] + "\n"
 
+    if pages > 1:
+        message_list += f"Seite {page}/{pages}"
+        if page < pages:
+            message_list += f" · weiter: bbslist {page + 1}"
+        return message_list
     # last newline removed
     message_list = message_list[:-1]
     return message_list
