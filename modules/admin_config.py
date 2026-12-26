@@ -143,6 +143,7 @@ SELECT_CHOICES: Dict[Tuple[str, str], Tuple[str, ...]] = {
     ("interface", "type"): ("serial", "tcp", "ble"),
     ("interface2", "type"): ("serial", "tcp", "ble"),
     ("lagebild", "access"): ("public", "users"),
+    ("webAdmin", "proxyMode"): ("cloudflare", "forwarded", "none"),
     ("lagebild", "viewCenter"): ("region", "bot"),
 }
 
@@ -180,6 +181,9 @@ CONFIG_ONLY_KEYS = frozenset(
         ("sentry", "cmdShellSentryAlerts"),
         ("sentry", "sentryAlertNear"),
         ("sentry", "sentryAlertAway"),
+        # Die Rückfrage vor x:-Befehlen: nicht aus dem Web abschaltbar.
+        ("fileMon", "twoFactor_enabled"),
+        ("fileMon", "twoFactor_timeout"),
     }
 )
 CONFIG_ONLY_HINT = "nur in config.ini änderbar"
