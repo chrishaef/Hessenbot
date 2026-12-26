@@ -79,6 +79,31 @@ class TimestampTests(HubCase):
             self.assertEqual(self.ingest(envelope)[0], 201)
         self.assertIsNone(timestamp_problem({"observed_at": None, "note_at": 5, "area": [{"x_at": None}]}))
 
+    def test_a_gateway_without_a_set_clock_is_accepted_and_waits_for_review(self):
+        """Uhr steht auf 1970 und ist als unsicher gemeldet: Die Warnung geht nicht verloren, sie wartet."""
+        self.hub.config.mode = "automatic"
+        unsynced = env(text=TEXT, time_quality="uncertain")
+        unsynced["observed_at"] = "1970-01-01T00:03:20Z"
+        self.assertEqual(self.ingest(unsynced)[0], 201)
+        self.hub.tick()
+        candidate = self.candidates()[0]
+        self.assertEqual(candidate["state"], "held")
+        self.assertIn("time_uncertain", self.reasons(candidate))
+        self.assertEqual(self.sent, [])
+        # Dieselbe Zeit, aber als verlässlich gemeldet: abgewiesen
+        claimed = env(text=TEXT, iid=6)
+        claimed["observed_at"] = "1970-01-01T00:03:20Z"
+        self.assertEqual(self.ingest(claimed)[1]["details"], ["observed_at: before the year 2000"])
+        # Vor 1970 und weit in der Zukunft bleibt es auch mit unsicherer Uhr bei der Abweisung
+        for value, expected in (("0001-01-01T00:00:00Z", "before the year 1970"),
+                                (FAR_FUTURE, "more than 24 hours in the future")):
+            bad = env(text=TEXT, time_quality="uncertain", iid=7)
+            bad["observed_at"] = value
+            self.assertEqual(self.ingest(bad)[1]["details"], [f"observed_at: {expected}"])
+        # Der Empfängerstatus eines solchen Gateways kommt an; sein Alter misst der Bot selbst
+        raw = json.dumps(status_report(observed_at="1970-01-01T00:03:20Z")).encode("utf-8")
+        self.assertEqual(self.hub.ingest.receiver_status(self.tokens["gw-a"], raw)[0], 200)
+
     def test_receiver_status_with_implausible_timestamps_is_rejected(self):
         token = self.tokens["gw-a"]
         for field in ("observed_at", "last_valid_fib_at", "last_asa_signal_at"):

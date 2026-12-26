@@ -37,20 +37,28 @@ FUTURE_VALIDITY = timedelta(days=3660)      # Beginn und Ende der Gültigkeit ei
 VALIDITY_FIELDS = ("onset_at", "expires_at")
 
 
-def timestamp_problem(value: Any, now: Optional[datetime] = None, path: str = "") -> Optional[str]:
+# Ein Gateway ohne gestellte Uhr (kein NTP, keine Echtzeituhr) zählt ab 1970. Meldet es
+# seine Zeit selbst als unsicher, wird die Warnung angenommen und wartet auf Freigabe,
+# statt verloren zu gehen.
+EARLIEST_YEAR_UNSYNCED = 1970
+
+
+def timestamp_problem(value: Any, now: Optional[datetime] = None, path: str = "",
+                      earliest_year: Optional[int] = None) -> Optional[str]:
     """Erste unsinnige Zeitangabe in einem Ereignis oder Status (Felder, die auf _at enden), sonst None.
 
     Das Schema prüft nur die Schreibweise. Ein Datum wie 9999-12-31 oder 2026-13-45 besteht
     sie, lässt sich aber nicht in Ortszeit umrechnen oder verfälscht jeden Altersvergleich.
     """
     now = now or now_utc()
+    earliest_year = EARLIEST_YEAR if earliest_year is None else earliest_year
     if isinstance(value, dict):
         for key, item in value.items():
             where = f"{path}.{key}" if path else str(key)
             if isinstance(item, (dict, list)):
-                problem = timestamp_problem(item, now, where)
+                problem = timestamp_problem(item, now, where, earliest_year)
             elif isinstance(item, str) and str(key).endswith("_at"):
-                problem = _one_timestamp(item, str(key), where, now)
+                problem = _one_timestamp(item, str(key), where, now, earliest_year)
             else:
                 problem = None
             if problem:
@@ -58,18 +66,19 @@ def timestamp_problem(value: Any, now: Optional[datetime] = None, path: str = ""
     elif isinstance(value, list):
         for index, item in enumerate(value):
             if isinstance(item, (dict, list)):
-                problem = timestamp_problem(item, now, f"{path}[{index}]")
+                problem = timestamp_problem(item, now, f"{path}[{index}]", earliest_year)
                 if problem:
                     return problem
     return None
 
 
-def _one_timestamp(text: str, key: str, where: str, now: datetime) -> Optional[str]:
+def _one_timestamp(text: str, key: str, where: str, now: datetime,
+                   earliest_year: int = EARLIEST_YEAR) -> Optional[str]:
     moment = parse_iso(text)
     if moment is None:
         return f"{where}: not a valid date and time"
-    if moment.year < EARLIEST_YEAR:
-        return f"{where}: before the year {EARLIEST_YEAR}"
+    if moment.year < earliest_year:
+        return f"{where}: before the year {earliest_year}"
     if key in VALIDITY_FIELDS:
         if moment - now > FUTURE_VALIDITY:
             return f"{where}: more than ten years in the future"

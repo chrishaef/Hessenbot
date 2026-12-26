@@ -51,6 +51,8 @@ Das Gateway baut die Verbindung auf, der Bot nimmt sie an. Die Pfade der API v1 
 
 Das Gateway sendet über unverschlüsseltes HTTP von sich aus nur an das eigene Gerät. An ein anderes Gerät verlangt es HTTPS oder den ausdrücklichen Schalter `bot.allow_insecure_http`. Ohne TLS läuft der Token im Klartext durch das Netz; das ist für einen gesicherten Tunnel (WireGuard) oder ein abgeschottetes Netz gedacht, nicht für das offene LAN.
 
+Über unverschlüsseltes HTTP nimmt das Portal Gateway-Anfragen nur vom eigenen Gerät und aus privaten Netzen an (192.168.x.x, 10.x.x.x, 172.16–31.x.x, Docker-Bridge, Tailscale). Eine Anfrage von einer öffentlichen Adresse ohne HTTPS bekommt 403, auch wenn sie über einen Reverse-Proxy oder Tunnel auf demselben Gerät hereinkommt. `[warnIngest] allowInsecureHttp = True` hebt das auf.
+
 `127.0.0.1` im Gateway-Container ist der Container selbst. Ein Portal, das auf dem Pi nur an `127.0.0.1` lauscht (`[webAdmin] host`), ist aus einem Container unter Linux nicht erreichbar; das ist der häufigste Fehler bei der Aufstellung auf einem Gerät.
 
 ### Eigener Listener (optional)
@@ -67,7 +69,7 @@ Zusätzlich zum Portal kann der Bot einen eigenen Listener nur für den Ingest �
 | Gateway ohne Container auf demselben Gerät | `port = 8443`, `host = 127.0.0.1` | `http://127.0.0.1:8443` |
 | Bot auf einem anderen Gerät | `port = 8443`, `host = <LAN-Adresse>`, `tlsCert` und `tlsKey` gesetzt | `https://<name-oder-ip>:8443`, dazu `bot.ca_file` |
 
-Ohne TLS startet der eigene Listener nur an `127.0.0.1`. An jeder anderen Adresse verlangt er ein Zertifikat oder den ausdrücklichen Schalter `allowInsecureHttp = True`. Scheitert sein Start (Adresse nicht vorhanden, Port belegt), läuft der Bot weiter; das ACP zeigt die Meldung.
+Ohne TLS startet der eigene Listener nur an `127.0.0.1`. An jeder anderen Adresse verlangt er ein Zertifikat oder den ausdrücklichen Schalter `allowInsecureHttp = True`. Scheitert sein Start (Adresse nicht vorhanden, Port belegt), läuft der Bot weiter; das ACP zeigt die Meldung. Der Listener nimmt höchstens 32 Verbindungen gleichzeitig an; eine Verbindung, die 10 Sekunden lang keinen TLS-Handshake oder 15 Sekunden lang keine Anfrage schickt, wird getrennt.
 
 **Zertifikat mit eigener CA** (einmalig, auf dem Bot-Rechner; `192.168.1.50` und `hessenbot.lan` durch die eigene Adresse ersetzen):
 
@@ -148,7 +150,7 @@ Die Stufe stammt aus dem Feld `level` der DWD-Warnliste. Steigt die Stufe einer 
 
 **Onlinequellen** fragt der Bot nur dann laufend ab, wenn mindestens eine davon in einem Kanal angehakt ist: alle `onlinePollMin` Minuten (Standard 10) die 26 Kreis-Übersichten der NINA-Schnittstelle, bei angehaktem DWD zusätzlich dessen Warnliste. Läuft daneben noch die bisherige Sammel-Aussendung (`[location] deAlertAutoBroadcast`), gehen Onlinewarnungen doppelt raus; das ACP weist darauf hin. Für die Steuerung je Kanal die Sammel-Aussendung ausschalten.
 
-**Sperre (Kill-Switch):** „Aussendung sofort sperren“ im ACP hält alle Aussendungen an, auch bereits freigegebene. Empfang, Speicher und Abfragen laufen weiter. Eine Freigabe, die länger als `maxAgeMin` in der Schlange lag, verfällt und muss neu erteilt werden.
+**Sperre (Kill-Switch):** „Aussendung sofort sperren“ im ACP hält alle Aussendungen an, auch bereits freigegebene; sie gilt bis unmittelbar vor der Übergabe an das Funkgerät. Empfang, Speicher und Abfragen laufen weiter. Eine Freigabe, die länger als `maxAgeMin` in der Schlange lag, verfällt und muss neu erteilt werden.
 
 **Automatisch gesendet** wird nur, wenn alles zutrifft:
 
@@ -157,8 +159,10 @@ Die Stufe stammt aus dem Feld `level` der DWD-Warnliste. Steigt die Stufe einer 
 - der Text ist als vollständig gemeldet und passt ungekürzt ins Budget
 - die Zeit des Gateways ist verlässlich und das Ereignis nicht älter als `maxAgeMin`
 - es gibt keine offene mögliche Dublette (bei `duplicatePolicy = hold`) und keine bestätigte Dublette, die über eine Onlinequelle schon gesendet wurde
+- eine Entwarnung stammt aus derselben Quelle wie die Warnung, die sie aufhebt (MoWaS hebt MoWaS auf, dasselbe Gateway seine eigene Meldung); eine Entwarnung aus anderer Quelle wartet immer auf Freigabe
+- das Gateway hat sein Stundenkontingent nicht erreicht (`gatewayAutoPerHour`, Standard 10 automatisch freigegebene Meldungen je Gateway und Stunde, je Kanal gezählt; was darüber liegt, wartet auf Freigabe)
 - die Quelle ist in dem Kanal angehakt, und für den Kanal ist „ohne Freigabe senden“ gesetzt
-- dieselbe Warnung ging in dem Kanal nicht schon über eine andere Quelle raus
+- dieselbe Warnung (gleiche Fakten oder ähnlicher Text) ging in dem Kanal nicht schon über eine Onlinequelle raus. Umgekehrt gilt das nicht: Eine Meldung aus DAB+ hält die amtliche Onlinewarnung nie zurück
 - die Warnung wurde vor höchstens `maxAgeMin` herausgegeben (beim Einschalten einer Onlinequelle werden die seit Stunden laufenden Warnungen also nicht nachträglich gesendet)
 
 Schalter lockern zwei dieser Punkte: `autoPartial` (gekürzte Meldung als „Teilinfo“) und `autoEnsembleScope` (Alarm für das ganze Sendegebiet ohne Gebietsangabe).
@@ -167,7 +171,7 @@ Schalter lockern zwei dieser Punkte: `autoPartial` (gekürzte Meldung als „Tei
 
 **Nie sendefähig**, auch nicht von Hand: Replay- und Simulationsdaten. Testwarnungen des Senders gehen nur in Kanäle mit dem Haken „DAB+ Testwarnungen“; ohne einen solchen Kanal gar nicht. Sie tragen immer die Kennzeichnung `TEST`.
 
-**Mehrere Bots:** In einem Funkgebiet darf nur eine Instanz `dispatcher = True` haben. Jede andere nimmt an, speichert und beantwortet Abfragen, sendet aber nie. Die Übernahme bei einem Ausfall ist eine Entscheidung des Betreibers: `dispatcher` an der Ersatzinstanz einschalten. Im Cluster-Betrieb (Branch `clusterbot`) sendet zusätzlich nur die handelnde Instanz. Empfangen zwei Gateways dieselbe Aussendung, entsteht daraus ein Vorfall und eine Funknachricht.
+**Mehrere Bots:** In einem Funkgebiet darf nur eine Instanz `dispatcher = True` haben. Jede andere nimmt an, speichert und beantwortet Abfragen, sendet aber nie. Die Übernahme bei einem Ausfall ist eine Entscheidung des Betreibers: `dispatcher` an der Ersatzinstanz einschalten. Im Cluster-Betrieb (Branch `clusterbot`) sendet zusätzlich nur die handelnde Instanz. Empfangen zwei Gateways dieselbe Aussendung, entsteht daraus ein Vorfall und eine Funknachricht. Eine Entwarnung in einem solchen Vorfall wartet auf Freigabe, weil er Meldungen eines zweiten Gateways enthält.
 
 **Reihenfolge und Grenzen der Funklast.** Warten mehrere freigegebene Meldungen, gehen sie in dieser Reihenfolge raus:
 
@@ -198,7 +202,7 @@ Was über einer Grenze liegt, bleibt freigegeben in der Schlange und ist im ACP 
 | ganzes Sendegebiet | ohne Gebietsangabe signalisiert | Funknachricht wartet auf Freigabe |
 | unbekannt | keine oder unvollständige Gebietsangabe | Funknachricht wartet auf Freigabe |
 
-Aus einem fehlenden Gebiet wird nie „ganz Hessen“ und aus einem unvollständigen nie „nicht betroffen“. Die Gebietsangabe in der Funknachricht nennt bei DAB+ die größten Orte in den signalisierten Zellen („Raum Frankfurt am Main/Offenbach“); die Zellen sind keine Verwaltungsgrenzen.
+Ein Gebiet mit mehr als 5000 Punkten aus einem Gateway wird nicht ausgewertet: Es gilt als unbekannt, und die Funknachricht wartet auf Freigabe. Aus einem fehlenden Gebiet wird nie „ganz Hessen“ und aus einem unvollständigen nie „nicht betroffen“. Die Gebietsangabe in der Funknachricht nennt bei DAB+ die größten Orte in den signalisierten Zellen („Raum Frankfurt am Main/Offenbach“); die Zellen sind keine Verwaltungsgrenzen.
 
 **Kreise.** Die Grenzen der 21 Landkreise und 6 kreisfreien Städte in Hessen sind hinterlegt (amtliche Daten des BKG, vereinfacht auf rund 100 m). Sie dienen dreierlei:
 
@@ -225,7 +229,7 @@ Der Incident Identifier allein führt nie zusammen: Er hat 16 Werte und wird wie
 - Gelang die Abfrage nicht für alle Kreise, wird aus dem Fehlen einer Warnung nichts gefolgert.
 - Der DWD vergibt je Kreis eine eigene Kennung und verschiebt Warngebiete laufend. Der Bot fasst gleichlautende Wetterwarnungen zu einer Warnlage zusammen und sendet je Warnlage eine Meldung; wandert das Gebiet, wird das gespeichert, aber nicht erneut gesendet. War eine Überschrift länger als eine Stunde nirgends in Hessen gelistet und taucht dann wieder auf, ist das eine neue Warnlage mit eigener Kennung und eigener Meldung.
 
-**Dubletten.** Ähnliche Warnungen anderer Vorfälle, gleich aus welcher Quelle, werden bei ähnlichem Text und überlappendem Gebiet als mögliche Dublette vorgemerkt und im ACP gezeigt, aber nie automatisch zusammengeführt. Solange eine solche Zuordnung offen ist, wartet die Aussendung auf Prüfung (`duplicatePolicy = hold`). Sicher dieselbe Warnung ist es nur bei gleicher CAP-Kennung: Dann gehören DAB+- und Onlinewarnung zu einem Vorfall, und was in einem Kanal über die eine Quelle schon raus ist, geht über die andere dort nicht noch einmal von selbst raus. Alle Originale bleiben erhalten.
+**Dubletten.** Ähnliche Warnungen anderer Vorfälle, gleich aus welcher Quelle, werden bei ähnlichem Text und überlappendem Gebiet als mögliche Dublette vorgemerkt und im ACP gezeigt, aber nie automatisch zusammengeführt. Solange eine solche Zuordnung offen ist, wartet die Aussendung auf Prüfung (`duplicatePolicy = hold`). Nennt ein Gateway die CAP-Kennung einer Onlinewarnung, gehören beide nur dann zu einem Vorfall, wenn auch der Text ähnlich ist und die Gebiete sich überlappen; die Kennung allein ist eine Behauptung des Gateways und wird sonst nur als mögliche Zuordnung vermerkt. Passt eine spätere Fassung nicht mehr, wird die Meldung wieder abgetrennt. Was in einem Kanal über eine Onlinequelle schon raus ist, geht aus DAB+ dort nicht noch einmal von selbst raus. Alle Originale bleiben erhalten.
 
 **Was eine neue Funknachricht auslöst.** Maßgeblich sind die amtlichen Fakten: Art, Teststatus, Text und Gebiet. Bleiben sie gleich (Sustain, Ende der Aussendung, Wiederholung, zweites Gateway, weiterer Kurztext), wird nichts erneut gesendet. Ändern sie sich nach einer Aussendung, entsteht eine als `UPDATE` gekennzeichnete Meldung.
 
@@ -237,7 +241,7 @@ Der Incident Identifier allein führt nie zusammen: Er hat 16 Werte und wird wie
 DAB/ASA W7F2: Raum Frankfurt am Main/Offenbach: Großbrand in Frankfurt-Höchst. Fenster und Türen geschlossen halten.
 ```
 
-`W7F2` ist eine Kennung des Bots, keine amtliche. Kennzeichnungen stehen vor dem Gebiet: `TEST`, `TESTSTATUS UNKLAR`, `UPDATE`, `ENTWARNUNG`. Der amtliche Text wird nicht verändert; nur Leerraum wird zusammengezogen. Passt er nicht, entfallen ganze Sätze vom Ende her, die Nachricht heißt dann „Teilinfo“ und verweist auf den Volltext (`Volltext: !warning W7F2`). Passt nicht einmal ein Satz, gibt es keine Funknachricht.
+`W7F2` ist eine Kennung des Bots, keine amtliche. Kennzeichnungen stehen vor dem Gebiet: `TEST`, `TESTSTATUS UNKLAR`, `UPDATE`, `ENTWARNUNG`. Der amtliche Text wird nicht verändert; nur Leerraum wird zusammengezogen, und Steuerzeichen sowie unsichtbare Zeichen (Breite null, Schreibrichtung) entfallen. Sind die vierstelligen Kennungen aufgebraucht, vergibt der Bot sechs- und dann achtstellige. Passt er nicht, entfallen ganze Sätze vom Ende her, die Nachricht heißt dann „Teilinfo“ und verweist auf den Volltext (`Volltext: !warning W7F2`). Passt nicht einmal ein Satz, gibt es keine Funknachricht.
 
 **AUX-Kurztexte.** Ein Kurztext des optionalen Processors wird nur berücksichtigt, wenn Revision und Hash zum gespeicherten Original passen, der Status `candidate` ist, nichts als unvollständig oder als kritische Auslassung gemeldet ist und die Nachricht mit den Zusätzen des Bots ins Budget passt. Automatisch verwendet wird er nur, wenn sein Verfahren in `allowedAuxMethods` steht (`methode` oder `methode@regelversion`). Sonst erscheint er zum Vergleich im ACP und kann von Hand freigegeben werden. Ein Kurztext ändert nie Art, Teststatus oder Gebiet. Trifft er vor seinem Original ein, wartet er zehn Minuten und wird danach verworfen.
 
@@ -248,7 +252,7 @@ DAB/ASA W7F2: Raum Frankfurt am Main/Offenbach: Großbrand in Frankfurt-Höchst.
 | `!warning` | Warnungen für den Standort: wie bisher NINA/Katwarn/DWD, dazu lokal empfangene DAB+-Warnungen und der Stand des Empfangs |
 | `!warning Friedberg` | dasselbe für einen Ort (auch Koordinaten oder Locator) |
 | `!warning Wetteraukreis` | Warnungen für einen ganzen Kreis: NINA/DWD für den Kreis und DAB+-Warnungen, deren Gebiet ihn berührt |
-| `!warning W7F2` | Kurzfassung der Warnung mit dieser Kennung |
+| `!warning W7F2` | Kurzfassung der Warnung mit dieser Kennung: ganze Sätze bis etwa 300 Byte, danach der Verweis auf `!warning details W7F2`. Replay- und Simulationsdaten werden über Funk nicht beantwortet |
 | `!warning details W7F2` | Originaltext seitenweise, nur per DM; weiter mit `!warning details W7F2 2` |
 | `!warning status` | Zustand der Quellen: DAB+-Empfang, letzter Funktionstest, Onlinequellen, Zahl lokaler Warnungen, Modus, Sperre |
 
@@ -315,10 +319,10 @@ Der Funktionstest allein erzeugt rund 290 Meldungen am Tag. Weil er sich ohne En
 
 ## 9. Sicherheit
 
-- Der Ingest ist nicht für das Internet gedacht. Über das Webportal ist er so weit erreichbar wie das Portal selbst; ist das Portal aus dem Internet erreichbar, `[warnIngest] portal = False` setzen und den eigenen Listener nutzen. Ohne gültigen Token antworten die Pfade nur mit 401.
-- Jedes Gateway hat einen eigenen Token, gebunden an seine `gateway_id`; ein Token kann nur Warnungen und Status des eigenen Gateways liefern. Mit dem ACP-Login und dem Token der Service-API hat er nichts zu tun: Ein Gateway-Token öffnet weder das ACP noch `/api/v1/dm`, und umgekehrt. Tokens stehen in keinem Log, keiner Oberfläche und keinem Export.
+- Der Ingest ist nicht für das Internet gedacht. Über das Webportal nimmt er unverschlüsselte Anfragen nur vom eigenen Gerät und aus privaten Netzen an; ist das Portal aus dem Internet erreichbar, zusätzlich `[warnIngest] portal = False` setzen und den eigenen Listener nutzen. Ohne gültigen Token antworten die Pfade nur mit 401; der Token wird geprüft, bevor der Inhalt gelesen wird.
+- Jedes Gateway hat einen eigenen Token, gebunden an seine `gateway_id`; ein Token kann nur Warnungen und Status des eigenen Gateways liefern. Das gilt auch inhaltlich: Ein Gateway kann die Warnung einer anderen Quelle weder verdrängen noch entwarnen. Seine automatischen Aussendungen (`gatewayAutoPerHour`) und sein Speicherverbrauch (`maxBytesPerDay`, Standard 50 MB je Tag, darüber 429) sind begrenzt. Wird ein Gateway im ACP gesperrt oder gelöscht, werden seine noch nicht verarbeiteten Ereignisse verworfen und seine freigegebenen Meldungen angehalten. Mit dem ACP-Login und dem Token der Service-API hat er nichts zu tun: Ein Gateway-Token öffnet weder das ACP noch `/api/v1/dm`, und umgekehrt. Tokens stehen in keinem Log, keiner Oberfläche und keinem Export.
 - Der Token belegt, welches Gateway gesendet hat. Er belegt nicht, dass der Rundfunkinhalt echt ist; Empfangsqualität und Prüfsummen tun das auch nicht.
-- Eingaben gelten als nicht vertrauenswürdig: strenges Schema, Größenlimit (`maxRequestBytes`), Rate-Limit (`rateLimitPerMin`, für Anfragen ohne gültigen Token 60 je Minute und Adresse), maskierte Ausgabe im ACP, parametrisierte Datenbankabfragen. Verweise in einem Ereignis werden nie abgerufen.
+- Eingaben gelten als nicht vertrauenswürdig: strenges Schema, Zeitangaben vor dem Jahr 2000 oder mehr als 24 Stunden in der Zukunft sowie `NaN` werden abgewiesen (ein Gateway, das seine Uhr als unsicher meldet, darf ab 1970 liefern; seine Warnung wartet dann auf Freigabe), Größenlimit (`maxRequestBytes`), Rate-Limit (`rateLimitPerMin`, für Anfragen ohne gültigen Token 60 je Minute und Adresse), maskierte Ausgabe im ACP, parametrisierte Datenbankabfragen. Verweise in einem Ereignis werden nie abgerufen.
 - Gleiche `event_id` mit anderem Inhalt und gleiche Revision unter anderer `event_id` werden abgelehnt (409) und im Konfliktprotokoll festgehalten; überschrieben wird nichts.
 - Vor einem öffentlichen Betrieb mit automatischer Aussendung ist mit den zuständigen Warnstellen und dem Betreiber des Mesh abzustimmen, welche verkürzte Weitergabe zulässig ist. Der Bot ist kein amtlicher Warnmultiplikator.
 
@@ -360,7 +364,7 @@ Neue Abhängigkeit: `jsonschema` (dieselbe Bibliothek, mit der das Gateway den V
 
 ## 11. Stand der Prüfung
 
-Automatische Tests: `modules/test_warnhub.py` und `modules/test_warnhub_web.py` (171 Tests), dazu die bestehende Testauswahl der CI.
+Automatische Tests: `modules/test_warnhub.py`, `modules/test_warnhub_web.py` und `modules/test_sec_warnhub_*.py` (255 Tests), dazu die bestehende Testauswahl der CI.
 
 | ID | Testfall | Stand |
 |---|---|---|

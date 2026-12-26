@@ -22,7 +22,7 @@ from . import TRANSPORT_DAB
 from .config import HubConfig
 from .contracts import ENVELOPE, RECEIVER_STATUS, Contracts
 from .db import Store
-from .util import canonical_json, now_iso, now_utc, sha256_hex, timestamp_problem
+from .util import EARLIEST_YEAR_UNSYNCED, canonical_json, now_iso, now_utc, sha256_hex, timestamp_problem
 
 Response = Tuple[int, Dict[str, Any], Dict[str, str]]
 Body = Union[bytes, Callable[[], bytes]]
@@ -263,7 +263,9 @@ class IngestService:
         if errors:
             self.store.count("ingest_schema_errors")
             return 422, {"error": "schema violation", "details": errors}, {}
-        implausible = timestamp_problem(envelope)
+        # Uhr des Gateways nicht gestellt und als unsicher gemeldet: annehmen (wartet auf Freigabe)
+        unsynced = envelope.get("time_quality") != "synced"
+        implausible = timestamp_problem(envelope, earliest_year=EARLIEST_YEAR_UNSYNCED if unsynced else None)
         if implausible:
             self.store.count("ingest_schema_errors")
             return 422, {"error": "implausible timestamp", "details": [implausible]}, {}
@@ -329,7 +331,8 @@ class IngestService:
         errors = self.contracts.errors(RECEIVER_STATUS, report)
         if errors:
             return 422, {"error": "schema violation", "details": errors}, {}
-        implausible = timestamp_problem(report)
+        # Der Status eines Gateways ohne gestellte Uhr soll ankommen: Sein Alter misst der Bot selbst.
+        implausible = timestamp_problem(report, earliest_year=EARLIEST_YEAR_UNSYNCED)
         if implausible:
             return 422, {"error": "implausible timestamp", "details": [implausible]}, {}
         if report["gateway_id"] != gateway_id:
