@@ -144,13 +144,15 @@ Die Stufe stammt aus dem Feld `level` der DWD-Warnliste. Steigt die Stufe einer 
 
 **Einführung über einen Testkanal.** Den Testkanal für alle Quellen anhaken und dort „ohne Freigabe senden“ setzen, den Betriebsmodus auf `automatic` stellen. Die öffentlichen Kanäle bleiben leer oder bekommen Haken ohne „ohne Freigabe senden“; dort wartet dann jede Meldung auf Freigabe. So lässt sich im Testkanal mitlesen, was der Bot aus echten Warnungen macht, bevor ein öffentlicher Kanal etwas davon sieht. Replay- und Simulationsdaten gehen auch im Testkanal nie raus.
 
+**„ohne Freigabe senden“ gilt für jede Art von Meldung.** In einem Kanal mit diesem Haken geht im Modus `automatic` alles von selbst raus, was für den Kanal angehakt ist: Warnung, Update, Entwarnung und, mit dem Haken „DAB+ Testwarnungen“, auch Testwarnungen des Senders. Wer Entwarnungen oder Testwarnungen in einem Kanal einzeln freigeben will, lässt dort den Haken „ohne Freigabe senden“ weg.
+
 **Onlinequellen** fragt der Bot nur dann laufend ab, wenn mindestens eine davon in einem Kanal angehakt ist: alle `onlinePollMin` Minuten (Standard 10) die 26 Kreis-Übersichten der NINA-Schnittstelle, bei angehaktem DWD zusätzlich dessen Warnliste. Läuft daneben noch die bisherige Sammel-Aussendung (`[location] deAlertAutoBroadcast`), gehen Onlinewarnungen doppelt raus; das ACP weist darauf hin. Für die Steuerung je Kanal die Sammel-Aussendung ausschalten.
 
 **Sperre (Kill-Switch):** „Aussendung sofort sperren“ im ACP hält alle Aussendungen an, auch bereits freigegebene. Empfang, Speicher und Abfragen laufen weiter. Eine Freigabe, die länger als `maxAgeMin` in der Schlange lag, verfällt und muss neu erteilt werden.
 
 **Automatisch gesendet** wird nur, wenn alles zutrifft:
 
-- echte Warnung (`test_status = actual`), Live-Daten, Art bekannt, keine Entwarnung
+- Live-Daten, Art bekannt (Warnung, Update oder Entwarnung), Teststatus bekannt (echt oder Test)
 - das Gebiet ist vollständig empfangen und berührt die Zielregion
 - der Text ist als vollständig gemeldet und passt ungekürzt ins Budget
 - die Zeit des Gateways ist verlässlich und das Ereignis nicht älter als `maxAgeMin`
@@ -161,9 +163,9 @@ Die Stufe stammt aus dem Feld `level` der DWD-Warnliste. Steigt die Stufe einer 
 
 Schalter lockern zwei dieser Punkte: `autoPartial` (gekürzte Meldung als „Teilinfo“) und `autoEnsembleScope` (Alarm für das ganze Sendegebiet ohne Gebietsangabe).
 
-**Nie automatisch**, unabhängig vom Modus: Testwarnungen, Meldungen mit unklarem Teststatus, Entwarnungen, Meldungen mit unbekanntem oder unvollständigem Gebiet, gekürzte Meldungen, in denen eine Verneinung, Bedingung, Ausnahme oder Zeitangabe wegfiele, und Kurztexte eines nicht freigegebenen AUX-Verfahrens.
+**Nie automatisch**, unabhängig vom Modus: Meldungen mit unklarem Teststatus oder unbekannter Art, Meldungen mit unbekanntem oder unvollständigem Gebiet, gekürzte Meldungen, in denen eine Verneinung, Bedingung, Ausnahme oder Zeitangabe wegfiele, und Kurztexte eines nicht freigegebenen AUX-Verfahrens.
 
-**Nie sendefähig**, auch nicht von Hand: Replay- und Simulationsdaten. Testwarnungen des Senders gehen nur in Kanäle mit dem Haken „DAB+ Testwarnungen“ und nur nach Freigabe; ohne einen solchen Kanal gar nicht.
+**Nie sendefähig**, auch nicht von Hand: Replay- und Simulationsdaten. Testwarnungen des Senders gehen nur in Kanäle mit dem Haken „DAB+ Testwarnungen“; ohne einen solchen Kanal gar nicht. Sie tragen immer die Kennzeichnung `TEST`.
 
 **Mehrere Bots:** In einem Funkgebiet darf nur eine Instanz `dispatcher = True` haben. Jede andere nimmt an, speichert und beantwortet Abfragen, sendet aber nie. Die Übernahme bei einem Ausfall ist eine Entscheidung des Betreibers: `dispatcher` an der Ersatzinstanz einschalten. Im Cluster-Betrieb (Branch `clusterbot`) sendet zusätzlich nur die handelnde Instanz. Empfangen zwei Gateways dieselbe Aussendung, entsteht daraus ein Vorfall und eine Funknachricht.
 
@@ -219,7 +221,7 @@ Der Incident Identifier allein führt nie zusammen: Er hat 16 Werte und wird wie
 
 **Onlinequellen.** Eine Warnung aus MoWaS, Katwarn, NINA oder vom DWD wird gespeichert wie eine DAB+-Warnung: mit Revisionen, Gebiet, Vorfall, Kennung und Sendekandidat. Ihre Funknachricht besteht aus Quelle, Kennung, Kreisen und der amtlichen Überschrift; die Beschreibung bleibt für `!warning details <ID>`. Drei Besonderheiten:
 
-- Verschwindet eine Warnung aus der Liste der Quelle, gilt sie als „nicht mehr gelistet“. Das ist keine Entwarnung. Eine Entwarnung gibt es nur, wenn die Quelle die Warnung ausdrücklich aufhebt; die zugehörige Funknachricht wartet immer auf Freigabe.
+- Verschwindet eine Warnung aus der Liste der Quelle, gilt sie als „nicht mehr gelistet“. Das ist keine Entwarnung. Eine Entwarnung gibt es nur, wenn die Quelle die Warnung ausdrücklich aufhebt; die zugehörige Funknachricht trägt die Kennzeichnung `ENTWARNUNG` und geht raus wie jede andere Meldung des Kanals.
 - Gelang die Abfrage nicht für alle Kreise, wird aus dem Fehlen einer Warnung nichts gefolgert.
 - Der DWD vergibt je Kreis eine eigene Kennung und verschiebt Warngebiete laufend. Der Bot fasst gleichlautende Wetterwarnungen zu einer Warnlage zusammen und sendet je Warnlage eine Meldung; wandert das Gebiet, wird das gespeichert, aber nicht erneut gesendet. War eine Überschrift länger als eine Stunde nirgends in Hessen gelistet und taucht dann wieder auf, ist das eine neue Warnlage mit eigener Kennung und eigener Meldung.
 
@@ -349,6 +351,8 @@ flowchart TD
 | `modules/warnhub/geodata/` | Umriss von Hessen, Kreisgrenzen, Ortsliste (Herkunft und Lizenzen in der README dort) |
 
 **Ein Port oder zwei:** Der Auftrag zur Integration verlangt in 3.4, den Ingest vom öffentlichen Webportal zu trennen. Standard ist trotzdem der Weg über das Portal: Dort gibt es mit der Service-API schon eine Schnittstelle mit Token, ein zweiter Port bedeutet eine zweite Bind-Adresse, eine zweite Firewall-Regel und bei Docker die Adresse der Bridge. Die Trennung bleibt als Option erhalten (`portal = False` und eigener `port`). Beide Wege nutzen denselben Code und verhalten sich gleich.
+
+**Testwarnungen und Entwarnungen ohne Einzelfreigabe:** Der Auftrag nennt in 8.3 für Testwarnungen eine „Testfreigabe“, und die erste Fassung hielt Entwarnungen und Testwarnungen in jedem Kanal an. Im Betrieb hieß das: Ein eigens eingerichteter Testkanal mit „ohne Freigabe senden“ sendete gerade die Testwarnungen nicht, und jede Aufhebung einer Wetterwarnung blieb in der Schlange liegen. Jetzt gilt der Haken „ohne Freigabe senden“ je Kanal als diese Freigabe. Unverändert bleibt: Ein Ende der Aussendung, ein verstummter Sender oder eine abgelaufene Frist ist nie eine Entwarnung; Testwarnungen gehen nur in Kanäle mit eigenem Haken; Replay- und Simulationsdaten sind nie sendefähig.
 
 Neue Abhängigkeit: `jsonschema` (dieselbe Bibliothek, mit der das Gateway den Vertrag prüft).
 

@@ -49,7 +49,7 @@ REASONS = {
     "critical_omission": "kritische Aussage fehlt in der Kurzfassung",
     "test": "Testwarnung",
     "test_status_unknown": "Teststatus unklar",
-    "all_clear_needs_review": "Entwarnung: immer prüfen",
+    "all_clear_needs_review": "Entwarnung (nach früherer Regel angehalten)",
     "kind_unknown": "Art der Meldung unbekannt",
     "area_ensemble_scope": "gilt fürs ganze Sendegebiet, Ausdehnung unbekannt",
     "area_unknown": "Gebiet unbekannt",
@@ -241,12 +241,16 @@ def _channels(hub, csrf: str, url: str, can_admin: bool, channels: List[Tuple[in
     out.append(
         '<ul class="small text-muted mt-3">'
         f"<li>Betriebsmodus ist <strong>{_e(hub.config.mode)}</strong>: {_e(_mode_hint(hub.config.mode))}.</li>"
-        "<li>„ohne Freigabe senden“ wirkt nur im Modus <code>automatic</code> und nur für Warnungen, die alle "
-        "Regeln erfüllen. Ohne den Haken wartet in diesem Kanal jede Meldung auf Freigabe.</li>"
+        "<li>„ohne Freigabe senden“ wirkt nur im Modus <code>automatic</code>. Dann geht in diesem Kanal alles "
+        "von selbst raus, was für ihn angehakt ist, gleich welcher Art: Warnung, Update, Entwarnung, Testwarnung. "
+        "Gehalten wird nur, was unklar, unvollständig, älter als maxAgeMin oder schon gesendet ist. Ohne den Haken "
+        "wartet in diesem Kanal jede Meldung auf Freigabe.</li>"
         "<li>Zum Einführen: einen Testkanal anhaken und dort ohne Freigabe senden lassen; die öffentlichen "
         "Kanäle bleiben leer oder auf Freigabe.</li>"
         "<li>„DAB+ Testwarnungen“ sind Meldungen, die der Sender selbst als Test kennzeichnet. Sie gehen nur in "
-        "Kanäle mit diesem Haken und immer erst nach Freigabe. Replay- und Simulationsdaten werden nie gesendet.</li>"
+        "Kanäle mit diesem Haken und tragen die Kennzeichnung TEST. Der bundesweite Funktionstest alle fünf "
+        "Minuten hat keinen Text und erzeugt keine Funknachricht. Replay- und Simulationsdaten werden nie "
+        "gesendet.</li>"
         "<li>„DWD Wetter“ hat statt eines Hakens eine Mindeststufe: Wetterwarnung (gelb), markantes Wetter "
         "(orange), Unwetter (rot), extremes Unwetter (violett). Hitze- und UV-Warnungen führt der DWD außerhalb "
         "dieser Stufen; sie gehen nur in Kanäle mit „alle“.</li>"

@@ -205,16 +205,19 @@ class Dispatcher:
         return [-1]  # DAB+ ohne Kanal: Kandidat zum Vergleich, nicht sendbar
 
     def _blockers(self, sw: dict, built_reasons: List[str], complete: bool, channel: int) -> List[str]:
-        """Gründe, aus denen ein Kandidat nicht automatisch freigegeben wird."""
+        """Gründe, aus denen ein Kandidat nicht automatisch freigegeben wird.
+
+        Die Art der Meldung ist kein Grund: Testwarnungen und Entwarnungen gehen
+        in einem Kanal mit „ohne Freigabe senden“ von selbst raus wie jede andere
+        Meldung. Wohin sie gehen, regelt allein die Kanal-Übersicht (Testwarnungen
+        nur in Kanäle mit dem Haken „DAB+ Testwarnungen“). Gehalten wird, was
+        unklar, unvollständig, alt oder schon gesendet ist.
+        """
         cfg = self.config
         out: List[str] = []
-        if sw["test_status"] == "test":
-            out.append("test")
-        elif sw["test_status"] != "actual":
+        if sw["test_status"] not in ("test", "actual"):
             out.append("test_status_unknown")
-        if sw["kind"] == "all_clear":
-            out.append("all_clear_needs_review")
-        elif sw["kind"] == "unknown":
+        if sw["kind"] == "unknown":
             out.append("kind_unknown")
         if sw["relevance"] == geo.ENSEMBLE and not cfg.auto_ensemble_scope:
             out.append("area_ensemble_scope")
