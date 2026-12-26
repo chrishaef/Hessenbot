@@ -53,7 +53,7 @@ check_obs_key_fingerprint() {
 }
 
 setup_meshtasticd_repo() {
-    local distro url keyring list tmpkey
+    local distro url keyring list tmpdir tmpkey
     : "${MESHTASTICD_CHANNEL:=beta}"
     distro="$(obs_distro)"
     url="https://download.opensuse.org/repositories/network:/Meshtastic:/${MESHTASTICD_CHANNEL}/${distro}/"
@@ -74,9 +74,11 @@ setup_meshtasticd_repo() {
         _emit INFO "[dry-run] curl -fsSL ${url}Release.key | gpg --dearmor > $keyring"
     else
         mkdir -p /etc/apt/keyrings
-        tmpkey="$(mktemp)"
-        curl -fsSL --retry 3 "${url}Release.key" -o "$tmpkey.asc" || die "Release.key von OBS nicht ladbar."
-        gpg --dearmor --yes -o "$tmpkey" "$tmpkey.asc"
+        # Private directory: no predictable name next to the temp file for the download.
+        tmpdir="$(mktemp -d)"
+        tmpkey="$tmpdir/key.gpg"
+        curl -fsSL --retry 3 "${url}Release.key" -o "$tmpdir/key.asc" || die "Release.key von OBS nicht ladbar."
+        gpg --dearmor --yes -o "$tmpkey" "$tmpdir/key.asc"
         [[ -s "$tmpkey" ]] || die "Leerer OBS-Schluessel."
         check_obs_key_fingerprint "$tmpkey"
         if [[ ! -f "$keyring" ]]; then
@@ -85,7 +87,7 @@ setup_meshtasticd_repo() {
             backup_file "$keyring"
         fi
         install -m 644 "$tmpkey" "$keyring"
-        rm -f "$tmpkey" "$tmpkey.asc"
+        rm -rf "$tmpdir"
     fi
 
     write_file "$list" 644 root:root <<EOF

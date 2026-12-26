@@ -3,7 +3,7 @@
 #
 # One-command install on Raspberry Pi OS Lite (Debian 13 Trixie, arm64) with RAK6421 + RAK13302 (Slot 1):
 #
-#   curl -fsSL https://raw.githubusercontent.com/chrishaef/Hessenbot/main/bootstrap.sh -o /tmp/hb-bootstrap.sh && sudo bash /tmp/hb-bootstrap.sh
+#   f="$(mktemp)" && curl -fsSL https://raw.githubusercontent.com/chrishaef/Hessenbot/main/bootstrap.sh -o "$f" && sudo bash "$f"
 #
 # `curl ... | sudo bash` works as well: all prompts read from /dev/tty, never from stdin.
 # What it does: install git/curl, clone (or fast-forward) Hessenbot to /opt/Hessenbot, start the install wizard.
@@ -131,7 +131,7 @@ main() {
         exec bash "$tmp/Hessenbot/script/install/wizard.sh" "${args[@]}"
     fi
 
-    [[ "${EUID:-$(id -u)}" -eq 0 ]] || bs_die "Root-Rechte erforderlich: mit 'sudo bash' starten (z. B. curl ... -o /tmp/hb-bootstrap.sh && sudo bash /tmp/hb-bootstrap.sh)."
+    [[ "${EUID:-$(id -u)}" -eq 0 ]] || bs_die "Root-Rechte erforderlich: mit 'sudo bash' starten (z. B. curl -fsSL ... | sudo bash)."
     command -v apt-get >/dev/null 2>&1 || bs_die "apt-get nicht gefunden: nur Debian/Raspberry Pi OS wird unterstuetzt."
 
     ensure_tools

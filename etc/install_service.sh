@@ -142,10 +142,12 @@ chmod 644 "$TARGET_SERVICE_FILE"
 
 # Ensure runtime files are writable by the service account.
 mkdir -p "$PROJECT_PATH/logs" "$PROJECT_PATH/data"
-chown -R "$SERVICE_USER:$SERVICE_GROUP" "$PROJECT_PATH/logs" "$PROJECT_PATH/data"
-if [[ -f "$PROJECT_PATH/config.ini" ]]; then
-    chown "$SERVICE_USER:$SERVICE_GROUP" "$PROJECT_PATH/config.ini"
-    chmod 664 "$PROJECT_PATH/config.ini"
+# -h: never through a link in a directory the service user can write.
+chown -hR "$SERVICE_USER:$SERVICE_GROUP" "$PROJECT_PATH/logs" "$PROJECT_PATH/data"
+# config.ini holds the web admin password hash and API/MQTT secrets: owner-only.
+if [[ -f "$PROJECT_PATH/config.ini" && ! -L "$PROJECT_PATH/config.ini" ]]; then
+    chown -h "$SERVICE_USER:$SERVICE_GROUP" "$PROJECT_PATH/config.ini"
+    chmod 600 "$PROJECT_PATH/config.ini"
 fi
 
 systemctl daemon-reload
