@@ -54,6 +54,15 @@ class _AcpCase(unittest.TestCase):
         os.makedirs("logs", exist_ok=True)
         shutil.copy(str(_REPO_ROOT / "config.template"), "config.ini")
 
+        # Bot-Verzeichnis = Temp-Ordner: die Text-Editoren arbeiten nur unter <Bot>/data/.
+        # Das Logging vorher laden, sonst legt es seine Datei im Temp-Ordner an.
+        import modules.log  # noqa: F401
+        from modules import paths
+
+        root_patch = mock.patch.object(paths, "_REPO_ROOT", self._tmpdir.name)
+        root_patch.start()
+        self.addCleanup(root_patch.stop)
+
         # Nur diesen einen Eintrag tauschen (patch.dict würde beim Aufräumen alle
         # inzwischen importierten Module wieder entfernen).
         self._real_system = sys.modules.get("modules.system")

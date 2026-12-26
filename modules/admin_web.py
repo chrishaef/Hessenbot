@@ -120,6 +120,31 @@ def _template_literals() -> frozenset:
     return _TEMPLATE_LITERALS
 
 
+def _editor_path_allowed(pfad: str) -> bool:
+    """Die Text-Editoren (Alert, News) lesen und schreiben nur unter data/.
+
+    Ausnahme für Altbestand: ``alert.txt`` direkt im Bot-Verzeichnis (kein Link).
+    Ein per Einstellung umgebogener Pfad darf nicht dazu führen, dass das ACP
+    beliebige Dateien des Bot-Benutzers anzeigt oder überschreibt.
+    """
+    from modules.admin_config import path_is_inside
+
+    if not pfad:
+        return False
+    data_dir = path_in_repo("data")
+    if path_is_inside(pfad, data_dir) and os.path.realpath(pfad) != os.path.realpath(data_dir):
+        return True
+    legacy = path_in_repo("alert.txt")
+    same = os.path.normcase(os.path.abspath(pfad)) == os.path.normcase(os.path.abspath(legacy))
+    return same and not os.path.islink(pfad)
+
+
+_EDITOR_PATH_HINT = (
+    "Diese Datei liegt außerhalb von data/ im Bot-Verzeichnis und wird im ACP weder "
+    "angezeigt noch gespeichert. Pfad in config.ini auf data/… setzen."
+)
+
+
 def _safe_log_file(log_dir: str, filename: str) -> Optional[str]:
     base = os.path.realpath(log_dir)
     cand = os.path.realpath(os.path.join(log_dir, os.path.basename(filename)))
@@ -1210,6 +1235,18 @@ def create_app(
         if not pfad:
             return "Ungültiger Dateiname.", 404
 
+        allowed = _editor_path_allowed(pfad)
+        if not allowed:
+            if request.method == "POST":
+                flash(_EDITOR_PATH_HINT, "error")
+                return redirect(request.url)
+            return _render_admin_html(
+                f'<p class="text-muted small mb-3">Datei: <code>{html_escape(pfad)}</code></p>'
+                f'<p class="alert alert-danger">{html_escape(_EDITOR_PATH_HINT)}</p>',
+                title=page_title,
+                active_tab=active_tab,
+            )
+
         parent = os.path.dirname(pfad)
         if parent and not os.path.isdir(parent):
             os.makedirs(parent, exist_ok=True)
@@ -1556,8 +1593,13 @@ def create_app(
         if not pfad:
             return "Ungültiger Dateiname.", 404
 
+        allowed = _editor_path_allowed(pfad)
+        if not allowed and request.method == "POST":
+            flash(_EDITOR_PATH_HINT, "error")
+            return redirect(url_for("edit_news"))
+
         parent = os.path.dirname(pfad)
-        if parent and not os.path.isdir(parent):
+        if allowed and parent and not os.path.isdir(parent):
             os.makedirs(parent, exist_ok=True)
 
         if request.method == "POST":
@@ -1600,11 +1642,17 @@ def create_app(
                 )
             return redirect(url_for("edit_news"))
 
-        if os.path.isfile(pfad):
+        if allowed and os.path.isfile(pfad):
             with open(pfad, encoding="utf-8") as f:
                 inhalt = f.read()
         else:
             inhalt = ""
+        path_hint = (
+            ""
+            if allowed
+            else f'<p class="alert alert-danger">{html_escape(_EDITOR_PATH_HINT)} '
+            f"(<code>{html_escape(pfad)}</code>)</p>"
+        )
 
         bc_form = ops.broadcast_schedule_form_html(
             enabled=st.news_broadcast_enabled,
@@ -1618,6 +1666,7 @@ def create_app(
         )
         return _render_admin_html(
             f"""
+{path_hint}
 <form method="post">
   <h2 class="h5 mb-3">News-Text</h2>
   <textarea name="text" rows="9" class="form-control font-monospace mb-3 admin-text-editor">{html_escape(inhalt)}</textarea>
@@ -4329,9 +4378,14 @@ def create_app(
         import modules.settings as st
         from modules.admin_config import build_settings_form_html
 
+        # Zugangsdaten des Portals ([webAdmin] password, secret_key, …) nur für
+        # Administratoren, auch wenn „Einstellungen“ an andere delegiert ist.
+        is_admin = bool(getattr(current_user, "is_bootstrap", False)) or (
+            getattr(current_user, "role", "") == awa.ROLE_ADMINISTRATOR
+        )
         if request.method == "POST":
             try:
-                full_reload = ops.save_config_from_admin_form(request.form)
+                full_reload = ops.save_config_from_admin_form(request.form, is_admin=is_admin)
                 msg = "Einstellungen gespeichert und übernommen."
                 if not full_reload:
                     msg += " Einige Werte (z. B. Radio-Interface) erst nach Bot-Neustart aktiv."
@@ -4371,7 +4425,7 @@ def create_app(
             if not hasattr(st, "web_admin_public_url"):
                 st.web_admin_public_url = st.config["webAdmin"].get("publicUrl", "")
         return _render_admin_html(
-            build_settings_form_html(st.config),
+            build_settings_form_html(st.config, is_admin=is_admin),
             title="Einstellungen",
             active_tab="settings",
         )

@@ -1911,13 +1911,17 @@ def reload_runtime_settings() -> bool:
     return full_reload
 
 
-def save_config_from_admin_form(form) -> None:
-    """Alle cfg__* Formularfelder in config.ini schreiben und Runtime aktualisieren."""
+def save_config_from_admin_form(form, *, is_admin: bool = True) -> None:
+    """Alle cfg__* Formularfelder in config.ini schreiben und Runtime aktualisieren.
+
+    ``is_admin=False``: Zugangsdaten des Portals bleiben unangetastet
+    (admin_config.ADMIN_ONLY_KEYS).
+    """
     import modules.settings as st
     from modules.admin_config import apply_form_to_config
 
     st.config.read(st.config_file, encoding="utf-8")
-    apply_form_to_config(st.config, form, config_file=st.config_file)
+    apply_form_to_config(st.config, form, config_file=st.config_file, is_admin=is_admin)
     full = reload_runtime_settings()
     return full
 
