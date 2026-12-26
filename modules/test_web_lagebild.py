@@ -448,8 +448,12 @@ class LagebildApiFilterTests(unittest.TestCase):
         self.assertTrue(any(e["from_id"] == 1 for e in payload["events"]))
         self.assertFalse(any(abs(e["from_lat"] - 52.5) < 0.2 for e in payload["events"]))
 
-    def test_public_coords_rounded_to_5_decimals(self) -> None:
-        """API output rounds coords; BBox/Haversine still use full precision."""
+    def test_coords_rounded_to_5_decimals_for_logged_in_viewers(self) -> None:
+        """API output rounds coords; BBox/Haversine still use full precision.
+
+        Five decimals are for logged-in viewers (``precise=True``); the public
+        default is coarser, see test_sec_web_public_privacy.py.
+        """
         now = time.time()
         # Slightly beyond 5-decimal display but clearly inside 30 km of center.
         precise_lat = 50.120001234
@@ -509,6 +513,7 @@ class LagebildApiFilterTests(unittest.TestCase):
                 include_mqtt=False,
                 live=True,
                 detail=50,
+                precise=True,
             )
         self.assertEqual(payload["center"]["lat"], round(50.110001234, 5))
         self.assertEqual(payload["center"]["lon"], round(8.680009876, 5))
@@ -1094,7 +1099,7 @@ class LagebildDualPathDisplayTests(unittest.TestCase):
             self.assertLess(max(oh_idx), min(bot_idx), "Bot TR must paint last (on top)")
         _ = tr_idx
 
-    def test_hop_coordinates_rounded_to_5_decimals(self) -> None:
+    def test_hop_coordinates_rounded_to_5_decimals_for_logged_in_viewers(self) -> None:
         now = time.time()
         raw_lat, raw_lon = 50.123456789, 8.987654321
         self.store.enqueue_upsert_node(
@@ -1139,7 +1144,7 @@ class LagebildDualPathDisplayTests(unittest.TestCase):
             "modules.mesh_store.ingest.local_bot_node_ids", return_value={99}
         ):
             payload = lb.collect_lagebild_payload(
-                window_s=120, radius_km=30, include_mqtt=False, detail=80
+                window_s=120, radius_km=30, include_mqtt=False, detail=80, precise=True
             )
         tr = [e for e in payload["events"] if e["port"] == "TRACEROUTE"][0]
         hop = next(h for h in tr["route"] if h["id"] == 8)

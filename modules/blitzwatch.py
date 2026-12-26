@@ -24,9 +24,10 @@ META_CHANNEL_TS = "last_channel_alert_ts"
 HOME_MODE_GPS = "gps"
 HOME_MODE_FIXED = "fixed"
 WEB_CODE_TTL_SEC = 15 * 60
-WEB_CODE_MAX_FAILS = 8
 WEB_CODE_MIN_INTERVAL_SEC = 25
-WEB_CODE_DIGITS = 5
+# Nur Ziffern (wird aus einer Funk-DM abgetippt). Fehlversuche bremst
+# modules/web_code_brake.py über alle Codes gemeinsam.
+WEB_CODE_DIGITS = 8
 PUBLIC_SETUP_PATH = "/mein-blitzwatch"
 
 _last_poll_ts = 0.0
@@ -149,7 +150,7 @@ def public_setup_url() -> str:
 
 
 def issue_web_setup_code(node_id: int) -> tuple[str | None, str | None]:
-    """Create a one-time 5-digit web code. Returns (code, error)."""
+    """Create a one-time numeric web code (WEB_CODE_DIGITS). Returns (code, error)."""
     initialize_blitzwatch_database()
     nid = int(node_id)
     now = time.time()
@@ -198,9 +199,13 @@ def issue_web_setup_code(node_id: int) -> tuple[str | None, str | None]:
 
 def consume_web_setup_code(raw: str) -> tuple[int | None, str | None]:
     """Redeem a PIN. Returns (node_id, error)."""
+    from modules import web_code_brake as brake
+
     digits = re.sub(r"\D", "", raw or "")
     if len(digits) != WEB_CODE_DIGITS:
-        return None, "Bitte den 5-stelligen Code aus der Bot-DM eingeben."
+        return None, f"Bitte den {WEB_CODE_DIGITS}-stelligen Code aus der Bot-DM eingeben."
+    if brake.redemption_paused():
+        return None, brake.PAUSED_MESSAGE
     initialize_blitzwatch_database()
     now = time.time()
     digest = hash_web_setup_code(digits)
@@ -209,21 +214,16 @@ def consume_web_setup_code(raw: str) -> tuple[int | None, str | None]:
     c = conn.cursor()
     c.execute("DELETE FROM blitzwatch_web_codes WHERE expires_ts < ?", (now,))
     c.execute(
-        "SELECT node_id, fails FROM blitzwatch_web_codes WHERE code_hash=?",
+        "SELECT node_id FROM blitzwatch_web_codes WHERE code_hash=?",
         (digest,),
     )
     row = c.fetchone()
     if not row:
         conn.commit()
         conn.close()
+        brake.record_failure()
         return None, "Code ungültig oder abgelaufen. Neu anfordern: !blitzwatch web"
     nid = int(row[0])
-    fails = int(row[1] or 0)
-    if fails >= WEB_CODE_MAX_FAILS:
-        c.execute("DELETE FROM blitzwatch_web_codes WHERE code_hash=?", (digest,))
-        conn.commit()
-        conn.close()
-        return None, "Code ungültig oder abgelaufen. Neu anfordern: !blitzwatch web"
     c.execute("DELETE FROM blitzwatch_web_codes WHERE code_hash=?", (digest,))
     conn.commit()
     conn.close()

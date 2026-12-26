@@ -425,8 +425,10 @@ def create_app(
     def faq_help():
         return _render_faq_page()
 
-    @limiter.limit("20 per minute")
+    # Reihenfolge zählt: app.route muss außen stehen, sonst registriert Flask die
+    # Funktion ohne das Limit.
     @app.route("/faq/pki-check", methods=["POST"])
+    @limiter.limit("20 per minute")
     def faq_pki_check():
         from modules.web_faq_pki_check import scan_pki_log_for_node
 
@@ -532,6 +534,8 @@ def create_app(
                 admin_href=url_for(
                     "choose" if current_user.is_authenticated else "admin_login"
                 ),
+                # csrf.js trägt das Token in die Formulare des Editors ein.
+                csrf_token=awa.ensure_csrf_token(session),
             )
             + '<div class="portal-wrapper portal-wrapper--stats"><main class="portal-main">'
             + '<div class="home-content container-fluid py-4">'
@@ -552,6 +556,10 @@ def create_app(
         location_on = bool(getattr(st, "location_enabled", True))
 
         if request.method == "POST":
+            # Öffentliche Seite: CSRF auch ohne ACP-Login prüfen (Token liegt in der Session).
+            if not awa.csrf_ok_request(session, request):
+                flash(awa.CSRF_FAIL_MESSAGE, "error")
+                return redirect(url_for("blitzwatch_public"))
             action = (request.form.get("action") or "").strip()
             if action == "logout":
                 _bw_portal_clear()
@@ -573,13 +581,14 @@ def create_app(
             form["node_id"] = str(nid)
             ok, msg, _redir = ops.apply_blitzwatch_admin_form(form)
             flash(msg, "success" if ok else "error")
-            _bw_portal_set(nid)
+            # Die Sitzung endet eine Stunde nach dem Einlösen, nicht nach der letzten Eingabe.
             return redirect(url_for("blitzwatch_public"))
 
         body = ops.build_blitzwatch_public_html(
             node_id=_bw_portal_nid(),
             global_on=global_on,
             location_on=location_on,
+            csrf_token=awa.ensure_csrf_token(session),
         )
         return _render_public_blitzwatch(body)
 
@@ -655,7 +664,7 @@ def create_app(
             if not nid:
                 flash("Bitte zuerst den Code aus der Bot-DM eingeben.", "error")
                 return redirect(url_for("antenna_public"))
-            _ant_portal_set(nid)
+            # Kein Verlängern: die Sitzung endet eine Stunde nach dem Einlösen.
             if action == "delete":
                 if ant.delete_entry(nid):
                     ant.kick_sync()
@@ -688,19 +697,20 @@ def create_app(
         return _render_public_antenna(body)
 
     def _public_dashboard_response(view: str, *, title: str, active_nav: str):
-        from modules.web_dashboard import LIVE_VIEWS, collect_dashboard, render_dashboard_page
+        from modules.web_dashboard import LIVE_VIEWS, render_public_dashboard
 
         if view not in LIVE_VIEWS:
             view = "stats"
         try:
-            data = collect_dashboard(log_dir, view=view)
-            body = render_dashboard_page(data, view=view)
-        except Exception as e:
-            # Prefer Type: msg so KeyError(0) is not shown as bare "Dashboard: 0".
+            # Kurzer Cache; Zeilen zu DMs an den Bot nur für angemeldete Betrachter.
+            body = render_public_dashboard(
+                log_dir, view, viewer_authenticated=bool(current_user.is_authenticated)
+            )
+        except Exception:
+            # Ursache nur ins Log: die Seite ist ohne Anmeldung erreichbar.
             from modules.log import logger
 
             logger.exception("System: Public dashboard render failed (%s)", view)
-            # Einzelheiten stehen im Log; die öffentliche Seite nennt keine Interna.
             body = (
                 '<p class="alert alert-danger">Das Dashboard ist gerade nicht verfügbar. '
                 "Bitte später erneut versuchen.</p>"
@@ -723,18 +733,21 @@ def create_app(
         )
 
     @app.route("/")
+    @limiter.limit("60 per minute")
     def index_dashboard():
         return _public_dashboard_response(
             "stats", title="Statistik – Hessenbot", active_nav="stats"
         )
 
     @app.route("/bbs")
+    @limiter.limit("60 per minute")
     def public_bbs():
         return _public_dashboard_response(
             "bbs", title="BBS – Hessenbot", active_nav="bbs"
         )
 
     @app.route("/nodedb")
+    @limiter.limit("60 per minute")
     def public_nodedb():
         return _public_dashboard_response(
             "nodedb", title="NodeDB – Hessenbot", active_nav="nodedb"
@@ -794,6 +807,8 @@ def create_app(
         include_mqtt = request.args.get("include_mqtt", "0") in ("1", "true", "True")
         center_arg = (request.args.get("center") or "").strip().lower()
         center_mode = center_arg if center_arg in ("bot", "region") else None
+        # Ohne Anmeldung gerundete Koordinaten; angemeldete Betrachter sehen sie genau.
+        precise = bool(current_user.is_authenticated)
         try:
             payload = collect_lagebild_payload(
                 window_s=window_s,
@@ -802,15 +817,16 @@ def create_app(
                 include_mqtt=include_mqtt,
                 detail=detail,
                 center_mode=center_mode,
+                precise=precise,
             )
         except Exception:
             from modules.lagebild_radar_geo import parse_window_seconds
             from modules.log import logger
             from modules.lagebild_tiles import map_payload_fields
-            from modules.web_lagebild import resolve_bot_center
+            from modules.web_lagebild import public_view_center
 
             logger.exception("System: lagebild API failed")
-            center = resolve_bot_center()
+            center = public_view_center(center_mode, precise=precise)
             window_s = parse_window_seconds(window_min=window_min, window_s=window_s)
             payload = {
                 "error": "lagebild_unavailable",
@@ -982,7 +998,10 @@ def create_app(
                 messages_channel = None
         try:
             payload = collect_live_payload(
-                log_dir, view, messages_channel=messages_channel
+                log_dir,
+                view,
+                messages_channel=messages_channel,
+                viewer_authenticated=bool(current_user.is_authenticated),
             )
         except Exception:
             from modules.log import logger
@@ -1431,7 +1450,7 @@ def create_app(
             <span class="form-check-label">Lesebestätigung</span>
           </label>
           <label class="form-check form-check-inline mb-0">
-            <input type="checkbox" class="form-check-input" id="group-dm-public" value="1" checked>
+            <input type="checkbox" class="form-check-input" id="group-dm-public" value="1">
             <span class="form-check-label">Öffentlich</span>
           </label>
         </div>

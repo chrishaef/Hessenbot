@@ -6,6 +6,7 @@ from __future__ import annotations
 import ipaddress
 import os
 import re
+import sys
 import threading
 from datetime import datetime, timezone
 from typing import Any, Optional
@@ -56,19 +57,123 @@ def peer_is_loopback(addr: Optional[str]) -> bool:
         return text.lower() in ("localhost",)
 
 
-def client_ip(request: Any, *, trust_cloudflare: bool = True) -> str:
-    """Return best-effort client IP.
+# [webAdmin] proxyMode: welchem Header ein lokaler Reverse-Proxy die Besucheradresse mitgibt.
+PROXY_MODE_CLOUDFLARE = "cloudflare"  # CF-Connecting-IP von cloudflared (Standard)
+PROXY_MODE_FORWARDED = "forwarded"  # letzter Eintrag von X-Forwarded-For (nginx, Caddy, …)
+PROXY_MODE_NONE = "none"  # kein Proxy: immer die Adresse der TCP-Verbindung
+PROXY_MODES = (PROXY_MODE_CLOUDFLARE, PROXY_MODE_FORWARDED, PROXY_MODE_NONE)
+_proxy_mode_override: Optional[str] = None
+_proxy_mode_warned: set[str] = set()
 
-    ``CF-Connecting-IP`` is trusted only when ``request.remote_addr`` is loopback
-    (cloudflared on the same host). Spoofed CF headers from LAN/Tailscale peers
-    are ignored.
+
+def normalize_proxy_mode(raw: Any) -> str:
+    """Known mode in lower case; anything else is the default ``cloudflare``."""
+    mode = str(raw or "").strip().lower()
+    if mode in PROXY_MODES:
+        return mode
+    if mode and mode not in _proxy_mode_warned:
+        _proxy_mode_warned.add(mode)
+        try:
+            from modules.log import logger
+
+            logger.warning(
+                "System: [webAdmin] proxyMode '%s' unbekannt (cloudflare, forwarded, none) — "
+                "es gilt cloudflare",
+                mode[:40],
+            )
+        except Exception:
+            pass
+    return PROXY_MODE_CLOUDFLARE
+
+
+def set_proxy_mode(mode: Optional[str]) -> None:
+    """Fix the mode (tests, embedding); ``None`` reads ``[webAdmin] proxyMode`` again."""
+    global _proxy_mode_override
+    _proxy_mode_override = None if mode is None else normalize_proxy_mode(mode)
+
+
+def proxy_mode() -> str:
+    """Current ``[webAdmin] proxyMode``; default ``cloudflare`` (behaviour before the setting existed)."""
+    if _proxy_mode_override is not None:
+        return _proxy_mode_override
+    settings = sys.modules.get("modules.settings")
+    if settings is not None:
+        try:
+            return normalize_proxy_mode(settings.config["webAdmin"].get("proxyMode", ""))
+        except Exception:
+            pass
+    return PROXY_MODE_CLOUDFLARE
+
+
+_IPV4_PORT_RE = re.compile(r"^(\d{1,3}(?:\.\d{1,3}){3}):\d{1,5}$")
+
+
+def _rightmost_forwarded_for(request: Any) -> str:
+    """Right-most ``X-Forwarded-For`` entry: the address the local proxy itself saw.
+
+    Entries further left come from the client and can be made up.
+    """
+    headers = request.headers
+    getlist = getattr(headers, "getlist", None)
+    values = getlist("X-Forwarded-For") if callable(getlist) else [headers.get("X-Forwarded-For")]
+    entries = [p.strip() for v in values if v for p in str(v).split(",") if p.strip()]
+    if not entries:
+        return ""
+    last = entries[-1]
+    m = _IPV4_PORT_RE.match(last)
+    if m:
+        last = m.group(1)
+    last = _normalize_ip(last)
+    return last if is_valid_ip(last) else ""
+
+
+def client_ip(request: Any, *, trust_cloudflare: bool = True) -> str:
+    """Return best-effort client IP, depending on ``[webAdmin] proxyMode``.
+
+    ``cloudflare`` (default): ``CF-Connecting-IP`` is trusted only when
+    ``request.remote_addr`` is loopback (cloudflared on the same host) and
+    ``trustCloudflareHeaders`` is on. Spoofed CF headers from LAN/Tailscale
+    peers are ignored.
+
+    ``forwarded``: for a loopback peer the right-most ``X-Forwarded-For`` entry;
+    ``CF-Connecting-IP`` is ignored (any client of the proxy could set it).
+
+    ``none``: always the TCP peer.
     """
     peer = _normalize_ip(getattr(request, "remote_addr", None) or "")
-    if trust_cloudflare and peer_is_loopback(peer):
-        cf = _normalize_ip(request.headers.get("CF-Connecting-IP") or "")
-        if is_valid_ip(cf):
-            return cf
+    mode = proxy_mode()
+    if mode == PROXY_MODE_CLOUDFLARE:
+        if trust_cloudflare and peer_is_loopback(peer):
+            cf = _normalize_ip(request.headers.get("CF-Connecting-IP") or "")
+            if is_valid_ip(cf):
+                return cf
+    elif mode == PROXY_MODE_FORWARDED:
+        if peer_is_loopback(peer):
+            fwd = _rightmost_forwarded_for(request)
+            if fwd:
+                return fwd
     return peer or "0.0.0.0"
+
+
+def rate_limit_key(ip: str) -> str:
+    """Key for per-client limits and the deny list.
+
+    IPv4 stays as it is. An IPv6 client usually owns a whole /64 and can change
+    its address at will, so IPv6 is keyed by the /64 network.
+    """
+    text = _normalize_ip(ip)
+    try:
+        addr = ipaddress.ip_address(text)
+    except ValueError:
+        return text or "0.0.0.0"
+    if addr.version == 6:
+        mapped = addr.ipv4_mapped
+        if mapped is not None:
+            return str(mapped)
+        if addr.is_loopback:
+            return str(addr)
+        return str(ipaddress.ip_network(f"{addr}/64", strict=False))
+    return str(addr)
 
 
 def request_is_https(request: Any, *, trust_cloudflare: bool = True) -> bool:
@@ -79,10 +184,15 @@ def request_is_https(request: Any, *, trust_cloudflare: bool = True) -> bool:
     except Exception:
         pass
     peer = _normalize_ip(getattr(request, "remote_addr", None) or "")
-    if trust_cloudflare and peer_is_loopback(peer):
-        proto = (request.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower()
-        if proto == "https":
-            return True
+    mode = proxy_mode()
+    if mode == PROXY_MODE_NONE or not peer_is_loopback(peer):
+        return False
+    if mode == PROXY_MODE_CLOUDFLARE and not trust_cloudflare:
+        return False
+    proto = (request.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower()
+    if proto == "https":
+        return True
+    if mode == PROXY_MODE_CLOUDFLARE:
         visitor = (request.headers.get("CF-Visitor") or "").replace(" ", "")
         if '"scheme":"https"' in visitor.lower():
             return True
@@ -90,12 +200,12 @@ def request_is_https(request: Any, *, trust_cloudflare: bool = True) -> bool:
 
 
 def limiter_key_func(trust_cloudflare: bool = True):
-    """Flask-Limiter key: real client IP when peer is cloudflared loopback."""
+    """Flask-Limiter key: client address per ``proxyMode``, IPv6 as /64 network."""
 
     def _key() -> str:
         from flask import request
 
-        return client_ip(request, trust_cloudflare=trust_cloudflare)
+        return rate_limit_key(client_ip(request, trust_cloudflare=trust_cloudflare))
 
     return _key
 
@@ -213,12 +323,20 @@ def _read_deny_ips(path: str) -> set[str]:
 
 
 def is_ip_denied(ip: str, *, log_dir: str) -> bool:
-    """True when fail2ban (or admin) listed the IP in web_auth_deny.list."""
+    """True when fail2ban (or admin) listed the IP in web_auth_deny.list.
+
+    IPv6 is compared by /64: a listed address blocks its whole network.
+    """
     path = deny_list_path(log_dir)
     with _DENY_LOCK:
         banned = _read_deny_ips(path)
     cand = _normalize_ip(ip)
-    return bool(cand) and cand in banned
+    if not cand:
+        return False
+    if cand in banned:
+        return True
+    key = rate_limit_key(cand)
+    return any(rate_limit_key(entry) == key for entry in banned)
 
 
 def append_deny_ip(ip: str, *, path: str) -> None:

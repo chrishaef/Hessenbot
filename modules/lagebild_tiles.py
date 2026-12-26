@@ -31,6 +31,9 @@ FETCH_TIMEOUT_S = 4.0
 MIN_FETCH_INTERVAL_S = 0.12
 BACKOFF_429_S = 30.0
 BACKOFF_5XX_S = 10.0
+# Obergrenze für Retry-After der Quelle: eine einzelne Antwort darf die Karte
+# nicht für Stunden einfrieren.
+BACKOFF_MAX_S = 60.0
 UPSTREAM_FAIL_LOG_INTERVAL_S = 60.0
 TRIM_CHECK_EVERY_N_WRITES = 32
 ATTRIBUTION = "© OpenStreetMap contributors"
@@ -551,7 +554,7 @@ def _fetch_upstream_http(
                 backoff = BACKOFF_429_S
                 if retry_after:
                     try:
-                        backoff = max(backoff, float(retry_after))
+                        backoff = min(BACKOFF_MAX_S, max(backoff, float(retry_after)))
                     except (TypeError, ValueError):
                         pass
                 _apply_backoff(backoff)

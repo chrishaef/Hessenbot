@@ -572,7 +572,8 @@ class BbsDmAckTests(unittest.TestCase):
     def test_bbs_dm_log_public_flag_parser(self):
         from modules.web_dashboard import _bbs_dm_log_is_public
 
-        self.assertTrue(_bbs_dm_log_is_public("BBS DM Delivery: from=1 to=2 ack=False"))
+        # Ohne Kennzeichen gilt die Zeile als privat (nicht auf der öffentlichen Seite).
+        self.assertFalse(_bbs_dm_log_is_public("BBS DM Delivery: from=1 to=2 ack=False"))
         self.assertTrue(_bbs_dm_log_is_public("… public=True"))
         self.assertFalse(_bbs_dm_log_is_public("… public=False msg_id=-"))
 

@@ -13,7 +13,9 @@ from modules import web_dashboard as wd
 
 class DashboardMessagesChannelTests(unittest.TestCase):
     def test_parse_dashboard_channel_bounds(self):
-        with mock.patch.object(wd, "_dashboard_messages_channel", return_value=1):
+        with mock.patch.object(wd, "_dashboard_messages_channel", return_value=1), mock.patch.object(
+            wd, "_public_channel_allowlist", return_value=list(range(8))
+        ):
             self.assertEqual(wd._parse_dashboard_channel("2"), 2)
             self.assertEqual(wd._parse_dashboard_channel("0"), 0)
             self.assertEqual(wd._parse_dashboard_channel("7"), 7)
@@ -22,7 +24,7 @@ class DashboardMessagesChannelTests(unittest.TestCase):
             self.assertEqual(wd._parse_dashboard_channel("nope"), 1)
             self.assertEqual(wd._parse_dashboard_channel(None), 1)
 
-    def test_channel_choices_always_include_selected(self):
+    def test_channel_choices_come_from_the_public_allowlist(self):
         import types
 
         fake = types.ModuleType("modules.admin_web_ops")
@@ -30,10 +32,13 @@ class DashboardMessagesChannelTests(unittest.TestCase):
             return_value=[{"number": 0, "label": "Primary"}, {"number": 1, "label": "MeshHessen"}]
         )
         with mock.patch.dict(sys.modules, {"modules.admin_web_ops": fake}):
-            with mock.patch.object(wd, "_dashboard_channel_title", return_value="Kanal 3"):
+            with mock.patch.object(wd, "_dashboard_channel_title", return_value="Kanal 3"), mock.patch.object(
+                wd, "_public_channel_allowlist", return_value=[0, 3]
+            ):
                 choices = wd._dashboard_channel_choices(3)
         nums = [c["number"] for c in choices]
-        self.assertEqual(nums, [0, 1, 3])
+        self.assertEqual(nums, [0, 3])
+        self.assertEqual(choices[0]["label"], "Primary")
         self.assertEqual(choices[-1]["label"], "Kanal 3")
 
     def test_messages_section_renders_select(self):
@@ -53,7 +58,9 @@ class DashboardMessagesChannelTests(unittest.TestCase):
             "_dashboard_channel_choices",
             return_value=[{"number": 1, "label": "MeshHessen"}, {"number": 2, "label": "Test"}],
         ):
-            with mock.patch.object(wd, "_dashboard_messages_channel", return_value=1):
+            with mock.patch.object(wd, "_dashboard_messages_channel", return_value=1), mock.patch.object(
+                wd, "_public_channel_allowlist", return_value=[1, 2]
+            ):
                 sections = wd._stats_sections(data, messages_channel=2)
         html = sections["messages"]
         self.assertIn('data-dash-messages-channel', html)
@@ -71,7 +78,9 @@ class DashboardMessagesChannelTests(unittest.TestCase):
                 "_dashboard_channel_choices",
                 return_value=[{"number": 1, "label": "A"}, {"number": 2, "label": "B"}],
             ):
-                with mock.patch.object(wd, "_render_toplist_html", return_value="<ul></ul>") as toplist:
+                with mock.patch.object(
+                    wd, "_render_toplist_html", return_value="<ul></ul>"
+                ) as toplist, mock.patch.object(wd, "_public_channel_allowlist", return_value=[1, 2]):
                     payload = wd.collect_live_payload(td, "stats", messages_channel=2)
         self.assertEqual(payload["messages_channel"], 2)
         self.assertIn("messages", payload["sections"])
