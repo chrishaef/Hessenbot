@@ -274,6 +274,8 @@ LABELS: Dict[LabelKey, str] = {
     ("smtp", "IMAP_USERNAME"): "IMAP-Benutzername",
     ("smtp", "IMAP_PASSWORD"): "IMAP-Passwort",
     ("smtp", "IMAP_FOLDER"): "IMAP-Ordner",
+    ("smtp", "maxMailsPerNodePerDay"): "Mails je Node und Tag höchstens",
+    ("smtp", "maxMailsPerDay"): "Mails je Tag insgesamt höchstens",
     # ── Nachrichten ──
     ("messagingSettings", "responseDelay"): "Wartezeit vor einer Antwort (s)",
     ("messagingSettings", "splitDelay"): "Pause zwischen Antwortteilen (s)",

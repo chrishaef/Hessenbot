@@ -491,6 +491,10 @@ SMTP_AUTH = True
 SMTP_USERNAME = none@gmail.com
 SMTP_PASSWORD = none
 EMAIL_SUBJECT = Meshtastic✉️
+# Tageslimit für E-Mails/SMS, die Mesh-Nutzer auslösen (email:, sms:): je Node und insgesamt.
+# Betreiber-Mails (Notruf, Sentry) zählen nicht. 0 = kein Limit
+maxMailsPerNodePerDay = 10
+maxMailsPerDay = 50
 
 # IMAP not implimented yet
 IMAP_SERVER = imap.gmail.com

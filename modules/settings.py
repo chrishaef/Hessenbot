@@ -694,6 +694,9 @@ try:
     IMAP_USERNAME = config['smtp'].get('IMAP_USERNAME', SMTP_USERNAME)
     IMAP_PASSWORD = config['smtp'].get('IMAP_PASSWORD', SMTP_PASSWORD)
     IMAP_FOLDER = config['smtp'].get('IMAP_FOLDER', 'inbox')
+    # Tageslimits für Mails, die Mesh-Nutzer auslösen (email:/sms:); 0 = kein Limit
+    smtp_max_per_node_per_day = max(0, config['smtp'].getint('maxMailsPerNodePerDay', 10))
+    smtp_max_per_day = max(0, config['smtp'].getint('maxMailsPerDay', 50))
 
     # repeater
     repeater_enabled = config['repeater'].getboolean('enabled', False)

@@ -175,13 +175,14 @@ def cast_vote(poll_id: int, option_1based: int, node_id: int) -> str:
     node_choice: dict[str, int] = poll.setdefault("node_choice", {})
 
     prev = node_choice.get(nid)
+    # erst prüfen, dann ändern: sonst löscht ein abgelehnter zweiter Versuch die erste Stimme
+    if not getattr(st, "polls_allow_revote", True) and prev is not None:
+        return "Du hast bereits abgestimmt. Ändern ist deaktiviert."
+
     if prev is not None and str(prev) in votes:
         old_list = votes[str(prev)]
         if nid in old_list:
             old_list.remove(nid)
-
-    if not getattr(st, "polls_allow_revote", True) and prev is not None:
-        return "Du hast bereits abgestimmt. Ändern ist deaktiviert."
 
     votes.setdefault(str(idx), [])
     if nid not in votes[str(idx)]:

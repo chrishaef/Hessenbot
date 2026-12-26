@@ -243,6 +243,8 @@ BEHAVIOR: Dict[TooltipKey, str] = {
     ("smtp", "IMAP_USERNAME"): "IMAP-Benutzername.",
     ("smtp", "IMAP_PASSWORD"): "IMAP-Passwort.",
     ("smtp", "IMAP_FOLDER"): "IMAP-Ordner (z. B. inbox).",
+    ("smtp", "maxMailsPerNodePerDay"): "So viele E-Mails/SMS darf eine Node je Tag über email:/sms: auslösen (Default 10). Betreiber-Mails (Notruf, Sentry) zählen nicht. 0 = kein Limit.",
+    ("smtp", "maxMailsPerDay"): "So viele E-Mails/SMS dürfen alle Nodes zusammen je Tag auslösen (Default 50). 0 = kein Limit.",
     # ── messagingSettings ──
     ("messagingSettings", "responseDelay"): "Sekunden Wartezeit vor jeder Bot-Antwort (weniger Kollisionen).",
     ("messagingSettings", "splitDelay"): "Pause zwischen Teilen einer langen mehrteiligen Antwort.",
