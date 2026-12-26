@@ -278,8 +278,10 @@ def create_app(
     def faq_help():
         return _render_faq_page()
 
-    @limiter.limit("20 per minute")
+    # Reihenfolge zählt: app.route muss außen stehen, sonst registriert Flask die
+    # Funktion ohne das Limit.
     @app.route("/faq/pki-check", methods=["POST"])
+    @limiter.limit("20 per minute")
     def faq_pki_check():
         from modules.web_faq_pki_check import scan_pki_log_for_node
 
