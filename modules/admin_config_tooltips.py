@@ -127,7 +127,7 @@ BEHAVIOR: Dict[TooltipKey, str] = {
     ("location", "locationRequestEnabled"): "True: Bei fehlendem Node-GPS Positionsanfrage per Mesh, dann Befehl automatisch nachholen.",
     ("location", "locationRequestTimeoutSec"): "Wartezeit in Sekunden auf GPS nach Positionsanfrage (danach Hinweis Ort/Koordinaten).",
     ("location", "locationRequestCooldownSec"): "Mindestabstand zwischen Positionsanfragen an dieselbe Node.",
-    ("location", "fuzzConfigLocation"): "True: Nur dieser Config-Standort wird leicht zufällig verfälscht (Privatsphäre).",
+    ("location", "fuzzConfigLocation"): "True: Der konfigurierte Bot-Standort wird über Funk nur gerundet preisgegeben: Ort und Locator in Ping-/Test-Antworten aus der auf 2 Dezimalstellen gerundeten Position, Sentry-Entfernungen auf 100 m (Privatsphäre).",
     ("location", "fuzzItAll"): "True: Alle Standortangaben in Antworten werden verfälscht.",
     ("location", "locations_db"): "Datei für gespeicherte öffentliche/private Orte (!loc save …).",
     ("location", "public_location_admin_manage"): "True: Nur Admins dürfen öffentliche Orte anlegen.",

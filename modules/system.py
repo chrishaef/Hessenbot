@@ -1075,12 +1075,34 @@ def mesh_hops_for_mqtt_sender(
     return hop_count
 
 
+def bot_position_for_output():
+    """Konfigurierte Bot-Position für Funkantworten.
+
+    Mit [location] fuzzConfigLocation = True auf 2 Dezimalstellen gerundet (rund 1 km), damit
+    Ort und Locator in jeder Ping-Antwort den Standort nicht genauer verraten.
+    """
+    lat, lon = float(latitudeValue), float(longitudeValue)
+    if fuzz_config_location:
+        lat, lon = round(lat, 2), round(lon, 2)
+    return lat, lon
+
+
+def sentry_distance_text(distance) -> str:
+    """Entfernung für Sentry-Meldungen; mit fuzzConfigLocation auf 100 m gerundet (keine Trilateration)."""
+    if not fuzz_config_location:
+        return f"{distance}m"
+    try:
+        return f"~{max(100, int(round(float(distance) / 100.0)) * 100)}m"
+    except (TypeError, ValueError):
+        return "?m"
+
+
 def bot_place_name() -> str:
     if location_enabled:
         try:
             from modules.locationdata import get_place_name
 
-            return get_place_name(latitudeValue, longitudeValue)
+            return get_place_name(*bot_position_for_output())
         except Exception:
             pass
     return "Meshhessen"
@@ -1091,7 +1113,7 @@ def bot_maidenhead() -> str:
     try:
         import maidenhead as mh
 
-        grid = mh.to_maiden(float(latitudeValue), float(longitudeValue))
+        grid = mh.to_maiden(*bot_position_for_output())
         return str(grid or "").strip().upper()[:10]
     except Exception:
         return ""
@@ -4833,10 +4855,10 @@ async def handleSentinel(deviceID):
         # Message conditions
         if distance >= sentry_radius and str(node_id) and str(node_id) in sentryWatchList:
             # Outside zone
-            detectedNearby = f"{_long_n}, {_short_n}, {node_id}, {decimal_to_hex(node_id)} at {distance}m (OUTSIDE ZONE)"
+            detectedNearby = f"{_long_n}, {_short_n}, {node_id}, {decimal_to_hex(node_id)} at {sentry_distance_text(distance)} (OUTSIDE ZONE)"
         elif distance <= sentry_radius and str(node_id) not in sentryWatchList:
             # Inside the zone
-            detectedNearby = f"{_long_n}, {_short_n}, {node_id}, {decimal_to_hex(node_id)} at {distance}m (INSIDE ZONE)"
+            detectedNearby = f"{_long_n}, {_short_n}, {node_id}, {decimal_to_hex(node_id)} at {sentry_distance_text(distance)} (INSIDE ZONE)"
 
     #logger.debug(f"handleSentinel: loop={handleSentinel_loop}/{sentry_holdoff}, detectedNearby={detectedNearby} closest_nodes={closest_nodes}")
     if detectedNearby:

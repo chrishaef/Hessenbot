@@ -1195,6 +1195,9 @@ def handle_loc(message, message_from_id, deviceID, channel_number):
         return f"{short} {hex_id}: keine Koordinaten (NodeDB ohne GPS, keine Mesh-Karte)."
 
     lat, lon = info["lat"], info["lon"]
+    if node_id != message_from_id:
+        # fremde Node: immer höchstens 3 Dezimalstellen (rund 100 m); fuzzItAll rundet schon gröber
+        lat, lon = round(float(lat), 3), round(float(lon), 3)
     if info["from_gps"]:
         src = "GPS"
     elif info.get("from_mesh_map"):
