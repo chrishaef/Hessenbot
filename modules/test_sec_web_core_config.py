@@ -214,6 +214,8 @@ class CommandSwitchesTests(_TemplateCase):
         ("sentry", "cmdShellSentryAlerts"),
         ("sentry", "sentryAlertNear"),
         ("sentry", "sentryAlertAway"),
+        ("fileMon", "twoFactor_enabled"),
+        ("fileMon", "twoFactor_timeout"),
     )
 
     def test_shown_read_only_with_hint(self):
@@ -232,8 +234,10 @@ class CommandSwitchesTests(_TemplateCase):
             "cfg__sentry__cmdShellSentryAlerts": "True",
             "cfg__sentry__sentryAlertNear": "/tmp/evil.sh",
             "cfg__sentry__sentryAlertAway": "/tmp/evil.sh",
+            "cfg__fileMon__twoFactor_enabled": "False",
             "cfg__general__defaultChannel": "4",
         })
+        self.assertEqual(after[("fileMon", "twoFactor_enabled")], "True")
         self.assertEqual(after[("fileMon", "allowXcmd")], "False")
         self.assertEqual(after[("fileMon", "enable_runShellCmd")], "False")
         self.assertEqual(after[("sentry", "cmdShellSentryAlerts")], "False")
