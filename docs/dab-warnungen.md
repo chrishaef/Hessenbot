@@ -150,7 +150,7 @@ Die Stufe stammt aus dem Feld `level` der DWD-Warnliste. Steigt die Stufe einer 
 
 **Onlinequellen** fragt der Bot nur dann laufend ab, wenn mindestens eine davon in einem Kanal angehakt ist: alle `onlinePollMin` Minuten (Standard 10) die 26 Kreis-Übersichten der NINA-Schnittstelle, bei angehaktem DWD zusätzlich dessen Warnliste. Läuft daneben noch die bisherige Sammel-Aussendung (`[location] deAlertAutoBroadcast`), gehen Onlinewarnungen doppelt raus; das ACP weist darauf hin. Für die Steuerung je Kanal die Sammel-Aussendung ausschalten.
 
-**Sperre (Kill-Switch):** „Aussendung sofort sperren“ im ACP hält alle Aussendungen an, auch bereits freigegebene; sie gilt bis unmittelbar vor der Übergabe an das Funkgerät. Empfang, Speicher und Abfragen laufen weiter. Eine Freigabe, die länger als `maxAgeMin` in der Schlange lag, verfällt und muss neu erteilt werden.
+**Sperre (Kill-Switch):** „Aussendung sofort sperren“ im ACP hält alle Aussendungen an, auch bereits freigegebene; sie gilt bis unmittelbar vor der Übergabe an das Funkgerät. Empfang, Speicher und Abfragen laufen weiter. Eine Freigabe, die länger als `maxAgeMin` in der Schlange lag, verfällt und muss neu erteilt werden. Ein Kurztext aus mehreren Nachrichten, von dem schon eine raus ist, wird durch die Sperre abgebrochen: Seine übrigen Nachrichten gehen auch nach dem Aufheben nicht mehr raus.
 
 **Automatisch gesendet** wird nur, wenn alles zutrifft:
 
@@ -160,16 +160,17 @@ Die Stufe stammt aus dem Feld `level` der DWD-Warnliste. Steigt die Stufe einer 
 - die Zeit des Gateways ist verlässlich und das Ereignis nicht älter als `maxAgeMin`
 - es gibt keine offene mögliche Dublette (bei `duplicatePolicy = hold`) und keine bestätigte Dublette, die über eine Onlinequelle schon gesendet wurde
 - eine Entwarnung stammt aus derselben Quelle wie die Warnung, die sie aufhebt (MoWaS hebt MoWaS auf, dasselbe Gateway seine eigene Meldung); eine Entwarnung aus anderer Quelle wartet immer auf Freigabe
-- das Gateway hat sein Stundenkontingent nicht erreicht (`gatewayAutoPerHour`, Standard 10 automatisch freigegebene Meldungen je Gateway und Stunde, je Kanal gezählt; was darüber liegt, wartet auf Freigabe)
+- das Gateway hat sein Stundenkontingent nicht erreicht (`gatewayAutoPerHour`, Standard 10 automatisch freigegebene Meldungen je Gateway und Stunde, je Kanal gezählt; was darüber liegt, wartet auf Freigabe). Ein Kurztext aus mehreren Nachrichten zählt mit jeder Nachricht; passen nicht alle ins Kontingent, wird nicht begonnen
+- ein Kurztext des Processors (AUX) stammt aus einem zugelassenen Verfahren (`allowedAuxMethods`), ohne Sprachmodell. Besteht er aus mehreren Nachrichten, muss der Mehrteil-Versand eingeschaltet sein (`multipart`), und er muss vollständig sein oder `sendIncomplete` gesetzt (siehe [Kurztexte aus mehreren Funknachrichten](#kurztexte-aus-mehreren-funknachrichten))
 - die Quelle ist in dem Kanal angehakt, und für den Kanal ist „ohne Freigabe senden“ gesetzt
 - dieselbe Warnung (gleiche Fakten oder ähnlicher Text) ging in dem Kanal nicht schon über eine Onlinequelle raus. Umgekehrt gilt das nicht: Eine Meldung aus DAB+ hält die amtliche Onlinewarnung nie zurück
 - die Warnung wurde vor höchstens `maxAgeMin` herausgegeben (beim Einschalten einer Onlinequelle werden die seit Stunden laufenden Warnungen also nicht nachträglich gesendet)
 
 Schalter lockern zwei dieser Punkte: `autoPartial` (gekürzte Meldung als „Teilinfo“) und `autoEnsembleScope` (Alarm für das ganze Sendegebiet ohne Gebietsangabe).
 
-**Nie automatisch**, unabhängig vom Modus: Meldungen mit unklarem Teststatus oder unbekannter Art, Meldungen mit unbekanntem oder unvollständigem Gebiet, gekürzte Meldungen, in denen eine Verneinung, Bedingung, Ausnahme oder Zeitangabe wegfiele, und Kurztexte eines nicht freigegebenen AUX-Verfahrens.
+**Nie automatisch**, unabhängig vom Modus: Meldungen mit unklarem Teststatus oder unbekannter Art, Meldungen mit unbekanntem oder unvollständigem Gebiet, gekürzte Meldungen, in denen eine Verneinung, Bedingung, Ausnahme oder Zeitangabe wegfiele, Kurztexte eines nicht freigegebenen AUX-Verfahrens und Kurztexte, an denen ein Sprachmodell mitgewirkt hat (`model_id` gesetzt).
 
-**Nie sendefähig**, auch nicht von Hand: Replay- und Simulationsdaten. Testwarnungen des Senders gehen nur in Kanäle mit dem Haken „DAB+ Testwarnungen“; ohne einen solchen Kanal gar nicht. Sie tragen immer die Kennzeichnung `TEST`.
+**Nie sendefähig**, auch nicht von Hand: Replay- und Simulationsdaten. Testwarnungen des Senders gehen nur in Kanäle mit dem Haken „DAB+ Testwarnungen“; ohne einen solchen Kanal gar nicht. Sie tragen immer die Kennzeichnung `TEST`. Ebenfalls nie gesendet wird ein Kurztext aus mehreren Nachrichten, solange `multipart` aus ist oder wenn eine Prüfung des Bots an ihm scheitert (eine Nachricht passt mit Präfix nicht ins Budget, es sind mehr Nachrichten als `maxParts`, die erste weicht von `summary` ab); er steht mit dem Grund im ACP.
 
 **Mehrere Bots:** In einem Funkgebiet darf nur eine Instanz `dispatcher = True` haben. Jede andere nimmt an, speichert und beantwortet Abfragen, sendet aber nie. Die Übernahme bei einem Ausfall ist eine Entscheidung des Betreibers: `dispatcher` an der Ersatzinstanz einschalten. Im Cluster-Betrieb (Branch `clusterbot`) sendet zusätzlich nur die handelnde Instanz. Empfangen zwei Gateways dieselbe Aussendung, entsteht daraus ein Vorfall und eine Funknachricht. Eine Entwarnung in einem solchen Vorfall wartet auf Freigabe, weil er Meldungen eines zweiten Gateways enthält.
 
@@ -185,6 +186,7 @@ Schalter lockern zwei dieser Punkte: `autoPartial` (gekürzte Meldung als „Tei
 Innerhalb eines Rangs entscheidet der Eingang. Das ist eine Reihenfolge nach Quelle, keine Einstufung der Gefahr: Eine Warnstufe für MoWaS, Katwarn und NINA leitet der Bot nicht ab.
 
 - `minIntervalSec` (Standard 60) ist der Abstand zwischen zwei Aussendungen und gilt für jede Quelle.
+- `partDelaySec` (Standard 10) ist der Abstand zwischen zwei Nachrichten desselben Kurztextes und gilt dort statt `minIntervalSec`. Ein begonnener Kurztext wird zu Ende gesendet, bevor die nächste Meldung beginnt; nach seiner letzten Nachricht gilt wieder `minIntervalSec`.
 - `maxPerHour` (Standard 6) begrenzt nur die Wetterwarnungen des DWD. Gefahrenwarnungen zählen nicht mit und warten nie auf dieses Kontingent; für sie gilt allein der Mindestabstand.
 
 Was über einer Grenze liegt, bleibt freigegeben in der Schlange und ist im ACP sichtbar; nichts wird stillschweigend verworfen. Die Übersicht nennt die Aussendungen der letzten Stunde und den Anteil der Wetterwarnungen.
@@ -243,7 +245,52 @@ DAB/ASA W7F2: Raum Frankfurt am Main/Offenbach: Großbrand in Frankfurt-Höchst.
 
 `W7F2` ist eine Kennung des Bots, keine amtliche. Kennzeichnungen stehen vor dem Gebiet: `TEST`, `TESTSTATUS UNKLAR`, `UPDATE`, `ENTWARNUNG`. Der amtliche Text wird nicht verändert; nur Leerraum wird zusammengezogen, und Steuerzeichen sowie unsichtbare Zeichen (Breite null, Schreibrichtung) entfallen. Sind die vierstelligen Kennungen aufgebraucht, vergibt der Bot sechs- und dann achtstellige. Passt er nicht, entfallen ganze Sätze vom Ende her, die Nachricht heißt dann „Teilinfo“ und verweist auf den Volltext (`Volltext: !warning W7F2`). Passt nicht einmal ein Satz, gibt es keine Funknachricht.
 
-**AUX-Kurztexte.** Ein Kurztext des optionalen Processors wird nur berücksichtigt, wenn Revision und Hash zum gespeicherten Original passen, der Status `candidate` ist, nichts als unvollständig oder als kritische Auslassung gemeldet ist und die Nachricht mit den Zusätzen des Bots ins Budget passt. Automatisch verwendet wird er nur, wenn sein Verfahren in `allowedAuxMethods` steht (`methode` oder `methode@regelversion`). Sonst erscheint er zum Vergleich im ACP und kann von Hand freigegeben werden. Ein Kurztext ändert nie Art, Teststatus oder Gebiet. Trifft er vor seinem Original ein, wartet er zehn Minuten und wird danach verworfen.
+**AUX-Kurztexte.** Ein Kurztext des optionalen Processors wird nur berücksichtigt, wenn Revision und Hash zum gespeicherten Original passen, der Status `candidate` ist, nichts als unvollständig oder als kritische Auslassung gemeldet ist und die Nachricht mit den Zusätzen des Bots ins Budget passt. Automatisch verwendet wird er nur, wenn sein Verfahren in `allowedAuxMethods` steht. Ein Eintrag hat die Form `processor_id/method@ruleset_version`, zum Beispiel `mh-warning-shortener/block_table@0.1.0`; alle drei Angaben sind Pflicht. Eine neue `ruleset_version` heißt, dass sich die Tabelle der Kurzformen geändert hat, und braucht einen neuen Eintrag. Einträge in der früheren Form (`methode` oder `methode@regelversion`) geben nichts mehr frei; die Übersicht im ACP weist darauf hin. Hat ein Sprachmodell mitgewirkt (`model_id` gesetzt), geht der Kurztext nie automatisch raus, gleich was zugelassen ist. In beiden Fällen erscheint er zum Vergleich im ACP und kann von Hand freigegeben werden. Ein Kurztext ändert nie Art, Teststatus oder Gebiet. Trifft er vor seinem Original ein, wartet er zehn Minuten und wird danach verworfen.
+
+### Kurztexte aus mehreren Funknachrichten
+
+Eine amtliche Warnung ist im Mittel rund 700 Byte lang, eine Funknachricht fasst 200. Der Kurztext kann deshalb aus mehreren Funknachrichten bestehen: `processor.parts` nennt sie in Sendereihenfolge (das Gateway lässt höchstens vier zu), `processor.parts_needed` sagt, wie viele das vollständige Ergebnis bräuchte. Fehlt `parts` oder ist die Liste leer, besteht das Ergebnis wie bisher aus `summary` allein; hat `parts` mehr als einen Eintrag, wird `summary` nie allein gesendet. Ein Ergebnis aus einer Nachricht behält Format und Verhalten wie oben.
+
+Der Bot sendet mehrere Nachrichten nur, wenn es eingeschaltet ist:
+
+| Schalter in `[warnings]` | Standard | Bedeutung |
+|---|---|---|
+| `multipart` | `False` | Aus: Ein Kurztext aus mehreren Nachrichten wird gespeichert und im ACP gezeigt, aber nicht gesendet |
+| `maxParts` | 4 | Höchstzahl der Nachrichten je Kurztext (1 bis 4). Nie über `aux.max_parts` am Gateway; kleiner ist erlaubt |
+| `partDelaySec` | 10 | Abstand zwischen zwei Nachrichten eines Kurztextes. Am eigenen Kanal erproben |
+| `sendIncomplete` | `False` | Unvollständige Kurztexte automatisch senden, jede Nachricht mit `+` am Zähler |
+| `allowedAuxMethods` | leer | zugelassene Verfahren als `processor_id/method@ruleset_version` |
+
+Jede Nachricht bekommt Quelle, Kennung, Kennzeichnung und Zähler vorangestellt:
+
+```text
+DAB W7F2 1/2: Großbrand in Musterstadt-Nord - Musterstadt: Fenster/Türen zu, Lüftung/Klima aus; Gebiet meiden; Lokalradio hören. In Musterstadt-Nord brennt eine Lagerhalle.
+DAB W7F2 2/2: Es kommt zu starker Rauchentwicklung in Richtung Innenstadt.
+```
+
+Die Kennung ist für alle Nachrichten gleich. Die Kennzeichnung ist dieselbe wie bei einer einzelnen Nachricht (`TEST`, `TESTSTATUS UNKLAR`, `UPDATE`, `ENTWARNUNG`) und steht in jeder Nachricht, weil jede für sich gelesen wird: `DAB W7F2 TEST 2/2: …`. Eine Gebietsangabe des Bots entfällt; der Platz gehört dem Kurztext. An den Nachrichten selbst ändert der Bot nichts: Er kürzt nicht, legt nicht zusammen und sortiert nicht um.
+
+Geprüft wird vor dem Senden, zusätzlich zu den Prüfungen für jeden Kurztext und unabhängig von den Prüfungen des Gateways:
+
+- `parts[0]` ist wortgleich `summary`, keine Nachricht ist leer, und es sind nicht mehr als `maxParts`.
+- Jede fertige Funknachricht, also Präfix plus Teil, hält `maxBytes` ein.
+- Keine Nachricht enthält Zeilenumbrüche, Steuerzeichen, unsichtbare Zeichen oder Leerraum am Rand. Solche Zeichen entfernt der Bot hier nicht, weil er die Nachricht sonst verändern müsste.
+
+Scheitert eine dieser Prüfungen, wird das ganze Ergebnis nicht gesendet, auch nicht die Nachrichten, die für sich in Ordnung wären; das ACP nennt den Grund.
+
+**Ein Sendeauftrag.** Die Nachrichten eines Kurztextes gehen in der gelieferten Reihenfolge in denselben Kanal und bilden einen Auftrag in der Sendeschlange. Bevor die erste rausgeht, steht fest, dass alle zulässig sind: Betriebsmodus, Sperre und Stundenkontingent des Gateways gelten für den ganzen Auftrag, und jede Nachricht zählt für das Kontingent voll. Vor jeder einzelnen Nachricht, auch der ersten, prüft der Bot, ob der Auftrag noch gilt. Er bricht ab, und die übrigen Nachrichten entfallen, wenn inzwischen
+
+- eine Revision mit anderem Originaltext vorliegt,
+- sich Art oder Teststatus der Warnung geändert haben oder eine Entwarnung aus derselben Quelle vorliegt (oder der Vorfall als amtlich entwarnt gilt),
+- der Betreiber gesperrt, die Freigabe zurückgenommen oder das Gateway gesperrt hat,
+- der Betriebsmodus keine Aussendung mehr zulässt, `multipart` ausgeschaltet oder der Kanal abgewählt wurde,
+- die Freigabe älter als `maxAgeMin` ist.
+
+Eine neue Revision mit gleichem Text bricht nicht ab, etwa das Ende der Aussendung (`warning.transmission_ended`). Rechnet das Gateway den Kurztext für eine solche Revision neu und übergibt ihn erneut, entsteht kein zweiter Auftrag: Gleicher Originaltext und gleiche Nachrichten ergeben denselben Sendeschlüssel. Nach einem Abbruch wegen einer Entwarnung ist die Entwarnung die nächste Meldung dieser Quelle in der Schlange.
+
+Scheitert die Übergabe einer Nachricht, wird sie wie jede andere wiederholt (zweimal im Abstand von zwei Minuten), bevor die nächste gesendet wird. Scheitert sie endgültig oder ist ihr Verbleib unklar, gehen die folgenden nicht mehr raus; der Auftrag steht als „teilweise gesendet“ im ACP. Ein abgebrochener oder teilweise gesendeter Auftrag lässt sich nicht erneut freigeben.
+
+**Unvollständige Kurztexte.** Vollständig ist ein Ergebnis nur mit Status `candidate`, `incomplete = false`, leeren `critical_omissions` und einem `parts_needed`, das nicht über der Zahl der Nachrichten liegt. Alles andere ist unvollständig. Ein unvollständiger Kurztext aus mehreren Nachrichten geht nie von selbst raus; er wartet im ACP auf Entscheidung, mit der Angabe, wie viele Nachrichten nötig wären und welche Stellen fehlen. Gibt der Betreiber ihn frei oder ist `sendIncomplete` gesetzt, trägt jede Nachricht ein `+` am Zähler (`DAB W7F2 2/2+: …`), und der volle Originaltext bleibt über `!warning W7F2` und `!warning details W7F2` abrufbar. Ein unvollständiges Ergebnis aus nur einer Nachricht wird wie bisher nicht verwendet.
 
 ## 5. Befehle
 
@@ -271,11 +318,15 @@ Ist nur der Warnspeicher an und `enableDEalerts` aus, beantwortet `!warning` aus
 | Übersicht | Modus, Sperre, Kanäle mit ihren Quellen, Zielregion, Stand der Onlinequellen, Adresse des Ingest, Sendeschlange, je Gateway: Empfangszustand, Alter des Status, Kanal, SNR, letzter gültiger FIB und letztes ASA-Signal, letzter Funktionstest, Laufzeit, beim Gateway offene Ereignisse, Software; Zähler |
 | Kanäle | die [Kanal-Übersicht](#kanal-übersicht): Haken je Kanal und Quelle |
 | Warnungen | Vorfälle nach Bezug zur Zielregion: berührt oder unklar, außerhalb, ASA-Funktionstest, alle |
-| Einzelne Warnung | Quellen mit Aussendung, Inhalt, Gebiet und Zuordnung; Originaltext je Fassung; Gebiet als Karte aus lokalen Daten; mögliche Dubletten; AUX-Ergebnisse mit Prüfergebnis; Funknachrichten mit Byte-Zahl, Herkunft, Zustand und Hinweisen; alle Revisionen im Wortlaut |
-| Sendeschlange | Kandidaten, die auf Prüfung oder Versand warten, mit Versuchen |
+| Einzelne Warnung | Quellen mit Aussendung, Inhalt, Gebiet und Zuordnung; Originaltext je Fassung; Gebiet als Karte aus lokalen Daten; mögliche Dubletten; AUX-Ergebnisse (siehe unten); Funknachrichten mit Byte-Zahl, Herkunft, Zustand und Hinweisen; alle Revisionen im Wortlaut |
+| Sendeschlange | Kandidaten, die auf Prüfung oder Versand warten, mit Versuchen; laufende, abgebrochene und teilweise gesendete Aufträge |
 | Protokolle | Konflikte, Zustellung, Eingang, Audit |
 
 Aktionen an einer Funknachricht: freigeben (gebunden an genau diesen Text und Kanal), Freigabe zurücknehmen, verwerfen, bearbeiten. Eine bearbeitete Fassung ist ein eigener Kandidat und muss eigens freigegeben werden; das Original bleibt unverändert. Quelle, Kennung und Kennzeichnung (`TEST`, `UPDATE`, `ENTWARNUNG`) lassen sich durch Bearbeiten nicht entfernen.
+
+**AUX-Ergebnisse** stehen auf der Seite der Warnung mit Original und Kurztext nebeneinander: links der Originaltext der Revision, rechts die Nachrichten einzeln mit Byte-Zahl. Dazu Verfahren, `processor_id`, `ruleset_version`, gegebenenfalls `model_id`, das Prüfergebnis des Bots, die verwendeten Regeln (`applied_rules`) und das Weggelassene (`diagnostics.notes`). Bei einem unvollständigen Ergebnis steht dabei, wie viele Nachrichten nötig wären („2 von 4“) und was fehlt (`critical_omissions`, soweit sie eine Stelle im Original nennen, mit deren Wortlaut).
+
+Ein Kurztext aus mehreren Nachrichten erscheint unter „Funknachricht“ als ein Auftrag: jede fertige Nachricht mit Byte-Zahl, der Fortschritt („1 von 2 Nachrichten gesendet“) und je Übergabe eine Zeile. Freigegeben, zurückgenommen oder verworfen wird immer das Ergebnis als Ganzes, nie eine einzelne Nachricht; bearbeiten lässt es sich nicht. Die Rücknahme während des Versands bricht den Auftrag ab. Das Protokoll „Zustellung“ führt jede übergebene Nachricht für sich: Warninstanz und Revision, Auftrag des Processors, Hash des Originaltextes, Teil k von N, den gesendeten Text mit Hash und Byte-Zahl, Kanal, Zeit und Ergebnis des Funkzugangs.
 
 **Rechte:**
 
@@ -291,7 +342,7 @@ Beide Bereiche lassen sich je Benutzer im ACP unter „Benutzer“ anders vergeb
 Alles liegt in einer SQLite-Datei (`[warnings] db`, Standard `data/warnings.db`). Sie entsteht beim ersten Start mit `enabled = True`. Bestehende Daten des Bots werden nicht angefasst.
 
 - Jedes Ereignis eines Gateways wird im Wortlaut gespeichert, bevor es bestätigt wird. Die Verarbeitung läuft getrennt davon; stürzt der Bot direkt nach der Bestätigung ab, holt er sie beim nächsten Start nach.
-- Ändert eine neue Bot-Version das Schema, legt sie vorher eine Kopie `warnings.db.bak-v<alte Version>` an. Das aktuelle Schema ist Version 3 (Version 2: Kanal-Übersicht und Onlinequellen im gemeinsamen Modell; Version 3: Warnstufe und Mindeststufe für Wetterwarnungen).
+- Ändert eine neue Bot-Version das Schema, legt sie vorher eine Kopie `warnings.db.bak-v<alte Version>` an. Das aktuelle Schema ist Version 4 (Version 2: Kanal-Übersicht und Onlinequellen im gemeinsamen Modell; Version 3: Warnstufe und Mindeststufe für Wetterwarnungen; Version 4: Kurztexte aus mehreren Funknachrichten, je übergebener Nachricht ein Protokolleintrag).
 - **Rollback:** Bot stoppen, die Kopie über `warnings.db` zurückspielen, die ältere Bot-Version starten. Eine Datei mit neuerem Schema startet die ältere Version nicht (Fehlermeldung im Log).
 - **Sicherung:** Bot stoppen und die Datei kopieren, oder im laufenden Betrieb `sqlite3 data/warnings.db ".backup 'sicherung.db'"`.
 - **Ganz entfernen:** `enabled = False`, Bot neu starten, `data/warnings.db*` löschen.
@@ -315,7 +366,7 @@ Der Funktionstest allein erzeugt rund 290 Meldungen am Tag. Weil er sich ohne En
 - Ohne verlässliche Zeit am Gateway (`time_quality = uncertain`) wird nichts automatisch gesendet.
 - Die Funknachricht geht über das lokal angeschlossene Funkgerät (`[interface]`), nicht über MQTT.
 
-**Nach einem Neustart:** Eine Aussendung, die beim Absturz gerade an das Funkgerät übergeben wurde, steht als „Ausgang unbekannt“ in der Sendeschlange. Sie wird nicht von selbst wiederholt. Der Betreiber entscheidet: verwerfen oder bei unveränderter Lage neu freigeben.
+**Nach einem Neustart:** Eine Aussendung, die beim Absturz gerade an das Funkgerät übergeben wurde, steht als „Ausgang unbekannt“ in der Sendeschlange. Sie wird nicht von selbst wiederholt. Der Betreiber entscheidet: verwerfen oder bei unveränderter Lage neu freigeben. Ein Kurztext aus mehreren Nachrichten, der zwischen zwei Nachrichten stand, wird mit der nächsten nicht gesendeten Nachricht fortgesetzt, solange seine Freigabe nicht älter als `maxAgeMin` ist; bereits gesendete Nachrichten werden nicht wiederholt. War eine seiner Nachrichten gerade in der Übergabe, ist ihr Verbleib unklar, und die folgenden gehen nicht mehr raus.
 
 ## 9. Sicherheit
 
@@ -360,11 +411,13 @@ flowchart TD
 
 Neue Abhängigkeit: `jsonschema` (dieselbe Bibliothek, mit der das Gateway den Vertrag prüft).
 
-**Vertrag aktualisieren:** `contracts/` aus dem Gateway-Repository neu kopieren, `modules/warnhub/contracts.lock.json` mit den neuen Hashes erzeugen, Tests laufen lassen. Im Bot-Repository wird in `contracts/` nichts geändert.
+**Präfix und Reserve bei mehreren Nachrichten:** Das Gateway hält in jeder Nachricht eines Kurztextes Platz für das Präfix des Bots frei (`aux.reserved_utf8_bytes`, Voreinstellung 20 von 200 Byte). Das Format `DAB <ID> k/N` ist so gewählt, dass das längste übliche Präfix hineinpasst: `DAB W7F2 TEST 4/4+: ` hat 20 Byte. Deshalb steht dort `DAB` und nicht `DAB/ASA`, und die Gebietsangabe entfällt. Reserve und Präfix müssen zusammenpassen. Die Kennzeichnungen `UPDATE` (7 Byte mehr), `ENTWARNUNG` (11) und `TESTSTATUS UNKLAR` (18) sowie sechs- und achtstellige Kennungen passen nicht mehr in 20 Byte. Der Bot prüft jede fertige Nachricht gegen `maxBytes`; reicht der Platz nicht, sendet er das Ergebnis nicht und nennt den Grund. Wer solche Kurztexte senden will, stellt die Reserve am Gateway entsprechend höher.
+
+**Vertrag aktualisieren:** `contracts/` aus dem Gateway-Repository neu kopieren, und zwar aus den Git-Objekten (`git cat-file blob <commit>:<pfad>`), nicht aus dem Arbeitsverzeichnis, damit die Zeilenenden stimmen. Danach `modules/warnhub/contracts.lock.json` mit den neuen Hashes erzeugen und die Tests laufen lassen. Im Bot-Repository wird in `contracts/` nichts geändert. Übernommen ist der Stand `d96d72a` vom 26.12.2026 mit `processor.parts`, `processor.parts_needed` und den Beispielen in `contracts/examples/`.
 
 ## 11. Stand der Prüfung
 
-Automatische Tests: `modules/test_warnhub.py`, `modules/test_warnhub_web.py` und `modules/test_sec_warnhub_*.py` (257 Tests), dazu die bestehende Testauswahl der CI.
+Automatische Tests: `modules/test_warnhub.py`, `modules/test_warnhub_web.py`, `modules/test_warnhub_multipart.py` und `modules/test_sec_warnhub_*.py` (299 Tests), dazu die bestehende Testauswahl der CI.
 
 | ID | Testfall | Stand |
 |---|---|---|
@@ -392,6 +445,27 @@ Automatische Tests: `modules/test_warnhub.py`, `modules/test_warnhub_web.py` und
 | B22 | Warn- und Retry-Sturm | Test für Rate-Limit, Funkgrenzen und 40 Funktionstest-Meldungen; kein Lasttest |
 | B23 | Gemeinsame Live-Abnahme | offen |
 
+Abnahmefälle der Anpassung „Kurztexte aus mehreren Funknachrichten“. Die Tests stehen in `modules/test_warnhub_multipart.py` und heißen nach dem Fall; der Funkzugang ist dort simuliert:
+
+| ID | Fall | Stand |
+|---|---|---|
+| M01 | `two-parts` einspielen | Test mit den Beispielen aus `contracts/examples/`: 201 für beide Paare, gespeichert, nichts gesendet |
+| M02 | `tools/check_bot_ingest.py` gegen den Bot | von Hand am 26.12.2026, siehe unten |
+| M03 | zweiteiliges Ergebnis, Mehrteil-Versand aus | Test: keine Aussendung, auch nicht von `summary`; im ACP sichtbar |
+| M04 | zweiteiliges Ergebnis, Mehrteil-Versand an, Methode zugelassen | Test: zwei Nachrichten in Reihenfolge, gleiche Kennung, Zähler 1/2 und 2/2, jede im Limit, je Nachricht ein Protokolleintrag |
+| M05 | wie M04, als Testwarnung | Test: `TEST` in beiden Nachrichten, nur im Kanal für Testwarnungen |
+| M06 | Ergebnis mit einer Nachricht | Test: Format und Verhalten wie zuvor, auch mit `parts` aus einem Eintrag; dazu die bestehenden Tests zu B11 |
+| M07 | `incomplete` einspielen | Test mit dem Beispiel und mit denselben Inhalten als Live-Ereignis: keine automatische Aussendung, ACP zeigt „2 von 4“ und was fehlt |
+| M08 | wie M07, `sendIncomplete` an | Test: beide Nachrichten mit `+`, Original über `!warning details <ID>` vollständig abrufbar |
+| M09 | eine Nachricht passt mit Präfix nicht ins Limit | Test: nichts gesendet, Grund im ACP |
+| M10 | Revision mit anderem Text zwischen Nachricht 1 und 2 | Test: Nachricht 2 bleibt aus, Auftrag als abgebrochen vermerkt |
+| M11 | `warning.transmission_ended` mit gleichem Text zwischen Nachricht 1 und 2, danach dasselbe Ergebnis erneut | Test: Nachricht 2 wird gesendet, kein zweiter Auftrag |
+| M12 | Neustart zwischen Nachricht 1 und 2 | Test mit Datenbank auf dem Datenträger und zwei Instanzen nacheinander: Nachricht 2 wird gesendet, Nachricht 1 nicht noch einmal |
+| M13 | `parts[0]` weicht von `summary` ab | Test: nicht gesendet, Grund im ACP |
+| M14 | Ergebnis mit `model_id` | Test: wartet auf Freigabe, auch bei zugelassenem Verfahren und auch als einzelne Nachricht; im Schattenbetrieb nur berechnet |
+
+Weitere Tests dort: Stundenkontingent je Nachricht, Abstand zwischen den Nachrichten, Abbruch durch Sperre, Rücknahme, Entwarnung, geänderten Teststatus, gesperrtes Gateway und abgelaufene Freigabe, Wiederholung einer gescheiterten Nachricht, unklarer Verbleib, Neustart während der Übergabe, Einträge alter Form in `allowedAuxMethods`, Maskierung der Processor-Angaben im ACP und die Migration einer Datenbank im Schema 3.
+
 Zusätzlich am 22.12.2026 von Hand geprüft, alles ohne Funkgerät und ohne SDR. Die Läufe mit Container und mit dem echten Gateway gingen an den eigenen Listener; über den Portal-Port sind sie nicht wiederholt:
 
 | Prüfung | Ergebnis |
@@ -401,6 +475,8 @@ Zusätzlich am 22.12.2026 von Hand geprüft, alles ohne Funkgerät und ohne SDR.
 | dasselbe aus einem Container über das Netz (`host.docker.internal`, Docker Desktop unter Windows) | 72 bestanden, 0 fehlgeschlagen |
 | Echtes Gateway 0.1.0 aus dessen Dev-Stack (ohne Decoder), alle sieben Fixtures über „Test & Replay“ an den Bot | 21 Ereignisse angenommen und verarbeitet, 7 Warninstanzen in 6 Vorfällen (die Update-Meldung aus Fixture 06 als Folgemeldung erkannt), kein Konflikt, eine Funknachricht nur als Vergleich (Testwarnung mit Text), nichts gesendet |
 | Live-Weg desselben Gateways | Der Empfängerstatus kam an; ohne Decoder meldet das Gateway `no_signal`, der Bot zeigt den Empfang als unbekannt. „Bot-Verbindung testen“ in der Gateway-Oberfläche wurde nicht ausgelöst; den Endpunkt dahinter prüft das Prüfwerkzeug. |
+| M02: Prüfwerkzeug des Gateways im Stand `d96d72a` (schickt ein zweiteiliges Ergebnis mit) gegen den Ingest am Port des Webportals, 26.12.2026, derselbe Rechner, Schattenbetrieb mit `multipart` aus | 72 bestanden, 0 fehlgeschlagen; 30 Ereignisse gespeichert, beide Nachrichten des Ergebnisses im Bestand, nichts gesendet |
+| dasselbe im Modus `automatic` mit `multipart` an, zugelassenem Verfahren und simuliertem Funkzugang | 72 bestanden, 0 fehlgeschlagen; nichts an den Funkzugang übergeben (Replay-Daten). Das Ergebnis des Werkzeugs lehnt der Bot als Kurztext ab, weil es für `summary` 14 Byte angibt und der Text 13 hat |
 
 Kanal-Übersicht, Kreise und Onlinequellen sind mit Tests abgedeckt (Zuordnung je Kanal, Einführung über einen Testkanal, An- und Abwählen bei laufender Warnung, Aufhebung, unvollständige Abfrage, Wetterwarnungen). Die laufende Abfrage lief einmal gegen die echten Schnittstellen von NINA und DWD, im Schattenbetrieb mit temporärer Datenbank: Eine DWD-Nebelwarnung für drei Kreise ergab „DWD M9W3: Kr. Bergstraße/Kr. Darmstadt-Dieburg/Odenwaldkreis: Amtliche WARNUNG vor NEBEL“. Eine MoWaS- oder Katwarn-Warnung lag zu dem Zeitpunkt nicht vor; deren Felder (Art der Meldung, Zeitpunkt der Herausgabe) sind nur mit nachgebildeten Daten geprüft.
 
@@ -414,7 +490,12 @@ Nicht geprüft: TLS zwischen zwei Geräten außerhalb der Tests (dort mit selbst
 - **Onlinequellen:** Abgefragt werden die Kreis-Übersichten für Hessen. Eine neue Warnung erscheint spätestens nach `onlinePollMin` Minuten. Die bisherige Sammel-Aussendung (`deAlertAutoBroadcast`) läuft unabhängig davon über ihren eigenen Weg; wer beides einschaltet, sendet doppelt.
 - **Warnstufen:** Eine Mindeststufe gibt es nur für den DWD. Hitze- und UV-Warnungen lassen sich nicht nach Stufe wählen.
 - **Onlinewarnungen ohne laufende Abfrage:** Ist keine Onlinequelle angehakt, spiegelt der Bot nur, was ein Befehl oder die Sammel-Aussendung ohnehin abruft, ohne Gebiet und ohne Aussendung. Das dient dem Vergleich mit DAB+.
-- **Mehrteilige Funknachrichten** gibt es nicht. Was nicht in eine Nachricht passt, wird Teilinfo mit Verweis auf den Volltext.
+- **Mehrere Funknachrichten** gibt es nur für Kurztexte des Processors. Der Bot selbst teilt keinen Text: Ohne Kurztext wird, was nicht in eine Nachricht passt, Teilinfo mit Verweis auf den Volltext. Auf Funk erprobt ist der Versand mehrerer Nachrichten nicht; der Abstand `partDelaySec` ist am eigenen Kanal einzustellen.
+- **Empfang mehrerer Nachrichten:** Es gibt keine Empfangsbestätigung je Nachricht, kein erneutes Anfordern und kein Zusammensetzen beim Empfänger. Fehlt einem Empfänger eine Nachricht, bleibt ihm `!warning <ID>`.
+- **Teilweise gesendete Kurztexte** lassen sich nicht von Hand fortsetzen. Die restlichen Nachrichten später nachzuschieben wäre möglich, ist aber nicht gebaut, weil eine Nachricht ab der zweiten nicht für sich steht.
+- **Entwarnung während eines laufenden Kurztextes:** Der Auftrag bricht ab, und die Entwarnung ist die nächste Meldung der Quelle. Der Mindestabstand `minIntervalSec` gilt auch für sie; eine eigene Vorfahrt vor anderen Quellen hat sie nicht.
+- **Reserve am Gateway und Präfix des Bots** sind auf 20 Byte abgestimmt (`DAB W7F2 TEST 4/4+: `). Für `UPDATE`, `ENTWARNUNG`, `TESTSTATUS UNKLAR` und längere Kennungen reicht das nicht immer; siehe [Aufbau](#10-aufbau). Ob die Reserve erhöht wird, ist mit dem Betreiber des Gateways festzulegen.
+- **Kurzformen des Processors:** Die Tabelle des derzeitigen Processors (`mh-warning-shortener`, Verfahren `block_table`) ist ein Entwurf. Vor einem Eintrag in `allowedAuxMethods` ist sie vom Betreiber durchzusehen; der Bot prüft Form und Zugehörigkeit eines Kurztextes, nicht seine Bedeutung.
 - **Führung im Ausfall:** Welche Instanz sendet, legt der Betreiber fest (`dispatcher`). Eine automatische Übernahme gibt es nur im Cluster-Betrieb.
 - **Öffentliche Seite:** Warnungen erscheinen nur im ACP, nicht im öffentlichen Portal.
 - **Airtime** wird über Anzahl und Abstand der Aussendungen begrenzt, nicht gemessen.
