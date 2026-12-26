@@ -242,6 +242,11 @@ class Dispatcher:
             out.append("time_in_future")
         if channel < 0:
             out.append("no_channel")
+        # Warnungen eines gesperrten oder gelöschten Gateways gehen nicht mehr von selbst raus,
+        # auch nicht in einen Kanal, der erst danach angehakt wird.
+        if sw["transport"] != TRANSPORT_ONLINE and not self.store.one(
+                "SELECT 1 FROM gateways WHERE gateway_id = ? AND enabled = 1", (sw["gateway_id"],)):
+            out.append("gateway_disabled")
         # Ein einzelnes Gateway darf die Sendeschlange nicht füllen: Über seinem Stundenkontingent
         # wartet eine Meldung auf Freigabe. Onlinequellen betrifft das nicht.
         if sw["transport"] != TRANSPORT_ONLINE and cfg.gateway_auto_per_hour > 0 \
@@ -566,9 +571,10 @@ class Dispatcher:
                 return ["Kandidat lässt sich in diesem Zustand nicht bearbeiten"]
             sw = self.store.one("SELECT * FROM source_warnings WHERE id = ?", (candidate["source_warning_id"],))
             incident = self.store.one("SELECT * FROM incidents WHERE id = ?", (candidate["incident_id"],))
+            # Geprüft wird die Eingabe selbst: Steuer- und unsichtbare Zeichen werden abgelehnt, nicht entfernt.
+            problems = message.check_manual_text(new_text, incident["short_id"], candidate["kind"],
+                                                 sw["test_status"], self.config.max_bytes, source=self._source(sw))
             text = message.normalize_text(new_text)
-            problems = message.check_manual_text(text, incident["short_id"], candidate["kind"], sw["test_status"],
-                                                 self.config.max_bytes, source=self._source(sw))
             if problems:
                 return problems
             if text == candidate["text"]:
@@ -659,19 +665,33 @@ class Dispatcher:
         if not self._send_lock.acquire(blocking=False):
             return 0
         sent = 0
+        passed_over: Set[int] = set()
         try:
             while True:
                 if self.blocked() or (self.gate is not None and not self.gate()):
                     return sent
                 candidate = self._next(cfg)
-                if candidate is None:
+                if candidate is None or candidate["id"] in passed_over:
                     return sent
+                # Übernahme in einem Schritt: Zwischen der Auswahl und hier kann der Betreiber gesperrt,
+                # verworfen oder die Freigabe zurückgenommen haben. Gesendet wird nur, was in diesem
+                # Augenblick noch freigegeben ist.
                 with self.store.tx():
-                    self._set_state(candidate["id"], "attempted")
-                    attempt_id = self.store.execute(
-                        "INSERT INTO dispatch_attempts (candidate_id, started_at) VALUES (?, ?)",
-                        (candidate["id"], now_iso()),
-                    ).lastrowid
+                    if self.blocked():
+                        return sent
+                    claimed = self.store.execute(
+                        "UPDATE dispatch_candidates SET state = 'attempted', updated_at = ? WHERE id = ?"
+                        " AND state IN ('approved', 'failed') AND approved_by IS NOT NULL",
+                        (now_iso(), candidate["id"]),
+                    ).rowcount
+                    if claimed:
+                        attempt_id = self.store.execute(
+                            "INSERT INTO dispatch_attempts (candidate_id, started_at) VALUES (?, ?)",
+                            (candidate["id"], now_iso()),
+                        ).lastrowid
+                if not claimed:
+                    passed_over.add(candidate["id"])
+                    continue
                 packet_ids: list = []
                 error = None
                 try:

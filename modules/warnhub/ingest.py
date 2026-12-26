@@ -16,14 +16,16 @@ import secrets
 import threading
 import time
 from collections import deque
-from typing import Any, Callable, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, Optional, Tuple, Union
 
+from . import TRANSPORT_DAB
 from .config import HubConfig
 from .contracts import ENVELOPE, RECEIVER_STATUS, Contracts
 from .db import Store
 from .util import canonical_json, now_iso, now_utc, sha256_hex, timestamp_problem
 
 Response = Tuple[int, Dict[str, Any], Dict[str, str]]
+Body = Union[bytes, Callable[[], bytes]]
 
 ORIGINAL_EVENTS = ("warning.observed", "warning.updated", "warning.transmission_ended", "warning.all_clear")
 
@@ -31,9 +33,12 @@ ORIGINAL_EVENTS = ("warning.observed", "warning.updated", "warning.transmission_
 class RateLimiter:
     """Gleitendes Fenster von 60 s je Schlüssel."""
 
+    WINDOW_S = 60.0
+
     def __init__(self) -> None:
         self._hits: Dict[str, deque] = {}
         self._lock = threading.Lock()
+        self._swept = 0.0
 
     def check(self, key: str, limit: int, now: Optional[float] = None) -> Optional[int]:
         """None = erlaubt, sonst Sekunden bis zum nächsten freien Platz."""
@@ -41,16 +46,26 @@ class RateLimiter:
             return None
         now = time.monotonic() if now is None else now
         with self._lock:
+            self._sweep(now)
             hits = self._hits.setdefault(key, deque())
-            while hits and now - hits[0] >= 60.0:
+            while hits and now - hits[0] >= self.WINDOW_S:
                 hits.popleft()
             if len(hits) >= limit:
-                return max(1, int(60.0 - (now - hits[0])) + 1)
+                return max(1, int(self.WINDOW_S - (now - hits[0])) + 1)
             hits.append(now)
-            if len(self._hits) > 2000:
-                for stale in [k for k, v in self._hits.items() if not v]:
-                    del self._hits[stale]
         return None
+
+    def _sweep(self, now: float) -> None:
+        """Schlüssel vergessen, deren jüngster Treffer älter als das Fenster ist.
+
+        Läuft höchstens einmal je Fenster: Ein Schlüssel, der nie wiederkommt, bliebe sonst
+        für immer im Speicher.
+        """
+        if now - self._swept < self.WINDOW_S:
+            return
+        self._swept = now
+        for stale in [k for k, v in self._hits.items() if not v or now - v[-1] >= self.WINDOW_S]:
+            del self._hits[stale]
 
 
 class IngestService:
@@ -134,13 +149,39 @@ class IngestService:
     def set_gateway_enabled(self, gateway_id: str, enabled: bool, actor: str = "system") -> None:
         with self.store.tx():
             self.store.execute("UPDATE gateways SET enabled = ? WHERE gateway_id = ?", (int(enabled), gateway_id))
-            self.store.audit(actor, "gateway_enabled" if enabled else "gateway_disabled", gateway_id)
+            stopped = None if enabled else self._stop_pending(gateway_id)
+            self.store.audit(actor, "gateway_enabled" if enabled else "gateway_disabled", gateway_id,
+                             stopped or "")
 
     def remove_gateway(self, gateway_id: str, actor: str = "system") -> None:
         """Zugang löschen. Bereits gespeicherte Ereignisse bleiben erhalten."""
         with self.store.tx():
             self.store.execute("DELETE FROM gateways WHERE gateway_id = ?", (gateway_id,))
-            self.store.audit(actor, "gateway_removed", gateway_id)
+            self.store.audit(actor, "gateway_removed", gateway_id, self._stop_pending(gateway_id))
+
+    def _stop_pending(self, gateway_id: str) -> Dict[str, int]:
+        """Anhalten, was ein gesperrtes oder gelöschtes Gateway schon geliefert hat.
+
+        Noch nicht verarbeitete Ereignisse werden nicht mehr verarbeitet (outcome
+        gateway_disabled; sie bleiben gespeichert). Freigegebene, noch nicht gesendete
+        Meldungen aus seinen Warnungen warten wieder auf Freigabe.
+        """
+        now = now_iso()
+        events = self.store.execute(
+            "UPDATE events SET processed_at = ?, outcome = 'gateway_disabled'"
+            " WHERE gateway_id = ? AND processed_at IS NULL", (now, gateway_id)).rowcount
+        waiting = self.store.all(
+            "SELECT c.id, c.reasons FROM dispatch_candidates c JOIN source_warnings s ON s.id = c.source_warning_id"
+            " WHERE s.transport = ? AND s.gateway_id = ? AND c.approved_by IS NOT NULL"
+            " AND c.state IN ('approved', 'failed')", (TRANSPORT_DAB, gateway_id))
+        for candidate in waiting:
+            reasons = json.loads(candidate["reasons"] or "[]")
+            if "gateway_disabled" not in reasons:
+                reasons.append("gateway_disabled")
+            self.store.execute(
+                "UPDATE dispatch_candidates SET state = 'held', approved_by = NULL, approved_at = NULL,"
+                " reasons = ?, updated_at = ? WHERE id = ?", (canonical_json(reasons), now, candidate["id"]))
+        return {"events_stopped": events, "candidates_held": len(waiting)}
 
     def _gateway_for(self, token: Optional[str]) -> Optional[str]:
         if not token:
@@ -155,28 +196,36 @@ class IngestService:
 
     # ------------------------------------------------------------ gemeinsame Vorprüfung
 
-    def _precheck(self, token: Optional[str], raw: bytes, remote: str,
-                  stores: bool = False) -> Tuple[Optional[Response], str]:
-        """stores: Die Anfrage legt etwas ab; dann gilt zusätzlich das Tageskontingent des Gateways."""
+    def _precheck(self, token: Optional[str], raw: Body, remote: str,
+                  stores: bool = False) -> Tuple[Optional[Response], str, bytes]:
+        """Token, Limits und Größe prüfen. Gibt (Ablehnung oder None, gateway_id, Inhalt) zurück.
+
+        raw ist der Inhalt oder eine Funktion, die ihn liest. Gelesen wird erst nach Token und
+        Limits: Eine Anfrage ohne gültigen Token kostet so weder das Einlesen noch einen
+        Schreibvorgang. stores: Die Anfrage legt etwas ab; dann gilt zusätzlich das
+        Tageskontingent des Gateways.
+        """
         gateway_id = self._gateway_for(token)
         if gateway_id is None:
             wait = self.limiter.check(f"unauth:{remote}", self.config.unauth_limit_per_min)
             if wait is not None:
-                return (429, {"error": "too many requests"}, {"Retry-After": str(wait)}), ""
-            self.store.count("ingest_unauthorized")
-            return (401, {"error": "unauthorized"}, {}), ""
+                return (429, {"error": "too many requests"}, {"Retry-After": str(wait)}), "", b""
+            self._note("ingest_unauthorized")
+            return (401, {"error": "unauthorized"}, {}), "", b""
         wait = self.limiter.check(f"gw:{gateway_id}", self.config.rate_limit_per_min)
         if wait is not None:
             self._note("ingest_rate_limited")
-            return (429, {"error": "too many requests"}, {"Retry-After": str(wait)}), gateway_id
+            return (429, {"error": "too many requests"}, {"Retry-After": str(wait)}), gateway_id, b""
         if stores:
             over = self._over_budget(gateway_id)
             if over is not None:
-                return over, gateway_id
-        if len(raw) > self.config.max_request_bytes:
+                return over, gateway_id, b""
+        body = raw() if callable(raw) else raw
+        if len(body) > self.config.max_request_bytes:
             self._note("ingest_oversize")
-            return (413, {"error": "request too large", "limit": self.config.max_request_bytes}, {}), gateway_id
-        return None, gateway_id
+            return ((413, {"error": "request too large", "limit": self.config.max_request_bytes}, {}),
+                    gateway_id, b"")
+        return None, gateway_id, body
 
     @staticmethod
     def _parse(raw: bytes) -> Optional[Any]:
@@ -201,9 +250,9 @@ class IngestService:
             return 401, {"error": "unauthorized"}, {}
         return 200, {"status": "ok", "api": "v1"}, {}
 
-    def ingest(self, token: Optional[str], raw: bytes, remote: str = "") -> Response:
-        """POST /api/v1/warnings/ingest"""
-        early, gateway_id = self._precheck(token, raw, remote, stores=True)
+    def ingest(self, token: Optional[str], raw: Body, remote: str = "") -> Response:
+        """POST /api/v1/warnings/ingest. raw: der Inhalt oder eine Funktion, die ihn liest."""
+        early, gateway_id, raw = self._precheck(token, raw, remote, stores=True)
         if early is not None:
             return early
         envelope = self._parse(raw)
@@ -269,9 +318,9 @@ class IngestService:
             pass
         return 201, _ack(event_id, duplicate=False), {}
 
-    def receiver_status(self, token: Optional[str], raw: bytes, remote: str = "") -> Response:
+    def receiver_status(self, token: Optional[str], raw: Body, remote: str = "") -> Response:
         """POST /api/v1/warnings/receivers/status — nie eine Warnung."""
-        early, gateway_id = self._precheck(token, raw, remote)
+        early, gateway_id, raw = self._precheck(token, raw, remote)
         if early is not None:
             return early
         report = self._parse(raw)

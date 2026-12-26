@@ -136,6 +136,10 @@ class Processor:
             with self.store.tx():
                 if self.config.mode == "disabled":
                     outcome: Optional[str] = "source_disabled"
+                elif not self.store.one("SELECT 1 FROM gateways WHERE gateway_id = ? AND enabled = 1",
+                                        (row["gateway_id"],)):
+                    # Gateway inzwischen gesperrt oder gelöscht: Was es noch geliefert hat, bleibt liegen.
+                    outcome = "gateway_disabled"
                 elif row["event_type"] in ORIGINAL_EVENTS:
                     outcome = self._apply_original(envelope)
                 else:

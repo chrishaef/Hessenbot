@@ -41,6 +41,9 @@ PORTAL_ENDPOINTS = ("warn_ingest", "warn_receiver_status", "warn_health", "warn_
 HANDSHAKE_TIMEOUT_S = 10.0      # TLS-Handshake
 REQUEST_TIMEOUT_S = 15.0        # Lesen einer Anfrage (auch Leerlauf einer offenen Verbindung)
 MAX_CONNECTIONS = 32            # gleichzeitig; weitere werden sofort geschlossen
+# Von einer Anfrage, die schon an Token oder Limit scheitert, wird höchstens so viel Inhalt
+# gelesen (und verworfen), damit die Antwort sauber ankommt.
+UNREAD_DISCARD_BYTES = 65536
 
 
 def is_loopback(host: str) -> bool:
@@ -134,6 +137,7 @@ def register_routes(app, resolve, client_ip=None) -> None:
 
     def _body(limit: int) -> bytes:
         # Höchstens ein Byte über dem Limit lesen: reicht, um "zu groß" zu erkennen.
+        request.environ["warnhub.body_read"] = True
         declared = request.content_length
         if declared is not None and declared > limit:
             # Rest verwerfen (begrenzt), damit die Antwort 413 beim Absender ankommt
@@ -172,11 +176,26 @@ def register_routes(app, resolve, client_ip=None) -> None:
                 return _reply((503, {"error": "temporary failure"}, {"Retry-After": "5"}))
         return view
 
+    def _answered_unread(result):
+        # Abgelehnt, bevor der Inhalt gelesen wurde (Token, Limit, Kontingent): höchstens einen
+        # kleinen Rest verwerfen, damit die Antwort beim Absender ankommt, und nicht mehr.
+        if not request.environ.get("warnhub.body_read"):
+            remaining = min(request.content_length or 0, UNREAD_DISCARD_BYTES)
+            while remaining > 0:
+                chunk = request.stream.read(min(16384, remaining))
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+        return result
+
     def ingest(service, _active):
-        return service.ingest(_token(), _body(service.config.max_request_bytes), _remote())
+        # Der Inhalt wird erst gelesen, wenn Token und Limits geprüft sind.
+        limit = service.config.max_request_bytes
+        return _answered_unread(service.ingest(_token(), lambda: _body(limit), _remote()))
 
     def receiver_status(service, _active):
-        return service.receiver_status(_token(), _body(service.config.max_request_bytes), _remote())
+        limit = service.config.max_request_bytes
+        return _answered_unread(service.receiver_status(_token(), lambda: _body(limit), _remote()))
 
     def health(service, _active):
         return service.health(_token(), _remote())

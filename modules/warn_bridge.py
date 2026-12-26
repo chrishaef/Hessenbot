@@ -36,7 +36,11 @@ def _send(text: str, channel: int, interface: int, packet_ids: list) -> bool:
 
 
 def _cluster_gate():
-    """Im Cluster sendet nur die handelnde Instanz. Ohne Cluster: keine Bedingung."""
+    """Im Cluster sendet nur die handelnde Instanz. Ohne Cluster: keine Bedingung.
+
+    Ist der Cluster eingeschaltet, das Modul aber nicht ladbar, sendet diese Instanz gar
+    nicht: Sonst sendeten bei einem solchen Fehler alle Instanzen zugleich.
+    """
     import modules.settings as st
 
     if not getattr(st, "cluster_enabled", False):
@@ -45,8 +49,10 @@ def _cluster_gate():
         from modules import cluster
 
         return cluster.is_acting_node
-    except Exception:
-        return None
+    except Exception as error:
+        logger.error("System: Warnspeicher sendet nicht: Der Cluster ist eingeschaltet, aber das "
+                     f"Cluster-Modul ist nicht ladbar ({error})")
+        return lambda: False
 
 
 def start():
