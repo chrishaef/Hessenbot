@@ -702,6 +702,26 @@ def split_schedule_times(sched_time: str) -> list[str]:
     return [t.strip() for t in str(sched_time or "").split(",") if t.strip()]
 
 
+def validate_broadcast_schedule_format(mode: str, interval: str, sched_time: str) -> Optional[str]:
+    """Format der Zeitplan-Felder, unabhängig davon, ob der Versand eingeschaltet ist.
+
+    Art nur aus der festen Liste, Intervall eine ganze Zahl ab 1, Uhrzeiten HH:MM
+    (leer erlaubt). Ob eine Uhrzeit nötig ist, prüft validate_broadcast_schedule.
+    """
+    mode = (mode or "").strip().lower()
+    if mode not in {val for val, _label in BROADCAST_MODES}:
+        return "Art des Zeitplans ungültig."
+    interval = str(interval or "").strip()
+    if not (interval.isascii() and interval.isdigit()) or len(interval) > 6:
+        return "Intervall muss eine Zahl sein."
+    if int(interval) < 1:
+        return "Intervall muss mindestens 1 sein."
+    for tim in split_schedule_times(sched_time):
+        if not re.fullmatch(r"(?:[01]?\d|2[0-3]):[0-5]\d", tim):
+            return "Uhrzeit im Format HH:MM (z. B. 09:30) — mehrere mit Komma trennen."
+    return None
+
+
 def validate_broadcast_schedule(mode: str, interval: str, sched_time: str) -> Optional[str]:
     mode = (mode or "").strip().lower()
     times = split_schedule_times(sched_time)

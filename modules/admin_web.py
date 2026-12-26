@@ -95,6 +95,30 @@ def _read_messages_log_tail(log_path: str, max_lines: int = 500) -> str:
     return "\n".join(gefiltert)
 
 
+_TEMPLATE_LITERALS: Optional[frozenset] = None
+
+
+def _template_literals() -> frozenset:
+    """Alle String-Literale aus create_app (samt verschachtelter Funktionen).
+
+    Eine Vorlage, die als Literal im Quelltext steht, ist darunter; ein zur
+    Laufzeit zusammengesetzter Text (f-String, Verkettung mit Daten) nicht.
+    """
+    global _TEMPLATE_LITERALS
+    if _TEMPLATE_LITERALS is None:
+        found = set()
+        stack = [create_app.__code__]
+        while stack:
+            code = stack.pop()
+            for const in code.co_consts:
+                if isinstance(const, str):
+                    found.add(const)
+                elif hasattr(const, "co_consts"):
+                    stack.append(const)
+        _TEMPLATE_LITERALS = frozenset(found)
+    return _TEMPLATE_LITERALS
+
+
 def _safe_log_file(log_dir: str, filename: str) -> Optional[str]:
     base = os.path.realpath(log_dir)
     cand = os.path.realpath(os.path.join(log_dir, os.path.basename(filename)))
@@ -237,7 +261,32 @@ def create_app(
             + portal_shell_end()
         )
 
+    def _render_admin_html(html: str, *, title: str, active_tab: str):
+        """Fertiges HTML in die ACP-Seite setzen, ohne Jinja-Durchlauf.
+
+        Der Normalfall für Seiten, deren HTML mit f-Strings gebaut wird: Daten
+        (Node-Namen, Nachrichten, Logzeilen, Config-Werte) werden dort mit
+        html_escape eingesetzt und dürfen nie Vorlagen-Quelltext werden, denn
+        html_escape lässt ``{{ }}``, ``{% %}`` und ``{# #}`` stehen.
+        """
+        return _render_admin_page(
+            _flash_markup() + str(html), title=title, active_tab=active_tab
+        )
+
     def _render_admin_template(template: str, *, title: str, active_tab: str, **ctx):
+        """Jinja-Vorlage rendern. NUR für Vorlagen, die als Literal im Quelltext stehen.
+
+        Daten kommen ausschließlich über ``ctx`` hinein (automatisch escaped,
+        fertiges HTML als ``Markup``). Ein zusammengesetzter Vorlagentext
+        (f-String, ``+ html``) wird abgelehnt: Darin stünden Daten als
+        Vorlagen-Quelltext (Template-Injection bis zur Codeausführung).
+        Für fertiges HTML gibt es ``_render_admin_html``.
+        """
+        if template not in _template_literals():
+            raise RuntimeError(
+                "_render_admin_template nimmt nur konstante Vorlagen an; "
+                "fertiges HTML gehört in _render_admin_html"
+            )
         body = render_template_string(template, **ctx)
         return _render_admin_page(_flash_markup() + str(body), title=title, active_tab=active_tab)
 
@@ -1101,11 +1150,11 @@ def create_app(
 <h3 class="h6 section-title mb-2"><i class="bi bi-exclamation-triangle me-2 text-warning"></i>Log-Warnungen &amp; Fehler</h3>
 {alerts_html}
 """
-        return _render_admin_template(
+        return _render_admin_html(
             host_block
-            + """
+            + f"""
 <p class="text-center mt-3 mb-0">
-  <a href="{{ url_for('index_dashboard') }}" class="btn btn-sm btn-link text-muted">
+  <a href="{url_for('index_dashboard')}" class="btn btn-sm btn-link text-muted">
     <i class="bi bi-bar-chart me-1"></i>Öffentliche Statistik
   </a>
 </p>
@@ -1157,18 +1206,17 @@ def create_app(
             f'<p class="text-muted small mb-3">Datei: <code>{html_escape(pfad)}</code></p>'
         )
 
-        return _render_admin_template(
+        return _render_admin_html(
             f"""
 {path_line}
 {hint_html}
 <form method="post">
-  <textarea name="text" rows="9" class="form-control font-monospace mb-3 admin-text-editor">{{{{ inhalt }}}}</textarea>
+  <textarea name="text" rows="9" class="form-control font-monospace mb-3 admin-text-editor">{html_escape(inhalt)}</textarea>
   <button type="submit" class="btn btn-success">Speichern</button>
 </form>
 """,
             title=page_title,
             active_tab=active_tab,
-            inhalt=inhalt,
         )
 
     @app.route("/alert-text", methods=["GET", "POST"])
@@ -1484,11 +1532,14 @@ def create_app(
             except ValueError:
                 flash("Interface/Kanal ungültig.", "error")
                 return redirect(url_for("edit_news"))
-            if enabled:
+            # Format immer prüfen (auch ausgeschaltet): die Werte landen in config.ini
+            # und im Formular.
+            err = ops.validate_broadcast_schedule_format(mode, interval, sched_time)
+            if not err and enabled:
                 err = ops.validate_broadcast_schedule(mode, interval, sched_time)
-                if err:
-                    flash(err, "error")
-                    return redirect(url_for("edit_news"))
+            if err:
+                flash(err, "error")
+                return redirect(url_for("edit_news"))
             try:
                 with open(pfad, "w", encoding="utf-8") as f:
                     f.write(request.form.get("text", ""))
@@ -1529,11 +1580,11 @@ def create_app(
             config_section="newsBroadcast",
             show_intro=False,
         )
-        return _render_admin_template(
-            """
+        return _render_admin_html(
+            f"""
 <form method="post">
   <h2 class="h5 mb-3">News-Text</h2>
-  <textarea name="text" rows="9" class="form-control font-monospace mb-3 admin-text-editor">{{ inhalt }}</textarea>
+  <textarea name="text" rows="9" class="form-control font-monospace mb-3 admin-text-editor">{html_escape(inhalt)}</textarea>
 """
             + bc_form
             + """
@@ -1543,7 +1594,6 @@ def create_app(
 """,
             title="News",
             active_tab="news",
-            inhalt=inhalt,
         )
 
     @app.route("/edit/<dateiname>", methods=["GET", "POST"])
@@ -1571,11 +1621,11 @@ def create_app(
 
         items = "".join(
             f'<a href="{url_for("view_log", filename=f)}" '
-            f'class="btn btn-dark mb-2 w-100">📄 {f}</a>'
+            f'class="btn btn-dark mb-2 w-100">📄 {html_escape(f)}</a>'
             for f in sorted(dateien_liste)
         )
 
-        return _render_admin_template(
+        return _render_admin_html(
             f"""
 <div class="text-center">
   <p class="text-muted small mb-3">Ordner: <code>{html_escape(log_dir)}</code></p>
@@ -1599,7 +1649,7 @@ def create_app(
         except OSError:
             inhalt = "[Fehler beim Öffnen der Datei]"
 
-        return _render_admin_template(
+        return _render_admin_html(
             f"""
 <div class="admin-log-view">
   <p class="text-muted small mb-2">Datei: <code>{html_escape(filename)}</code></p>
@@ -1776,6 +1826,9 @@ def create_app(
         }
         import json
 
+        # ``<`` maskieren, damit ein Kanalname den JSON-Scriptblock nicht verlassen kann.
+        cfg_json_text = json.dumps(cfg_json).replace("<", "\\u003c")
+
         if kind == "dm":
             inner = f"""
 <div class="mesh-chat-shell mesh-chat-shell--dm">
@@ -1807,7 +1860,7 @@ def create_app(
     </div>
   </div>
 </div>
-<script type="application/json" id="mesh-chat-config">{json.dumps(cfg_json)}</script>
+<script type="application/json" id="mesh-chat-config">{cfg_json_text}</script>
 <script>window.__MESH_CHAT__ = JSON.parse(document.getElementById('mesh-chat-config').textContent);</script>
 <script src="/static/portal/mesh-chat.js?v=25"></script>
 """
@@ -1823,11 +1876,11 @@ def create_app(
   </form>
   {feed_block}
 </div>
-<script type="application/json" id="mesh-chat-config">{json.dumps(cfg_json)}</script>
+<script type="application/json" id="mesh-chat-config">{cfg_json_text}</script>
 <script>window.__MESH_CHAT__ = JSON.parse(document.getElementById('mesh-chat-config').textContent);</script>
 <script src="/static/portal/mesh-chat.js?v=25"></script>
 """
-        return _render_admin_template(
+        return _render_admin_html(
             inner,
             title=title,
             active_tab=active_tab,
@@ -3028,11 +3081,14 @@ def create_app(
             except ValueError:
                 flash("Interface/Kanal ungültig.", "error")
                 return redirect(url_for("motd_edit"))
-            if enabled:
+            # Format immer prüfen (auch ausgeschaltet): die Werte landen in config.ini
+            # und im Formular.
+            err = ops.validate_broadcast_schedule_format(mode, interval, sched_time)
+            if not err and enabled:
                 err = ops.validate_broadcast_schedule(mode, interval, sched_time)
-                if err:
-                    flash(err, "error")
-                    return redirect(url_for("motd_edit"))
+            if err:
+                flash(err, "error")
+                return redirect(url_for("motd_edit"))
             try:
                 ops.save_motd_to_config(text)
                 ops.save_motd_broadcast_to_config(
@@ -3059,11 +3115,11 @@ def create_app(
             sched_time=st.motd_broadcast_time,
             config_section="motdBroadcast",
         )
-        return _render_admin_template(
-            """
+        return _render_admin_html(
+            f"""
   <form method="post">
     <h2 class="h5 mb-3">MOTD-Text</h2>
-    <textarea name="motd" rows="8" class="form-control mb-3">{{ motd }}</textarea>
+    <textarea name="motd" rows="8" class="form-control mb-3">{html_escape(str(st.MOTD))}</textarea>
 """
             + bc_form
             + """
@@ -3073,7 +3129,6 @@ def create_app(
 """,
             title="MOTD",
             active_tab="motd",
-            motd=st.MOTD,
         )
 
     @app.route("/scheduler", methods=["GET", "POST"])
@@ -3751,7 +3806,7 @@ def create_app(
             f'onsubmit="return confirm(\'Group-DM löschen?\');">'
             '<button type="submit" class="btn btn-sm btn-danger">Löschen</button></form>'
         )
-        return _render_admin_template(
+        return _render_admin_html(
             f"""
   <p class="small text-muted">ID <code>{html_escape(str(gid))}</code> ·
   Status <code>{html_escape(str(g.get("state") or ""))}</code> ·
@@ -3763,7 +3818,7 @@ def create_app(
   <thead><tr><th>Node</th><th>Status</th><th>Letzter Statuswechsel</th><th></th></tr></thead>
   <tbody>{table}</tbody></table></div>
   <div class="text-center mt-3">
-    <a href="{{{{ url_for('bbs_index') }}}}" class="btn btn-outline-secondary btn-sm">Zurück</a>
+    <a href="{url_for('bbs_index')}" class="btn btn-outline-secondary btn-sm">Zurück</a>
   </div>
 """,
             title="Group-DM Details",
@@ -3805,7 +3860,7 @@ def create_app(
         hist_table = (
             "".join(hist_rows) if hist_rows else '<tr><td colspan="3">Kein Verlauf.</td></tr>'
         )
-        return _render_admin_template(
+        return _render_admin_html(
             f"""
   <p class="small text-muted">Group <code>{html_escape(str(gid))}</code> ·
   Node <code>{node_h}</code> · Status <code>{st_l}</code> ·
@@ -3854,7 +3909,7 @@ def create_app(
         fn = row[3] if len(row) > 3 else 0
         fn_h = html_escape(bbs.bbs_party_display_label(fn))
         when = html_escape(bbs.format_bbs_timestamp_display(row[4] if len(row) > 4 else ""))
-        return _render_admin_template(
+        return _render_admin_html(
             f"""
   <p><strong>Betreff:</strong> {subj}</p>
   <p><strong>Von:</strong> {fn_h} &nbsp; <strong>Zeit:</strong> {when}</p>
@@ -4043,20 +4098,19 @@ def create_app(
                 f"Versuche: {int(row.get('attempt_count') or 0)} · "
                 f"Node-ACK: {row.get('mesh_acked')} · Nutzer-ACK: {bool(row.get('user_acked'))}</p>"
             )
-        # Body as Jinja var (not f-string interpolate) — avoids SSTI/RCE via mesh DM text.
-        # url_for braces doubled so the f-string leaves {{ url_for(...) }} for Jinja.
-        return _render_admin_template(
+        # Kein Jinja-Durchlauf: Text und Node-Namen kommen aus dem Mesh und werden
+        # nur escaped eingesetzt (als Vorlagen-Quelltext wären sie SSTI/RCE).
+        return _render_admin_html(
             f"""
   <p><strong>An:</strong> {to_h} &nbsp; <strong>Von:</strong> {from_h}</p>
   {meta}
-  <pre class="admin-pre">{{{{ dm_body }}}}</pre>
+  <pre class="admin-pre">{html_escape(str(text))}</pre>
   <div class="text-center mt-3">
-    <a href="{{{{ url_for('bbs_dm_index') }}}}" class="btn btn-outline-secondary btn-sm">Zurück</a>
+    <a href="{url_for('bbs_dm_index')}" class="btn btn-outline-secondary btn-sm">Zurück</a>
   </div>
 """,
             title=f"BBS-DM #{idx}",
             active_tab="bbs",
-            dm_body=text,
         )
 
     @app.route("/bbs/dm/new", methods=["GET", "POST"])
@@ -4128,10 +4182,10 @@ def create_app(
                 "(<code>bbsDmUserAckEnabled = False</code>).</p>"
             )
 
-        return _render_admin_template(
+        return _render_admin_html(
             f"""
   <p class="small text-muted">Wie <code>bbspost @Ziel #Text</code>: Ziel als Dezimal-Node-ID oder Meshtastic-<code>!hex</code>.
-  Alternativ im <a href="{{{{ url_for('edit_dm') }}}}">Mesh-DM-Tab</a> Empfänger wählen und „als BBS-DM“ anhaken.</p>
+  Alternativ im <a href="{url_for('edit_dm')}">Mesh-DM-Tab</a> Empfänger wählen und „als BBS-DM“ anhaken.</p>
   <form method="post">
     <label>Ziel-Node</label>
     <input type="text" name="to_node" class="form-control mb-2" placeholder="z.B. 2813308004 oder !a1b2c3d4" required>
@@ -4151,7 +4205,7 @@ def create_app(
     <input type="submit" value="Absenden" class="btn btn-success w-100">
   </form>
   <div class="text-center mt-3">
-    <a href="{{{{ url_for('bbs_dm_index') }}}}" class="btn btn-outline-secondary btn-sm">Abbrechen</a>
+    <a href="{url_for('bbs_dm_index')}" class="btn btn-outline-secondary btn-sm">Abbrechen</a>
   </div>
 """,
             title="Neue BBS-DM",
@@ -4237,7 +4291,7 @@ def create_app(
                     pass
             if not hasattr(st, "web_admin_public_url"):
                 st.web_admin_public_url = st.config["webAdmin"].get("publicUrl", "")
-        return _render_admin_template(
+        return _render_admin_html(
             build_settings_form_html(st.config),
             title="Einstellungen",
             active_tab="settings",
@@ -4294,7 +4348,7 @@ def create_app(
                 flash("Channel-Test-Einstellungen gespeichert.", "success")
             return redirect(url_for("channel_test_index"))
 
-        return _render_admin_template(
+        return _render_admin_html(
             ops.build_channel_test_html(
                 st.channel_test_enabled,
                 st.channel_test_channels,
@@ -4665,7 +4719,7 @@ def create_app(
                 return redirect(url_for("polls_view", poll_id=_pid))
             return redirect(url_for("polls_new"))
 
-        return _render_admin_template(
+        return _render_admin_html(
             f"""
   <p class="small text-muted">Pro Zeile eine Antwortoption (mind. 2, max. {max_opt}).</p>
   <form method="post">
@@ -4751,7 +4805,7 @@ def create_app(
     <a href="{url_for('polls_index')}" class="btn btn-sm btn-outline-secondary">Zurück</a>
   </div>
 """
-        return _render_admin_template(
+        return _render_admin_html(
             body,
             title=f"Umfrage #{poll_id}",
             active_tab="polls",
