@@ -240,6 +240,8 @@ class HostUpdateInstallScriptTests(unittest.TestCase):
             "HB_HOSTUPDATE_HELPER": os.path.join(tmp, "sbin", "hessenbot-hostupdate"),
             "HB_HOSTUPDATE_REQUEST_DIR": os.path.join(tmp, "request"),
             "HB_HOSTUPDATE_RESULT_DIR": os.path.join(tmp, "run"),
+            # Pointer lives outside the request dir (default /etc/hessenbot/hostupdate.repo).
+            "HB_HOSTUPDATE_REPO_FILE": os.path.join(tmp, "etc", "hostupdate.repo"),
             "HB_HOSTUPDATE_SCRIPT": os.path.join(repo, "fake-update.sh"),
             "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
             "HOME": tmp,

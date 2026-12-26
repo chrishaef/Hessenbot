@@ -8,6 +8,10 @@
 # Web admin: bot user writes "update <nonce>" into the request dir; a root path
 # unit runs this helper, which executes update.sh outside mesh_bot.service so
 # stopping the bot does not kill the update. Live log + status under RESULT_DIR.
+#
+# Trust boundary: the request dir belongs to the bot user, so the helper reads exactly one thing from it, the request
+# file. The repo pointer lives in /etc/hessenbot and the lock in the root-owned result dir. Before update.sh runs as
+# root, the helper checks that the bot user cannot replace or rewrite it (see repo_trusted).
 set -Eeuo pipefail
 
 HB_USER="${HB_USER:-meshbot}"
@@ -15,8 +19,8 @@ SYSTEMD_DIR="${SYSTEMD_DIR:-/etc/systemd/system}"
 HELPER="${HB_HOSTUPDATE_HELPER:-/usr/local/sbin/hessenbot-hostupdate}"
 REQUEST_DIR="${HB_HOSTUPDATE_REQUEST_DIR:-/var/lib/hessenbot-hostupdate}"
 RESULT_DIR="${HB_HOSTUPDATE_RESULT_DIR:-/run/hessenbot-hostupdate}"
-REPO_FILE="${HB_HOSTUPDATE_REPO_FILE:-$REQUEST_DIR/repo}"
-LOCK_FILE="${HB_HOSTUPDATE_LOCK_FILE:-$REQUEST_DIR/lock}"
+REPO_FILE="${HB_HOSTUPDATE_REPO_FILE:-/etc/hessenbot/hostupdate.repo}"
+LOCK_FILE="${HB_HOSTUPDATE_LOCK_FILE:-$RESULT_DIR/lock}"
 PATH_UNIT="$SYSTEMD_DIR/hessenbot-hostupdate.path"
 SERVICE_UNIT="$SYSTEMD_DIR/hessenbot-hostupdate.service"
 
@@ -62,6 +66,122 @@ write_status() {
     mv -f "$tmp" "$RESULT_DIR/status"
 }
 
+# --- Trust checks -----------------------------------------------------------------------------------------------
+# TRUST_REASON says what is wrong, TRUST_KIND is symlink|owner|mode|path, TRUST_FIX is the command for root.
+TRUST_REASON=""
+TRUST_KIND=""
+TRUST_FIX=""
+
+# owner_trusted UID: root. With HB_ALLOW_NONROOT=1 (tests; systemd never sets it) also the invoking user.
+owner_trusted() {
+    [[ "$1" == "0" ]] && return 0
+    [[ "${HB_ALLOW_NONROOT:-0}" == "1" && "$1" == "$(id -u)" ]]
+}
+
+# path_trusted PATH: PATH is no symlink, belongs to root and is not writable by group or others.
+# A sticky directory (/tmp) passes: only the owner of an entry can replace it there, and that entry is checked itself.
+path_trusted() {
+    local p="$1" uid="" mode="" owner=""
+    TRUST_REASON="" TRUST_KIND="" TRUST_FIX=""
+    if [[ -L "$p" ]]; then
+        TRUST_KIND="symlink"
+        TRUST_REASON="$p ist ein symbolischer Link"
+        TRUST_FIX="den Link durch die echte Datei bzw. das echte Verzeichnis ersetzen"
+        return 1
+    fi
+    if ! read -r uid mode owner < <(stat -c '%u %a %U' -- "$p" 2>/dev/null); then
+        TRUST_KIND="path"
+        TRUST_REASON="$p fehlt oder ist nicht lesbar"
+        TRUST_FIX="bash $HELPER install-helper --user $HB_USER --repo <Pfad zum Hessenbot>"
+        return 1
+    fi
+    if ! owner_trusted "$uid"; then
+        TRUST_KIND="owner"
+        TRUST_REASON="$p gehört '$owner' und nicht root, der Besitzer kann den Inhalt ändern"
+        TRUST_FIX="chown root:root $p"
+        return 1
+    fi
+    if (((8#$mode & 8#022) != 0)) && ! { [[ -d "$p" ]] && (((8#$mode & 8#1000) != 0)); }; then
+        TRUST_KIND="mode"
+        TRUST_REASON="$p ist für Gruppe oder andere schreibbar (Modus $mode)"
+        TRUST_FIX="chmod go-w $p"
+        return 1
+    fi
+    return 0
+}
+
+# chain_trusted DIR: DIR and every directory above it up to / pass path_trusted.
+chain_trusted() {
+    local d="$1"
+    [[ "$d" == /* ]] || {
+        TRUST_KIND="path"
+        TRUST_REASON="Pfad '$d' ist nicht absolut"
+        TRUST_FIX="bash $HELPER install-helper --user $HB_USER --repo <Pfad zum Hessenbot>"
+        return 1
+    }
+    while :; do
+        path_trusted "$d" || return 1
+        [[ "$d" == "/" ]] && return 0
+        d="$(dirname "$d")"
+    done
+}
+
+# repo_trusted REPO SCRIPT [BOT_USER]: nothing that the update runs as root can be changed by anybody but root.
+# Checked: the path from REPO up to /, the update script, and the code that update.sh itself starts as root
+# (git hooks and config, the venv interpreter, the installer scripts, the modules).
+repo_trusted() {
+    local repo="$1" script="$2" bot_user="${3:-$HB_USER}" real rel p
+    if [[ "$repo" != /* ]]; then
+        TRUST_KIND="path"
+        TRUST_REASON="Repo-Pfad '$repo' ist nicht absolut"
+        TRUST_FIX="bash $HELPER install-helper --user $bot_user --repo <Pfad zum Hessenbot>"
+        return 1
+    fi
+    real="$(realpath -e -- "$repo" 2>/dev/null || true)"
+    if [[ "$real" != "$repo" ]]; then
+        TRUST_KIND="path"
+        TRUST_REASON="Repo-Pfad $repo fehlt oder führt über symbolische Links"
+        TRUST_FIX="bash $HELPER install-helper --user $bot_user --repo ${real:-<Pfad zum Hessenbot>}"
+        return 1
+    fi
+    p=""
+    if ! chain_trusted "$repo"; then
+        p="$repo"
+    elif [[ "$(dirname "$script")" != "$repo" ]] && ! chain_trusted "$(dirname "$script")"; then
+        p="$script"
+    elif ! path_trusted "$script"; then
+        p="$script"
+    else
+        for rel in .git .git/config .git/hooks venv venv/bin script script/install etc etc/set-permissions.sh modules; do
+            [[ -e "$repo/$rel" || -L "$repo/$rel" ]] || continue
+            if ! path_trusted "$repo/$rel"; then
+                p="$repo/$rel"
+                break
+            fi
+        done
+    fi
+    [[ -n "$p" ]] || return 0
+    # Inside the code tree the usual cause is a tree owned by the bot user: give the fix for the whole tree.
+    if [[ "$TRUST_KIND" == "owner" && "$TRUST_FIX" == "chown root:root $repo"* ]]; then
+        TRUST_FIX="chown -R root:root $repo && bash $repo/etc/set-permissions.sh $bot_user $repo"
+    fi
+    return 1
+}
+
+# write_repo_pointer REPO: pointer in a root-owned directory (default /etc/hessenbot), never in the request dir.
+write_repo_pointer() {
+    local repo="$1" dir tmp
+    dir="$(dirname "$REPO_FILE")"
+    [[ -d "$dir" ]] || install -d -m 755 "$dir"
+    if [[ "${EUID:-$(id -u)}" -eq 0 ]]; then chown root:root "$dir"; fi
+    chmod go-w "$dir"
+    tmp="$(mktemp "$dir/.hostupdate.repo.XXXXXX")"
+    printf '%s\n' "$repo" >"$tmp"
+    chmod 644 "$tmp"
+    if [[ "${EUID:-$(id -u)}" -eq 0 ]]; then chown root:root "$tmp"; fi
+    mv -f "$tmp" "$REPO_FILE"
+}
+
 cmd_install_helper() {
     local user="$HB_USER" repo="" a
     while (($#)); do
@@ -74,7 +194,7 @@ cmd_install_helper() {
         shift
     done
     [[ -n "$repo" ]] || die "--repo /pfad/zum/Hessenbot ist erforderlich."
-    repo="$(cd "$repo" && pwd)" || die "Repo-Pfad ungültig: $repo"
+    repo="$(cd "$repo" && pwd -P)" || die "Repo-Pfad ungültig: $repo"
     [[ -f "$repo/update.sh" ]] || die "update.sh fehlt in $repo"
     if [[ "${HB_SKIP_USER_CHECK:-0}" != "1" ]]; then
         id "$user" >/dev/null 2>&1 || die "Benutzer '$user' existiert nicht."
@@ -85,10 +205,10 @@ cmd_install_helper() {
         chown "$user:$(id -gn "$user")" "$REQUEST_DIR"
     fi
     chmod 750 "$REQUEST_DIR"
-    # Root-owned repo pointer (bot must not rewrite the path).
-    printf '%s\n' "$repo" >"$REPO_FILE"
-    chown root:root "$REPO_FILE" 2>/dev/null || true
-    chmod 644 "$REPO_FILE"
+    # Older versions kept the repo pointer and the lock inside the request dir, where the bot user could replace
+    # them. Remove what is left there and write the pointer to its root-owned place.
+    rm -rf -- "$REQUEST_DIR/repo" "$REQUEST_DIR/lock"
+    write_repo_pointer "$repo"
     mkdir -p "$SYSTEMD_DIR"
     cat >"$PATH_UNIT" <<EOF
 [Unit]
@@ -117,6 +237,13 @@ EOF
         systemctl enable --now hessenbot-hostupdate.path
     fi
     say "Web-Admin Host-Update installiert (Benutzer $user, Repo $repo, Helper $HELPER)."
+    # The code tree is never re-owned automatically: say what is wrong and how to fix it.
+    if ! repo_trusted "$repo" "$repo/update.sh" "$user"; then
+        say "WARNUNG: Der Update-Knopf im Admin CP wird Updates ablehnen: $TRUST_REASON."
+        say "  Der Helfer führt update.sh als root aus und verweigert das, solange ein anderer Benutzer den Code ändern kann."
+        say "  Beheben (als root): $TRUST_FIX"
+        say "  Bis dahin Updates von Hand: sudo bash $repo/update.sh"
+    fi
 }
 
 cmd_uninstall_helper() {
@@ -124,18 +251,15 @@ cmd_uninstall_helper() {
         systemctl disable --now hessenbot-hostupdate.path 2>/dev/null || true
     fi
     rm -f "$PATH_UNIT" "$SERVICE_UNIT" "$HELPER" "$REPO_FILE" "$LOCK_FILE"
+    rm -rf -- "$REQUEST_DIR/repo" "$REQUEST_DIR/lock"
     rmdir "$REQUEST_DIR" 2>/dev/null || true
+    rmdir "$(dirname "$REPO_FILE")" 2>/dev/null || true
     if have_systemd; then systemctl daemon-reload || true; fi
     say "Host-Update-Helper entfernt."
 }
 
 run_update_script() {
-    local repo="$1" log="$2" script
-    script="${HB_HOSTUPDATE_SCRIPT:-$repo/update.sh}"
-    [[ -f "$script" ]] || {
-        say "update script missing: $script"
-        return 1
-    }
+    local repo="$1" log="$2" script="$3"
     # Standard update.sh behaviour (additive config.ini merge + config_new.ini).
     # Do not pass --no-merge. Never print config.ini contents here.
     (
@@ -144,14 +268,29 @@ run_update_script() {
     ) >"$log" 2>&1
 }
 
+# refuse NONCE: the update is not started; the status tells the administrator what to fix.
+refuse() {
+    local nonce="$1"
+    say "Update abgelehnt: $TRUST_REASON. Als root ausführen: $TRUST_FIX"
+    write_status update "$nonce" false "fail" "Update abgelehnt: $TRUST_REASON. Als root ausführen: $TRUST_FIX"
+    exit 0
+}
+
 cmd_apply_request() {
-    local req="$REQUEST_DIR/request" line action nonce repo log exit_code=0
+    local req="$REQUEST_DIR/request" line action nonce repo script log exit_code=0 bot_user
     mkdir -p "$RESULT_DIR"
     chmod 755 "$RESULT_DIR" 2>/dev/null || true
     log="$RESULT_DIR/log"
 
+    # The request dir belongs to the bot user. Only a regular file named "request" is read from it.
     if [[ -L "$req" ]]; then
         rm -f "$req"
+        write_status "invalid" "" false "fail" "Ungueltige Anfrage"
+        exit 0
+    fi
+    if [[ -e "$req" && ! -f "$req" ]]; then
+        # Directory, FIFO, socket: remove it, otherwise PathExists= starts this unit again and again.
+        rm -rf -- "$req" 2>/dev/null || true
         write_status "invalid" "" false "fail" "Ungueltige Anfrage"
         exit 0
     fi
@@ -165,30 +304,47 @@ cmd_apply_request() {
         write_status "invalid" "" false "fail" "Ungueltige Anfrage"
         exit 0
     fi
+    bot_user="$(stat -c '%U' -- "$REQUEST_DIR" 2>/dev/null || true)"
+    [[ -n "$bot_user" && "$bot_user" != "UNKNOWN" && "$bot_user" != "root" ]] || bot_user="$HB_USER"
 
     # Single-flight: non-blocking flock; fail if another update holds the lock.
+    # The lock lives in the root-owned result dir, so nobody can plant a link there.
+    chain_trusted "$(dirname "$LOCK_FILE")" || refuse "$nonce"
+    if [[ -L "$LOCK_FILE" ]]; then
+        TRUST_REASON="$LOCK_FILE ist ein symbolischer Link"
+        TRUST_FIX="rm $LOCK_FILE"
+        refuse "$nonce"
+    fi
     exec 9>"$LOCK_FILE"
     if ! flock -n 9; then
         write_status update "$nonce" false "fail" "Update laeuft bereits"
         exit 0
     fi
 
-    if [[ ! -f "$REPO_FILE" ]]; then
+    if [[ -L "$REPO_FILE" || ! -f "$REPO_FILE" ]]; then
         write_status update "$nonce" false "fail" "Repo-Pfad fehlt (install-helper erneut ausfuehren)"
         exit 0
     fi
+    chain_trusted "$(dirname "$REPO_FILE")" || refuse "$nonce"
+    path_trusted "$REPO_FILE" || refuse "$nonce"
     repo="$(tr -d '\r\n' <"$REPO_FILE")"
     if [[ -z "$repo" || ! -d "$repo" || ! -f "$repo/update.sh" ]]; then
         write_status update "$nonce" false "fail" "Repo-Pfad ungueltig"
         exit 0
     fi
+    script="${HB_HOSTUPDATE_SCRIPT:-$repo/update.sh}"
+    if [[ ! -f "$script" ]]; then
+        write_status update "$nonce" false "fail" "Repo-Pfad ungueltig"
+        exit 0
+    fi
+    repo_trusted "$repo" "$script" "$bot_user" || refuse "$nonce"
 
     : >"$log"
     chmod 644 "$log" 2>/dev/null || true
     write_status update "$nonce" true "running" "Update gestartet"
 
     set +e
-    run_update_script "$repo" "$log"
+    run_update_script "$repo" "$log" "$script"
     exit_code=$?
     set -e
 

@@ -271,6 +271,12 @@ cmd_apply_request() {
         write_result "invalid" "" false "Ungueltige Anfrage"
         exit 0
     fi
+    if [[ -e "$req" && ! -f "$req" ]]; then
+        # Directory, FIFO, socket: remove it, otherwise PathExists= starts this unit again and again.
+        rm -rf -- "$req" 2>/dev/null || true
+        write_result "invalid" "" false "Ungueltige Anfrage"
+        exit 0
+    fi
     [[ -f "$req" ]] || exit 0
     line="$(head -c 64 "$req" | head -n1 | tr -d '\r')"
     rm -f "$req"
