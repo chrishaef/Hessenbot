@@ -3,7 +3,9 @@
 Das Gateway baut die Verbindung auf, der Bot nimmt sie an. Es gibt zwei Wege,
 beide mit denselben Pfaden und demselben Verhalten:
 
-- über das Webportal (Standard): kein zweiter Port, siehe mount_on_portal()
+- über das Webportal (Standard): kein zweiter Port, siehe mount_on_portal(). Ohne HTTPS
+  nimmt das Portal Meldungen nur von diesem Gerät und aus privaten Netzen an, außer
+  der Betreiber erlaubt es ausdrücklich (allowInsecureHttp).
 - über einen eigenen Listener (nur wenn [warnIngest] port gesetzt ist): eigener
   Port mit eigener Bind-Adresse und eigenem TLS, ohne Oberfläche. Über ein
   anderes Gerät ist er nur mit TLS erreichbar; ohne TLS bindet er ausschließlich
@@ -17,6 +19,7 @@ import ipaddress
 import logging
 import ssl
 import threading
+import time
 from typing import Optional
 
 from .config import HubConfig
@@ -47,6 +50,54 @@ def is_loopback(host: str) -> bool:
         return ipaddress.ip_address(host).is_loopback
     except ValueError:
         return False
+
+
+# Netze, aus denen das Webportal den Ingest auch ohne HTTPS annimmt: dieses Gerät, private
+# Netze (RFC 1918), Link-Local, Carrier-Grade NAT (z. B. Tailscale) und IPv6 ULA.
+PRIVATE_NETWORKS = tuple(ipaddress.ip_network(n) for n in (
+    "127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "100.64.0.0/10",
+    "::1/128", "fc00::/7", "fe80::/10",
+))
+# Kopfzeilen, an denen ein vorgeschalteter Proxy oder Tunnel zu erkennen ist
+FORWARD_HEADERS = ("CF-Connecting-IP", "CF-Ray", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto",
+                   "X-Real-IP", "Forwarded", "Via")
+INSECURE_PORTAL_ERROR = ("plain HTTP is only accepted from this device or a private network: use HTTPS, "
+                         "or set [warnIngest] allowInsecureHttp = True")
+
+
+def is_private_peer(address: Optional[str]) -> bool:
+    """Adresse dieses Geräts oder eines privaten Netzes?"""
+    text = (address or "").strip().strip("[]").split("%", 1)[0]
+    try:
+        ip = ipaddress.ip_address(text)
+    except ValueError:
+        return False
+    mapped = getattr(ip, "ipv4_mapped", None)
+    if mapped is not None:
+        ip = mapped
+    return any(ip.version == net.version and ip in net for net in PRIVATE_NETWORKS)
+
+
+def portal_transport_ok(request, is_https=None) -> bool:
+    """Darf eine Anfrage am Webportal den Ingest nutzen, gemessen an ihrem Übertragungsweg?
+
+    Über HTTPS immer. Ohne HTTPS nur, wenn die Gegenstelle der TCP-Verbindung dieses Gerät
+    oder ein privates Netz ist: Sonst ginge der Token des Gateways im Klartext durchs Internet.
+    Maßgeblich ist die Adresse der Verbindung, keine mitgeschickte Kopfzeile. Kommt die
+    Verbindung von diesem Gerät und trägt Kopfzeilen eines Proxys, steht dahinter womöglich
+    ein Absender aus dem Internet (Reverse-Proxy, Tunnel); dann zählt nur, ob der Proxy HTTPS meldet.
+    """
+    try:
+        if is_https(request) if is_https is not None else request.is_secure:
+            return True
+    except Exception:
+        pass
+    peer = request.environ.get("REMOTE_ADDR") or ""
+    if not is_private_peer(peer):
+        return False
+    if is_loopback(peer.strip("[]")) and any(request.headers.get(name) for name in FORWARD_HEADERS):
+        return False
+    return True
 
 
 class Unavailable(Exception):
@@ -147,20 +198,43 @@ def register_routes(app, resolve, client_ip=None) -> None:
     app.add_url_rule(ACTIVE_PATH, PORTAL_ENDPOINTS[3], _guarded(active), methods=["GET"])
 
 
-def mount_on_portal(app, client_ip=None) -> None:
+def mount_on_portal(app, client_ip=None, is_https=None) -> None:
     """Ingest über das Webportal anbieten (derselbe Port wie Portal und ACP).
 
     Die Pfade sind immer angemeldet. Ob sie etwas annehmen, entscheidet sich je
     Anfrage: Der Warnspeicher muss laufen und [warnIngest] enabled und portal
     müssen an sein. Sonst 404 – ein Gateway behält seine Ereignisse und versucht
-    es weiter.
+    es weiter. Ohne HTTPS gibt es den Ingest nur für dieses Gerät und private
+    Netze (portal_transport_ok); alles andere bekommt 403, bis der Betreiber
+    allowInsecureHttp setzt.
+
+    is_https(request): erkennt HTTPS auch hinter einem Proxy auf diesem Gerät;
+    ohne Angabe die Funktion des Webportals (modules.web_security).
     """
+    from flask import request
+
+    if is_https is None:
+        try:
+            from modules.web_security import request_is_https as is_https
+        except Exception:   # ohne das Webportal-Modul zählt nur eine echte TLS-Verbindung
+            is_https = None
+    refused = {"logged": 0.0}
+
     def resolve():
         from . import hub as hub_module
 
         hub = hub_module.get_hub()
         if hub is None or not hub.config.ingest_enabled or not hub.config.via_portal:
             raise Unavailable(404, "warning ingest is not enabled on this port")
+        if not hub.config.allow_insecure_http and not portal_transport_ok(request, is_https):
+            if time.monotonic() - refused["logged"] > 60.0:   # höchstens ein Eintrag je Minute
+                refused["logged"] = time.monotonic()
+                peer = request.environ.get("REMOTE_ADDR") or "Adresse unbekannt"
+                logger.warning(
+                    "warnhub: Ingest über das Webportal abgelehnt (%s): ohne HTTPS nur von diesem Gerät und aus "
+                    "privaten Netzen. HTTPS einrichten oder [warnIngest] allowInsecureHttp = True setzen.",
+                    f"{peer}, über einen Proxy ohne HTTPS" if is_private_peer(peer) else peer)
+            raise Unavailable(403, INSECURE_PORTAL_ERROR)
         return hub.ingest, hub.active_page
 
     register_routes(app, resolve, client_ip=client_ip)

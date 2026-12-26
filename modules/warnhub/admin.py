@@ -453,6 +453,9 @@ def _ingest_info(hub, portal_url: str) -> str:
             if parts.scheme == "http" and parts.port:
                 line += (f'<br><small class="text-muted">Gateway im Docker-Container auf demselben Gerät: '
                          f"<code>http://host.docker.internal:{parts.port}</code></small>")
+        if not cfg.allow_insecure_http:
+            line += ('<br><small class="text-muted">Ohne HTTPS nur von diesem Gerät und aus privaten Netzen; '
+                     "aus dem Internet nur über HTTPS.</small>")
         lines.append(line)
     if hub.listener.running:
         lines.append(f'eigener Listener: <code>{_e(hub.listener.url)}</code> '
