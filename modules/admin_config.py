@@ -257,6 +257,42 @@ def canonical_option_case_map(config_file: str) -> Dict[str, Dict[str, str]]:
     return out
 
 
+# Abschnitts- und Schlüsselnamen, die das Web-Formular setzen darf.
+_CONFIG_NAME_RE = re.compile(r"^[A-Za-z0-9_]+$")
+# Steuerzeichen außer Tab und Zeilenumbruch, dazu die Unicode-Zeilentrenner.
+_CONFIG_CTRL_RE = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\x85\u2028\u2029]")
+
+
+def is_config_name(name: str) -> bool:
+    """True für Abschnitts-/Schlüsselnamen aus Buchstaben, Ziffern und Unterstrich."""
+    return bool(_CONFIG_NAME_RE.match(name or ""))
+
+
+def clean_config_value(value, *, multiline: bool = True) -> str:
+    """Wert für config.ini säubern.
+
+    CR LF und ein einzelnes CR werden zu LF: ConfigParser.write schützt nur LF,
+    beim Einlesen beendet aber auch ein einzelnes CR die Zeile, so dass sich über
+    einen Wert Schlüssel und Abschnitte einschleusen ließen. Übrige Steuerzeichen
+    fallen weg. ``multiline=False`` macht aus Zeilenumbrüchen Leerzeichen.
+    """
+    text = "" if value is None else str(value)
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    text = _CONFIG_CTRL_RE.sub("", text)
+    if not multiline:
+        text = text.replace("\n", " ")
+    return text
+
+
+def _ini_safe_name(name: str, *, section: bool) -> bool:
+    """Name lässt sich schreiben, ohne die Struktur der INI-Datei zu verändern."""
+    if not name or name != name.strip() or _CONFIG_CTRL_RE.search(name) or "\n" in name or "\r" in name:
+        return False
+    if section:
+        return "[" not in name and "]" not in name
+    return not any(ch in name for ch in "=:[]") and name[0] not in "#;"
+
+
 def write_config_file(config, config_file: str) -> None:
     """Write config.ini preserving canonical key case from template/live file.
 
@@ -264,16 +300,23 @@ def write_config_file(config, config_file: str) -> None:
     ``config.write()`` would permanently flatten camelCase keys (and drop
     comments). This helper restores template casing on write while keeping
     every in-memory section/key (including keys absent from the admin form).
+
+    Werte laufen durch clean_config_value; Namen, die die Dateistruktur
+    verändern würden, werden nicht geschrieben.
     """
     canon = canonical_option_case_map(config_file)
     out = ConfigParser()
     out.optionxform = str  # type: ignore[method-assign]
     for section in config.sections():
+        if not _ini_safe_name(section, section=True):
+            continue
         out[section] = {}
         section_canon = canon.get(section, {})
         for key in config[section]:
+            if not _ini_safe_name(key, section=False):
+                continue
             out_key = section_canon.get(key.lower(), key)
-            out[section][out_key] = config[section][key]
+            out[section][out_key] = clean_config_value(config[section][key])
     with open(config_file, "w", encoding="utf-8") as fh:
         out.write(fh)
 
@@ -594,11 +637,18 @@ def apply_form_to_config(config, form, *, config_file: str) -> None:
         pairs = [(name, form.getlist(name)[-1]) for name in form.keys()]
     else:
         pairs = list(form.items())
+    # Abschnitte, die es gibt: in der Datei oder in config.template. Der Feldname
+    # kommt vom Client; neue Abschnitte legt das Formular nicht an.
+    known_sections = set(config.sections()) | set(canonical_option_case_map(config_file))
     for name, value in pairs:
         parsed = parse_field_name(name)
         if not parsed:
             continue
         section, key = parsed
+        if not (is_config_name(section) and is_config_name(key)):
+            continue
+        if section not in known_sections:
+            continue
         if is_settings_skip_key(section, key):
             continue
         if section not in config:
@@ -607,7 +657,7 @@ def apply_form_to_config(config, form, *, config_file: str) -> None:
             continue
         existing = find_existing_option(config[section], key)
         dest_key = existing if existing is not None else key
-        new_val = (value or "").strip()
+        new_val = clean_config_value(value).strip()
         allowed = field_select_choices(section, key)
         if allowed is not None:
             allowed_up = {a.upper() for a in allowed}

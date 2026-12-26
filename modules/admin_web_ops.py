@@ -660,8 +660,9 @@ def remove_node_from_radio(iface_id: int, node_num: int) -> str:
 
 def save_motd_to_config(motd: str) -> None:
     import modules.settings as st
+    from modules.admin_config import clean_config_value
 
-    text = motd.replace("\r\n", "\n").strip()
+    text = clean_config_value(motd).strip()
     if "general" not in st.config:
         st.config["general"] = {}
     st.config["general"]["motd"] = text
@@ -1065,6 +1066,7 @@ def _save_broadcast_section(
     prefix: str,
 ) -> None:
     import modules.settings as st
+    from modules.admin_config import clean_config_value
 
     if section not in st.config:
         st.config[section] = {}
@@ -1072,9 +1074,9 @@ def _save_broadcast_section(
     sec["enabled"] = "True" if enabled else "False"
     sec["interface"] = str(iface)
     sec["channel"] = str(channel)
-    sec["mode"] = mode.strip().lower()
-    sec["interval"] = interval.strip()
-    sec["time"] = sched_time.strip()
+    sec["mode"] = clean_config_value(mode, multiline=False).strip().lower()
+    sec["interval"] = clean_config_value(interval, multiline=False).strip()
+    sec["time"] = clean_config_value(sched_time, multiline=False).strip()
     _write_st_config(st)
 
     setattr(st, f"{prefix}_enabled", enabled)
@@ -1096,6 +1098,7 @@ def save_scheduler_to_config(
     sched_time: str,
 ) -> None:
     import modules.settings as st
+    from modules.admin_config import clean_config_value
 
     if "scheduler" not in st.config:
         st.config["scheduler"] = {}
@@ -1103,11 +1106,11 @@ def save_scheduler_to_config(
     sec["enabled"] = "True" if enabled else "False"
     sec["interface"] = str(iface)
     sec["channel"] = str(channel)
-    sec["message"] = message.replace("\r\n", "\n")
+    sec["message"] = clean_config_value(message)
     sec["schedulerMotd"] = "True" if scheduler_motd else "False"
-    sec["value"] = value.strip()
-    sec["interval"] = interval.strip()
-    sec["time"] = sched_time.strip()
+    sec["value"] = clean_config_value(value, multiline=False).strip()
+    sec["interval"] = clean_config_value(interval, multiline=False).strip()
+    sec["time"] = clean_config_value(sched_time, multiline=False).strip()
     _write_st_config(st)
 
     st.scheduler_enabled = enabled
