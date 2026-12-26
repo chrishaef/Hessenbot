@@ -292,7 +292,7 @@ class TestBlitzwatch(unittest.TestCase):
         st.web_admin_public_url = "https://bot.example.de"
         code, err = self.bw.issue_web_setup_code(4242)
         self.assertIsNone(err)
-        self.assertEqual(len(code), 5)
+        self.assertEqual(len(code), 8)
         self.assertTrue(code.isdigit())
         nid, err = self.bw.consume_web_setup_code(code)
         self.assertIsNone(err)
@@ -327,7 +327,7 @@ class TestBlitzwatch(unittest.TestCase):
             self.assertIn("Blitzwatch-Code:", out_set)
 
     def test_public_html_pin_pattern_not_fstring_eaten(self):
-        """f-string must emit pattern=\"[0-9]{5}\", not pattern=\"[0-9]5\"."""
+        """f-string must emit pattern=\"[0-9]{8}\", not pattern=\"[0-9]8\"."""
         from modules import admin_web_ops as ops
 
         with patch(
@@ -337,8 +337,8 @@ class TestBlitzwatch(unittest.TestCase):
             html = ops.build_blitzwatch_public_html(
                 node_id=None, global_on=True, location_on=True
             )
-        self.assertIn('pattern="[0-9]{5}"', html)
-        self.assertNotIn('pattern="[0-9]5"', html)
+        self.assertIn('pattern="[0-9]{8}"', html)
+        self.assertNotIn('pattern="[0-9]8"', html)
 
 
 if __name__ == "__main__":

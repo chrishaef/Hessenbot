@@ -3214,10 +3214,19 @@ def build_blitzwatch_public_html(
     node_id: Optional[int],
     global_on: bool,
     location_on: bool,
+    csrf_token: str = "",
 ) -> str:
+    from modules.blitzwatch import WEB_CODE_DIGITS, WEB_CODE_TTL_SEC
     from modules.web_commands_help import render_blitzwatch_guide
 
     guide = render_blitzwatch_guide()
+    digits = int(WEB_CODE_DIGITS)
+    mins = max(1, int(WEB_CODE_TTL_SEC // 60))
+    csrf_field = (
+        f'<input type="hidden" name="csrf_token" value="{html.escape(csrf_token, quote=True)}">'
+        if csrf_token
+        else ""
+    )
     if not location_on or not global_on:
         return (
             '<p class="alert alert-warning">Blitzwatch ist derzeit deaktiviert.</p>'
@@ -3236,16 +3245,17 @@ def build_blitzwatch_public_html(
   <ol class="text-muted small mb-4">
     <li>In der Meshtastic-App eine <strong>DM an den Bot</strong> senden:
       <code>!blitzwatch web</code> (oder <code>!blitzwatch set</code>)</li>
-    <li>Den <strong>5-stelligen Code</strong> unten eingeben (15 Minuten gültig, einmalig).</li>
+    <li>Den <strong>{digits}-stelligen Code</strong> unten eingeben ({mins} Minuten gültig, einmalig).</li>
   </ol>
   <form method="post" class="row g-2 align-items-end" style="max-width: 22rem;">
+    {csrf_field}
     <input type="hidden" name="action" value="unlock">
     <div class="col-8">
       <label class="form-label" for="bwCode">Code</label>
       <input class="form-control form-control-lg text-center font-monospace bw-pin-input"
-             id="bwCode" name="code" inputmode="numeric" pattern="[0-9]{{5}}"
-             maxlength="5" minlength="5" autocomplete="one-time-code" required
-             placeholder="•••••">
+             id="bwCode" name="code" inputmode="numeric" pattern="[0-9]{{{digits}}}"
+             maxlength="{digits}" minlength="{digits}" autocomplete="one-time-code" required
+             placeholder="{"•" * digits}">
     </div>
     <div class="col-4">
       <button class="btn btn-success w-100" type="submit">Öffnen</button>
@@ -3258,8 +3268,9 @@ def build_blitzwatch_public_html(
 </div>
 {guide}
 """
-    logout = """
+    logout = f"""
 <form method="post" class="mt-3">
+  {csrf_field}
   <input type="hidden" name="action" value="logout">
   <button class="btn btn-sm btn-outline-secondary" type="submit">Sitzung beenden</button>
 </form>

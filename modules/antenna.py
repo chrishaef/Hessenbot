@@ -33,9 +33,10 @@ DBD_TO_DBI = 2.15
 NOTE_MAX_LEN = 120
 
 WEB_CODE_TTL_SEC = 15 * 60
-WEB_CODE_MAX_FAILS = 8
 WEB_CODE_MIN_INTERVAL_SEC = 25
-WEB_CODE_DIGITS = 5
+# Nur Ziffern (wird aus einer Funk-DM abgetippt). Fehlversuche bremst
+# modules/web_code_brake.py über alle Codes gemeinsam.
+WEB_CODE_DIGITS = 8
 PUBLIC_PAGE_PATH = "/antenne"
 
 SYNC_PENDING = "pending"
@@ -794,9 +795,13 @@ def issue_web_code(node_id: int) -> tuple[Optional[str], Optional[str]]:
 
 def consume_web_code(raw: str) -> tuple[Optional[int], Optional[str]]:
     """Code einlösen. Rückgabe (node_id, fehler)."""
+    from modules import web_code_brake as brake
+
     digits = re.sub(r"\D", "", raw or "")
     if len(digits) != WEB_CODE_DIGITS:
         return None, f"Bitte den {WEB_CODE_DIGITS}-stelligen Code aus der Bot-DM eingeben."
+    if brake.redemption_paused():
+        return None, brake.PAUSED_MESSAGE
     initialize_antenna_database()
     now = time.time()
     digest = hash_web_code(digits)
@@ -809,6 +814,7 @@ def consume_web_code(raw: str) -> tuple[Optional[int], Optional[str]]:
         ).fetchone()
         if not row:
             conn.commit()
+            brake.record_failure()
             return None, invalid
         conn.execute("DELETE FROM antenna_web_codes WHERE code_hash=?", (digest,))
         conn.commit()

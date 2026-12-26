@@ -245,7 +245,7 @@ class CommandTests(_AntennaCase):
 class WebCodeTests(_AntennaCase):
     def test_issue_and_consume_once(self):
         out = self.cmd("ant web")
-        m = re.search(r"Antennen-Code: (\d{5})", out)
+        m = re.search(r"Antennen-Code: (\d{8})\b", out)
         self.assertTrue(m, out)
         self.assertIn("https://bot.example.org/antenne", out)
         nid, err = ant.consume_web_code(m.group(1))
@@ -741,7 +741,7 @@ class PortalPageTests(_AntennaCase):
         c.post("/antenne", data={"csrf_token": token, "action": "save", "height_m": "5"})
         self.assertEqual(ant.list_entries(), [])
 
-        r = c.post("/antenne", data={"csrf_token": token, "action": "unlock", "code": "00000"}, follow_redirects=True)
+        r = c.post("/antenne", data={"csrf_token": token, "action": "unlock", "code": "00000000"}, follow_redirects=True)
         self.assertIn("ungültig oder abgelaufen", r.get_data(as_text=True))
 
         code, _ = ant.issue_web_code(NODE)

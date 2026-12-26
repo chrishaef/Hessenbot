@@ -385,6 +385,8 @@ def create_app(
                 admin_href=url_for(
                     "choose" if current_user.is_authenticated else "admin_login"
                 ),
+                # csrf.js trägt das Token in die Formulare des Editors ein.
+                csrf_token=awa.ensure_csrf_token(session),
             )
             + '<div class="portal-wrapper portal-wrapper--stats"><main class="portal-main">'
             + '<div class="home-content container-fluid py-4">'
@@ -405,6 +407,10 @@ def create_app(
         location_on = bool(getattr(st, "location_enabled", True))
 
         if request.method == "POST":
+            # Öffentliche Seite: CSRF auch ohne ACP-Login prüfen (Token liegt in der Session).
+            if not awa.csrf_ok_request(session, request):
+                flash(awa.CSRF_FAIL_MESSAGE, "error")
+                return redirect(url_for("blitzwatch_public"))
             action = (request.form.get("action") or "").strip()
             if action == "logout":
                 _bw_portal_clear()
@@ -426,13 +432,14 @@ def create_app(
             form["node_id"] = str(nid)
             ok, msg, _redir = ops.apply_blitzwatch_admin_form(form)
             flash(msg, "success" if ok else "error")
-            _bw_portal_set(nid)
+            # Die Sitzung endet eine Stunde nach dem Einlösen, nicht nach der letzten Eingabe.
             return redirect(url_for("blitzwatch_public"))
 
         body = ops.build_blitzwatch_public_html(
             node_id=_bw_portal_nid(),
             global_on=global_on,
             location_on=location_on,
+            csrf_token=awa.ensure_csrf_token(session),
         )
         return _render_public_blitzwatch(body)
 
@@ -508,7 +515,7 @@ def create_app(
             if not nid:
                 flash("Bitte zuerst den Code aus der Bot-DM eingeben.", "error")
                 return redirect(url_for("antenna_public"))
-            _ant_portal_set(nid)
+            # Kein Verlängern: die Sitzung endet eine Stunde nach dem Einlösen.
             if action == "delete":
                 if ant.delete_entry(nid):
                     ant.kick_sync()

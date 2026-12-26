@@ -5,14 +5,19 @@
 from __future__ import annotations
 
 import os
-import sys
 import tempfile
-import types
 import unittest
 from unittest import mock
 
 import modules.settings as st
+from modules import admin_web_ops as ops
 from modules import web_dashboard as wd
+
+RADIO_CHANNELS = (
+    {"number": 0, "label": "LongFast"},
+    {"number": 1, "label": "MeshHessen"},
+    {"number": 3, "label": "GeheimerKanal"},
+)
 
 
 def _make_app(td: str):
@@ -81,15 +86,7 @@ class AllowListTests(_PublicChannelsCase):
 
     def test_dropdown_never_names_a_channel_that_is_not_allowed(self):
         self._set("")
-        fake = types.ModuleType("modules.admin_web_ops")
-        fake.list_radio_channels = mock.Mock(
-            return_value=[
-                {"number": 0, "label": "LongFast"},
-                {"number": 1, "label": "MeshHessen"},
-                {"number": 3, "label": "GeheimerKanal"},
-            ]
-        )
-        with mock.patch.dict(sys.modules, {"modules.admin_web_ops": fake}):
+        with mock.patch.object(ops, "list_radio_channels", return_value=list(RADIO_CHANNELS)):
             choices = wd._dashboard_channel_choices(3)
             html = wd._render_messages_channel_select(1, choices)
         self.assertEqual([c["number"] for c in choices], [1])
@@ -111,15 +108,7 @@ class AllowListTests(_PublicChannelsCase):
         from modules import web_commands_help as wch
 
         self._set("")
-        fake = types.ModuleType("modules.admin_web_ops")
-        fake.list_radio_channels = mock.Mock(
-            return_value=[
-                {"number": 0, "label": "LongFast"},
-                {"number": 1, "label": "MeshHessen"},
-                {"number": 3, "label": "GeheimerKanal"},
-            ]
-        )
-        with mock.patch.dict(sys.modules, {"modules.admin_web_ops": fake}):
+        with mock.patch.object(ops, "list_radio_channels", return_value=list(RADIO_CHANNELS)):
             channels = wch._radio_channels()
             html = wch._render_reply_overview()
         self.assertEqual([c["number"] for c in channels], [1])

@@ -299,7 +299,7 @@ def _sections() -> List[CommandSection]:
                 ),
                 _cmd(
                     f"{p}blitzwatch web · set",
-                    "Nur per DM: 5-stelligen Code für /mein-blitzwatch (Menü Blitzwatch).",
+                    "Nur per DM: 8-stelligen Code für /mein-blitzwatch (Menü Blitzwatch).",
                     enabled=lambda: getattr(st, "location_enabled", False)
                     and getattr(st, "blitz_watch_enabled", True),
                 ),
@@ -510,7 +510,7 @@ def _sections() -> List[CommandSection]:
                     "ant z- leert sie.",
                 ),
                 _cmd(f"{p}ant del", "Löscht die Antennendaten deiner Node."),
-                _cmd(f"{p}ant web", "Schickt den 5-stelligen Code für /antenne (Menü Antenne)."),
+                _cmd(f"{p}ant web", "Schickt den 8-stelligen Code für /antenne (Menü Antenne)."),
                 _cmd(f"{p}ant?", "Kurzhilfe per Funk."),
             ),
             section_enabled=lambda: getattr(st, "antenna_enabled", False),
@@ -834,7 +834,7 @@ def render_blitzwatch_guide() -> str:
           <td>Web</td>
           <td>
             <code>{p}blitzwatch web</code> · <code>{p}blitzwatch set</code> —
-            nur als <strong>DM</strong>: 5-stelliger Code,
+            nur als <strong>DM</strong>: 8-stelliger Code,
             15&nbsp;Minuten, einmalig. Eingabe oben auf dieser Seite.
           </td>
         </tr>
