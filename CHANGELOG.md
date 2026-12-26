@@ -71,7 +71,7 @@ Ergebnis eines Sicherheitsaudits. Betreiber sollten die Hinweise „Nach dem Upd
 
 **Warnspeicher**
 
-- **Ein Gateway spricht nur für sich:** Die CAP-Kennung aus einem Gateway verbindet seine Meldung nur noch bei ähnlichem Text und überlappendem Gebiet mit einer Onlinewarnung. Eine Meldung aus DAB+ hält die amtliche Onlinewarnung nicht mehr zurück. Eine Entwarnung aus anderer Quelle als die Warnung wartet immer auf Freigabe, auch in Kanälen mit „ohne Freigabe senden“.
+- **Ein Gateway spricht nur für sich:** Die CAP-Kennung aus einem Gateway verbindet seine Meldung nur noch bei ähnlichem Text und überlappendem Gebiet mit einer Onlinewarnung. Eine Meldung aus DAB+ hält die amtliche Onlinewarnung nicht mehr zurück, auch nicht als mögliche Dublette mit ähnlichem Text; kommt DAB+ zuerst, gehen beide raus. Eine Entwarnung aus anderer Quelle als die Warnung wartet immer auf Freigabe, auch in Kanälen mit „ohne Freigabe senden“.
 - **Kontingente je Gateway:** `[warnings] gatewayAutoPerHour` (Standard 10 automatisch freigegebene Meldungen je Stunde, der Rest wartet), `[warnIngest] maxBytesPerDay` (Standard 50 MB, darüber 429). Kennungen wachsen bei Bedarf auf sechs und acht Zeichen.
 - **Gebietsprüfung begrenzt:** Ein Ereignis mit sehr großer Geometrie blockierte den Speicher bis zu einer Minute. Gebiete über 5000 Punkte gelten als unbekannt.
 - **`!warning <ID>`** antwortet mit höchstens etwa 300 Byte und verweist auf `!warning details <ID>`; Replay- und Simulationsdaten werden über Funk nicht mehr beantwortet.

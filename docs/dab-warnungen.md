@@ -229,7 +229,7 @@ Der Incident Identifier allein führt nie zusammen: Er hat 16 Werte und wird wie
 - Gelang die Abfrage nicht für alle Kreise, wird aus dem Fehlen einer Warnung nichts gefolgert.
 - Der DWD vergibt je Kreis eine eigene Kennung und verschiebt Warngebiete laufend. Der Bot fasst gleichlautende Wetterwarnungen zu einer Warnlage zusammen und sendet je Warnlage eine Meldung; wandert das Gebiet, wird das gespeichert, aber nicht erneut gesendet. War eine Überschrift länger als eine Stunde nirgends in Hessen gelistet und taucht dann wieder auf, ist das eine neue Warnlage mit eigener Kennung und eigener Meldung.
 
-**Dubletten.** Ähnliche Warnungen anderer Vorfälle, gleich aus welcher Quelle, werden bei ähnlichem Text und überlappendem Gebiet als mögliche Dublette vorgemerkt und im ACP gezeigt, aber nie automatisch zusammengeführt. Solange eine solche Zuordnung offen ist, wartet die Aussendung auf Prüfung (`duplicatePolicy = hold`). Nennt ein Gateway die CAP-Kennung einer Onlinewarnung, gehören beide nur dann zu einem Vorfall, wenn auch der Text ähnlich ist und die Gebiete sich überlappen; die Kennung allein ist eine Behauptung des Gateways und wird sonst nur als mögliche Zuordnung vermerkt. Passt eine spätere Fassung nicht mehr, wird die Meldung wieder abgetrennt. Was in einem Kanal über eine Onlinequelle schon raus ist, geht aus DAB+ dort nicht noch einmal von selbst raus. Alle Originale bleiben erhalten.
+**Dubletten.** Ähnliche Warnungen anderer Vorfälle, gleich aus welcher Quelle, werden bei ähnlichem Text und überlappendem Gebiet als mögliche Dublette vorgemerkt und im ACP gezeigt, aber nie automatisch zusammengeführt. Solange eine solche Zuordnung offen ist, wartet die Aussendung auf Prüfung (`duplicatePolicy = hold`). Zwischen DAB+ und einer Onlinequelle wartet dabei immer die DAB+-Meldung, nie die amtliche Onlinewarnung: Kommt DAB+ zuerst und die Onlinewarnung danach, gehen beide raus. Nennt ein Gateway die CAP-Kennung einer Onlinewarnung, gehören beide nur dann zu einem Vorfall, wenn auch der Text ähnlich ist und die Gebiete sich überlappen; die Kennung allein ist eine Behauptung des Gateways und wird sonst nur als mögliche Zuordnung vermerkt. Passt eine spätere Fassung nicht mehr, wird die Meldung wieder abgetrennt. Was in einem Kanal über eine Onlinequelle schon raus ist, geht aus DAB+ dort nicht noch einmal von selbst raus. Alle Originale bleiben erhalten.
 
 **Was eine neue Funknachricht auslöst.** Maßgeblich sind die amtlichen Fakten: Art, Teststatus, Text und Gebiet. Bleiben sie gleich (Sustain, Ende der Aussendung, Wiederholung, zweites Gateway, weiterer Kurztext), wird nichts erneut gesendet. Ändern sie sich nach einer Aussendung, entsteht eine als `UPDATE` gekennzeichnete Meldung.
 
@@ -364,7 +364,7 @@ Neue Abhängigkeit: `jsonschema` (dieselbe Bibliothek, mit der das Gateway den V
 
 ## 11. Stand der Prüfung
 
-Automatische Tests: `modules/test_warnhub.py`, `modules/test_warnhub_web.py` und `modules/test_sec_warnhub_*.py` (255 Tests), dazu die bestehende Testauswahl der CI.
+Automatische Tests: `modules/test_warnhub.py`, `modules/test_warnhub_web.py` und `modules/test_sec_warnhub_*.py` (257 Tests), dazu die bestehende Testauswahl der CI.
 
 | ID | Testfall | Stand |
 |---|---|---|

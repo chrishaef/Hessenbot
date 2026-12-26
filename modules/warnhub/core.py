@@ -463,6 +463,12 @@ class Processor:
         Verglichen wird über alle Quellen (DAB+ und Onlinequellen): ähnlicher
         Text und überlappendes Gebiet. Zwei Meldungen desselben Online-Anbieters
         gelten nicht als Dublette; er gibt sie bewusst getrennt heraus.
+
+        Zwischen DAB+ und einer Onlinequelle steht der Vermerk immer an der
+        DAB+-Meldung, gleich welche zuerst kam. Eine offene mögliche Dublette
+        hält die Aussendung an (duplicatePolicy = hold); die amtliche
+        Onlinewarnung darf deshalb nie warten, weil ein Gateway vorher einen
+        ähnlichen Text geliefert hat.
         """
         sw = self.source_warning(sw_id)
         if not sw["text"] or sw["relevance"] == geo.OUTSIDE:
@@ -488,10 +494,13 @@ class Processor:
                 effort)
             if score is None:
                 continue
+            holder, incident = sw_id, other["incident_id"]
+            if sw["transport"] == TRANSPORT_ONLINE and other["transport"] != TRANSPORT_ONLINE:
+                holder, incident = other["id"], sw["incident_id"]
             self.store.execute(
                 "INSERT OR IGNORE INTO correlations (source_warning_id, other_kind, other_id, state, score,"
                 " reason, created_at) VALUES (?, 'incident', ?, 'possible', ?, 'text_and_area', ?)",
-                (sw_id, other["incident_id"], score, now),
+                (holder, incident, score, now),
             )
 
     def _refresh_incident(self, incident_id: str) -> None:

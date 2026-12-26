@@ -124,6 +124,35 @@ class CapIdentifierTests(SourceCase):
         self.assertEqual(official["incident_id"], sw["incident_id"])
 
 
+class SimilarTextTests(SourceCase):
+    """Ohne Kennung: Ein ähnlicher Text aus DAB+ hält die amtliche Onlinewarnung nicht an."""
+
+    def test_similar_gateway_text_before_the_poll_does_not_hold_the_official_warning(self):
+        first = env(text=TEXT)                                             # DAB+ zuerst, ohne CAP-Kennung
+        self.feed(first)
+        official = self.mowas()
+        self.assertNotEqual(self.sw(first)["incident_id"], official["incident_id"])
+        candidate = self.candidates("source_warning_id = %d" % official["id"])[0]
+        self.assertEqual((candidate["state"], self.reasons(candidate)), ("accepted_by_transport", []))
+        self.assertEqual([text.split(" ")[0] for text, _ in self.sent], ["DAB/ASA", "MoWaS"])
+        # Die mögliche Dublette bleibt sichtbar: als Vermerk an der DAB+-Meldung
+        rows = self.hub.store.all("SELECT * FROM correlations")
+        self.assertEqual([(r["source_warning_id"], r["other_id"], r["state"], r["reason"]) for r in rows],
+                         [(self.sw(first)["id"], official["incident_id"], "possible", "text_and_area")])
+
+    def test_gateway_text_after_the_official_warning_still_waits_as_possible_duplicate(self):
+        official = self.mowas()
+        later = env(text=TEXT)
+        self.feed(later)
+        candidate = self.candidates("source_warning_id = %d" % self.sw(later)["id"])[0]
+        self.assertEqual(candidate["state"], "held")
+        self.assertIn("possible_duplicate", self.reasons(candidate))
+        self.assertEqual([text.split(" ")[0] for text, _ in self.sent], ["MoWaS"])
+        rows = self.hub.store.all("SELECT * FROM correlations")
+        self.assertEqual([(r["source_warning_id"], r["other_id"]) for r in rows],
+                         [(self.sw(later)["id"], official["incident_id"])])
+
+
 class AllClearTests(SourceCase):
     """Szenarien (b) und (c): Eine Entwarnung zählt nur aus der Quelle der Warnung."""
 
