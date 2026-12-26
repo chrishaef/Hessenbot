@@ -1531,7 +1531,8 @@ class ManualModeTests(HubCase):
 
 class EnrichmentTests(HubCase):
     MODE = "automatic"
-    CONFIG = {"allowed_aux_methods": ["extractive_rules@1"], "max_bytes": 150}
+    # Zugelassen wird ein Verfahren über processor_id, method und ruleset_version zusammen
+    CONFIG = {"allowed_aux_methods": ["aux-test/extractive_rules@1"], "max_bytes": 150}
     LONG = ("Im Stadtgebiet Hanau ist das Leitungswasser verunreinigt. Die Ursache wird noch untersucht. "
             "Trinken Sie das Wasser nicht.")
 

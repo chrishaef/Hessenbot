@@ -164,20 +164,28 @@ class IngestService:
 
         Noch nicht verarbeitete Ereignisse werden nicht mehr verarbeitet (outcome
         gateway_disabled; sie bleiben gespeichert). Freigegebene, noch nicht gesendete
-        Meldungen aus seinen Warnungen warten wieder auf Freigabe.
+        Meldungen aus seinen Warnungen warten wieder auf Freigabe. Ein Sendeauftrag aus
+        mehreren Nachrichten, von dem schon ein Teil raus ist, wird abgebrochen.
         """
         now = now_iso()
         events = self.store.execute(
             "UPDATE events SET processed_at = ?, outcome = 'gateway_disabled'"
             " WHERE gateway_id = ? AND processed_at IS NULL", (now, gateway_id)).rowcount
         waiting = self.store.all(
-            "SELECT c.id, c.reasons FROM dispatch_candidates c JOIN source_warnings s ON s.id = c.source_warning_id"
+            "SELECT c.id, c.reasons, c.parts_sent FROM dispatch_candidates c"
+            " JOIN source_warnings s ON s.id = c.source_warning_id"
             " WHERE s.transport = ? AND s.gateway_id = ? AND c.approved_by IS NOT NULL"
-            " AND c.state IN ('approved', 'failed')", (TRANSPORT_DAB, gateway_id))
+            " AND c.state IN ('approved', 'failed', 'sending')", (TRANSPORT_DAB, gateway_id))
         for candidate in waiting:
             reasons = json.loads(candidate["reasons"] or "[]")
             if "gateway_disabled" not in reasons:
                 reasons.append("gateway_disabled")
+            if candidate["parts_sent"]:
+                # Ein Teil ist schon raus: abgebrochen; eine neue Freigabe gibt es dafür nicht.
+                self.store.execute(
+                    "UPDATE dispatch_candidates SET state = 'aborted', reasons = ?, updated_at = ? WHERE id = ?",
+                    (canonical_json(reasons), now, candidate["id"]))
+                continue
             self.store.execute(
                 "UPDATE dispatch_candidates SET state = 'held', approved_by = NULL, approved_at = NULL,"
                 " reasons = ?, updated_at = ? WHERE id = ?", (canonical_json(reasons), now, candidate["id"]))

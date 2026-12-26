@@ -29,6 +29,35 @@ DWD_MIN_CHOICES = ((0, "aus"), (1, "alle"), (2, "ab markantem Wetter"), (3, "ab 
                    (4, "nur extremes Unwetter"))
 
 
+# Mehr Nachrichten je Kurztext lässt der Bot nie zu, gleich was eingestellt ist (Wert des Gateways: aux.max_parts)
+MAX_PARTS = 4
+
+
+def aux_method_key(processor_id, method, ruleset_version) -> str:
+    """Schreibweise eines AUX-Verfahrens in allowedAuxMethods: processor_id/method@ruleset_version."""
+    return f"{processor_id}/{method}@{ruleset_version}"
+
+
+def split_aux_methods(entries) -> tuple:
+    """Einträge aus allowedAuxMethods teilen: (gültige, Einträge in alter Form).
+
+    Gültig ist nur processor_id/method@ruleset_version mit allen drei Angaben. Ein Eintrag in
+    der früheren Form (method oder method@ruleset_version) gibt nichts mehr frei.
+    """
+    valid, legacy = [], []
+    for entry in entries or []:
+        entry = str(entry).strip()
+        if not entry:
+            continue
+        processor_id, slash, rest = entry.partition("/")
+        method, at, ruleset = rest.partition("@")
+        if slash and at and processor_id.strip() and method.strip() and ruleset.strip():
+            valid.append(aux_method_key(processor_id.strip(), method.strip(), ruleset.strip()))
+        else:
+            legacy.append(entry)
+    return valid, legacy
+
+
 def online_source_key(provider: str) -> str:
     """Anbieter einer Onlinewarnung → Spalte der Kanal-Übersicht."""
     name = (provider or "").strip().casefold()
@@ -80,6 +109,11 @@ class HubConfig:
     multi_gateway_window_s: int = 300
     duplicate_policy: str = "hold"
     allowed_aux_methods: List[str] = field(default_factory=list)
+    # Kurztexte aus mehreren Funknachrichten (processor.parts)
+    multipart: bool = False          # False: nur Ergebnisse mit einer Nachricht kommen für den Versand in Frage
+    max_parts: int = 4               # höchstens so viele Nachrichten je Ergebnis (1 bis 4)
+    part_delay_s: int = 10           # Abstand zwischen zwei Nachrichten eines Ergebnisses
+    send_incomplete: bool = False    # unvollständige Ergebnisse automatisch senden (jede Nachricht mit „+“)
     auto_partial: bool = False
     auto_ensemble_scope: bool = False
     enrichment_park_min: int = 10
@@ -93,6 +127,8 @@ class HubConfig:
         if self.duplicate_policy not in ("hold", "send"):
             self.duplicate_policy = "hold"
         self.max_bytes = max(60, min(int(self.max_bytes), 228))
+        self.max_parts = max(1, min(int(self.max_parts), MAX_PARTS))
+        self.part_delay_s = max(0, min(int(self.part_delay_s), 600))
         self.max_request_bytes = max(16384, int(self.max_request_bytes))
         return self
 

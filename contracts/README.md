@@ -1,8 +1,14 @@
 # Gemeinsamer Schnittstellenvertrag (API v1)
 
-Führender Vertrag zwischen **MeshHessen DAB+ Warning Gateway** und **Hessenbot**
+Führender Vertrag zwischen **MeshHessen DAB+ Warning Gateway** und dem Empfänger seiner
+Ereignisse – dem **Hessenbot** oder jedem anderen Dienst, der diese Schnittstelle anbietet
 (Gateway-Auftrag Abschnitte 5 und 6). Dieses Verzeichnis ist dafür gedacht, unverändert in
 beide Repositories übernommen und dort in der CI geprüft zu werden.
+
+Wer einen eigenen Empfänger bauen will, beginnt mit der Anleitung
+[docs/schnittstelle.md](../docs/schnittstelle.md) und dem Beispiel
+[examples/receiver_minimal.py](../examples/receiver_minimal.py). Wo hier „Bot“ steht, ist
+der Empfänger gemeint.
 
 ```
 schema/    JSON Schema 2020-12 (maßgeblich)
@@ -10,6 +16,8 @@ openapi/   OpenAPI 3.1, verweist auf die Schemas
 fixtures/
   replay/     synthetische Decoder-Zeitleisten (*.jsonl), Eingabe für das Gateway
   envelopes/  die Envelopes, die das Gateway daraus erzeugen muss, Eingabe für den Bot
+examples/  einzelne Ereignisse zum Nachlesen und Einspielen: Kurztexte aus mehreren
+           Funknachrichten (`*.original.json` zuerst senden, dann `*.enriched.json`)
 ```
 
 | Datei | Gegenstand |

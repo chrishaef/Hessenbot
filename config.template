@@ -667,9 +667,32 @@ listHours = 12
 # Ähnliche Warnung einer anderen Quelle gefunden: hold = Aussendung wartet auf
 # Prüfung, send = trotzdem nach Regel senden.
 duplicatePolicy = hold
-# AUX-Verfahren, deren Kurztexte automatisch verwendet werden dürfen
-# (Methode oder Methode@Regelversion, kommagetrennt). Leer = keines.
+# AUX-Verfahren, deren Kurztexte automatisch verwendet werden dürfen, kommagetrennt
+# in der Form processor_id/method@ruleset_version, zum Beispiel
+# mh-warning-shortener/block_table@0.1.0. Alle drei Angaben sind Pflicht: Eine neue
+# ruleset_version heißt, dass sich die Tabelle der Kurzformen geändert hat, und
+# braucht einen neuen Eintrag. Einträge in der früheren Form (Methode oder
+# Methode@Regelversion) geben nichts mehr frei. Ein Kurztext, an dem ein
+# Sprachmodell mitgewirkt hat (model_id gesetzt), geht nie automatisch raus.
+# Leer = keines.
 allowedAuxMethods =
+# Kurztexte aus mehreren Funknachrichten (processor.parts). False: Nur Kurztexte
+# aus einer Nachricht kommen für den Versand in Frage; mehrteilige werden
+# gespeichert und im ACP gezeigt, aber nicht gesendet. True: Die Nachrichten gehen
+# in der gelieferten Reihenfolge als ein Sendeauftrag raus, jede mit Kennung und
+# Zähler ("DAB W7F2 1/2: ...").
+multipart = False
+# Höchstzahl der Nachrichten je Kurztext (1 bis 4). Nie über aux.max_parts am
+# Gateway; kleiner ist erlaubt. Ein Kurztext mit mehr Nachrichten wird nicht gesendet.
+maxParts = 4
+# Abstand in Sekunden zwischen zwei Nachrichten eines Kurztextes (statt
+# minIntervalSec). Am eigenen Kanal erproben; nach der letzten Nachricht gilt
+# wieder minIntervalSec.
+partDelaySec = 10
+# Unvollständige Kurztexte (das Gateway meldet: mehr Nachrichten nötig als erlaubt)
+# automatisch senden. Jede Nachricht trägt dann ein "+" am Zähler ("2/2+"), der
+# Volltext bleibt über !warning <ID> abrufbar. False: Sie warten im ACP auf Freigabe.
+sendIncomplete = False
 # Gekürzte Meldungen ("Teilinfo") automatisch senden.
 autoPartial = False
 # Alarme für das ganze Sendegebiet (ohne Gebietsangabe) automatisch senden.
