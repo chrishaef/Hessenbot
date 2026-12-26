@@ -75,7 +75,8 @@ def district_lines(hub, district) -> List[str]:
             continue
         geometry = json.loads(primary["geometry"]) if primary.get("geometry") else None
         if primary.get("area_scope") == "coded" and geometry:
-            if not any(district.touches(ring) for ring in geo.rings_of(geometry) if len(ring) >= 4):
+            effort = geo.Effort()   # reicht der Aufwand nicht, wird die Warnung genannt statt verschwiegen
+            if not any(district.touches(ring, effort=effort) for ring in geo.rings_of(geometry) if len(ring) >= 4):
                 continue
             where = view["area_label"]
         elif primary.get("area_scope") == "ensemble":

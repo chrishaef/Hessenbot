@@ -71,14 +71,17 @@ def similarity(a: Optional[str], b: Optional[str]) -> float:
 # Onlinequelle liegt die Schwelle niedriger: Die Fassungen sind dort nie wortgleich.
 SIMILAR_SAME_TRANSPORT = 0.8
 SIMILAR_CROSS_TRANSPORT = 0.6
+# So viele andere Warninstanzen (die jüngsten) werden auf mögliche Dubletten verglichen
+DUPLICATE_CANDIDATES = 500
 
 
 def same_content(text_a: Optional[str], geometry_a: Any, text_b: Optional[str], geometry_b: Any,
-                 threshold: float) -> Optional[float]:
+                 threshold: float, effort: Optional[geo.Effort] = None) -> Optional[float]:
     """Ähnlicher Text und überlappendes Gebiet: Grad der Übereinstimmung, sonst None.
 
     Die Flächen kommen als GeoJSON (Dict oder gespeicherter Text). Hat eine der
-    beiden Meldungen keine Fläche, entscheidet der Text allein.
+    beiden Meldungen keine Fläche, entscheidet der Text allein. effort begrenzt die
+    Rechenzeit des Flächenvergleichs; reicht er nicht, gelten die Gebiete als überlappend.
     """
     score = similarity(text_a, text_b)
     if score < threshold:
@@ -86,7 +89,7 @@ def same_content(text_a: Optional[str], geometry_a: Any, text_b: Optional[str], 
     if geometry_a and geometry_b:
         a = json.loads(geometry_a) if isinstance(geometry_a, str) else geometry_a
         b = json.loads(geometry_b) if isinstance(geometry_b, str) else geometry_b
-        if not geo.geometries_overlap(a, b):
+        if not geo.geometries_overlap(a, b, effort=effort):
             return None
     return score
 
@@ -100,6 +103,8 @@ class Processor:
         self.places = places
         self.dispatcher = dispatcher
         self.districts = districts if districts is not None else geo.Districts()
+        # Gebietsprüfung eines Ereignisses, vor der Transaktion gerechnet (event_id → Ergebnis)
+        self._areas: Dict[str, Tuple[Optional[dict], str, str]] = {}
 
     # ------------------------------------------------------------ Schleife
 
@@ -121,8 +126,12 @@ class Processor:
 
     def _process_one(self, row: dict) -> Optional[str]:
         try:
+            envelope = json.loads(row["payload"])
+            if self.config.mode != "disabled" and row["event_type"] in ORIGINAL_EVENTS:
+                # Die Gebietsprüfung rechnet nur. Sie läuft vor der Transaktion, damit ein
+                # aufwendiges Gebiet den Speicher nicht für alle anderen sperrt.
+                self._areas[envelope["event_id"]] = self._area(envelope)
             with self.store.tx():
-                envelope = json.loads(row["payload"])
                 if self.config.mode == "disabled":
                     outcome: Optional[str] = "source_disabled"
                 elif row["event_type"] in ORIGINAL_EVENTS:
@@ -146,6 +155,27 @@ class Processor:
                 self.store.audit("system", "processing_error", row.get("event_id") or "", str(error)[:500])
                 self.store.count("processing_errors")
             return "error"
+        finally:
+            self._areas.clear()
+
+    def _area(self, envelope: dict) -> Tuple[Optional[dict], str, str]:
+        """Fläche eines Ereignisses und ihre Relevanz für die Zielregion: (Geometrie, Relevanz, Vermerk).
+
+        Ein Gebiet aus einem Gateway mit mehr als geo.MAX_EVENT_POINTS Punkten wird nicht
+        ausgewertet und nicht als Fläche übernommen: Es gilt als unbekannt. Das unveränderte
+        Ereignis bleibt in events erhalten. Onlinewarnungen tragen die mitgelieferten
+        Flächen der Kreise; für sie gilt die Grenze nicht.
+        """
+        area = envelope["warning"]["area"]
+        geometry = area.get("geometry") or None
+        dropped = ""
+        if geometry and (envelope["source"].get("transport") or TRANSPORT_DAB) == TRANSPORT_DAB:
+            points = geo.point_count(geometry)
+            if points > geo.MAX_EVENT_POINTS:
+                geometry = None
+                dropped = f"Gebiet mit {points} Punkten nicht ausgewertet (Grenze {geo.MAX_EVENT_POINTS})"
+        rel, note = geo.relevance(area.get("scope"), area.get("status"), geometry, self.region)
+        return geometry, rel, (dropped if dropped and rel == geo.UNKNOWN else note)
 
     # ------------------------------------------------------------ Originalereignisse
 
@@ -182,7 +212,7 @@ class Processor:
             status = "updated"
         else:
             status = current["status"] if current is not None else "active"
-        rel, rel_note = geo.relevance(area.get("scope"), area.get("status"), area.get("geometry"), self.region)
+        geometry, rel, rel_note = self._areas.get(envelope["event_id"]) or self._area(envelope)
         fields: Dict[str, Any] = {
             "revision": revision,
             "mode": envelope["mode"],
@@ -207,7 +237,7 @@ class Processor:
             "area_status": area.get("status"),
             "area_codes": canonical_json(sorted(area.get("location_codes") or [])),
             "area_description": area.get("description"),
-            "geometry": canonical_json(area["geometry"]) if area.get("geometry") else None,
+            "geometry": canonical_json(geometry) if geometry else None,
             "relevance": rel,
             "relevance_note": rel_note,
             "time_quality": envelope["time_quality"],
@@ -233,7 +263,7 @@ class Processor:
             fields["end_observed"] = 1 if src.get("phase") == "end" else 0
 
         if current is None:
-            incident_id, reason = self._assign_incident(envelope)
+            incident_id, reason = self._assign_incident(envelope, geometry)
             fields.update(
                 incident_id=incident_id, transport=transport, gateway_id=gateway_id, alert_id=alert_id,
                 first_observed_at=observed, link_reason=reason, created_at=now_iso(),
@@ -278,11 +308,11 @@ class Processor:
         )
         return incident_id
 
-    def _assign_incident(self, envelope: dict) -> Tuple[str, str]:
+    def _assign_incident(self, envelope: dict, geometry: Optional[dict] = None) -> Tuple[str, str]:
         """Vorfall für eine neue Warninstanz. Nur feste Regeln führen zusammen.
 
         Der Incident Identifier allein genügt nie: Er hat 16 Werte und wird
-        vom Sender wiederverwendet.
+        vom Sender wiederverwendet. geometry ist die übernommene Fläche (_area).
         """
         src, area = envelope["source"], envelope["warning"]["area"]
         gateway_id, mode = envelope["gateway_id"], envelope["mode"]
@@ -299,7 +329,7 @@ class Processor:
                 " AND (alert_id = ? OR cap_identifier = ?) ORDER BY id LIMIT 20",
                 (mode, transport, cap, cap),
             ):
-                if same_content(text, area.get("geometry"), other["text"], other["geometry"],
+                if same_content(text, geometry, other["text"], other["geometry"],
                                 SIMILAR_CROSS_TRANSPORT) is not None:
                     return other["incident_id"], "cap_identifier"
         if transport != TRANSPORT_DAB:
@@ -429,19 +459,23 @@ class Processor:
             return
         now = now_iso()
         since = iso(now_utc() - timedelta(minutes=self.config.incident_window_min))
+        # Die jüngsten zuerst und nicht beliebig viele: Der Vergleich läuft unter der Sperre des Speichers.
         others = self.store.all(
-            "SELECT * FROM source_warnings WHERE incident_id != ? AND mode = ? AND text IS NOT NULL"
-            " AND last_observed_at >= ? AND relevance != ?",
-            (sw["incident_id"], sw["mode"], since, geo.OUTSIDE),
+            "SELECT id, incident_id, transport, gateway_id, text, geometry FROM source_warnings"
+            " WHERE incident_id != ? AND mode = ? AND text IS NOT NULL"
+            " AND last_observed_at >= ? AND relevance != ? ORDER BY id DESC LIMIT ?",
+            (sw["incident_id"], sw["mode"], since, geo.OUTSIDE, DUPLICATE_CANDIDATES),
         )
         geometry = json.loads(sw["geometry"]) if sw["geometry"] else None
+        effort = geo.Effort(geo.MAX_OVERLAP_EFFORT)   # ein Vorrat für alle Flächenvergleiche dieser Meldung
         for other in others:
             if sw["transport"] == TRANSPORT_ONLINE and other["transport"] == TRANSPORT_ONLINE \
                     and other["gateway_id"] == sw["gateway_id"]:
                 continue
             score = same_content(
                 sw["text"], geometry, other["text"], other["geometry"],
-                SIMILAR_CROSS_TRANSPORT if sw["transport"] != other["transport"] else SIMILAR_SAME_TRANSPORT)
+                SIMILAR_CROSS_TRANSPORT if sw["transport"] != other["transport"] else SIMILAR_SAME_TRANSPORT,
+                effort)
             if score is None:
                 continue
             self.store.execute(
