@@ -38,6 +38,58 @@ else
 fi
 SC="${SUDO} systemctl"
 
+# reexec_if_updated OLD NEW [ARGS...]: after a pull that moved HEAD, hand over to the freshly pulled update.sh,
+# so bash does not go on with a script whose file changed underneath it. HB_UPDATE_REEXEC stops a second hand-over.
+reexec_if_updated() {
+    local old="$1" new="$2"
+    shift 2
+    if [[ -n "${HB_UPDATE_REEXEC:-}" || "$old" == "$new" ]]; then
+        return 0
+    fi
+    echo ">> update.sh: continuing with the freshly pulled version"
+    export HB_UPDATE_REEXEC=1
+    exec /bin/bash "$REPO_ROOT/update.sh" "$@"
+}
+
+# append_update_marker LINE: one line into logs/meshbot.log. logs/ belongs to the service user, so root writes
+# there with the rights of that user and never through a link: a planted link must not lead root to another file.
+append_update_marker() {
+    local line="$1"
+    if [[ -L logs || -L logs/meshbot.log ]]; then
+        echo "WARN: logs/ or logs/meshbot.log is a symlink — update marker not written."
+        return 0
+    fi
+    if [[ ${EUID:-0} -eq 0 ]] && id "$BOT_USER" >/dev/null 2>&1 && command -v runuser >/dev/null 2>&1; then
+        chown -h "$BOT_USER" logs 2>/dev/null || true
+        printf '%s\n' "$line" | runuser -u "$BOT_USER" -- sh -c 'cat >> logs/meshbot.log' 2>/dev/null \
+            || echo "WARN: could not append update marker to logs/meshbot.log"
+    else
+        printf '%s\n' "$line" >> logs/meshbot.log 2>/dev/null \
+            || echo "WARN: could not append update marker to logs/meshbot.log"
+    fi
+}
+
+# pip_install_requirements: a venv that belongs to another user is updated with the rights of that user, so the
+# build scripts of packages do not run as root.
+pip_install_requirements() {
+    local owner home
+    owner="$(stat -c %U "$REPO_ROOT/venv" 2>/dev/null || true)"
+    if [[ ${EUID:-0} -eq 0 && -n "$owner" && "$owner" != "root" && "$owner" != "UNKNOWN" ]] \
+        && command -v runuser >/dev/null 2>&1; then
+        echo "venv belongs to $owner — running pip as $owner."
+        home="$(getent passwd "$owner" 2>/dev/null | cut -d: -f6)"
+        runuser -u "$owner" -- env HOME="${home:-/nonexistent}" PIP_NO_CACHE_DIR=1 \
+            "$REPO_ROOT/venv/bin/pip" install -U -r "$REPO_ROOT/requirements.txt"
+        return
+    fi
+    (
+        set -e
+        # shellcheck source=/dev/null
+        source "$REPO_ROOT/venv/bin/activate"
+        pip install -U -r "$REPO_ROOT/requirements.txt"
+    )
+}
+
 # Runtime units used by install.sh / Pi wizard
 UNITS=(
     mesh_bot.service
@@ -93,8 +145,9 @@ fi
 
 BRANCH=$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo main)
 echo "Current branch: $BRANCH"
-OLD_COMMIT=$(git rev-parse --short HEAD 2>/dev/null || echo "?")
-OLD_DESCRIBE=$(git describe --always --dirty 2>/dev/null || echo "$OLD_COMMIT")
+# After the hand-over to the pulled update.sh (reexec_if_updated) the "old" commit is the one from before the pull.
+OLD_COMMIT=${HB_UPDATE_OLD_COMMIT:-$(git rev-parse --short HEAD 2>/dev/null || echo "?")}
+OLD_DESCRIBE=${HB_UPDATE_OLD_DESCRIBE:-$(git describe --always --dirty 2>/dev/null || echo "$OLD_COMMIT")}
 
 # logs/* is gitignored — leave meshbot.log / rotations in place so Statistik and
 # continuous logging survive updates. Only warn if git somehow tracks a log path.
@@ -124,7 +177,9 @@ if [[ -d logs/.local_backup ]]; then
     shopt -u nullglob
 fi
 
-if ! git pull --ff-only; then
+if [[ -n "${HB_UPDATE_REEXEC:-}" ]]; then
+    echo "Already pulled by the previous update.sh — continuing."
+elif ! git pull --ff-only; then
     echo "WARN: git pull --ff-only failed (e.g. diverged history). Trying merge pull..."
     git pull || {
         echo "ERROR: git pull failed. Resolve manually, then re-run update.sh."
@@ -133,40 +188,53 @@ if ! git pull --ff-only; then
 fi
 
 NEW_COMMIT=$(git rev-parse --short HEAD 2>/dev/null || echo "?")
+export HB_UPDATE_OLD_COMMIT="$OLD_COMMIT" HB_UPDATE_OLD_DESCRIBE="$OLD_DESCRIBE"
+reexec_if_updated "$OLD_COMMIT" "$NEW_COMMIT" "$@"
 NEW_DESCRIBE=$(git describe --always --dirty 2>/dev/null || echo "$NEW_COMMIT")
 NEW_SUBJECT=$(git log -1 --pretty=format:'%s' 2>/dev/null || echo "")
 echo "Updated: ${OLD_DESCRIBE} → ${NEW_DESCRIBE} (${BRANCH})"
 
 # Resolve the service user early — marker append / restore must not leave root-owned logs.
+# HELPER_USER is the account the root helpers (update/poweroff/full gain, fail2ban list) take requests from:
+# the user of mesh_bot.service, not the owner of the code tree.
 BOT_USER="meshbot"
+HELPER_USER=""
 for svc in mesh_bot.service; do
     if $SUDO systemctl cat "$svc" &>/dev/null; then
         u=$($SUDO systemctl show "$svc" -p User --value 2>/dev/null || true)
         if [[ -n "$u" && "$u" != "0" ]]; then
             BOT_USER="$u"
-            break
+            HELPER_USER="$u"
+        else
+            HELPER_USER="root"
         fi
+        break
     fi
 done
+if [[ -z "$HELPER_USER" ]]; then
+    HELPER_USER="$(stat -c %U "$REPO_ROOT")"
+    echo "NOTE: mesh_bot.service not found — root helpers are set up for the owner of $REPO_ROOT ('$HELPER_USER')."
+fi
 
 # Append a durable marker into meshbot.log (same file the bot continues writing).
 # If this runs via sudo, the file can become root-owned and the bot can no longer
 # append — fix ownership immediately after writing.
-mkdir -p logs
+[[ -L logs ]] || mkdir -p logs
 _ts=$(date '+%Y-%m-%d %H:%M:%S')
-{
-    printf '%s,000 |     INFO | System: update.sh finished branch=%s %s → %s' \
-        "$_ts" "$BRANCH" "$OLD_COMMIT" "$NEW_COMMIT"
-    if [[ -n "$NEW_SUBJECT" ]]; then
-        printf ' — %s' "$NEW_SUBJECT"
-    fi
-    printf '\n'
-} >> logs/meshbot.log 2>/dev/null || echo "WARN: could not append update marker to logs/meshbot.log"
+_marker=$(printf '%s,000 |     INFO | System: update.sh finished branch=%s %s → %s' \
+    "$_ts" "$BRANCH" "$OLD_COMMIT" "$NEW_COMMIT")
+if [[ -n "$NEW_SUBJECT" ]]; then
+    _marker+=" — ${NEW_SUBJECT}"
+fi
+append_update_marker "$_marker"
 if id "$BOT_USER" >/dev/null 2>&1; then
-    $SUDO chown -R "$BOT_USER:$BOT_USER" logs 2>/dev/null || \
+    # -h / -P: never through a link in the bot-owned directory.
+    $SUDO chown -hR "$BOT_USER:$BOT_USER" logs 2>/dev/null || \
         echo "WARN: could not chown logs/ to $BOT_USER after marker write"
-    $SUDO chmod 775 logs 2>/dev/null || true
-    $SUDO find logs -type f -exec chmod 664 {} \; 2>/dev/null || true
+    if [[ ! -L logs ]]; then
+        $SUDO chmod 775 logs 2>/dev/null || true
+        $SUDO find -P logs -type f -exec chmod 664 {} \; 2>/dev/null || true
+    fi
 else
     echo "WARN: service user '$BOT_USER' missing — logs/ ownership not adjusted yet"
 fi
@@ -174,26 +242,26 @@ fi
 if [[ -f /usr/local/sbin/hessenbot-fullpower && -f script/install/fullpower.sh ]]; then
     echo
     echo ">> Refreshing root helper for the full-power profile (/usr/local/sbin/hessenbot-fullpower)"
-    $SUDO bash script/install/fullpower.sh install-helper --user "$(stat -c %U "$REPO_ROOT")" || echo "WARN: fullpower.sh install-helper failed (non-fatal)."
+    $SUDO bash script/install/fullpower.sh install-helper --user "$HELPER_USER" || echo "WARN: fullpower.sh install-helper failed (non-fatal)."
 fi
 
 if [[ -f script/install/hostpower.sh ]]; then
     echo
     echo ">> Installing/refreshing root helper for host poweroff (/usr/local/sbin/hessenbot-hostpower)"
-    $SUDO bash script/install/hostpower.sh install-helper --user "$(stat -c %U "$REPO_ROOT")" || echo "WARN: hostpower.sh install-helper failed (non-fatal)."
+    $SUDO bash script/install/hostpower.sh install-helper --user "$HELPER_USER" || echo "WARN: hostpower.sh install-helper failed (non-fatal)."
 fi
 
 if [[ -f script/install/hostupdate.sh ]]; then
     echo
     echo ">> Installing/refreshing root helper for Admin CP update (/usr/local/sbin/hessenbot-hostupdate)"
-    $SUDO bash script/install/hostupdate.sh install-helper --user "$(stat -c %U "$REPO_ROOT")" --repo "$REPO_ROOT" \
+    $SUDO bash script/install/hostupdate.sh install-helper --user "$HELPER_USER" --repo "$REPO_ROOT" \
         || echo "WARN: hostupdate.sh install-helper failed (non-fatal)."
 fi
 
 if [[ -f script/install/fail2ban-webadmin.sh ]]; then
     echo
     echo ">> Installing/refreshing fail2ban jail for Admin login (hessenbot-webadmin)"
-    $SUDO bash script/install/fail2ban-webadmin.sh install --repo "$REPO_ROOT" \
+    $SUDO bash script/install/fail2ban-webadmin.sh install --repo "$REPO_ROOT" --user "$HELPER_USER" \
         || echo "WARN: fail2ban-webadmin.sh install failed (non-fatal)."
 fi
 
@@ -212,12 +280,7 @@ echo "----------------------------------------------"
 echo "Python dependencies (venv)"
 echo "----------------------------------------------"
 if [[ -f "$REPO_ROOT/venv/bin/pip" ]]; then
-    if ! (
-        set -e
-        # shellcheck source=/dev/null
-        source "$REPO_ROOT/venv/bin/activate"
-        pip install -U -r "$REPO_ROOT/requirements.txt"
-    ); then
+    if ! pip_install_requirements; then
         echo "ERROR: pip install in venv failed."
         exit 1
     fi

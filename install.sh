@@ -288,9 +288,15 @@ echo "----------------------------------------------"
 # update lat,long in config.ini 
 latlong=$(curl --silent --max-time 20 https://ipinfo.io/loc || echo "48.50,-123.0")
 IFS=',' read -r lat lon <<< "$latlong"
-sed -i "s|lat = 48.50|lat = $lat|g" config.ini
-sed -i "s|lon = -123.0|lon = $lon|g" config.ini
-echo "lat,long updated in config.ini to $latlong"
+# The answer of a web service ends up in a sed program: accept two plain decimal numbers and nothing else.
+coord_re='^-?[0-9]{1,3}(\.[0-9]{1,10})?$'
+if [[ "$lat" =~ $coord_re && "$lon" =~ $coord_re ]]; then
+    sed -i "s|lat = 48.50|lat = $lat|g" config.ini
+    sed -i "s|lon = -123.0|lon = $lon|g" config.ini
+    echo "lat,long updated in config.ini to $lat,$lon"
+else
+    echo "Could not determine the location (unexpected answer from ipinfo.io) - set lat/lon in config.ini yourself."
+fi
 
 # check if running on embedded
 if [[ $(echo "${embedded}" | grep -i "^y") ]]; then
@@ -552,9 +558,12 @@ if [[ -f "$program_path/etc/set-permissions.sh" ]]; then
 else
     sudo mkdir -p "$program_path/logs" "$program_path/data"
     sudo touch "$program_path/data/bbs_ban_list.txt" 2>/dev/null || true
-    sudo chown -R "$bot_user:$bot_user" "$program_path/logs" "$program_path/data"
-    sudo chown "$bot_user:$bot_user" "$program_path/config.ini" 2>/dev/null || true
-    sudo chmod 664 "$program_path/config.ini" 2>/dev/null || true
+    sudo chown -hR "$bot_user:$bot_user" "$program_path/logs" "$program_path/data"
+    # config.ini holds the web admin password hash and API/MQTT secrets: owner-only.
+    if [[ -f "$program_path/config.ini" && ! -L "$program_path/config.ini" ]]; then
+        sudo chown -h "$bot_user:$bot_user" "$program_path/config.ini" 2>/dev/null || true
+        sudo chmod 600 "$program_path/config.ini" 2>/dev/null || true
+    fi
     sudo chmod 775 "$program_path/logs" "$program_path/data"
     echo "Permissions set for $bot_user on logs and data (fallback, no set-permissions.sh)"
 fi

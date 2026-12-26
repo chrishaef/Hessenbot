@@ -1,0 +1,35 @@
+# Nichts Lokales in das Image: Zugangsdaten, Laufzeitdaten, Logs, Git-Historie.
+# Ohne diese Datei kopiert "COPY . /app" all das in eine Image-Schicht, die mit dem
+# Image weitergegeben wird (das spätere COPY config.template entfernt die Schicht nicht).
+
+# Konfiguration mit Zugangsdaten und ihre Sicherungen
+config.ini
+config.ini.*
+config.old
+config.bak
+config.bak.*
+config_new.ini
+ini_merge_log.txt
+install_notes.txt
+alert.txt
+
+# Laufzeitdaten und Logs (etc/data/ mit den Vorlagen bleibt im Image)
+data/
+logs/
+**/*.pkl
+**/*.pickle
+**/*.db
+**/*.db-wal
+**/*.db-shm
+
+# Git, virtuelle Umgebung, Caches
+.git/
+venv/
+**/__pycache__/
+**/*.pyc
+
+# Werkzeuge und lokale Notizen
+.claude/
+.cursor/
+CLAUDE.md
+test_results.txt

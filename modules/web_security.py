@@ -273,6 +273,12 @@ def deny_list_path(log_dir: str) -> str:
     return os.path.join(base, "web_auth_deny.list")
 
 
+# fail2ban's ban action runs as root, so its list lives in a root-owned directory that the bot can only read
+# (script/install/fail2ban-webadmin.sh). The list in logs/ is still read: installs that have not re-run the
+# installer yet, and entries made by hand.
+SYSTEM_DENY_LIST = "/var/lib/hessenbot-fail2ban/web_auth_deny.list"
+
+
 def sanitize_username_for_log(username: str) -> str:
     raw = (username or "").strip()
     if not raw:
@@ -329,7 +335,7 @@ def is_ip_denied(ip: str, *, log_dir: str) -> bool:
     """
     path = deny_list_path(log_dir)
     with _DENY_LOCK:
-        banned = _read_deny_ips(path)
+        banned = _read_deny_ips(path) | _read_deny_ips(SYSTEM_DENY_LIST)
     cand = _normalize_ip(ip)
     if not cand:
         return False

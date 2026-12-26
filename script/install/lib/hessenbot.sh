@@ -175,9 +175,9 @@ install_hostupdate_helper() {
 install_fail2ban_webadmin() {
     CURRENT_PHASE="fail2ban-webadmin"
     if [[ "$DRY_RUN" == "1" ]]; then
-        _emit INFO "[dry-run] fail2ban-webadmin.sh install --repo $HB_DIR"
+        _emit INFO "[dry-run] fail2ban-webadmin.sh install --repo $HB_DIR --user $HB_USER"
         return 0
     fi
-    bash "$INSTALL_LIB_DIR/../fail2ban-webadmin.sh" install --repo "$HB_DIR" \
+    bash "$INSTALL_LIB_DIR/../fail2ban-webadmin.sh" install --repo "$HB_DIR" --user "$HB_USER" \
         || warn "fail2ban-WebAdmin-Jail konnte nicht installiert werden (optional; Log trotzdem unter logs/web_auth.log)."
 }
