@@ -1783,10 +1783,46 @@ def handleSentinelIgnore(nodeInt=1, nodeID=0, aor=False):
         sentryIgnoreList.remove(str(nodeID))
         logger.info(f"System: Removed {nodeID} from sentry ignore list")
 
+# Meshtastic: höchstens DATA_PAYLOAD_LEN = 233 Byte Nutzlast je Paket. Ein Teil darüber
+# löst in sendData "Data payload too big" aus. Ziel je Antwortteil: höchstens 200 Byte.
+MESH_PAYLOAD_MAX_BYTES = 233
+MESH_CHUNK_TARGET_BYTES = 200
+
+
+def _utf8_len(text) -> int:
+    return len(str(text).encode('utf-8', errors='replace'))
+
+
+def chunk_byte_limit() -> int:
+    """Byte-Obergrenze je Antwortteil: 200, kleiner wenn maxBuffer kleiner ist."""
+    limit = MESH_CHUNK_TARGET_BYTES
+    try:
+        if 0 < int(maxBuffer) < limit:
+            limit = int(maxBuffer)
+    except (TypeError, ValueError):
+        pass
+    return max(limit, 16)
+
+
+def _split_prefix_len(text, max_chars, max_bytes) -> int:
+    """Zeichen vom Anfang von text, die in max_chars Zeichen und max_bytes Byte passen (mind. 1)."""
+    count = 0
+    used = 0
+    for ch in text[:max_chars]:
+        size = _utf8_len(ch)
+        if used + size > max_bytes:
+            break
+        used += size
+        count += 1
+    return max(count, 1)
+
+
 def messageChunker(message):
     message_list = []
     try:
-        if len(message) > MESSAGE_CHUNK_SIZE:
+        # Funkgrenze sind Byte, nicht Zeichen: Umlaute zählen 2, Emoji 4 Byte.
+        max_bytes = chunk_byte_limit()
+        if len(message) > MESSAGE_CHUNK_SIZE or _utf8_len(message) > max_bytes:
             # Split the message into parts by new lines
             parts = message.split('\n')
             for part in parts:
@@ -1839,20 +1875,25 @@ def messageChunker(message):
             # Consolidate any adjacent messages that can fit in a single chunk.
             idx = 0
             while idx < len(message_list) - 1:
-                if len(message_list[idx]) + len(message_list[idx+1]) < MESSAGE_CHUNK_SIZE:
+                if (
+                    len(message_list[idx]) + len(message_list[idx+1]) < MESSAGE_CHUNK_SIZE
+                    and _utf8_len(message_list[idx]) + _utf8_len(message_list[idx+1]) + 1 <= max_bytes
+                ):
                     message_list[idx] += '\n' + message_list[idx+1]
                     del message_list[idx+1]
                 else:
                     idx += 1
 
-            # Ensure no chunk exceeds MESSAGE_CHUNK_SIZE
+            # Ensure no chunk exceeds MESSAGE_CHUNK_SIZE (Zeichen) oder die Byte-Grenze;
+            # getrennt wird nur zwischen Zeichen, nie mitten in einer UTF-8-Folge.
             final_message_list = []
             for chunk in message_list:
-                while len(chunk) > MESSAGE_CHUNK_SIZE:
+                while len(chunk) > MESSAGE_CHUNK_SIZE or _utf8_len(chunk) > max_bytes:
+                    limit = _split_prefix_len(chunk, MESSAGE_CHUNK_SIZE, max_bytes)
                     # Find the last space within the chunk size limit
-                    split_index = chunk.rfind(' ', 0, MESSAGE_CHUNK_SIZE)
-                    if split_index == -1:
-                        split_index = MESSAGE_CHUNK_SIZE
+                    split_index = chunk.rfind(' ', 0, limit)
+                    if split_index <= 0:
+                        split_index = limit
                     final_message_list.append(chunk[:split_index])
                     chunk = chunk[split_index:].strip()
                 if chunk:
@@ -2031,6 +2072,13 @@ def _extract_mesh_packet_id(packet):
         return None
 
 
+def _is_per_message_send_error(exc) -> bool:
+    """True: der Fehler liegt an dieser Nachricht (nichts gesendet), nicht an der Verbindung."""
+    if isinstance(exc, (ValueError, TypeError, UnicodeError)):
+        return True
+    return "payload too big" in str(exc).lower()
+
+
 def send_message(
     message,
     ch,
@@ -2079,8 +2127,28 @@ def send_message(
                 return interface.sendData(raw_payload, **data_kwargs)
             return interface.sendText(wantAck=want_ack, **kwargs)
 
+        # Ein Teil, der an der Nachricht scheitert (zu groß, ungültige Zeichen), wird
+        # verworfen; die Schnittstelle bleibt verbunden.
+        dropped_chunks = 0
+
+        def _send_chunk_or_drop(chunk_text, send_kwargs):
+            nonlocal dropped_chunks
+            size = _utf8_len(chunk_text)
+            try:
+                if size > MESH_PAYLOAD_MAX_BYTES:
+                    raise ValueError(f"Data payload too big ({size} > {MESH_PAYLOAD_MAX_BYTES} bytes)")
+                return True, _send_with_reply(**send_kwargs)
+            except Exception as send_err:
+                if not _is_per_message_send_error(send_err):
+                    raise
+                dropped_chunks += 1
+                logger.error(
+                    f"System: Nachrichtenteil verworfen ({size} Byte, Device:{nodeInt}): {send_err}"
+                )
+                return False, None
+
         # Force chunking and log if message exceeds maxBuffer
-        if len(message.encode('utf-8')) > maxBuffer:
+        if _utf8_len(message) > maxBuffer or _utf8_len(message) > MESH_PAYLOAD_MAX_BYTES:
             logger.debug(f"System: Message length {len(message.encode('utf-8'))} exceeds maxBuffer{maxBuffer}, forcing chunking.")
             message_list = messageChunker(message)
         elif not bypassChuncking:
@@ -2112,7 +2180,9 @@ def send_message(
                         f"{m.replace(chr(10), ' ')}{CustomFormatter.purple} To: {CustomFormatter.white}"
                         f"{format_dm_peer_for_log(nodeid, nodeInt)}"
                     )
-                sent = _send_with_reply(**send_kwargs)
+                chunk_ok, sent = _send_chunk_or_drop(m, send_kwargs)
+                if not chunk_ok:
+                    continue
                 try:
                     from modules.link_status import record_outbound
 
@@ -2152,7 +2222,9 @@ def send_message(
                     f"{message.replace(chr(10), ' ')}{CustomFormatter.purple} To: {CustomFormatter.white}"
                     f"{format_dm_peer_for_log(nodeid, nodeInt)}"
                 )
-            sent = _send_with_reply(**send_kwargs)
+            chunk_ok, sent = _send_chunk_or_drop(message, send_kwargs)
+            if not chunk_ok:
+                return False
             try:
                 from modules.link_status import record_outbound
 
@@ -2167,7 +2239,7 @@ def send_message(
                 if pid is not None:
                     packet_ids_out.append(pid)
             time.sleep(responseDelay)
-        return True
+        return dropped_chunks == 0
     except Exception as e:
         logger.error(f"System: Exception during send_message: {e} (message length: {len(message)})")
         mark_interface_for_retry(nodeInt, f"send_message failed: {e}")

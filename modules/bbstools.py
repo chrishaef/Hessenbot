@@ -744,8 +744,21 @@ def bbs_delete_message_system(message_id: int):
     return True, f"Nachricht #{message_id} gelöscht."
 
 
+BBS_SUBJECT_MAX_CHARS = 60
+BBS_SUBJECT_MAX_BYTES = 120
+
+
+def cap_bbs_subject(subject) -> str:
+    """Betreff auf eine Zeile, höchstens 60 Zeichen und 120 Byte kürzen (bbslist bleibt sendbar)."""
+    text = " ".join(str(subject or "").split())[:BBS_SUBJECT_MAX_CHARS]
+    while len(text.encode("utf-8", errors="replace")) > BBS_SUBJECT_MAX_BYTES:
+        text = text[:-1]
+    return text.rstrip()
+
+
 def bbs_post_message(subject, message, fromNode, threadID=0, replytoID=0):
     # post a message to the bbsdb
+    subject = cap_bbs_subject(subject)
     now = _bbs_now_str()
     thread = threadID
     replyto = replytoID
