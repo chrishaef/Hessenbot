@@ -1662,8 +1662,11 @@ class CommandTests(HubCase):
         ensemble = env(text="Stromausfall im Sendegebiet. Radio eingeschaltet lassen.", scope="ensemble", iid=11)
         self.feed(ensemble)
         lines = commands.location_lines(self.hub, 51.31, 9.48)          # Kassel
-        self.assertIn("Fulda", lines[0])
-        self.assertIn("Ausdehnung nicht übertragen", lines[1])           # Gebiet unbekannt: genannt, nicht verschwiegen
+        self.assertEqual(len(lines), 3)
+        # Reihenfolge nach letzter Änderung (Sekunden): hier nicht festgelegt, deshalb beide Zeilen zusammen prüfen
+        warnings_text = " ".join(lines[:2])
+        self.assertIn("Fulda", warnings_text)
+        self.assertIn("Ausdehnung nicht übertragen", warnings_text)      # Gebiet unbekannt: genannt, nicht verschwiegen
 
     def test_status_reports_sources_and_block(self):
         self.hub.processor.record_online_failure()
