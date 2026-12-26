@@ -365,6 +365,7 @@ LABELS: Dict[LabelKey, str] = {
     ("webAdmin", "password"): "Passwort des ersten Admins",
     ("webAdmin", "hostNetCheckTarget"): "Ziel der Online-Prüfung",
     ("webAdmin", "publicChannels"): "Öffentlich gezeigte Funkkanäle",
+    ("webAdmin", "proxyMode"): "Reverse-Proxy vor dem Portal",
 }
 
 # Beschreibungen für Einstellungen, zu denen admin_config_tooltips.py nichts sagt.

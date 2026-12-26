@@ -373,6 +373,7 @@ BEHAVIOR: Dict[TooltipKey, str] = {
     ("webAdmin", "api_token_hash"): "SHA-256-Hash des API-Tokens (kein Klartext). Nur über Admin → API erzeugen/widerrufen; optional Env HESSENBOT_API_TOKEN.",
     ("webAdmin", "api_token"): "Veraltet — Klartext nicht mehr verwenden. Token im Tab „API“ erzeugen oder HESSENBOT_API_TOKEN setzen.",
     ("webAdmin", "publicChannels"): "Kanalindizes (0–7, mit Komma getrennt), deren Nachrichten und Namen die Statistik und /befehle ohne Anmeldung zeigen. Leer = nur der Messages-Kanal. Private Kanäle mit eigenem Schlüssel nicht eintragen.",
+    ("webAdmin", "proxyMode"): "Woher die Besucheradresse für Limits, Sperrliste und Auth-Log kommt, wenn ein Proxy auf demselben Rechner vor dem Portal läuft. cloudflare (Standard): CF-Connecting-IP von cloudflared. forwarded: letzter Eintrag von X-Forwarded-For (nginx, Caddy, Apache, tailscale serve). none: immer die Adresse der TCP-Verbindung. Hinter nginx & Co. nicht auf cloudflare lassen, dort kann jeder Besucher den Cloudflare-Header selbst setzen.",
 }
 
 # interface3…9 — gleiche Bedeutung wie interface2
