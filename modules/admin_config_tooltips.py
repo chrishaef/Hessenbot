@@ -372,6 +372,7 @@ BEHAVIOR: Dict[TooltipKey, str] = {
     ("webAdmin", "api_enabled"): "Service-API einschalten (POST /api/v1/dm, GET /api/v1/whoami). Token im Admin-Tab „API“ erzeugen; ohne Token bleibt die API aus.",
     ("webAdmin", "api_token_hash"): "SHA-256-Hash des API-Tokens (kein Klartext). Nur über Admin → API erzeugen/widerrufen; optional Env HESSENBOT_API_TOKEN.",
     ("webAdmin", "api_token"): "Veraltet — Klartext nicht mehr verwenden. Token im Tab „API“ erzeugen oder HESSENBOT_API_TOKEN setzen.",
+    ("webAdmin", "publicChannels"): "Kanalindizes (0–7, mit Komma getrennt), deren Nachrichten und Namen die Statistik und /befehle ohne Anmeldung zeigen. Leer = nur der Messages-Kanal. Private Kanäle mit eigenem Schlüssel nicht eintragen.",
 }
 
 # interface3…9 — gleiche Bedeutung wie interface2

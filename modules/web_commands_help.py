@@ -857,10 +857,20 @@ def render_blitzwatch_guide() -> str:
 
 
 def _radio_channels() -> List[Dict[str, Any]]:
+    """Funkkanäle für die öffentliche Seite: nur die in ``[webAdmin] publicChannels`` freigegebenen."""
     try:
         from modules.admin_web_ops import list_radio_channels
+        from modules.web_dashboard import _public_channel_allowlist
 
-        return list_radio_channels()
+        allowed = set(_public_channel_allowlist())
+        out = []
+        for ch in list_radio_channels():
+            try:
+                if int(ch["number"]) in allowed:
+                    out.append(ch)
+            except (KeyError, TypeError, ValueError):
+                continue
+        return out
     except Exception:
         return []
 

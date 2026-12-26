@@ -1637,14 +1637,55 @@ def _dashboard_messages_channel() -> int:
     return 1
 
 
+def _public_channel_allowlist() -> List[int]:
+    """Kanäle, die das öffentliche Dashboard zeigen darf (``[webAdmin] publicChannels``).
+
+    Leer oder fehlend: nur der Messages-Kanal. Sonst würde das Portal auch private
+    Kanäle mit eigenem Schlüssel veröffentlichen, in denen der Bot Mitglied ist.
+    """
+    raw = ""
+    try:
+        import modules.settings as st
+
+        raw = str(st.config["webAdmin"].get("publicChannels", "") or "")
+    except Exception:
+        raw = ""
+    allowed: List[int] = []
+    for token in re.split(r"[,;\s]+", raw.strip()):
+        if not token.isdigit():
+            continue
+        ch = int(token)
+        if 0 <= ch <= 7 and ch not in allowed:
+            allowed.append(ch)
+    if not allowed:
+        allowed = [_dashboard_messages_channel()]
+    return allowed
+
+
+def _public_default_channel(allowed: Optional[List[int]] = None) -> int:
+    """Messages-Kanal, falls freigegeben; sonst der erste freigegebene Kanal."""
+    if allowed is None:
+        allowed = _public_channel_allowlist()
+    default = _dashboard_messages_channel()
+    if default in allowed or not allowed:
+        return default
+    return allowed[0]
+
+
 def _parse_dashboard_channel(raw: Any, *, default: Optional[int] = None) -> int:
-    """Validate a public dashboard channel query value; fall back to default / config."""
-    fallback = _dashboard_messages_channel() if default is None else int(default)
+    """Validate a public dashboard channel query value; fall back to default / config.
+
+    Only indices on the public allow-list are accepted (see ``_public_channel_allowlist``).
+    """
+    allowed = _public_channel_allowlist()
+    fallback = _public_default_channel(allowed)
+    if default is not None and int(default) in allowed:
+        fallback = int(default)
     try:
         ch = int(raw)
     except (TypeError, ValueError):
         return fallback
-    if ch < 0 or ch > 7:
+    if ch not in allowed:
         return fallback
     return ch
 
@@ -1659,7 +1700,12 @@ def _dashboard_channel_title(channel: int, rx_node: int = 1) -> str:
 
 
 def _dashboard_channel_choices(selected: int) -> List[Dict[str, Any]]:
-    """Radio channels for the Messages dropdown; always includes the selected index."""
+    """Publicly allowed radio channels for the Messages dropdown.
+
+    Built from the allow-list only, so names of other (private) channels never
+    reach the page; always includes the selected index if it is allowed.
+    """
+    allowed = _public_channel_allowlist()
     channels: List[Dict[str, Any]] = []
     try:
         from modules.admin_web_ops import list_radio_channels
@@ -1673,13 +1719,13 @@ def _dashboard_channel_choices(selected: int) -> List[Dict[str, Any]]:
             num = int(entry.get("number"))
         except (TypeError, ValueError, AttributeError):
             continue
+        if num not in allowed:
+            continue
         label = str(entry.get("label") or f"Kanal {num}").strip() or f"Kanal {num}"
         by_num[num] = {"number": num, "label": label}
-    if selected not in by_num:
-        by_num[selected] = {
-            "number": selected,
-            "label": _dashboard_channel_title(selected),
-        }
+    for num in allowed:
+        if num not in by_num:
+            by_num[num] = {"number": num, "label": _dashboard_channel_title(num)}
     return [by_num[n] for n in sorted(by_num)]
 
 
@@ -1708,7 +1754,7 @@ def _render_toplist_html(
     log_dir: Optional[str] = None,
 ) -> str:
     if channel is None:
-        channel = _dashboard_messages_channel()
+        channel = _public_default_channel()
     if log_dir:
         from modules.admin_mesh_chat import load_public_channel_toplist
 
@@ -2992,7 +3038,7 @@ def _stats_sections(data: Dict[str, Any], *, messages_channel: Optional[int] = N
     if messages_channel is not None:
         msg_ch = _parse_dashboard_channel(messages_channel)
     else:
-        msg_ch = _dashboard_messages_channel()
+        msg_ch = _public_default_channel()
     channel_choices = _dashboard_channel_choices(msg_ch)
     channel_select = _render_messages_channel_select(msg_ch, channel_choices)
     toplist_html = _render_toplist_html(log, channel=msg_ch, log_dir=data.get("log_dir"))
@@ -3215,7 +3261,7 @@ def collect_live_payload(
         channel = (
             _parse_dashboard_channel(messages_channel)
             if messages_channel is not None
-            else _dashboard_messages_channel()
+            else _public_default_channel()
         )
     now = time.time()
     key = (log_dir, view, channel)
