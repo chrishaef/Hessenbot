@@ -130,8 +130,7 @@ Andere Interfaces (USB-LoRa, TCP zu remote `meshtasticd`) sind über `[interface
 ### Schnellstart — ein Befehl (Pi + RAK)
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/chrishaef/Hessenbot/main/bootstrap.sh -o /tmp/hb-bootstrap.sh
-sudo bash /tmp/hb-bootstrap.sh
+f="$(mktemp)" && curl -fsSL https://raw.githubusercontent.com/chrishaef/Hessenbot/main/bootstrap.sh -o "$f" && sudo bash "$f"
 ```
 
 Der Assistent richtet SPI, `meshtasticd`, Bot und systemd ein. TX bleibt aus, bis die Antenne bestätigt ist.

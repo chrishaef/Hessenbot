@@ -31,8 +31,7 @@
 Target: Raspberry Pi 4B, Raspberry Pi OS Lite 64-bit (Debian 13 Trixie), RAK6421 HAT with RAK13302 (1 W) in slot 1, SPI, region EU_868. No Docker.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/chrishaef/Hessenbot/main/bootstrap.sh -o /tmp/hb-bootstrap.sh
-sudo bash /tmp/hb-bootstrap.sh
+f="$(mktemp)" && curl -fsSL https://raw.githubusercontent.com/chrishaef/Hessenbot/main/bootstrap.sh -o "$f" && sudo bash "$f"
 ```
 
 Review the script first if you like; it is safe to pipe (`curl ... | sudo bash`) because all prompts are read from `/dev/tty`.
