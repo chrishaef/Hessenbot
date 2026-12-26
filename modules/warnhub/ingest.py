@@ -21,7 +21,7 @@ from typing import Any, Callable, Dict, Optional, Tuple
 from .config import HubConfig
 from .contracts import ENVELOPE, RECEIVER_STATUS, Contracts
 from .db import Store
-from .util import canonical_json, now_iso, now_utc, sha256_hex
+from .util import canonical_json, now_iso, now_utc, sha256_hex, timestamp_problem
 
 Response = Tuple[int, Dict[str, Any], Dict[str, str]]
 
@@ -180,8 +180,12 @@ class IngestService:
 
     @staticmethod
     def _parse(raw: bytes) -> Optional[Any]:
+        """JSON-Objekt oder None. NaN und Infinity sind kein JSON und werden nicht angenommen:
+
+        Das Schema ließe sie als Zahl durch, und sie brächten spätere Rechnungen zum Scheitern.
+        """
         try:
-            value = json.loads(raw.decode("utf-8"))
+            value = json.loads(raw.decode("utf-8"), parse_constant=_no_constant)
         except (UnicodeDecodeError, ValueError, RecursionError):
             return None
         return value if isinstance(value, dict) else None
@@ -210,6 +214,10 @@ class IngestService:
         if errors:
             self.store.count("ingest_schema_errors")
             return 422, {"error": "schema violation", "details": errors}, {}
+        implausible = timestamp_problem(envelope)
+        if implausible:
+            self.store.count("ingest_schema_errors")
+            return 422, {"error": "implausible timestamp", "details": [implausible]}, {}
         event_id = envelope["event_id"]
         if envelope["gateway_id"] != gateway_id:
             with self.store.tx():
@@ -272,6 +280,9 @@ class IngestService:
         errors = self.contracts.errors(RECEIVER_STATUS, report)
         if errors:
             return 422, {"error": "schema violation", "details": errors}, {}
+        implausible = timestamp_problem(report)
+        if implausible:
+            return 422, {"error": "implausible timestamp", "details": [implausible]}, {}
         if report["gateway_id"] != gateway_id:
             return 403, {"error": "gateway_id does not match the token"}, {}
         with self.store.tx():
@@ -283,6 +294,10 @@ class IngestService:
             )
             self.store.execute("UPDATE gateways SET last_seen_at = ? WHERE gateway_id = ?", (now_iso(), gateway_id))
         return 200, {"status": "accepted"}, {}
+
+
+def _no_constant(name: str) -> None:
+    raise ValueError(f"{name} is not valid JSON")
 
 
 def _ack(event_id: str, duplicate: bool) -> Dict[str, Any]:
