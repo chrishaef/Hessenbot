@@ -150,6 +150,9 @@ def auto_response(message, snr, rssi, hop, pkiStatus, message_from_id, channel_n
     cmds = [] # list to hold the commands found in the message
     # check the message for commands words list, processed after system.messageTrap
     for key in command_handler:
+        # nur Befehle eingeschalteter Funktionen (aktuelle trap_list) dürfen ausgeführt werden
+        if not command_is_enabled(key):
+            continue
         word = message_lower.split(' ')
         if my_settings.cmdBang:
             # strip the !
@@ -295,6 +298,9 @@ def handle_alertBell(message_from_id, deviceID, message):
     return random.choice(msg)
 
 def handle_emergency(message_from_id, deviceID, message):
+    if not my_settings.emergency_responder_enabled:
+        # [emergencyHandler] enabled = False: kein Notruf-Broadcast, keine Antwort
+        return ''
     myNodeNum = globals().get(f'myNodeNum{deviceID}', 777)
     # if user in bbs_ban_list return
     if str(message_from_id) in my_settings.bbs_ban_list:
@@ -335,6 +341,9 @@ def handle_motd(message, message_from_id, isDM):
     return msg
 
 def handle_echo(message, message_from_id, deviceID, isDM, channel_number):
+    if not my_settings.enableEcho:
+        # [general] enableEcho = False: auch für Admins kein Echo
+        return ''
     # Check if user is admin
     isAdmin = isNodeAdmin(message_from_id)
 

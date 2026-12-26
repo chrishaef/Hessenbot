@@ -2417,11 +2417,20 @@ def messageTrap(msg, require_bang=None):
                 if t.lower() == m.lower() and message_list.index(m) == 0:
                     return True
     # if no trap words found, run a search for near misses like ping? or cmd?
-    for m in message_list:
+    # Mit explicitCmd gilt das wie oben nur für das erste Wort: sonst ließe ein beliebiges
+    # „<befehl>?“ irgendwo im Text jede Nachricht durch (auch für abgeschaltete Befehle).
+    near_miss_words = message_list[:1] if explicitCmd else message_list
+    for m in near_miss_words:
         for t in range(len(trap_list)):
             if m.endswith("?") and m[:-1].lower() == trap_list[t]:
                 return True
     return False
+
+
+def command_is_enabled(key) -> bool:
+    """True, wenn der Befehl in der aktuellen trap_list steht (Funktion eingeschaltet)."""
+    key = str(key).lower()
+    return any(str(t).lower() == key for t in trap_list)
 
 def stringSafeCheck(s, fromID=0):
     """Disabled: mesh text is not passed to shell; enable_runShellCmd is off by default."""
