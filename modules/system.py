@@ -2703,6 +2703,8 @@ def ban_hammer(node_id, rxInterface=None, channel=None, reason=""):
     current_time = time.time()
     node_id_str = str(node_id)
 
+    # Bewusst nur die Nummer (ohne PKI-Anmeldung): sonst könnten gefälschte Pakete mit einer
+    # Admin-Nummer den Admin aussperren. Gedrosselt wird eine unangemeldete Admin-Nummer trotzdem.
     if isNodeAdmin(node_id_str):
         return False  # Do not ban admin nodes
 
