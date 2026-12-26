@@ -19,6 +19,13 @@ trap_list_location = ("whereami", "wx", "rlist", "howfar", "map", "loc",)
 
 _place_name_cache: dict[tuple[float, float], tuple[float, str]] = {}
 _geocode_cache: dict[str, tuple[float, object]] = {}
+GEO_CACHE_MAX_ENTRIES = 500
+
+
+def _bound_cache(cache: dict, max_entries: int = GEO_CACHE_MAX_ENTRIES) -> None:
+    """Cache begrenzen: die Schlüssel stammen aus Nachrichtentext bzw. gemeldeten Positionen."""
+    while len(cache) > max_entries:
+        del cache[min(cache, key=lambda k: cache[k][0])]
 
 _OPEN_METEO_GEOCODE_URL = "https://geocoding-api.open-meteo.com/v1/search"
 
@@ -123,8 +130,10 @@ def geocode_place_name(name: str, country: str = "DE", max_age: float = 86400):
             if country:
                 result = geocode_place_name(query, country="", max_age=max_age)
                 _geocode_cache[cache_key] = (now, result)
+                _bound_cache(_geocode_cache)
                 return result
             _geocode_cache[cache_key] = (now, None)
+            _bound_cache(_geocode_cache)
             return None
         hit = results[0]
         lat = float(hit["latitude"])
@@ -248,6 +257,7 @@ def get_place_name(lat=0, lon=0, max_age: float = 86400) -> str:
             or "?"
         )
         _place_name_cache[key] = (now, name)
+        _bound_cache(_place_name_cache)
         return name
     except Exception as e:
         logger.debug(f"Location: get_place_name failed: {e}")

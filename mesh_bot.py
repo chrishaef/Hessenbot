@@ -926,6 +926,19 @@ def handle_satpass(message_from_id, deviceID, message):
     lat, lon, source, label = resolved
     return build(lat, lon, source, label)
 
+SYSENV_CACHE_SECONDS = 60
+_sysenv_cache = {"ts": 0.0, "data": None}
+
+
+def sysenv_script_output():
+    """Ausgabe von script/sysEnv.sh, höchstens einmal je Minute neu erzeugt (kein Prozess je Anfrage)."""
+    now = time.time()
+    if _sysenv_cache["data"] is None or (now - _sysenv_cache["ts"]) >= SYSENV_CACHE_SECONDS:
+        _sysenv_cache["data"] = call_external_script('', "script/sysEnv.sh")
+        _sysenv_cache["ts"] = now
+    return _sysenv_cache["data"]
+
+
 def sysinfo(message, message_from_id, deviceID, isDM):
     if "?" in message:
         return "sysinfo — System- und Telemetrie-Infos von Hessenbot."
@@ -936,7 +949,7 @@ def sysinfo(message, message_from_id, deviceID, isDM):
         if enable_runShellCmd and file_monitor_enabled:
             # get the system information from the shell script
             # this is an example of how to run a shell script and return the data
-            shellData = call_external_script('', "script/sysEnv.sh")
+            shellData = sysenv_script_output()
             # check if the script returned data
             if shellData == "" or shellData == None:
                 # no data returned from the script

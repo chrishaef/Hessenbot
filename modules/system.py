@@ -2606,6 +2606,19 @@ def stringSafeCheck(s, fromID=0):
     """Disabled: mesh text is not passed to shell; enable_runShellCmd is off by default."""
     return True
 
+API_THROTTLE_MAX_ENTRIES = 1000
+MESSAGE_COUNT_MAX_NODES = 1000
+
+
+def bound_count_table(table, max_entries=MESSAGE_COUNT_MAX_NODES):
+    """Zähler je Node begrenzen: über max_entries bleibt die Hälfte mit den höchsten Zählern."""
+    if len(table) > max_entries:
+        keep = sorted(table.items(), key=lambda item: item[1], reverse=True)[:max_entries // 2]
+        table.clear()
+        table.update(keep)
+    return table
+
+
 def api_throttle(node_id, rxInterface=None, channel=None, apiName=""):
     """
     Throttle API requests from nodes to prevent abuse.
@@ -2649,6 +2662,12 @@ def api_throttle(node_id, rxInterface=None, channel=None, apiName=""):
             'rxInterface': rxInterface,
             'channel': channel
         }
+        if len(apiThrottleList) >= API_THROTTLE_MAX_ENTRIES:
+            # abgelaufene Einträge raus, notfalls die ältesten (Absendernummern sind frei wählbar)
+            apiThrottleList[:] = [e for e in apiThrottleList if (current_time - e['lastSeen']) <= autoBanTimeframe]
+            if len(apiThrottleList) >= API_THROTTLE_MAX_ENTRIES:
+                apiThrottleList.sort(key=lambda e: e['lastSeen'])
+                del apiThrottleList[:len(apiThrottleList) - API_THROTTLE_MAX_ENTRIES + 1]
         apiThrottleList.append(entry)
         node_entry = entry 
 
@@ -3864,12 +3883,14 @@ def consumeMetadata(packet, rxNode=0, channel=-1):
                 if packet.get('to') not in my_node_ids:
                     message_count = meshLeaderboard.get('nodeMessageCounts', {})
                     message_count[nodeID] = message_count.get(nodeID, 0) + 1
+                    bound_count_table(message_count)
                     meshLeaderboard['nodeMessageCounts'] = message_count
                     if message_count[nodeID] > meshLeaderboard['mostMessages']['value']:
                         meshLeaderboard['mostMessages'] = {'nodeID': nodeID, 'value': message_count[nodeID], 'timestamp': time.time()}
             elif packet_type == 'TELEMETRY_APP':
                 tmessage_count = meshLeaderboard.get('nodeTMessageCounts', {})
                 tmessage_count[nodeID] = tmessage_count.get(nodeID, 0) + 1
+                bound_count_table(tmessage_count)
                 meshLeaderboard['nodeTMessageCounts'] = tmessage_count
                 if tmessage_count[nodeID] > meshLeaderboard['mostTMessages']['value']:
                     meshLeaderboard['mostTMessages'] = {'nodeID': nodeID, 'value': tmessage_count[nodeID], 'timestamp': time.time()}
@@ -4707,7 +4728,7 @@ async def handleFileWatcher():
 
 async def handleWsjtxWatcher():
     # monitor WSJT-X UDP broadcasts for decode messages
-    from modules.radio import wsjtxMsgQueue, wsjtxMonitor
+    from modules.radio import wsjtxMsgQueue, wsjtxMonitor, digi_broadcast_allowed
     from modules.settings import sigWatchBroadcastCh, sigWatchBroadcastInterface
     
     # Start the WSJT-X monitor task
@@ -4717,6 +4738,10 @@ async def handleWsjtxWatcher():
         if wsjtxMsgQueue:
             msg = wsjtxMsgQueue.pop(0)
             logger.debug(f"System: Detected message from WSJT-X: {msg}")
+            if not digi_broadcast_allowed("wsjtx"):
+                logger.debug("System: WSJT-X broadcast limit reached, message dropped")
+                await asyncio.sleep(0.5)
+                continue
             
             # Broadcast to configured channels
             if type(sigWatchBroadcastCh) is list:
@@ -4735,7 +4760,7 @@ async def handleWsjtxWatcher():
 
 async def handleJs8callWatcher():
     # monitor JS8Call TCP API for messages
-    from modules.radio import js8callMsgQueue, js8callMonitor
+    from modules.radio import js8callMsgQueue, js8callMonitor, digi_broadcast_allowed
     from modules.settings import sigWatchBroadcastCh, sigWatchBroadcastInterface
     
     # Start the JS8Call monitor task
@@ -4745,6 +4770,10 @@ async def handleJs8callWatcher():
         if js8callMsgQueue:
             msg = js8callMsgQueue.pop(0)
             logger.debug(f"System: Detected message from JS8Call: {msg}")
+            if not digi_broadcast_allowed("js8call"):
+                logger.debug("System: JS8Call broadcast limit reached, message dropped")
+                await asyncio.sleep(0.5)
+                continue
             
             # Broadcast to configured channels
             if type(sigWatchBroadcastCh) is list:

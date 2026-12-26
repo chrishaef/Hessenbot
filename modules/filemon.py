@@ -17,6 +17,7 @@ from modules.settings import (
 import asyncio
 import random
 import os
+import re
 import secrets
 import subprocess
 from datetime import datetime, timedelta
@@ -81,9 +82,24 @@ def parse_readnews_source(message: str):
     return source or None
 
 
+_NEWS_SOURCE_RE = re.compile(r'^[a-z0-9_-]+$')
+
+
+def is_valid_news_source(source) -> bool:
+    """Quelle für ``readnews <Quelle>``: bekannter Name oder nur a-z, 0-9, _ und - (kein Pfad)."""
+    name = str(source or "")
+    if _NEWS_SOURCE_RE.match(name):
+        return True
+    return name in [str(s).lower() for s in newsSourcesList]
+
+
 def read_news(source=None, random_line_only=False, news_block_mode=False):
     # Reads the news file. If a source is provided, reads {source}_news.txt.
     if source:
+        if not is_valid_news_source(source):
+            # der Name kommt aus dem Nachrichtentext: nichts außerhalb von data/ lesen
+            logger.warning("FileMon: readnews source rejected")
+            return None
         file_path = os.path.join(NEWS_DATA_DIR, f"{source}_news.txt")
     else:
         # Resolve the main news file relative to the repo root (same as the web

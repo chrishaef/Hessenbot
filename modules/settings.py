@@ -410,6 +410,8 @@ def read_mqtt_listener_settings(cfg) -> dict:
         'mqtt_listener_tls': cfg.getboolean('mqttListener', 'tls', fallback=False),
         'mqtt_listener_root': (cfg.get('mqttListener', 'rootTopic', fallback='') or '').strip(),
         'mqtt_listener_client_id': (cfg.get('mqttListener', 'clientId', fallback='') or '').strip(),
+        # unverschlüsselt hochgeladene Pakete (Gateway ohne MQTT-Verschlüsselung) auswerten
+        'mqtt_listener_accept_plaintext': cfg.getboolean('mqttListener', 'acceptPlaintext', fallback=False),
     }
 
 
@@ -979,6 +981,7 @@ try:
     mqtt_listener_tls = _mqtt_listener_cfg['mqtt_listener_tls']
     mqtt_listener_root = _mqtt_listener_cfg['mqtt_listener_root']
     mqtt_listener_client_id = _mqtt_listener_cfg['mqtt_listener_client_id']
+    mqtt_listener_accept_plaintext = _mqtt_listener_cfg['mqtt_listener_accept_plaintext']
 
     # Warnspeicher für externe Warnquellen (DAB+-Gateways): [warnings] und [warnIngest].
     # Legt die Attribute warn_* an (siehe read_warning_settings).

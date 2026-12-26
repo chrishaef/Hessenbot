@@ -42,6 +42,7 @@ FIRMWARE_DEFAULT_PASSWORD = "large4cats"
 FIRMWARE_DEFAULT_ROOT = "msh"
 
 ROUTE_SIZE = 8  # Obergrenze der Firmware für Route und SNR-Liste
+MAX_ENVELOPE_BYTES = 1024  # größere MQTT-Nachrichten werden nicht ausgewertet
 SNR_UNKNOWN_RAW = -128
 _SEEN_MAX = 4096
 _KEY_REFRESH_S = 300.0
@@ -157,13 +158,23 @@ def _node_num(raw: Any) -> Optional[int]:
         return None
 
 
-def _decode_data(packet: Any, keys: Iterable[Tuple[str, bytes]], channel_id: str) -> Optional[Any]:
-    """``Data`` eines MeshPackets liefern: unverschlüsselt übernommen oder mit Kanalschlüssel geöffnet."""
+def _decode_data(
+    packet: Any,
+    keys: Iterable[Tuple[str, bytes]],
+    channel_id: str,
+    accept_plaintext: bool = True,
+) -> Optional[Any]:
+    """``Data`` eines MeshPackets liefern: unverschlüsselt übernommen oder mit Kanalschlüssel geöffnet.
+
+    ``accept_plaintext=False``: unverschlüsselt hochgeladene Pakete verwerfen. Sie sind an
+    keinen Kanalschlüssel gebunden; wer am Broker veröffentlichen darf, könnte sonst beliebige
+    Traceroutes einschleusen.
+    """
     from meshtastic.protobuf import mesh_pb2
 
     which = packet.WhichOneof("payload_variant")
     if which == "decoded":
-        return packet.decoded
+        return packet.decoded if accept_plaintext else None
     if which != "encrypted" or not packet.encrypted:
         return None
     if getattr(packet, "pki_encrypted", False):
@@ -192,11 +203,14 @@ def _decode_data(packet: Any, keys: Iterable[Tuple[str, bytes]], channel_id: str
 
 
 def decode_traceroute_envelope(
-    payload: bytes, keys: Iterable[Tuple[str, bytes]]
+    payload: bytes, keys: Iterable[Tuple[str, bytes]], *, accept_plaintext: bool = True
 ) -> Optional[Dict[str, Any]]:
     """Eine MQTT-Nachricht auswerten. Liefert nur für Traceroutes ein Ergebnis, sonst None."""
     from meshtastic.protobuf import mesh_pb2, mqtt_pb2
 
+    # Ein ServiceEnvelope mit einem Mesh-Paket ist wenige hundert Byte groß
+    if len(payload) > MAX_ENVELOPE_BYTES:
+        return None
     envelope = mqtt_pb2.ServiceEnvelope()
     try:
         envelope.ParseFromString(bytes(payload))
@@ -208,13 +222,19 @@ def decode_traceroute_envelope(
     from_id = int(getattr(packet, "from"))
     if not from_id or not int(packet.id):
         return None
-    data = _decode_data(packet, keys, str(envelope.channel_id or ""))
+    data = _decode_data(packet, keys, str(envelope.channel_id or ""), accept_plaintext)
     if data is None or int(data.portnum) != TRACEROUTE_PORTNUM:
         return None
     route = mesh_pb2.RouteDiscovery()
     try:
         route.ParseFromString(bytes(data.payload))
     except Exception:
+        return None
+    # Die Firmware führt höchstens ROUTE_SIZE (8) Einträge je Liste; längere sind ungültig
+    if any(
+        len(values) > ROUTE_SIZE
+        for values in (route.route, route.snr_towards, route.route_back, route.snr_back)
+    ):
         return None
     return apply_gateway_reception(
         {
@@ -419,6 +439,7 @@ def resolve_connection(settings: Any = None) -> Optional[Dict[str, Any]]:
         return None
     cfg["root"] = str(cfg["root"]).strip().strip("/")
     cfg["client_id"] = str(getattr(st, "mqtt_listener_client_id", "") or "").strip()
+    cfg["accept_plaintext"] = bool(getattr(st, "mqtt_listener_accept_plaintext", False))
     if not cfg["host"] or not cfg["root"]:
         return None
     return cfg
@@ -471,7 +492,11 @@ class MqttTracerouteListener:
         ts = time.time() if now is None else float(now)
         self.stats["messages"] += 1
         self.stats["last_message_ts"] = ts
-        snap = decode_traceroute_envelope(payload, self.channel_keys())
+        snap = decode_traceroute_envelope(
+            payload,
+            self.channel_keys(),
+            accept_plaintext=bool(self.cfg.get("accept_plaintext", False)),
+        )
         if snap is None:
             return False
         self.stats["traceroutes"] += 1

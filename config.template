@@ -606,6 +606,10 @@ tls = False
 rootTopic =
 # Leer = automatisch. Nur setzen, wenn der Broker eine bestimmte Client-ID verlangt.
 clientId =
+# True: auch unverschlüsselt hochgeladene Pakete auswerten (Gateways ohne MQTT-Verschlüsselung).
+# Solche Pakete sind an keinen Kanalschlüssel gebunden: wer am Broker veröffentlichen darf,
+# kann damit beliebige Traceroutes ins Lagebild bringen. Standard False.
+acceptPlaintext = False
 
 [warnings]
 # Warnspeicher für externe Warnquellen. Erste Quelle: DAB+ (ASA) über ein

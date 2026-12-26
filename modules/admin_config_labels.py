@@ -300,6 +300,7 @@ LABELS: Dict[LabelKey, str] = {
     ("messagingSettings", "autoBanTimeframe"): "Zeitfenster für Verstöße (s)",
     ("messagingSettings", "maxReplyChunks"): "Teile je Antwort höchstens",
     ("messagingSettings", "maxReplyPacketsPerMin"): "Antwortpakete je Minute höchstens",
+    ("mqttListener", "acceptPlaintext"): "Unverschlüsselte Pakete auswerten",
     # ── Datenspeicher ──
     ("dataPersistence", "enabled"): "Daten regelmäßig sichern",
     ("dataPersistence", "interval"): "Abstand der Sicherung (s)",

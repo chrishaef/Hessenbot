@@ -313,6 +313,7 @@ BEHAVIOR: Dict[TooltipKey, str] = {
     ("mqttListener", "tls"): "True: verschlüsselte Verbindung zum Broker (Systemzertifikate).",
     ("mqttListener", "rootTopic"): "Topic-Wurzel vor /2/e/…, z. B. msh/EU_868. Leer = Root des Funk-Nodes.",
     ("mqttListener", "clientId"): "Feste MQTT-Client-ID. Leer = automatisch (hessenbot-lagebild-…). Nur setzen, wenn der Broker es verlangt.",
+    ("mqttListener", "acceptPlaintext"): "True: auch unverschlüsselt hochgeladene Pakete auswerten (Gateways ohne MQTT-Verschlüsselung). Diese sind an keinen Kanalschlüssel gebunden; wer am Broker veröffentlichen darf, kann damit beliebige Traceroutes ins Lagebild bringen. Default False.",
     # ── antenna ──
     ("antenna", "enabled"): "True: Befehl ant (per DM) und Portalseite /antenne. Node-Besitzer pflegen Höhe, Gewinn, Art und Platzierung ihrer Antenne.",
     ("antenna", "antenna_db"): "Pfad zur lokalen Antennen-Datenbank (relativ zum Repo oder absolut). Nicht committen.",
