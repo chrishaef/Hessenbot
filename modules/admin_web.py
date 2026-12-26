@@ -2334,12 +2334,37 @@ def create_app(
         # Mesh-Stack erst nach kompletter Validierung laden (schwerer Import)
         from modules import admin_mesh_chat as chat
 
+        default_interface = chat.default_mesh_interface()
+        default_channel = chat.default_mesh_channel()
         if interface is None:
-            interface = chat.default_mesh_interface()
+            interface = default_interface
         if channel is None:
-            channel = chat.default_mesh_channel()
+            channel = default_channel
+        # Vom Aufrufer gewählte Werte nur annehmen, wenn Interface und Kanal am
+        # Funkgerät eingerichtet sind (kein beliebiger Kanal über den DM-Token).
+        if (interface, channel) != (default_interface, default_channel):
+            route_err = chat.dm_route_error(interface, channel)
+            if route_err:
+                sapi_mod.log_request(
+                    endpoint="/api/v1/dm", method="POST", status=400,
+                    client_ip=client_ip, error="invalid_channel_or_interface",
+                )
+                return (
+                    jsonify({
+                        "ok": False,
+                        "error": "invalid_channel_or_interface",
+                        "message": route_err,
+                    }),
+                    400,
+                )
 
         dest_node, resolve_err = chat.resolve_dest_node(dest_raw, interface)
+        # Der Token ist nur für DMs gedacht: 0 und die Rundrufadresse würden auf
+        # dem Kanal an alle gehen (resolve_dest_node lehnt sie selbst schon ab).
+        if not resolve_err and (
+            not isinstance(dest_node, int) or dest_node <= 0 or dest_node >= 0xFFFFFFFF
+        ):
+            resolve_err = "Rundruf-Adresse ist als Empfänger nicht erlaubt."
         if resolve_err or not dest_node:
             sapi_mod.log_request(
                 endpoint="/api/v1/dm", method="POST", status=400,
@@ -2354,13 +2379,27 @@ def create_app(
                 400,
             )
 
+        dest_id = f"!{dest_node:08x}"
+        if not sapi_mod.take_send_slot():
+            retry_after = sapi_mod.send_budget_retry_after()
+            sapi_mod.log_request(
+                endpoint="/api/v1/dm", method="POST", status=429,
+                client_ip=client_ip, error="send_budget_exceeded", dest_node_id=dest_id,
+            )
+            resp = jsonify({
+                "ok": False,
+                "error": "send_budget_exceeded",
+                "message": "Sendebudget des API-Keys für diese Minute verbraucht.",
+            })
+            resp.headers["Retry-After"] = str(retry_after)
+            return resp, 429
+
         ok, msg = chat.send_mesh_message(
             text,
             channel=channel,
             interface=interface,
             dest_node=dest_node,
         )
-        dest_id = f"!{dest_node:08x}"
         status = 200 if ok else 502
         sapi_mod.log_request(
             endpoint="/api/v1/dm",
@@ -2546,7 +2585,8 @@ def create_app(
     Key widerrufen</button>
 </form>
 <p class="small text-muted">Der Klartext-Key wird nur einmal nach dem Erzeugen angezeigt.
-  In der Config liegt ausschließlich der SHA-256-Hash. Rate-Limit: {html_escape(st["rate_limit"])},
+  In der Config liegt ausschließlich der SHA-256-Hash. Rate-Limit: {html_escape(st["rate_limit"])} je Client-IP,
+  dazu höchstens {int(st["send_budget"])} Nachrichten pro Minute für den Key insgesamt;
   max. Textlänge: {st["max_text_len"]} Zeichen.</p>
 
 <h2 class="h5 section-title mt-4">Dokumentation</h2>
@@ -2560,10 +2600,13 @@ def create_app(
   -H "Content-Type: application/json" \\
   -d '{{"node_id":"!aabbccdd","text":"Hallo","channel":2,"interface":1}}'</pre>
 <p class="small"><code>node_id</code>: <code>!hex</code>, Dezimalnummer oder NodeDB-Name.
-  <code>channel</code>/<code>interface</code> optional (Defaults wie Admin-Chat).
+  Nur Einzelempfänger: Rundruf (<code>!ffffffff</code>, <code>0</code>) und der Bot selbst werden abgelehnt.
+  <code>channel</code>/<code>interface</code> optional (Defaults wie Admin-Chat); angenommen werden nur
+  verbundene Interfaces und am Funkgerät eingerichtete Kanäle.
   Antwort <code>200</code>: <code>{{ok,message,dest_node,dest_node_id}}</code>;
-  Fehler u. a. <code>400</code> Validierung / <code>dest_not_resolved</code> / <code>text_too_long</code>,
-  <code>502</code> Sendefehler.</p>
+  Fehler u. a. <code>400</code> Validierung / <code>dest_not_resolved</code> / <code>text_too_long</code> /
+  <code>invalid_channel_or_interface</code>, <code>429</code> Limit bzw. Sendebudget
+  (<code>send_budget_exceeded</code>), <code>502</code> Sendefehler.</p>
 
 <h3 class="h6 mt-3">GET /api/v1/whoami</h3>
 <pre class="small bg-dark text-light p-3 rounded">curl -sS "http://&lt;host&gt;:&lt;port&gt;/api/v1/whoami" \\
