@@ -33,6 +33,12 @@ ACTIVE_PATH = "/api/v1/warnings/active"
 # Sitzungen ausgenommen (admin_web_auth.CSRF_EXEMPT_ENDPOINTS).
 PORTAL_ENDPOINTS = ("warn_ingest", "warn_receiver_status", "warn_health", "warn_active")
 
+# Eigener Listener: Fristen und Obergrenze je Verbindung. Wer nur eine Verbindung öffnet und
+# schweigt, darf weder die Annahme anderer Verbindungen aufhalten noch beliebig viele Threads binden.
+HANDSHAKE_TIMEOUT_S = 10.0      # TLS-Handshake
+REQUEST_TIMEOUT_S = 15.0        # Lesen einer Anfrage (auch Leerlauf einer offenen Verbindung)
+MAX_CONNECTIONS = 32            # gleichzeitig; weitere werden sofort geschlossen
+
 
 def is_loopback(host: str) -> bool:
     if host in ("localhost",):
@@ -189,6 +195,55 @@ def create_app(service: IngestService, active_provider=None):
     return app
 
 
+def make_ingest_server(host: str, port: int, app, context: Optional[ssl.SSLContext] = None):
+    """Werkzeug-Server des eigenen Listeners, ein Thread je Verbindung.
+
+    Der TLS-Handshake läuft je Verbindung in deren Thread und mit Frist. Werkzeug würde den
+    lauschenden Socket verschlüsseln; der Handshake fände dann in accept() statt, und eine
+    einzige stumme Verbindung hielte alle weiteren auf.
+    """
+    from werkzeug.serving import ThreadedWSGIServer, WSGIRequestHandler
+
+    handshake_timeout = HANDSHAKE_TIMEOUT_S
+
+    class Handler(WSGIRequestHandler):
+        timeout = REQUEST_TIMEOUT_S     # socketserver setzt die Frist auf jede Verbindung
+
+    class Server(ThreadedWSGIServer):
+        daemon_threads = True
+
+        def __init__(self) -> None:
+            self._slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
+            super().__init__(host, port, app, Handler)
+            # Nur für das Schema der Anfragen (https); der lauschende Socket bleibt unverschlüsselt.
+            self.ssl_context = context
+
+        def process_request(self, request, client_address) -> None:
+            if not self._slots.acquire(blocking=False):
+                self.shutdown_request(request)
+                return
+            try:
+                super().process_request(request, client_address)
+            except BaseException:
+                self._slots.release()
+                raise
+
+        def process_request_thread(self, request, client_address) -> None:
+            try:
+                if context is not None:
+                    try:
+                        request.settimeout(handshake_timeout)
+                        request = context.wrap_socket(request, server_side=True)
+                    except (OSError, ssl.SSLError):     # stumm, abgebrochen oder kein TLS: schließen
+                        self.shutdown_request(request)
+                        return
+                super().process_request_thread(request, client_address)
+            finally:
+                self._slots.release()
+
+    return Server()
+
+
 class IngestListener:
     def __init__(self, service: IngestService, config: HubConfig, active_provider=None) -> None:
         self.service = service
@@ -212,8 +267,6 @@ class IngestListener:
         return self._server.server_port if self._server is not None else self.config.port
 
     def start(self) -> bool:
-        from werkzeug.serving import make_server
-
         cfg = self.config
         if not cfg.tls and not is_loopback(cfg.host) and not cfg.allow_insecure_http:
             self.error = (
@@ -234,14 +287,14 @@ class IngestListener:
                 logger.error("warnhub: %s", self.error)
                 return False
         try:
-            self._server = make_server(cfg.host, cfg.port, create_app(self.service, self.active_provider),
-                                       threaded=True, ssl_context=context)
+            self._server = make_ingest_server(cfg.host, cfg.port,
+                                              create_app(self.service, self.active_provider), context)
         except OSError as error:
             self.error = f"Ingest-Listener nicht gestartet: {cfg.host}:{cfg.port} nicht verfügbar ({error})"
             logger.error("warnhub: %s", self.error)
             return False
         except SystemExit:
-            # Werkzeug make_server: Bind-Fehler (z. B. EADDRNOTAVAIL) → strerror auf stderr, sys.exit(1).
+            # Werkzeug-Server: Bind-Fehler (z. B. EADDRNOTAVAIL) → strerror auf stderr, sys.exit(1).
             # Das darf den Bot nicht beenden; Mesh und Webportal laufen ohne Ingest weiter.
             self.error = (
                 f"Ingest-Listener nicht gestartet: {cfg.host}:{cfg.port} nicht verfügbar "
