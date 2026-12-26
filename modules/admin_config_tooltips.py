@@ -363,6 +363,7 @@ BEHAVIOR: Dict[TooltipKey, str] = {
     ("webAdmin", "trustCloudflareHeaders"): "True: CF-Connecting-IP und HTTPS-Hinweise (X-Forwarded-Proto/CF-Visitor) nur nutzen, wenn der TCP-Peer Loopback ist (cloudflared). Für Rate-Limit und Auth-Log.",
     ("webAdmin", "securityHeaders"): "True: CSP, X-Frame-Options, nosniff, Referrer-Policy; HSTS nur bei HTTPS-Anfragen (z. B. hinter Cloudflare).",
     ("webAdmin", "authFailLog"): "True: fehlgeschlagene /admin-Logins nach logs/web_auth.log schreiben (fail2ban-lesbar, ohne Passwort).",
+    ("webAdmin", "sessionHours"): "ACP-Sitzung läuft nach so vielen Stunden ohne Aktivität ab (Standard 12). Wirkt nach Bot-Neustart.",
     ("webAdmin", "impressumOperator"): "Name bzw. Bezeichnung des Verantwortlichen für das öffentliche Portal (/impressum).",
     ("webAdmin", "impressumAddress"): "Postanschrift für das Impressum (Straße, PLZ Ort).",
     ("webAdmin", "impressumEmail"): "Kontakt-E-Mail für das Impressum.",

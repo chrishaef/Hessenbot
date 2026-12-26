@@ -14,6 +14,7 @@ import json
 import os
 import secrets
 import threading
+import time
 from collections import deque
 from datetime import datetime, timezone
 from typing import Any, Deque, Dict, List, Optional, Tuple
@@ -23,6 +24,10 @@ from modules.paths import path_in_repo
 _TOKEN_BYTES = 32
 _LOG_MEMORY = 200
 _MAX_TEXT_LEN = 500
+# Sendebudget des Tokens über alle Client-IPs zusammen (das Limit je IP allein
+# lässt sich mit mehreren Absenderadressen umgehen und kostet dann Airtime).
+_SEND_BUDGET = 30
+_SEND_WINDOW_S = 60.0
 
 _lock = threading.RLock()
 _enabled: bool = False
@@ -30,6 +35,7 @@ _token_hash: str = ""
 _env_token: str = ""
 _log_path: str = ""
 _log_buf: Deque[Dict[str, Any]] = deque(maxlen=_LOG_MEMORY)
+_send_times: Deque[float] = deque()
 
 
 def hash_token(token: str) -> str:
@@ -64,6 +70,28 @@ def configure(
         base = path_in_repo(log_dir) if log_dir else path_in_repo("logs")
         os.makedirs(base, exist_ok=True)
         _log_path = os.path.join(base, "service_api.log")
+        _send_times.clear()
+
+
+def take_send_slot(now: Optional[float] = None) -> bool:
+    """Einen Platz im Sendebudget belegen; False, wenn es für diese Minute verbraucht ist."""
+    t = time.monotonic() if now is None else float(now)
+    with _lock:
+        while _send_times and t - _send_times[0] >= _SEND_WINDOW_S:
+            _send_times.popleft()
+        if len(_send_times) >= _SEND_BUDGET:
+            return False
+        _send_times.append(t)
+        return True
+
+
+def send_budget_retry_after(now: Optional[float] = None) -> int:
+    """Sekunden, bis wieder ein Platz im Sendebudget frei wird (mindestens 1)."""
+    t = time.monotonic() if now is None else float(now)
+    with _lock:
+        if not _send_times:
+            return 1
+        return max(1, int(_SEND_WINDOW_S - (t - _send_times[0])) + 1)
 
 
 def is_enabled() -> bool:
@@ -102,6 +130,7 @@ def status_snapshot() -> Dict[str, Any]:
             "env_override": bool(_env_token),
             "max_text_len": _MAX_TEXT_LEN,
             "rate_limit": "30 per minute",
+            "send_budget": _SEND_BUDGET,
         }
 
 
