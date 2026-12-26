@@ -79,6 +79,7 @@ REASONS = {
     "channel_manual": "dieser Kanal sendet nur nach Freigabe",
     "channel_unrouted": "Quelle in diesem Kanal abgewählt",
     "already_sent_from_other_source": "dieselbe Warnung geht in diesem Kanal schon über eine andere Quelle raus",
+    "all_clear_other_source": "Entwarnung aus anderer Quelle als die Warnung",
 }
 LINK_REASONS = {
     "new": "eigener Vorfall",
@@ -87,6 +88,8 @@ LINK_REASONS = {
     "identical_repeat": "Wiederholung mit gleichem Gebiet",
     "continuation_hint": "Fortsetzung laut Gateway",
     "split_text_differs": "abgetrennt: gleiche Signalisierung, anderer Text",
+    "cap_identifier": "dieselbe amtliche Kennung, ähnlicher Text und überlappendes Gebiet",
+    "split_cap_differs": "abgetrennt: gleiche amtliche Kennung, anderer Inhalt",
 }
 
 

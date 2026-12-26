@@ -29,6 +29,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 
 from . import TRANSPORT_ONLINE, geo, message
 from .config import ROUTE_KEYS, SOURCE_DAB, SOURCE_DAB_TEST, HubConfig, online_source_key
+from .core import SIMILAR_CROSS_TRANSPORT, similarity
 from .db import Store
 from .util import age_seconds, canonical_json, iso, now_iso, now_utc, sha256_hex, utf8_len
 
@@ -211,7 +212,8 @@ class Dispatcher:
         in einem Kanal mit „ohne Freigabe senden“ von selbst raus wie jede andere
         Meldung. Wohin sie gehen, regelt allein die Kanal-Übersicht (Testwarnungen
         nur in Kanäle mit dem Haken „DAB+ Testwarnungen“). Gehalten wird, was
-        unklar, unvollständig, alt oder schon gesendet ist.
+        unklar, unvollständig, alt oder schon gesendet ist. Unklar ist auch eine
+        Entwarnung, die nicht aus der Quelle der Warnung stammt.
         """
         cfg = self.config
         out: List[str] = []
@@ -240,21 +242,32 @@ class Dispatcher:
             out.append("time_in_future")
         if channel < 0:
             out.append("no_channel")
-        # Dieselbe Warnung (sicher zugeordnet) ging in diesem Kanal schon über eine andere Quelle raus
-        # oder ist dort dafür freigegeben. Sonst gingen zwei Fassungen raus, wenn beide Quellen fast
-        # gleichzeitig melden.
+        if sw["kind"] == "all_clear" and self._clear_from_other_source(sw):
+            out.append("all_clear_other_source")
+        # Dieselbe Warnung (sicher zugeordnet, gleicher Inhalt) ging in diesem Kanal schon über eine
+        # andere Quelle raus oder ist dort dafür freigegeben. Sonst gingen zwei Fassungen raus, wenn
+        # beide Quellen fast gleichzeitig melden. Das gilt nur in eine Richtung: Eine Meldung über
+        # DAB+ hält nie die amtliche Fassung einer Onlinequelle auf.
+        online = sw["transport"] == TRANSPORT_ONLINE
         taken = ", ".join(repr(x) for x in SENT_STATES + ("approved",))
-        if self.store.one(
-            "SELECT 1 FROM dispatch_candidates c JOIN source_warnings s ON s.id = c.source_warning_id"
-            f" WHERE c.incident_id = ? AND c.channel = ? AND s.transport != ? AND c.state IN ({taken})",
-            (sw["incident_id"], channel, sw["transport"]),
-        ):
-            out.append("already_sent_from_other_source")
+        if not online:
+            facts = self._facts(sw)
+            for other in self.store.all(
+                "SELECT c.facts_sha256, s.text FROM dispatch_candidates c"
+                " JOIN source_warnings s ON s.id = c.source_warning_id"
+                f" WHERE c.incident_id = ? AND c.channel = ? AND s.transport != ? AND c.state IN ({taken})",
+                (sw["incident_id"], channel, sw["transport"]),
+            ):
+                if other["facts_sha256"] == facts                         or similarity(sw["text"], other["text"]) >= SIMILAR_CROSS_TRANSPORT:
+                    out.append("already_sent_from_other_source")
+                    break
         correlations = self.store.all("SELECT * FROM correlations WHERE source_warning_id = ?", (sw["id"],))
         for correlation in correlations:
             if correlation["state"] == "confirmed" and self.store.one(
-                f"SELECT 1 FROM dispatch_candidates WHERE incident_id = ? AND channel = ? AND state IN ({taken})",
-                (correlation["other_id"], channel),
+                "SELECT 1 FROM dispatch_candidates c JOIN source_warnings s ON s.id = c.source_warning_id"
+                f" WHERE c.incident_id = ? AND c.channel = ? AND c.state IN ({taken})"
+                " AND (? = 0 OR s.transport = ?)",
+                (correlation["other_id"], channel, int(online), TRANSPORT_ONLINE),
             ) and "already_sent_from_other_source" not in out:
                 out.append("already_sent_from_other_source")
         if cfg.duplicate_policy == "hold" and any(c["state"] == "possible" for c in correlations):
@@ -268,6 +281,24 @@ class Dispatcher:
             if sibling and (sibling["first_observed_at"] or "") <= legacy:
                 out.append("already_broadcast_online")
         return out
+
+    def _clear_from_other_source(self, sw: dict) -> bool:
+        """Stammt eine Entwarnung aus einer anderen Quelle als die Warnung, die sie aufhebt?
+
+        Andere Quelle heißt: anderer Übertragungsweg oder ein anderes Gateway bzw. ein anderer
+        Online-Anbieter. Das trifft zu, wenn der Vorfall Warnungen einer anderen Quelle enthält
+        oder wenn sich die Entwarnung auf die Kennung einer anderen Quelle beruft, ohne dass
+        die Zuordnung bestätigt ist. Eine solche Entwarnung geht nie von selbst raus.
+        """
+        if self.store.one(
+            "SELECT 1 FROM source_warnings WHERE incident_id = ? AND id != ? AND kind != 'all_clear'"
+            " AND (transport != ? OR gateway_id != ?) LIMIT 1",
+            (sw["incident_id"], sw["id"], sw["transport"], sw["gateway_id"]),
+        ):
+            return True
+        return bool(self.store.one(
+            "SELECT 1 FROM correlations WHERE source_warning_id = ? AND reason = 'cap_identifier'"
+            " AND state != 'rejected' LIMIT 1", (sw["id"],)))
 
     def _state_for(self, sw: dict, blockers: List[str], channel: int) -> str:
         if sw["mode"] != "live":

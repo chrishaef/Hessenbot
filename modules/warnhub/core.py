@@ -67,6 +67,30 @@ def similarity(a: Optional[str], b: Optional[str]) -> float:
     return len(ta & tb) / float(min(len(ta), len(tb)))
 
 
+# Ab dieser Ähnlichkeit gelten zwei Texte als dieselbe Meldung. Zwischen DAB+ und einer
+# Onlinequelle liegt die Schwelle niedriger: Die Fassungen sind dort nie wortgleich.
+SIMILAR_SAME_TRANSPORT = 0.8
+SIMILAR_CROSS_TRANSPORT = 0.6
+
+
+def same_content(text_a: Optional[str], geometry_a: Any, text_b: Optional[str], geometry_b: Any,
+                 threshold: float) -> Optional[float]:
+    """Ähnlicher Text und überlappendes Gebiet: Grad der Übereinstimmung, sonst None.
+
+    Die Flächen kommen als GeoJSON (Dict oder gespeicherter Text). Hat eine der
+    beiden Meldungen keine Fläche, entscheidet der Text allein.
+    """
+    score = similarity(text_a, text_b)
+    if score < threshold:
+        return None
+    if geometry_a and geometry_b:
+        a = json.loads(geometry_a) if isinstance(geometry_a, str) else geometry_a
+        b = json.loads(geometry_b) if isinstance(geometry_b, str) else geometry_b
+        if not geo.geometries_overlap(a, b):
+            return None
+    return score
+
+
 class Processor:
     def __init__(self, store: Store, config: HubConfig, region: geo.Region, places: geo.Places,
                  dispatcher: Any = None, districts: Optional[geo.Districts] = None) -> None:
@@ -220,6 +244,7 @@ class Processor:
                 f"INSERT INTO source_warnings ({columns}) VALUES ({marks})", list(fields.values())
             ).lastrowid
             self.store.count("warnings_new")
+            self._note_cap_claims(sw_id)
         else:
             sw_id = current["id"]
             assignments = ", ".join(f"{name} = ?" for name in fields)
@@ -227,6 +252,7 @@ class Processor:
                 f"UPDATE source_warnings SET {assignments} WHERE id = ?", list(fields.values()) + [sw_id]
             )
         self._reconsider_repeat(sw_id)
+        self._reconsider_cap_link(sw_id)
         self._find_possible_duplicates(sw_id)
         sw = self.source_warning(sw_id)
         self._refresh_incident(sw["incident_id"])
@@ -263,14 +289,19 @@ class Processor:
         transport = src.get("transport") or TRANSPORT_DAB
         cap = src.get("cap_identifier")
         if cap:
-            # Dieselbe amtliche Kennung in einer anderen Quelle: sicher dieselbe Warnung
-            other = self.store.one(
-                "SELECT incident_id FROM source_warnings WHERE mode = ? AND transport != ?"
-                " AND (alert_id = ? OR cap_identifier = ?) ORDER BY id LIMIT 1",
+            # Dieselbe amtliche Kennung in einer anderen Quelle. Die Kennung allein belegt nichts:
+            # Ein Gateway liefert sie selbst mit, und die Kennungen der Onlinequellen sind öffentlich.
+            # Zusammengeführt wird nur, wenn auch Text und Gebiet zusammenpassen. Sonst entsteht ein
+            # eigener Vorfall mit vorgemerkter möglicher Zuordnung (_note_cap_claims).
+            text = envelope["warning"].get("original_text")
+            for other in self.store.all(
+                "SELECT incident_id, text, geometry FROM source_warnings WHERE mode = ? AND transport != ?"
+                " AND (alert_id = ? OR cap_identifier = ?) ORDER BY id LIMIT 20",
                 (mode, transport, cap, cap),
-            )
-            if other:
-                return other["incident_id"], "cap_identifier"
+            ):
+                if same_content(text, area.get("geometry"), other["text"], other["geometry"],
+                                SIMILAR_CROSS_TRANSPORT) is not None:
+                    return other["incident_id"], "cap_identifier"
         if transport != TRANSPORT_DAB:
             return self._new_incident(), "new"
         for note in (envelope.get("evidence") or {}).get("notes") or []:
@@ -307,6 +338,60 @@ class Processor:
                     and other["service_id"] == src.get("service_id") and other["stage_raw"] == stage):
                 return other["incident_id"], "identical_repeat"
         return self._new_incident(), "new"
+
+    def _note_cap_claims(self, sw_id: int) -> None:
+        """Gleiche amtliche Kennung in einer anderen Quelle, aber ein anderer Vorfall: nur vormerken.
+
+        Die Zuordnung steht immer an der DAB+-Meldung. Die Kennung hat das Gateway genannt; eine
+        offene Zuordnung hält deshalb dessen Meldung an, nie die amtliche Onlinewarnung.
+        """
+        sw = self.source_warning(sw_id)
+        cap = sw["cap_identifier"]
+        if not cap:
+            return
+        now = now_iso()
+        for other in self.store.all(
+            "SELECT id, incident_id, transport, text FROM source_warnings WHERE mode = ? AND transport != ?"
+            " AND (alert_id = ? OR cap_identifier = ?) AND incident_id != ? ORDER BY id LIMIT 20",
+            (sw["mode"], sw["transport"], cap, cap, sw["incident_id"]),
+        ):
+            claimant, official = (sw, other) if sw["transport"] == TRANSPORT_DAB else (other, sw)
+            self.store.execute(
+                "INSERT OR IGNORE INTO correlations (source_warning_id, other_kind, other_id, state, score,"
+                " reason, created_at) VALUES (?, 'incident', ?, 'possible', ?, 'cap_identifier', ?)",
+                (claimant["id"], official["incident_id"], similarity(sw["text"], other["text"]), now),
+            )
+
+    def _reconsider_cap_link(self, sw_id: int) -> None:
+        """Eine DAB+-Meldung, die nicht mehr zur Onlinewarnung gleicher Kennung passt, ist ein eigener Vorfall.
+
+        Die Zusammenführung über die amtliche Kennung setzt ähnlichen Text und überlappendes
+        Gebiet voraus. Das muss auch für jede spätere Revision des Gateways gelten; sonst ließe
+        sich nach der Zuordnung ein beliebiger Text unter der Kennung der amtlichen Warnung führen.
+        """
+        sw = self.source_warning(sw_id)
+        if sw["transport"] != TRANSPORT_DAB or not sw["cap_identifier"] or not sw["text"]:
+            return
+        partners = self.store.all(
+            "SELECT text, geometry FROM source_warnings WHERE incident_id = ? AND transport != ?"
+            " AND (alert_id = ? OR cap_identifier = ?)",
+            (sw["incident_id"], sw["transport"], sw["cap_identifier"], sw["cap_identifier"]),
+        )
+        if not partners or any(same_content(sw["text"], sw["geometry"], p["text"], p["geometry"],
+                                            SIMILAR_CROSS_TRANSPORT) is not None for p in partners):
+            return
+        old = sw["incident_id"]
+        new = self._new_incident()
+        self.store.execute(
+            "UPDATE source_warnings SET incident_id = ?, link_reason = 'split_cap_differs' WHERE id = ?",
+            (new, sw_id),
+        )
+        self.store.execute(
+            "UPDATE dispatch_candidates SET incident_id = ? WHERE source_warning_id = ?", (new, sw_id)
+        )
+        self.store.audit("system", "incident_split", new, f"aus {old}: gleiche amtliche Kennung, anderer Inhalt")
+        self._note_cap_claims(sw_id)
+        self._refresh_incident(old)
 
     def _reconsider_repeat(self, sw_id: int) -> None:
         """Eine als Wiederholung zugeordnete Meldung mit anderem Text ist ein eigener Vorfall."""
@@ -354,11 +439,10 @@ class Processor:
             if sw["transport"] == TRANSPORT_ONLINE and other["transport"] == TRANSPORT_ONLINE \
                     and other["gateway_id"] == sw["gateway_id"]:
                 continue
-            score = similarity(sw["text"], other["text"])
-            if score < (0.6 if sw["transport"] != other["transport"] else 0.8):
-                continue
-            other_geometry = json.loads(other["geometry"]) if other["geometry"] else None
-            if geometry and other_geometry and not geo.geometries_overlap(geometry, other_geometry):
+            score = same_content(
+                sw["text"], geometry, other["text"], other["geometry"],
+                SIMILAR_CROSS_TRANSPORT if sw["transport"] != other["transport"] else SIMILAR_SAME_TRANSPORT)
+            if score is None:
                 continue
             self.store.execute(
                 "INSERT OR IGNORE INTO correlations (source_warning_id, other_kind, other_id, state, score,"
@@ -390,8 +474,21 @@ class Processor:
         """Deckt eine Entwarnung das Gebiet der übrigen Meldungen des Vorfalls?"""
         if clear["link_reason"] not in SURE_LINKS + ("new",):
             return False
+        # Eine Entwarnung hebt nur Meldungen der eigenen Quelle auf: gleicher Übertragungsweg, bei
+        # DAB+ dasselbe Gateway oder dieselbe Aussendung (Ensemble und Incident Identifier, beide
+        # auf beiden Seiten bekannt). Ein Gateway kann so keine Warnung einer Onlinequelle aufheben.
+        for other in others:
+            if other["transport"] != clear["transport"]:
+                return False
+            if other["gateway_id"] != clear["gateway_id"] and (
+                    clear["transport"] != TRANSPORT_DAB
+                    or clear["ensemble_id"] is None or other["ensemble_id"] != clear["ensemble_id"]
+                    or clear["incident_iid"] is None or other["incident_iid"] != clear["incident_iid"]):
+                return False
         if clear["area_scope"] == "ensemble":
-            return all(o["ensemble_id"] == clear["ensemble_id"] for o in others)
+            # Eine fehlende Ensemble-Kennung stimmt mit nichts überein, auch nicht mit einer fehlenden.
+            return all(clear["ensemble_id"] is not None and o["ensemble_id"] == clear["ensemble_id"]
+                       for o in others)
         if clear["area_scope"] != "coded" or clear["area_status"] != "known":
             return False
         cleared = set(json.loads(clear["area_codes"] or "[]"))

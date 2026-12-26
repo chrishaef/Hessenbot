@@ -676,15 +676,21 @@ class CorrelationTests(HubCase):
         held = self.candidates("source_warning_id = %d" % self.sw(envelope)["id"])[0]
         self.assertEqual(held["state"], "held")
         self.assertIn("already_sent_from_other_source", self.reasons(held))
-        # umgekehrte Reihenfolge: DAB+ zuerst, dann die Onlinequelle
+        # umgekehrte Reihenfolge: DAB+ zuerst, dann die Onlinequelle. Die amtliche Fassung der
+        # Onlinequelle geht trotzdem raus: Eine Meldung über DAB+ hält sie nie auf.
         self.sent.clear()
-        other = env(text="Bombenfund in Offenbach. Evakuierung ab 14 Uhr.", cap="mow.DE-HE-OF-9", iid=6)
+        other = env(text="Bombenfund in Offenbach am Mainufer. Evakuierung der Innenstadt ab 14 Uhr.",
+                    cap="mow.DE-HE-OF-9", iid=6)
         self.post(other)
         self.hub.processor.process_pending()
-        self.hub.processor.sync_online([online(), online(id="mow.DE-HE-OF-9", title="Bombenfund in Offenbach",
-                                                         ars=["06413"])])
+        self.hub.processor.sync_online([online(), online(
+            id="mow.DE-HE-OF-9", title="Bombenfund in Offenbach am Mainufer",
+            description="Evakuierung der Innenstadt ab 14 Uhr.", ars=["06413"])])
         self.hub.tick()
-        self.assertEqual([text.split(" ")[0] for text, _ in self.sent], ["DAB/ASA"])
+        self.assertEqual([text.split(" ")[0] for text, _ in self.sent], ["DAB/ASA", "MoWaS"])
+        both = self.hub.store.all("SELECT DISTINCT incident_id FROM source_warnings WHERE cap_identifier = ?",
+                                  ("mow.DE-HE-OF-9",))
+        self.assertEqual(len(both), 1)                                   # ein Vorfall, eine Kennung
 
     def test_b09_dab_after_the_legacy_collective_broadcast_waits_for_review(self):
         self.hub.processor.sync_online([online(ars=[])], complete=False)    # nur gespiegelt, ohne Gebiet
