@@ -551,6 +551,17 @@ class JobTests(MultipartCase):
         self.resume()
         self.assertEqual(self.hub._idle_timeout(), 15.0)
 
+    def test_each_channel_gets_its_own_job_and_the_jobs_do_not_interleave(self):
+        """A11: alle Nachrichten eines Auftrags gehen in denselben Kanal; der nächste Kanal folgt danach."""
+        self.hub.dispatcher.save_routes({2: ["dab"], 3: ["dab"]}, [2, 3], "op")
+        original = env(text=ORIGINAL)
+        self.feed(original, enriched_parts(original, PARTS))
+        self.assertEqual([(text.split(" ")[2], channel) for text, channel in self.sent],
+                         [("1/2:", 2), ("2/2:", 2), ("1/2:", 3), ("2/2:", 3)])
+        self.assertEqual([(job["channel"], job["state"]) for job in self.jobs()],
+                         [(2, "accepted_by_transport"), (3, "accepted_by_transport")])
+        self.assertEqual(len({a["send_key"] for a in self.attempts()}), 4)
+
     def test_every_part_counts_for_the_hourly_budget_of_the_gateway(self):
         """A12: passen nicht alle Nachrichten ins Kontingent, wird nicht begonnen."""
         self.hub.config.gateway_auto_per_hour = 3
@@ -651,6 +662,20 @@ class JobTests(MultipartCase):
         self.assertTrue(self.hub.dispatcher.approve(job["id"], "op", job["text_sha256"]))
         self.resume()
         self.assertEqual(len(self.sent), 1)
+
+    def test_an_incomplete_result_released_by_hand_goes_out_marked(self):
+        """A17, A18: Auch von Hand freigegeben trägt jede Nachricht eines unvollständigen Ergebnisses das „+“."""
+        original, result = live_pair("incomplete")
+        self.feed(original, result)
+        job, = self.jobs()
+        self.assertEqual((job["state"], self.reasons(job)), ("held", ["incomplete"]))
+        html = self.page(self.incident(original)["short_id"])
+        self.assertIn("Unvollständig: 2 von 4 Nachrichten.", html)
+        self.assertIn("unvollständig (jede Nachricht trägt „+“", html)
+        self.assertEqual(self.hub.dispatcher.approve(job["id"], "op", job["text_sha256"]), [])
+        self.hub.tick()
+        self.assertEqual([text.split(": ", 1)[0].split(" ")[-1] for text, _ in self.sent], ["1/2+", "2/2+"])
+        self.assertEqual([channel for _, channel in self.sent], [7, 7])
 
     def test_multipart_switched_off_later_stops_released_jobs(self):
         self.hub.dispatcher.set_blocked(True, "op")
