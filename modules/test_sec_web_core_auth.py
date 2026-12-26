@@ -414,5 +414,147 @@ class OverviewLogAlertsTests(_RolesCase):
         self.assertIn("privater text", delegated.get_data(as_text=True))
 
 
+class LoginTimingTests(unittest.TestCase):
+    """L7: unbekannte und gesperrte Benutzer kosten denselben Hash-Vergleich."""
+
+    def test_dummy_hash_check_for_unknown_and_disabled_users(self):
+        with tempfile.TemporaryDirectory() as td:
+            store = awa.WebUserStore(os.path.join(td, "users.db"))
+            ok, _msg, uid = store.create_user(
+                username="eva", password="ein-passwort-123", role=awa.ROLE_USER
+            )
+            self.assertTrue(ok)
+            with mock.patch.object(
+                awa, "check_password_hash", wraps=awa.check_password_hash
+            ) as check:
+                self.assertIsNone(store.verify_login("gibtsnicht", "irgendwas"))
+                self.assertEqual(check.call_count, 1)
+                self.assertIsNone(store.verify_login("eva", "falsch"))
+                self.assertEqual(check.call_count, 2)
+                store.update_user(uid, enabled=False)
+                self.assertIsNone(store.verify_login("eva", "ein-passwort-123"))
+                self.assertEqual(check.call_count, 3)
+                # Der Ersatz-Hash nutzt dasselbe Verfahren wie echte Passwörter
+                self.assertEqual(
+                    awa._dummy_password_hash().split("$")[0],
+                    store.get_by_username("eva")["password_hash"].split("$")[0],
+                )
+
+
+class ResponseHardeningTests(unittest.TestCase):
+    """L9, L10, F16: Cache-Header, Body-Limit, Hinweis auf kurzen Schlüssel, Umleitung."""
+
+    def test_acp_responses_are_not_cached(self):
+        with tempfile.TemporaryDirectory() as td:
+            client = make_app(td).test_client()
+            self.assertNotEqual(client.get("/admin").headers.get("Cache-Control"), "no-store")
+            login(client)
+            self.assertEqual(client.get("/admin/users").headers.get("Cache-Control"), "no-store")
+            self.assertEqual(client.get("/admin/api").headers.get("Cache-Control"), "no-store")
+            # Statische Dateien bleiben auch für Angemeldete cachebar
+            static = client.get("/static/portal/style.css")
+            self.assertEqual(static.status_code, 200)
+            self.assertNotEqual(static.headers.get("Cache-Control"), "no-store")
+            static.close()
+
+    def test_request_body_limit(self):
+        with tempfile.TemporaryDirectory() as td:
+            app = make_app(td)
+            self.assertEqual(app.config["MAX_CONTENT_LENGTH"], 1024 * 1024)
+            client = app.test_client()
+            big = {"username": "admin", "password": "x" * (1024 * 1024 + 10)}
+            self.assertEqual(client.post("/admin", data=big).status_code, 413)
+            self.assertEqual(login(client).status_code, 302)
+
+    def test_weak_secret_flag(self):
+        with tempfile.TemporaryDirectory() as td:
+            self.assertTrue(make_app(td, secret_key="kurz").config["HB_WEAK_SECRET"])
+        with tempfile.TemporaryDirectory() as td:
+            self.assertFalse(make_app(td, secret_key="x" * 32).config["HB_WEAK_SECRET"])
+        # Ein kurzer Schlüssel sperrt niemanden aus
+        with tempfile.TemporaryDirectory() as td:
+            client = make_app(td, secret_key="kurz").test_client()
+            self.assertEqual(login(client).status_code, 302)
+            self.assertTrue(_logged_in(client))
+
+    def test_csrf_failure_redirects_only_to_this_portal(self):
+        with tempfile.TemporaryDirectory() as td:
+            client = make_app(td).test_client()
+            login(client)
+            r = client.post(
+                "/motd", data={"motd": "x"}, headers={"Referer": "https://evil.example/x"}
+            )
+            self.assertEqual(r.status_code, 302)
+            self.assertEqual(r.headers["Location"], "/choose")
+            for bad in ("//evil.example/x", "javascript:alert(1)", "http://localhost.evil.example/"):
+                r = client.post("/motd", data={"motd": "x"}, headers={"Referer": bad})
+                self.assertEqual(r.headers["Location"], "/choose", bad)
+            r = client.post(
+                "/motd", data={"motd": "x"}, headers={"Referer": "http://localhost/motd?x=1"}
+            )
+            self.assertEqual(r.headers["Location"], "/motd?x=1")
+
+    @_NEEDS_312
+    def test_public_dashboard_error_is_generic(self):
+        import modules.web_dashboard as wd
+
+        with tempfile.TemporaryDirectory() as td:
+            client = make_app(td).test_client()
+            with mock.patch.object(
+                wd, "collect_dashboard", side_effect=RuntimeError("interner pfad /opt/geheim")
+            ):
+                r = client.get("/")
+            page = r.get_data(as_text=True)
+            self.assertEqual(r.status_code, 200)
+            self.assertNotIn("geheim", page)
+            self.assertNotIn("RuntimeError", page)
+            self.assertIn("nicht verfügbar", page)
+
+
+class ServiceTokenDisplayTests(unittest.TestCase):
+    """L6: der neue Service-Key steht nur in der Antwort, nie im Sitzungs-Cookie."""
+
+    def test_new_token_is_shown_once_and_not_parked_in_the_session(self):
+        from modules import service_api as sapi
+
+        with tempfile.TemporaryDirectory() as td:
+            sapi.configure(enabled=False, token_hash="", env_token="", log_dir=os.path.join(td, "logs"))
+            self.addCleanup(
+                sapi.configure, enabled=False, token_hash="", env_token="",
+                log_dir=os.path.join(td, "logs"),
+            )
+            client = make_app(td).test_client()
+            login(client)
+            with mock.patch.object(sapi, "_persist_config"):
+                r = client.post("/admin/api", data={"action": "generate", "csrf_token": csrf(client)})
+            self.assertEqual(r.status_code, 200)          # keine Umleitung
+            self.assertEqual(r.headers.get("Cache-Control"), "no-store")
+            page = r.get_data(as_text=True)
+            import re
+
+            m = re.search(r'id="api-token-once" readonly value="([^"]+)"', page)
+            self.assertIsNotNone(m)
+            token = m.group(1)
+            self.assertTrue(sapi.verify_token(token))
+            # weder im Set-Cookie dieser Antwort noch in der Sitzung
+            for cookie in r.headers.getlist("Set-Cookie"):
+                self.assertNotIn(token, cookie)
+            with client.session_transaction() as sess:
+                self.assertNotIn("api_token_once", sess)
+                self.assertNotIn(token, repr(dict(sess)))
+            self.assertNotIn(token, client.get("/admin/api").get_data(as_text=True))
+
+    def test_leftover_token_from_older_version_is_dropped(self):
+        with tempfile.TemporaryDirectory() as td:
+            client = make_app(td).test_client()
+            login(client)
+            with client.session_transaction() as sess:
+                sess["api_token_once"] = "alter-rest-token"
+            page = client.get("/admin/api").get_data(as_text=True)
+            self.assertNotIn("alter-rest-token", page)
+            with client.session_transaction() as sess:
+                self.assertNotIn("api_token_once", sess)
+
+
 if __name__ == "__main__":
     unittest.main()

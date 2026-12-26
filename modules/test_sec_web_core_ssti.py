@@ -44,6 +44,8 @@ def _stub_system_module() -> types.ModuleType:
 
 
 class _AcpCase(unittest.TestCase):
+    SECRET_KEY = "unit-test-secret-key-0123456789abcdef"
+
     def setUp(self):
         self._tmpdir = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmpdir.cleanup)
@@ -90,7 +92,7 @@ class _AcpCase(unittest.TestCase):
             log_dir=self.log_dir,
             admin_username="admin",
             admin_password="demopass99",
-            secret_key="unit-test-secret-key-0123456789abcdef",
+            secret_key=self.SECRET_KEY,
             users_db_path=os.path.join(self._tmpdir.name, "data", "web_users.db"),
         )
         self.app.config["TESTING"] = True
@@ -280,6 +282,42 @@ class AcpPagesDoNotEvaluateDataTests(_AcpCase):
             r = self.client.get("/live/messages")
         self.assertEqual(r.status_code, 200)
         self.assertNotIn(label, r.get_data(as_text=True))
+
+
+class WeakSecretHintTests(_AcpCase):
+    """L10: kurzer Sitzungsschlüssel wird im ACP gemeldet, sperrt aber niemanden aus."""
+
+    SECRET_KEY = "kurz"
+
+    def test_settings_page_shows_hint_to_admin(self):
+        import modules.settings as st
+
+        with mock.patch.object(st, "config_file", os.path.abspath("config.ini")):
+            r = self.client.get("/einstellungen")
+        self.assertEqual(r.status_code, 200)
+        self.assertIn("Sitzungsschlüssel zu kurz", r.get_data(as_text=True))
+
+    @_NEEDS_312
+    def test_overview_shows_hint_to_admin_only(self):
+        from modules import admin_web_auth as awa
+
+        self.assertIn("Sitzungsschlüssel zu kurz", self.client.get("/choose").get_data(as_text=True))
+        store = self.app.config["ACP_USER_STORE"]
+        store.create_user(username="uwe", password="ein-passwort-123", role=awa.ROLE_USER)
+        user = self.app.test_client()
+        user.post("/admin", data={"username": "uwe", "password": "ein-passwort-123"})
+        page = user.get("/choose")
+        self.assertEqual(page.status_code, 200)
+        self.assertNotIn("Sitzungsschlüssel zu kurz", page.get_data(as_text=True))
+
+
+class StrongSecretNoHintTests(_AcpCase):
+    def test_no_hint_with_long_key(self):
+        import modules.settings as st
+
+        with mock.patch.object(st, "config_file", os.path.abspath("config.ini")):
+            r = self.client.get("/einstellungen")
+        self.assertNotIn("Sitzungsschlüssel zu kurz", r.get_data(as_text=True))
 
 
 class ScheduleFieldValidationTests(_AcpCase):

@@ -12,6 +12,7 @@ import threading
 from datetime import datetime, timezone
 from functools import wraps
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
+from urllib.parse import urlsplit
 
 from flask import flash, jsonify, redirect, request, url_for
 from flask_login import UserMixin, current_user
@@ -923,6 +924,9 @@ class WebUserStore:
     def verify_login(self, username: str, password: str) -> Optional[AdminUser]:
         row = self.get_by_username(username)
         if not row or not int(row["enabled"]):
+            # Gleicher Rechenaufwand wie bei einem vorhandenen Benutzer, damit die
+            # Antwortzeit nicht verrät, ob es den Namen gibt.
+            check_password_hash(_dummy_password_hash(), password or "")
             return None
         if not check_password_hash(row["password_hash"], password or ""):
             return None
@@ -993,6 +997,17 @@ def session_stamp_ok(stored: Any, expected: str) -> bool:
     if not isinstance(stored, str) or not stored or not expected:
         return False
     return hmac.compare_digest(stored.encode("utf-8"), expected.encode("utf-8"))
+
+
+_DUMMY_PASSWORD_HASH: Optional[str] = None
+
+
+def _dummy_password_hash() -> str:
+    """Hash eines Zufallswerts im selben Verfahren wie echte Benutzer-Passwörter."""
+    global _DUMMY_PASSWORD_HASH
+    if _DUMMY_PASSWORD_HASH is None:
+        _DUMMY_PASSWORD_HASH = generate_password_hash(secrets.token_urlsafe(24))
+    return _DUMMY_PASSWORD_HASH
 
 
 _HASH_PREFIXES = ("pbkdf2:", "scrypt:", "argon2:")
@@ -1299,14 +1314,36 @@ def csrf_ok_request(session: Any, req: Any) -> bool:
     return _csrf_matches(session, _csrf_sent_value(req=req))
 
 
+def _same_origin_path(referrer: Optional[str]) -> Optional[str]:
+    """Pfad (mit Query) des Referers, wenn er auf dieses Portal zeigt, sonst None.
+
+    Der Referer kommt vom Client; eine fremde Adresse darin darf nicht Ziel
+    einer Umleitung werden.
+    """
+    if not referrer:
+        return None
+    try:
+        parts = urlsplit(referrer)
+    except ValueError:
+        return None
+    if parts.scheme not in ("http", "https") or not parts.netloc:
+        return None
+    if parts.netloc.lower() != (request.host or "").lower():
+        return None
+    path = parts.path or "/"
+    if not path.startswith("/") or path.startswith("//") or "\\" in path:
+        return None
+    return path + (f"?{parts.query}" if parts.query else "")
+
+
 def csrf_failure_response():
     """Clear reload hint (JSON for APIs, flash+redirect for HTML forms)."""
     if _wants_json():
         return jsonify({"ok": False, "error": CSRF_FAIL_MESSAGE, "csrf_required": True}), 400
     flash(CSRF_FAIL_MESSAGE, "error")
-    ref = request.referrer
-    if ref:
-        return redirect(ref)
+    back = _same_origin_path(request.referrer)
+    if back:
+        return redirect(back)
     if current_user.is_authenticated:
         return redirect(url_for("choose"))
     return redirect(url_for("admin_login"))

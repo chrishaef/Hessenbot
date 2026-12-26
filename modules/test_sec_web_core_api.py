@@ -252,5 +252,56 @@ class AcpMeshSendTests(_ApiCase):
             self.assertEqual(send.call_args.kwargs["dest_node"], 0)
 
 
+try:  # braucht jsonschema (im CI vorhanden, lokal nur mit PYTHONPATH)
+    from modules.test_warnhub import HubCase
+    from modules.warnhub import hub as hub_module
+
+    _HUB_OK = True
+except Exception:  # pragma: no cover - lokale Minimalumgebung
+    HubCase = unittest.TestCase  # type: ignore[assignment,misc]
+    _HUB_OK = False
+
+
+@unittest.skipUnless(_HUB_OK, "Warnspeicher nicht importierbar (jsonschema fehlt)")
+class IngestBodyLimitTests(HubCase):
+    """L9: das 1-MiB-Limit der App gilt nicht für den Ingest, der sein eigenes Limit hat."""
+
+    CONFIG = {"max_request_bytes": 2 * 1024 * 1024}
+
+    def setUp(self):
+        super().setUp()
+        self._td = tempfile.TemporaryDirectory()
+        self.addCleanup(self._td.cleanup)
+        td = self._td.name
+        self.app = create_app(
+            alert_path=os.path.join(td, "alert.txt"),
+            news_path=os.path.join(td, "news.txt"),
+            log_dir=os.path.join(td, "logs"),
+            admin_username="admin",
+            admin_password="test-password-xyz",
+            secret_key="unit-test-secret-key-0123456789abcdef",
+            users_db_path=os.path.join(td, "users.db"),
+        )
+        self.app.config["TESTING"] = True
+        hub_module.set_hub(self.hub)
+        self.addCleanup(hub_module.set_hub, None)
+        self.gateway = self.app.test_client()
+        self.auth = {"Authorization": f"Bearer {self.tokens['gw-a']}"}
+
+    def test_ingest_accepts_bodies_above_the_app_limit_up_to_its_own(self):
+        self.assertEqual(self.hub.config.max_request_bytes, 2 * 1024 * 1024)
+        between = b"x" * (1024 * 1024 + 4096)       # über dem App-Limit, unter dem Ingest-Limit
+        r = self.gateway.post("/api/v1/warnings/ingest", data=between, headers=self.auth)
+        self.assertEqual(r.status_code, 400)          # gelesen und als "kein JSON" abgelehnt
+        too_big = b"x" * (2 * 1024 * 1024 + 1)
+        r = self.gateway.post("/api/v1/warnings/ingest", data=too_big, headers=self.auth)
+        self.assertEqual(r.status_code, 413)
+        self.assertEqual(r.get_json()["limit"], 2 * 1024 * 1024)
+
+    def test_other_routes_keep_the_app_limit(self):
+        big = {"username": "admin", "password": "x" * (1024 * 1024 + 10)}
+        self.assertEqual(self.gateway.post("/admin", data=big).status_code, 413)
+
+
 if __name__ == "__main__":
     unittest.main()

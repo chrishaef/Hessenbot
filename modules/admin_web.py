@@ -26,6 +26,7 @@ from flask import (
     flash,
     get_flashed_messages,
     jsonify,
+    make_response,
     redirect,
     render_template_string,
     request,
@@ -95,6 +96,9 @@ def _read_messages_log_tail(log_path: str, max_lines: int = 500) -> str:
             gefiltert.append(f"[Fehler beim Parsen] → {z.strip()}")
     return "\n".join(gefiltert)
 
+
+# Kürzere Sitzungsschlüssel gelten als schwach (Warnung beim Start und im ACP).
+_MIN_SECRET_KEY_LEN = 32
 
 _TEMPLATE_LITERALS: Optional[frozenset] = None
 
@@ -189,6 +193,11 @@ def create_app(
     if not 0 < session_hours <= 24 * 31:
         session_hours = 12.0
     app.config["PERMANENT_SESSION_LIFETIME"] = datetime.timedelta(hours=session_hours)
+    # Anfragen größer als 1 MiB lehnt Flask mit 413 ab (Formulare, JSON). Der Ingest
+    # der Warn-Gateways hat sein eigenes Limit, siehe _ingest_keeps_own_body_limit.
+    app.config["MAX_CONTENT_LENGTH"] = 1024 * 1024
+    # Ein kurzer Sitzungsschlüssel lässt sich offline erraten (Hinweis im ACP).
+    app.config["HB_WEAK_SECRET"] = len(str(secret_key or "")) < _MIN_SECRET_KEY_LEN
     app.config["HB_TRUST_CLOUDFLARE_HEADERS"] = bool(trust_cloudflare_headers)
     app.config["HB_SECURITY_HEADERS"] = bool(security_headers)
     app.config["HB_AUTH_FAIL_LOG"] = bool(auth_fail_log)
@@ -254,6 +263,14 @@ def create_app(
     def _enforce_mutating_csrf():
         return awa.enforce_mutating_csrf(session, request)
 
+    @app.before_request
+    def _ingest_keeps_own_body_limit():
+        # [warnIngest] maxRequestBytes darf über dem Limit der App liegen; die
+        # Ingest-Routen begrenzen und verwerfen den Body selbst. (None hieße hier
+        # "Limit der App", deshalb ein Wert, der nie greift.)
+        if request.endpoint in ("warn_ingest", "warn_receiver_status"):
+            request.max_content_length = 1 << 62
+
     @app.after_request
     def _apply_security_headers(response):
         for key, value in websec.security_headers_for_request(
@@ -262,7 +279,32 @@ def create_app(
             trust_cloudflare=_trust_cf(),
         ).items():
             response.headers.setdefault(key, value)
+        # ACP-Seiten und -APIs nicht im Browser- oder Proxy-Cache ablegen (auch der
+        # einmalig angezeigte Service- oder Gateway-Token). Öffentliche Seiten und
+        # statische Dateien bleiben cachebar.
+        endpoint = request.endpoint
+        if endpoint and endpoint not in awa.PUBLIC_ENDPOINTS and current_user.is_authenticated:
+            response.headers["Cache-Control"] = "no-store"
         return response
+
+    def _weak_secret_hint_html() -> str:
+        """Hinweis für Administratoren, wenn der Sitzungsschlüssel zu kurz ist."""
+        if not app.config.get("HB_WEAK_SECRET"):
+            return ""
+        is_admin = bool(getattr(current_user, "is_bootstrap", False)) or (
+            getattr(current_user, "role", "") == awa.ROLE_ADMINISTRATOR
+        )
+        if not is_admin:
+            return ""
+        return (
+            '<div class="alert alert-warning small" role="alert">'
+            "<strong>Sitzungsschlüssel zu kurz:</strong> "
+            "<code>[webAdmin] secret_key</code> bzw. <code>HESSENBOT_WEB_SECRET</code> hat weniger als "
+            f"{_MIN_SECRET_KEY_LEN} Zeichen. Ein kurzer Schlüssel lässt sich erraten; damit ließen sich "
+            "Anmeldungen fälschen. Bitte einen langen Zufallswert setzen, z. B. mit "
+            "<code>python3 -c &quot;import secrets; print(secrets.token_hex(32))&quot;</code> "
+            "(danach müssen sich alle neu anmelden).</div>"
+        )
 
     def _admin_tabs_html(active: str) -> str:
         # Effective perms (role preset + per-user overrides); hide tabs without access.
@@ -658,9 +700,10 @@ def create_app(
             from modules.log import logger
 
             logger.exception("System: Public dashboard render failed (%s)", view)
-            detail = f"{type(e).__name__}: {e}"
+            # Einzelheiten stehen im Log; die öffentliche Seite nennt keine Interna.
             body = (
-                f'<p class="alert alert-danger">Dashboard: {html_escape(detail)}</p>'
+                '<p class="alert alert-danger">Das Dashboard ist gerade nicht verfügbar. '
+                "Bitte später erneut versuchen.</p>"
             )
         return (
             portal_shell_start(
@@ -1208,6 +1251,7 @@ def create_app(
             can_reset_net=is_admin,
         )
         host_block = f"""
+{_weak_secret_hint_html()}
 <h3 class="h6 section-title mb-2"><i class="bi bi-activity me-2 text-success"></i>Verbindung</h3>
 {render_link_status_html(can_control=can_control, control_api="/api/admin/link-control")}
 <hr class="my-3">
@@ -2551,7 +2595,10 @@ def create_app(
     def service_api_admin():
         from modules import service_api as sapi
 
-        once_token = session.pop("api_token_once", None)
+        # Früher lag der neue Key bis zum nächsten Seitenaufruf im (nur signierten)
+        # Sitzungs-Cookie. Einen Rest davon entfernen, nicht anzeigen.
+        session.pop("api_token_once", None)
+        once_token = None
 
         if request.method == "POST":
             action = (request.form.get("action") or "").strip()
@@ -2562,15 +2609,14 @@ def create_app(
                 sapi.set_enabled(False)
                 flash("Service-API ausgeschaltet.", "success")
             elif action == "generate":
-                plain = sapi.generate_token()
-                session["api_token_once"] = plain
+                # Der Klartext-Key steht nur in dieser einen Antwort (ohne Umleitung).
+                once_token = sapi.generate_token()
                 if not sapi.is_enabled():
                     sapi.set_enabled(True)
                 flash(
                     "Neuer API-Key erzeugt. Kopiere ihn jetzt — er wird nicht erneut angezeigt.",
                     "success",
                 )
-                return redirect(url_for("service_api_admin"))
             elif action == "revoke":
                 sapi.revoke_token()
                 flash("API-Key widerrufen. Die API ist ohne Key nicht nutzbar.", "success")
@@ -2579,7 +2625,8 @@ def create_app(
                 flash(f"Anzeige-Log geleert ({n} Einträge). Datei logs/service_api.log bleibt erhalten.", "success")
             else:
                 flash("Unbekannte Aktion.", "error")
-            return redirect(url_for("service_api_admin"))
+            if once_token is None:
+                return redirect(url_for("service_api_admin"))
 
         st = sapi.status_snapshot()
         logs = sapi.recent_logs(80)
@@ -2726,14 +2773,18 @@ def create_app(
 </table>
 </div>
 """
-        return _render_admin_template(
-            """
+        resp = make_response(
+            _render_admin_template(
+                """
   {{ body|safe }}
 """,
-            title="Service-API",
-            active_tab="api",
-            body=Markup(body),
+                title="Service-API",
+                active_tab="api",
+                body=Markup(body),
+            )
         )
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
 
     @app.route("/live/messages")
     @login_required
@@ -4431,7 +4482,7 @@ def create_app(
             if not hasattr(st, "web_admin_public_url"):
                 st.web_admin_public_url = st.config["webAdmin"].get("publicUrl", "")
         return _render_admin_html(
-            build_settings_form_html(st.config, is_admin=is_admin),
+            _weak_secret_hint_html() + build_settings_form_html(st.config, is_admin=is_admin),
             title="Einstellungen",
             active_tab="settings",
         )
@@ -5394,6 +5445,14 @@ def start_admin_web_background():
         sk = secrets.token_hex(32)
         logger.warning(
             "Web admin: no secret_key / HESSENBOT_WEB_SECRET; using a random session key (restarts log you out)."
+        )
+    elif len(sk) < _MIN_SECRET_KEY_LEN:
+        # Nicht abweisen (das würde Betreiber aussperren), aber deutlich warnen.
+        logger.warning(
+            "Web admin: secret_key / HESSENBOT_WEB_SECRET hat weniger als %d Zeichen. Ein kurzer "
+            "Sitzungsschlüssel lässt sich erraten; bitte einen langen Zufallswert setzen "
+            "(z. B. python3 -c 'import secrets; print(secrets.token_hex(32))').",
+            _MIN_SECRET_KEY_LEN,
         )
 
     alert_p = (
