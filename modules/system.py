@@ -1075,12 +1075,34 @@ def mesh_hops_for_mqtt_sender(
     return hop_count
 
 
+def bot_position_for_output():
+    """Konfigurierte Bot-Position für Funkantworten.
+
+    Mit [location] fuzzConfigLocation = True auf 2 Dezimalstellen gerundet (rund 1 km), damit
+    Ort und Locator in jeder Ping-Antwort den Standort nicht genauer verraten.
+    """
+    lat, lon = float(latitudeValue), float(longitudeValue)
+    if fuzz_config_location:
+        lat, lon = round(lat, 2), round(lon, 2)
+    return lat, lon
+
+
+def sentry_distance_text(distance) -> str:
+    """Entfernung für Sentry-Meldungen; mit fuzzConfigLocation auf 100 m gerundet (keine Trilateration)."""
+    if not fuzz_config_location:
+        return f"{distance}m"
+    try:
+        return f"~{max(100, int(round(float(distance) / 100.0)) * 100)}m"
+    except (TypeError, ValueError):
+        return "?m"
+
+
 def bot_place_name() -> str:
     if location_enabled:
         try:
             from modules.locationdata import get_place_name
 
-            return get_place_name(latitudeValue, longitudeValue)
+            return get_place_name(*bot_position_for_output())
         except Exception:
             pass
     return "Meshhessen"
@@ -1091,7 +1113,7 @@ def bot_maidenhead() -> str:
     try:
         import maidenhead as mh
 
-        grid = mh.to_maiden(float(latitudeValue), float(longitudeValue))
+        grid = mh.to_maiden(*bot_position_for_output())
         return str(grid or "").strip().upper()[:10]
     except Exception:
         return ""
@@ -1750,6 +1772,56 @@ async def get_closest_nodes(nodeInt=1,returnCount=3, channel=publicChannel):
             logger.warning(f"System: No nodes found in closest_nodes on interface {nodeInt}")
             return ERROR_FETCHING_DATA
     
+# --- Automatische Rundsendungen, die fremde Pakete auslösen (Highfly, Sentry) ----------
+# Positions- und NodeInfo-Pakete lassen sich fälschen. Je Node gab es schon Sperrzeiten;
+# mit wechselnden Absendern half das nicht. Deshalb zusätzlich ein Limit über alle Nodes.
+AUTO_ALERT_MAX = 4                 # Meldungen je Art ...
+AUTO_ALERT_WINDOW_SECONDS = 1800   # ... in 30 Minuten
+SENTRY_MIN_KNOWN_SECONDS = 600     # Sentry: Node muss dem Bot so lange bekannt sein
+NODE_NAME_MAX_BYTES = 40
+_auto_alert_times = {}
+_auto_alert_lock = threading.Lock()
+_NAME_CTRL_RE = re.compile('[\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]')
+
+
+def auto_alert_allowed(kind, now=None) -> bool:
+    """True und Zähler erhöht, solange in den letzten 30 min weniger als 4 Meldungen dieser Art liefen."""
+    now = time.time() if now is None else now
+    with _auto_alert_lock:
+        times = [t for t in _auto_alert_times.get(kind, []) if now - t < AUTO_ALERT_WINDOW_SECONDS]
+        allowed = len(times) < AUTO_ALERT_MAX
+        if allowed:
+            times.append(now)
+        _auto_alert_times[kind] = times
+        return allowed
+
+
+def clean_node_name(name, max_bytes=NODE_NAME_MAX_BYTES) -> str:
+    """Node-Name für automatische Rundsendungen: ohne Steuerzeichen, eine Zeile, höchstens 40 Byte."""
+    text = ' '.join(_NAME_CTRL_RE.sub(' ', str(name or '')).split())
+    while _utf8_len(text) > max_bytes:
+        text = text[:-1]
+    return text.rstrip()
+
+
+def node_known_long_enough(node_id, now=None) -> bool:
+    """Sentry: nur Nodes, die die persistente NodeDB seit mindestens 10 Minuten kennt."""
+    now = time.time() if now is None else now
+    try:
+        _ndb._ensure_nodedb_loaded()
+        entry = _ndb.get_node(node_id)
+        if not entry:
+            _ndb.update_node(node_id)  # ab jetzt läuft die Frist
+            return False
+        first_seen = entry.get('firstSeen')
+        if first_seen is None:
+            return True  # Altbestand ohne Zeitstempel
+        return (now - float(first_seen)) >= SENTRY_MIN_KNOWN_SECONDS
+    except Exception as e:
+        logger.debug(f"System: node_known_long_enough({node_id}) failed: {e}")
+        return False
+
+
 def handleFavoriteNode(nodeInt=1, nodeID=0, aor=False):
     # Add or remove a favorite node for the given interface. aor: True to add, False to remove.
     interface = globals()[f'interface{nodeInt}']
@@ -1783,10 +1855,46 @@ def handleSentinelIgnore(nodeInt=1, nodeID=0, aor=False):
         sentryIgnoreList.remove(str(nodeID))
         logger.info(f"System: Removed {nodeID} from sentry ignore list")
 
+# Meshtastic: höchstens DATA_PAYLOAD_LEN = 233 Byte Nutzlast je Paket. Ein Teil darüber
+# löst in sendData "Data payload too big" aus. Ziel je Antwortteil: höchstens 200 Byte.
+MESH_PAYLOAD_MAX_BYTES = 233
+MESH_CHUNK_TARGET_BYTES = 200
+
+
+def _utf8_len(text) -> int:
+    return len(str(text).encode('utf-8', errors='replace'))
+
+
+def chunk_byte_limit() -> int:
+    """Byte-Obergrenze je Antwortteil: 200, kleiner wenn maxBuffer kleiner ist."""
+    limit = MESH_CHUNK_TARGET_BYTES
+    try:
+        if 0 < int(maxBuffer) < limit:
+            limit = int(maxBuffer)
+    except (TypeError, ValueError):
+        pass
+    return max(limit, 16)
+
+
+def _split_prefix_len(text, max_chars, max_bytes) -> int:
+    """Zeichen vom Anfang von text, die in max_chars Zeichen und max_bytes Byte passen (mind. 1)."""
+    count = 0
+    used = 0
+    for ch in text[:max_chars]:
+        size = _utf8_len(ch)
+        if used + size > max_bytes:
+            break
+        used += size
+        count += 1
+    return max(count, 1)
+
+
 def messageChunker(message):
     message_list = []
     try:
-        if len(message) > MESSAGE_CHUNK_SIZE:
+        # Funkgrenze sind Byte, nicht Zeichen: Umlaute zählen 2, Emoji 4 Byte.
+        max_bytes = chunk_byte_limit()
+        if len(message) > MESSAGE_CHUNK_SIZE or _utf8_len(message) > max_bytes:
             # Split the message into parts by new lines
             parts = message.split('\n')
             for part in parts:
@@ -1839,20 +1947,25 @@ def messageChunker(message):
             # Consolidate any adjacent messages that can fit in a single chunk.
             idx = 0
             while idx < len(message_list) - 1:
-                if len(message_list[idx]) + len(message_list[idx+1]) < MESSAGE_CHUNK_SIZE:
+                if (
+                    len(message_list[idx]) + len(message_list[idx+1]) < MESSAGE_CHUNK_SIZE
+                    and _utf8_len(message_list[idx]) + _utf8_len(message_list[idx+1]) + 1 <= max_bytes
+                ):
                     message_list[idx] += '\n' + message_list[idx+1]
                     del message_list[idx+1]
                 else:
                     idx += 1
 
-            # Ensure no chunk exceeds MESSAGE_CHUNK_SIZE
+            # Ensure no chunk exceeds MESSAGE_CHUNK_SIZE (Zeichen) oder die Byte-Grenze;
+            # getrennt wird nur zwischen Zeichen, nie mitten in einer UTF-8-Folge.
             final_message_list = []
             for chunk in message_list:
-                while len(chunk) > MESSAGE_CHUNK_SIZE:
+                while len(chunk) > MESSAGE_CHUNK_SIZE or _utf8_len(chunk) > max_bytes:
+                    limit = _split_prefix_len(chunk, MESSAGE_CHUNK_SIZE, max_bytes)
                     # Find the last space within the chunk size limit
-                    split_index = chunk.rfind(' ', 0, MESSAGE_CHUNK_SIZE)
-                    if split_index == -1:
-                        split_index = MESSAGE_CHUNK_SIZE
+                    split_index = chunk.rfind(' ', 0, limit)
+                    if split_index <= 0:
+                        split_index = limit
                     final_message_list.append(chunk[:split_index])
                     chunk = chunk[split_index:].strip()
                 if chunk:
@@ -2031,6 +2144,113 @@ def _extract_mesh_packet_id(packet):
         return None
 
 
+# --- Sendebudget für Antworten auf Funkeingaben ------------------------------------
+# Gilt nur, solange der Empfangspfad eine Nachricht bearbeitet, die der Bot beantwortet
+# (set_rx_context(..., reply=True)). Rundsendungen aus Scheduler, Watchdog und
+# Warnspeicher laufen in anderen Threads bzw. mit bypassChuncking und bleiben unberührt.
+REPLY_CUT_SUFFIX = "… gekürzt"
+_reply_tx_times = []          # Zeitstempel der Antwortpakete der letzten 60 s
+_reply_budget_lock = threading.Lock()
+_reply_budget_last_log = 0.0
+
+
+def _reply_setting(name, default) -> int:
+    import modules.settings as st
+
+    try:
+        return max(0, int(getattr(st, name, default)))
+    except (TypeError, ValueError):
+        return default
+
+
+def cap_reply_chunks(chunks):
+    """Antwort auf [messagingSettings] maxReplyChunks Teile kürzen (0 = aus); letzter Teil endet mit „… gekürzt“."""
+    cap = _reply_setting("maxReplyChunks", 6)
+    if cap <= 0 or len(chunks) <= cap:
+        return chunks
+    kept = list(chunks[:cap])
+    last = str(kept[-1]).rstrip()
+    max_bytes = chunk_byte_limit()
+    while last and (
+        len(last) + 1 + len(REPLY_CUT_SUFFIX) > MESSAGE_CHUNK_SIZE
+        or _utf8_len(last) + 1 + _utf8_len(REPLY_CUT_SUFFIX) > max_bytes
+    ):
+        last = last[:-1]
+    kept[-1] = (last.rstrip() + " " + REPLY_CUT_SUFFIX).strip()
+    logger.info(f"System: Antwort von {len(chunks)} auf {cap} Teile gekürzt (maxReplyChunks)")
+    return kept
+
+
+def reply_budget_exhausted(now=None) -> bool:
+    """True: in den letzten 60 s gingen schon maxReplyPacketsPerMin Antwortpakete raus (0 = aus)."""
+    limit = _reply_setting("maxReplyPacketsPerMin", 40)
+    if limit <= 0:
+        return False
+    now = time.time() if now is None else now
+    with _reply_budget_lock:
+        _reply_tx_times[:] = [t for t in _reply_tx_times if now - t < 60.0]
+        return len(_reply_tx_times) >= limit
+
+
+def _reply_budget_note(now=None) -> None:
+    with _reply_budget_lock:
+        _reply_tx_times.append(time.time() if now is None else now)
+
+
+def reset_reply_budget() -> None:
+    global _reply_budget_last_log
+    with _reply_budget_lock:
+        _reply_tx_times.clear()
+    _reply_budget_last_log = 0.0
+
+
+def _log_reply_budget_exhausted() -> None:
+    """Höchstens eine Logzeile je Minute, solange das Budget erschöpft ist."""
+    global _reply_budget_last_log
+    now = time.time()
+    if now - _reply_budget_last_log >= 60.0:
+        _reply_budget_last_log = now
+        logger.warning(
+            "System: Antwortbudget erschöpft (maxReplyPacketsPerMin="
+            f"{_reply_setting('maxReplyPacketsPerMin', 40)}) – Befehle bleiben vorerst unbeantwortet"
+        )
+
+
+def _is_budgeted_reply(bypassChuncking=False) -> bool:
+    """True: dieser Sendevorgang ist eine Antwort auf Funkeingaben und zählt gegen Budget und Teilegrenze."""
+    if bypassChuncking:
+        return False
+    ctx = get_rx_context()
+    if not ctx.get("reply") or ctx.get("budget_exempt"):
+        return False
+    return not is_authenticated_admin()
+
+
+def exempt_reply_from_budget() -> None:
+    """Die laufende Nachricht vom Antwortbudget ausnehmen (Notruf-Handler)."""
+    data = getattr(_rx_ctx, "data", None)
+    if data:
+        data["budget_exempt"] = True
+
+
+def is_emergency_command(command_token) -> bool:
+    """True für ein Notruf-Schlüsselwort bei eingeschaltetem [emergencyHandler]."""
+    token = str(command_token or "").strip().lower().lstrip("!").rstrip("?")
+    return bool(token) and token in globals().get("trap_list_emergency", ())
+
+
+def _is_per_message_send_error(exc) -> bool:
+    """True: der Fehler liegt an dieser Nachricht (nichts gesendet), nicht an der Verbindung."""
+    if isinstance(exc, (ValueError, TypeError, UnicodeError)):
+        return True
+    return "payload too big" in str(exc).lower()
+
+
+def _log_one_line(text) -> str:
+    """Nachrichtentext für die Logzeile: Zeilenumbrüche (auch CR) als Leerzeichen."""
+    return re.sub(r'[\r\n]+', ' ', str(text))
+
+
 def send_message(
     message,
     ch,
@@ -2045,6 +2265,12 @@ def send_message(
     interface = globals()[f'interface{nodeInt}']
     # Check if the message is empty
     if message == "" or message is None or len(message) == 0:
+        return False
+
+    # Antworten auf Funkeingaben: globales Paketbudget je Minute (Admins per PKI-DM ausgenommen)
+    budgeted_reply = _is_budgeted_reply(bypassChuncking)
+    if budgeted_reply and reply_budget_exhausted():
+        _log_reply_budget_exhausted()
         return False
 
     try:
@@ -2079,8 +2305,28 @@ def send_message(
                 return interface.sendData(raw_payload, **data_kwargs)
             return interface.sendText(wantAck=want_ack, **kwargs)
 
+        # Ein Teil, der an der Nachricht scheitert (zu groß, ungültige Zeichen), wird
+        # verworfen; die Schnittstelle bleibt verbunden.
+        dropped_chunks = 0
+
+        def _send_chunk_or_drop(chunk_text, send_kwargs):
+            nonlocal dropped_chunks
+            size = _utf8_len(chunk_text)
+            try:
+                if size > MESH_PAYLOAD_MAX_BYTES:
+                    raise ValueError(f"Data payload too big ({size} > {MESH_PAYLOAD_MAX_BYTES} bytes)")
+                return True, _send_with_reply(**send_kwargs)
+            except Exception as send_err:
+                if not _is_per_message_send_error(send_err):
+                    raise
+                dropped_chunks += 1
+                logger.error(
+                    f"System: Nachrichtenteil verworfen ({size} Byte, Device:{nodeInt}): {send_err}"
+                )
+                return False, None
+
         # Force chunking and log if message exceeds maxBuffer
-        if len(message.encode('utf-8')) > maxBuffer:
+        if _utf8_len(message) > maxBuffer or _utf8_len(message) > MESH_PAYLOAD_MAX_BYTES:
             logger.debug(f"System: Message length {len(message.encode('utf-8'))} exceeds maxBuffer{maxBuffer}, forcing chunking.")
             message_list = messageChunker(message)
         elif not bypassChuncking:
@@ -2090,6 +2336,8 @@ def send_message(
             message_list = [message]
 
         if isinstance(message_list, list):
+            if get_rx_context().get("reply") and not bypassChuncking:
+                message_list = cap_reply_chunks(message_list)
             num_chunks = len(message_list)
             for idx, m in enumerate(message_list):
                 chunk_of = f"{idx + 1}/{num_chunks}"
@@ -2104,15 +2352,19 @@ def send_message(
                 if nodeid == 0:
                     logger.info(
                         f"Device:{nodeInt} {format_channel_log(ch, nodeInt)} {ack_tag}"
-                        f"Chunker{chunk_of} SendingChannel: {CustomFormatter.white}{m.replace(chr(10), ' ')}"
+                        f"Chunker{chunk_of} SendingChannel: {CustomFormatter.white}{_log_one_line(m)}"
                     )
                 else:
                     logger.info(
                         f"Device:{nodeInt} {ack_tag}Chunker{chunk_of} Sending DM: {CustomFormatter.white}"
-                        f"{m.replace(chr(10), ' ')}{CustomFormatter.purple} To: {CustomFormatter.white}"
+                        f"{_log_one_line(m)}{CustomFormatter.purple} To: {CustomFormatter.white}"
                         f"{format_dm_peer_for_log(nodeid, nodeInt)}"
                     )
-                sent = _send_with_reply(**send_kwargs)
+                chunk_ok, sent = _send_chunk_or_drop(m, send_kwargs)
+                if not chunk_ok:
+                    continue
+                if budgeted_reply:
+                    _reply_budget_note()
                 try:
                     from modules.link_status import record_outbound
 
@@ -2144,15 +2396,19 @@ def send_message(
             if nodeid == 0:
                 logger.info(
                     f"Device:{nodeInt} {format_channel_log(ch, nodeInt)} {ack_tag}"
-                    f"SendingChannel: {CustomFormatter.white}{message.replace(chr(10), ' ')}"
+                    f"SendingChannel: {CustomFormatter.white}{_log_one_line(message)}"
                 )
             else:
                 logger.info(
                     f"Device:{nodeInt} {ack_tag}Sending DM: {CustomFormatter.white}"
-                    f"{message.replace(chr(10), ' ')}{CustomFormatter.purple} To: {CustomFormatter.white}"
+                    f"{_log_one_line(message)}{CustomFormatter.purple} To: {CustomFormatter.white}"
                     f"{format_dm_peer_for_log(nodeid, nodeInt)}"
                 )
-            sent = _send_with_reply(**send_kwargs)
+            chunk_ok, sent = _send_chunk_or_drop(message, send_kwargs)
+            if not chunk_ok:
+                return False
+            if budgeted_reply:
+                _reply_budget_note()
             try:
                 from modules.link_status import record_outbound
 
@@ -2167,7 +2423,7 @@ def send_message(
                 if pid is not None:
                     packet_ids_out.append(pid)
             time.sleep(responseDelay)
-        return True
+        return dropped_chunks == 0
     except Exception as e:
         logger.error(f"System: Exception during send_message: {e} (message length: {len(message)})")
         mark_interface_for_retry(nodeInt, f"send_message failed: {e}")
@@ -2345,15 +2601,37 @@ def messageTrap(msg, require_bang=None):
                 if t.lower() == m.lower() and message_list.index(m) == 0:
                     return True
     # if no trap words found, run a search for near misses like ping? or cmd?
-    for m in message_list:
+    # Mit explicitCmd gilt das wie oben nur für das erste Wort: sonst ließe ein beliebiges
+    # „<befehl>?“ irgendwo im Text jede Nachricht durch (auch für abgeschaltete Befehle).
+    near_miss_words = message_list[:1] if explicitCmd else message_list
+    for m in near_miss_words:
         for t in range(len(trap_list)):
             if m.endswith("?") and m[:-1].lower() == trap_list[t]:
                 return True
     return False
 
+
+def command_is_enabled(key) -> bool:
+    """True, wenn der Befehl in der aktuellen trap_list steht (Funktion eingeschaltet)."""
+    key = str(key).lower()
+    return any(str(t).lower() == key for t in trap_list)
+
 def stringSafeCheck(s, fromID=0):
     """Disabled: mesh text is not passed to shell; enable_runShellCmd is off by default."""
     return True
+
+API_THROTTLE_MAX_ENTRIES = 1000
+MESSAGE_COUNT_MAX_NODES = 1000
+
+
+def bound_count_table(table, max_entries=MESSAGE_COUNT_MAX_NODES):
+    """Zähler je Node begrenzen: über max_entries bleibt die Hälfte mit den höchsten Zählern."""
+    if len(table) > max_entries:
+        keep = sorted(table.items(), key=lambda item: item[1], reverse=True)[:max_entries // 2]
+        table.clear()
+        table.update(keep)
+    return table
+
 
 def api_throttle(node_id, rxInterface=None, channel=None, apiName=""):
     """
@@ -2365,8 +2643,8 @@ def api_throttle(node_id, rxInterface=None, channel=None, apiName=""):
     current_time = time.time()
     node_id_str = str(node_id)
 
-    if isNodeAdmin(node_id_str):
-        return False  # Do not throttle admin nodes
+    if is_authenticated_admin(node_id_str):
+        return False  # Do not throttle admin nodes (nur angemeldet: DM + PKI)
     
     # Find or create the apiThrottleList entry
     node_entry = next((entry for entry in apiThrottleList if entry['node_id'] == node_id_str), None)
@@ -2398,11 +2676,22 @@ def api_throttle(node_id, rxInterface=None, channel=None, apiName=""):
             'rxInterface': rxInterface,
             'channel': channel
         }
+        if len(apiThrottleList) >= API_THROTTLE_MAX_ENTRIES:
+            # abgelaufene Einträge raus, notfalls die ältesten (Absendernummern sind frei wählbar)
+            apiThrottleList[:] = [e for e in apiThrottleList if (current_time - e['lastSeen']) <= autoBanTimeframe]
+            if len(apiThrottleList) >= API_THROTTLE_MAX_ENTRIES:
+                apiThrottleList.sort(key=lambda e: e['lastSeen'])
+                del apiThrottleList[:len(apiThrottleList) - API_THROTTLE_MAX_ENTRIES + 1]
         apiThrottleList.append(entry)
         node_entry = entry 
 
     logger.debug(f"System: API Throttle check for Node {node_id} on API {apiName} count: {node_entry['api_throttle_count']}")
     return False  # Not throttled
+
+# Auto-Ban-Zähler je Node (str) -> {'first_seen', 'lastSeen', 'auto_ban_count'}
+_autoBanCounters = {}
+AUTOBAN_COUNTERS_MAX = 1000
+
 
 def ban_hammer(node_id, rxInterface=None, channel=None, reason=""):
     """
@@ -2414,6 +2703,8 @@ def ban_hammer(node_id, rxInterface=None, channel=None, reason=""):
     current_time = time.time()
     node_id_str = str(node_id)
 
+    # Bewusst nur die Nummer (ohne PKI-Anmeldung): sonst könnten gefälschte Pakete mit einer
+    # Admin-Nummer den Admin aussperren. Gedrosselt wird eine unangemeldete Admin-Nummer trotzdem.
     if isNodeAdmin(node_id_str):
         return False  # Do not ban admin nodes
 
@@ -2425,14 +2716,9 @@ def ban_hammer(node_id, rxInterface=None, channel=None, reason=""):
     if reason == "":
         return False
 
-    # Find or create the seenNodes entry (patched for missing 'node_id')
-    node_entry = next((entry for entry in seenNodes if entry.get('node_id') == node_id_str), None)
+    # Zähler in eigener Struktur: Einträge ohne 'nodeID' gehören nicht in seenNodes
+    node_entry = _autoBanCounters.get(node_id_str)
     if node_entry:
-        # Update interface and channel if provided
-        if rxInterface is not None:
-            node_entry['rxInterface'] = rxInterface
-        if channel is not None:
-            node_entry['channel'] = channel
         # Check if the timeframe has expired
         if (current_time - node_entry['lastSeen']) > autoBanTimeframe:
             node_entry['auto_ban_count'] = 1
@@ -2442,17 +2728,17 @@ def ban_hammer(node_id, rxInterface=None, channel=None, reason=""):
             node_entry['lastSeen'] = current_time
     else:
         # node not found, create a new entry
-        entry = {
-            'node_id': node_id_str,
+        if len(_autoBanCounters) >= AUTOBAN_COUNTERS_MAX:
+            for stale in [k for k, v in _autoBanCounters.items() if (current_time - v['lastSeen']) > autoBanTimeframe]:
+                del _autoBanCounters[stale]
+            while len(_autoBanCounters) >= AUTOBAN_COUNTERS_MAX:
+                del _autoBanCounters[min(_autoBanCounters, key=lambda k: _autoBanCounters[k]['lastSeen'])]
+        node_entry = {
             'first_seen': current_time,
             'lastSeen': current_time,
             'auto_ban_count': 3,  # start at 3 to trigger ban faster
-            'rxInterface': rxInterface,
-            'channel': channel,
-            'welcome': False
         }
-        seenNodes.append(entry)
-        node_entry = entry
+        _autoBanCounters[node_id_str] = node_entry
 
     # Check if the node has exceeded the ban threshold
     if node_entry['auto_ban_count'] < autoBanThreshold:
@@ -2460,10 +2746,12 @@ def ban_hammer(node_id, rxInterface=None, channel=None, reason=""):
         return False  # No ban applied
 
     # If the node has exceeded the ban threshold within the time window
-    autoBanlist.append(node_id_str)
-    save_autoBanList()
     logger.info(f"System: Node {node_id_str} exceeded auto-ban threshold with {node_entry['auto_ban_count']} messages")
     if autoBanEnabled:
+        # nur mit eingeschalteter Auto-Sperre wird die Node tatsächlich ignoriert
+        if node_id_str not in autoBanlist:
+            autoBanlist.append(node_id_str)
+            save_autoBanList()
         logger.warning(f"System: Auto-banned node {node_id_str} Reason: {reason}")
         if node_id_str not in bbs_ban_list:
             bbs_ban_list.append(node_id_str)
@@ -2484,12 +2772,21 @@ from modules.cmd_throttle import (
 
 
 def is_cmd_rate_limited(node_id) -> bool:
-    return _is_cmd_rate_limited(node_id, is_admin=isNodeAdmin)
+    return _is_cmd_rate_limited(node_id, is_admin=is_authenticated_admin)
 
 
 def check_command_throttle(node_id, command_token=None):
+    # Globales Antwortbudget erschöpft: Befehl still übergehen (kein Handler, keine Antwort).
+    # Notruf-Schlüsselwörter bleiben davon ausgenommen.
+    if (
+        not is_authenticated_admin(node_id)
+        and not is_emergency_command(command_token)
+        and reply_budget_exhausted()
+    ):
+        _log_reply_budget_exhausted()
+        return ""
     return _check_command_throttle(
-        node_id, command_token=command_token, is_admin=isNodeAdmin
+        node_id, command_token=command_token, is_admin=is_authenticated_admin
     )
 
 
@@ -2602,6 +2899,74 @@ def isNodeAdmin(nodeID):
                 return True
     return False
 
+# --- Admin-Anmeldung für Befehle aus dem Mesh -------------------------------------
+# Absendernummern lassen sich fälschen. Der Empfangspfad (mesh_bot.onReceive) hinterlegt
+# deshalb je Nachricht, von wem sie kam, ob sie eine DM an den Bot war und ob die
+# Meshtastic-Bibliothek das Paket als PKI-verschlüsselt meldet. Admin-Aktionen fragen
+# is_authenticated_admin() statt nur die Nummer zu vergleichen.
+ADMIN_AUTH_REFUSED = "Admin-Befehl nur per verschlüsselter DM (PKI)."
+_rx_ctx = threading.local()
+
+
+def packet_is_pki_encrypted(packet) -> bool:
+    """True nur, wenn das empfangene Paket als PKI-verschlüsselt gemeldet wird."""
+    return isinstance(packet, dict) and packet.get('pkiEncrypted') is True
+
+
+def set_rx_context(node_id=0, is_dm=False, pki=False, device_id=1, reply=False) -> None:
+    """Vom Empfangspfad je Textnachricht gesetzt (gilt für den laufenden Thread).
+
+    ``reply``: der Bot beantwortet diese Nachricht (DM oder Kanalbefehl); was er dabei
+    sendet, zählt gegen maxReplyChunks und maxReplyPacketsPerMin.
+    """
+    _rx_ctx.data = {
+        "node_id": node_id,
+        "is_dm": bool(is_dm),
+        "pki": pki is True,
+        "device_id": device_id,
+        "reply": bool(reply),
+    }
+
+
+def clear_rx_context() -> None:
+    _rx_ctx.data = None
+
+
+def get_rx_context() -> dict:
+    return dict(getattr(_rx_ctx, "data", None) or {})
+
+
+def is_authenticated_admin(node_id=None) -> bool:
+    """True nur für eine Admin-Node aus bbs_admin_list, deren laufende Nachricht eine DM an
+    den Bot ist und – mit [bbs] adminRequirePki = True – PKI-verschlüsselt ankam.
+
+    Ohne Empfangskontext (Scheduler, Web, Tests ohne set_rx_context) immer False.
+    """
+    ctx = get_rx_context()
+    if not ctx:
+        return False
+    if node_id is None:
+        node_id = ctx.get("node_id")
+    if not isNodeAdmin(node_id):
+        return False
+    if str(node_id) != str(ctx.get("node_id")):
+        return False
+    if not ctx.get("is_dm"):
+        return False
+    import modules.settings as st
+
+    if getattr(st, "bbs_admin_require_pki", True) and not ctx.get("pki"):
+        return False
+    return True
+
+
+def admin_auth_refusal(node_id) -> str:
+    """Hinweistext, wenn eine Admin-Nummer ohne gültige Anmeldung einen Admin-Befehl schickt, sonst ''."""
+    if isNodeAdmin(node_id) and not is_authenticated_admin(node_id):
+        return ADMIN_AUTH_REFUSED
+    return ""
+
+
 def isNodeBanned(nodeID):
     # check if the nodeID is in the bbs_ban_list
     for banned in bbs_ban_list:
@@ -2614,8 +2979,8 @@ def handle_bbsban(message, message_from_id, isDM):
     msg = ""
     if not isDM:
         return "🤖only available in a Direct Message📵"
-    if not isNodeAdmin(message_from_id):
-        return NO_ALERTS
+    if not is_authenticated_admin(message_from_id):
+        return admin_auth_refusal(message_from_id) or NO_ALERTS
     if "?" in message:
         return "Ban or unban a node from posting to the BBS. Example: bannode add 1234567890 or bannode remove 1234567890"
 
@@ -2660,6 +3025,25 @@ def handle_bbsban(message, message_from_id, isDM):
 
     return msg
 
+def buffer_test_limit() -> int:
+    """Größte Puffertest-Nachricht in Byte: maxBuffer, höchstens die Funkgrenze."""
+    try:
+        limit = int(maxBuffer)
+    except (TypeError, ValueError):
+        limit = MESH_CHUNK_TARGET_BYTES
+    return max(16, min(limit, MESH_PAYLOAD_MAX_BYTES))
+
+
+def buffer_test_message(step, steps) -> str:
+    """Puffertest-Teil ``step`` von ``steps``: wächst gleichmäßig bis zur Grenze, nie leer, nie darüber."""
+    steps = max(1, int(steps))
+    step = min(max(1, int(step)), steps)
+    total = max(12, (buffer_test_limit() * step) // steps)
+    head = f"🔂{total} "
+    fill = max(1, total - _utf8_len(head))
+    return head + ''.join(random.choice('01') for _ in range(fill))
+
+
 def handleMultiPing(nodeID=0, deviceID=1):
     global multiPingList
     if len(multiPingList) > 1:
@@ -2679,27 +3063,14 @@ def handleMultiPing(nodeID=0, deviceID=1):
                     if multiPingList[j]['message_from_id'] == message_id_from:
                         multiPingList[j]['count'] = count
 
-                # handle bufferTest
+                # handle bufferTest: Teil k von start_count, die Zahl ist die Länge in Byte
                 if type == '🎙TEST':
-                    buffer = ''.join(random.choice(['0', '1']) for i in range(maxBuffer))
-                    # divide buffer by start_count and get resolution
-                    resolution = maxBuffer // start_count
-                    slice = resolution * count
-                    if slice > maxBuffer:
-                        slice = maxBuffer
-                    # set the type as a portion of the buffer
-                    type = buffer[slice - resolution:]
-                    # if exceed the maxBuffer, remove the excess
-                    count = len(type + "🔂    ")
-                    if count > maxBuffer:
-                        type = type[:maxBuffer - count]
-                    # final length count of the message for display
-                    count = len(type + "🔂    ")
-                    if count < 99:
-                        count -= 1
+                    ping_text = buffer_test_message(start_count - count + 1, start_count)
+                else:
+                    ping_text = f"🔂{count} {type}"
 
                 # send the DM
-                send_message(f"🔂{count} {type}", channel_number, message_id_from, deviceID, bypassChuncking=True)
+                send_message(ping_text, channel_number, message_id_from, deviceID, bypassChuncking=True)
                 if count < 2:
                     # remove the item from the list
                     for j in range(len(multiPingList)):
@@ -3533,12 +3904,14 @@ def consumeMetadata(packet, rxNode=0, channel=-1):
                 if packet.get('to') not in my_node_ids:
                     message_count = meshLeaderboard.get('nodeMessageCounts', {})
                     message_count[nodeID] = message_count.get(nodeID, 0) + 1
+                    bound_count_table(message_count)
                     meshLeaderboard['nodeMessageCounts'] = message_count
                     if message_count[nodeID] > meshLeaderboard['mostMessages']['value']:
                         meshLeaderboard['mostMessages'] = {'nodeID': nodeID, 'value': message_count[nodeID], 'timestamp': time.time()}
             elif packet_type == 'TELEMETRY_APP':
                 tmessage_count = meshLeaderboard.get('nodeTMessageCounts', {})
                 tmessage_count[nodeID] = tmessage_count.get(nodeID, 0) + 1
+                bound_count_table(tmessage_count)
                 meshLeaderboard['nodeTMessageCounts'] = tmessage_count
                 if tmessage_count[nodeID] > meshLeaderboard['mostTMessages']['value']:
                     meshLeaderboard['mostTMessages'] = {'nodeID': nodeID, 'value': tmessage_count[nodeID], 'timestamp': time.time()}
@@ -3739,6 +4112,10 @@ def consumeMetadata(packet, rxNode=0, channel=-1):
                 # Throttle same-node alerts (30 min); do not return early — still update packetCount.
                 if not _hf_skip and current_time - last_alert_time < 1800:
                     _hf_skip = True
+                # Limit über alle Nodes: gefälschte Absender umgehen die Sperrzeit je Node
+                if not _hf_skip and not auto_alert_allowed("highfly", current_time):
+                    logger.debug(f"System: Highfly alert limit reached, skip NodeID:{nodeID}")
+                    _hf_skip = True
 
                 if not _hf_skip:
                     logger.info(
@@ -3747,7 +4124,7 @@ def consumeMetadata(packet, rxNode=0, channel=-1):
                     )
                     positionMetadata[nodeID]['lastHighFlyAlert'] = current_time
                     prefer_icao = positionMetadata[nodeID].get('lastHighFlyIcao24')
-                    short_n = get_name_from_number(nodeID, 'short', rxNode)
+                    short_n = clean_node_name(get_name_from_number(nodeID, 'short', rxNode))
                     hex_n = decimal_to_hex(nodeID)
 
                     # OpenSky lookup is a blocking HTTP call; run on a background thread.
@@ -3866,7 +4243,7 @@ def consumeMetadata(packet, rxNode=0, channel=-1):
                 if logMetaStats:
                     logger.info(f"System: Detection Sensor Data from Device: {rxNode} Channel: {channel} NodeID:{nodeID} Text:{detction_text}")
                 if detctionSensorAlert:
-                    send_message(f"🚨Detection Sensor from Device: {rxNode} Channel: {channel} NodeID:{get_name_from_number(nodeID,'long',rxNode)} Alert:{detction_text}", secure_channel, 0, secure_interface)
+                    send_message(f"🚨Detection Sensor from Device: {rxNode} Channel: {channel} NodeID:{clean_node_name(get_name_from_number(nodeID,'long',rxNode))} Alert:{detction_text}", secure_channel, 0, secure_interface)
         except Exception as e:
             logger.debug(f"System: DETECTION_SENSOR_APP decode error: Device: {rxNode} Channel: {channel} {e} packet {packet}")
 
@@ -4130,7 +4507,9 @@ def get_mesh_leaderboard(msg, fromID, deviceID):
     global meshLeaderboard
     result = "📊 Bestenliste 📊\n"
 
-    if "reset" in msg.lower() and str(fromID) in bbs_admin_list:
+    if "reset" in msg.lower() and isNodeAdmin(fromID):
+        if not is_authenticated_admin(fromID):
+            return ADMIN_AUTH_REFUSED
         initializeMeshLeaderboard()
         return "✅ Bestenliste wurde zurückgesetzt."
 
@@ -4370,7 +4749,7 @@ async def handleFileWatcher():
 
 async def handleWsjtxWatcher():
     # monitor WSJT-X UDP broadcasts for decode messages
-    from modules.radio import wsjtxMsgQueue, wsjtxMonitor
+    from modules.radio import wsjtxMsgQueue, wsjtxMonitor, digi_broadcast_allowed
     from modules.settings import sigWatchBroadcastCh, sigWatchBroadcastInterface
     
     # Start the WSJT-X monitor task
@@ -4380,6 +4759,10 @@ async def handleWsjtxWatcher():
         if wsjtxMsgQueue:
             msg = wsjtxMsgQueue.pop(0)
             logger.debug(f"System: Detected message from WSJT-X: {msg}")
+            if not digi_broadcast_allowed("wsjtx"):
+                logger.debug("System: WSJT-X broadcast limit reached, message dropped")
+                await asyncio.sleep(0.5)
+                continue
             
             # Broadcast to configured channels
             if type(sigWatchBroadcastCh) is list:
@@ -4398,7 +4781,7 @@ async def handleWsjtxWatcher():
 
 async def handleJs8callWatcher():
     # monitor JS8Call TCP API for messages
-    from modules.radio import js8callMsgQueue, js8callMonitor
+    from modules.radio import js8callMsgQueue, js8callMonitor, digi_broadcast_allowed
     from modules.settings import sigWatchBroadcastCh, sigWatchBroadcastInterface
     
     # Start the JS8Call monitor task
@@ -4408,6 +4791,10 @@ async def handleJs8callWatcher():
         if js8callMsgQueue:
             msg = js8callMsgQueue.pop(0)
             logger.debug(f"System: Detected message from JS8Call: {msg}")
+            if not digi_broadcast_allowed("js8call"):
+                logger.debug("System: JS8Call broadcast limit reached, message dropped")
+                await asyncio.sleep(0.5)
+                continue
             
             # Broadcast to configured channels
             if type(sigWatchBroadcastCh) is list:
@@ -4509,19 +4896,30 @@ async def handleSentinel(deviceID):
 
         if str(node_id) in sentryIgnoreList:
             continue
+        # Neue Nodes lösen erst aus, wenn der Bot sie seit 10 Minuten kennt
+        if not node_known_long_enough(node_id):
+            continue
+        # frei wählbare Namen: ohne Steuerzeichen, höchstens 40 Byte
+        _long_n = clean_node_name(get_name_from_number(node_id, 'long', deviceID))
+        _short_n = clean_node_name(get_name_from_number(node_id, 'short', deviceID))
         # Message conditions
         if distance >= sentry_radius and str(node_id) and str(node_id) in sentryWatchList:
             # Outside zone
-            detectedNearby = f"{get_name_from_number(node_id, 'long', deviceID)}, {get_name_from_number(node_id, 'short', deviceID)}, {node_id}, {decimal_to_hex(node_id)} at {distance}m (OUTSIDE ZONE)"
+            detectedNearby = f"{_long_n}, {_short_n}, {node_id}, {decimal_to_hex(node_id)} at {sentry_distance_text(distance)} (OUTSIDE ZONE)"
         elif distance <= sentry_radius and str(node_id) not in sentryWatchList:
             # Inside the zone
-            detectedNearby = f"{get_name_from_number(node_id, 'long', deviceID)}, {get_name_from_number(node_id, 'short', deviceID)}, {node_id}, {decimal_to_hex(node_id)} at {distance}m (INSIDE ZONE)"
+            detectedNearby = f"{_long_n}, {_short_n}, {node_id}, {decimal_to_hex(node_id)} at {sentry_distance_text(distance)} (INSIDE ZONE)"
 
     #logger.debug(f"handleSentinel: loop={handleSentinel_loop}/{sentry_holdoff}, detectedNearby={detectedNearby} closest_nodes={closest_nodes}")
     if detectedNearby:
         handleSentinel_loop += 1
         #logger.debug(f"handleSentinel: detectedNearby={detectedNearby}, loop={handleSentinel_loop}/{sentry_holdoff}")
         if handleSentinel_loop >= sentry_holdoff:
+            # Limit über alle Nodes (höchstens 4 Sentry-Meldungen je 30 min)
+            if not auto_alert_allowed("sentry"):
+                logger.debug(f"System: Sentry alert limit reached, skip: {detectedNearby}")
+                handleSentinel_loop = 0
+                return
             # Get resolution if available
             if positionMetadata and node_id in positionMetadata:
                 metadata = positionMetadata[node_id]

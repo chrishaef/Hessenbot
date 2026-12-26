@@ -2,6 +2,7 @@
 # Small Flask admin UI: edit alert/news files, browse logs, live messages.log view.
 # Started in a background thread when [webAdmin] enabled in config.ini.
 
+import datetime
 import glob
 import json
 import os
@@ -25,6 +26,7 @@ from flask import (
     flash,
     get_flashed_messages,
     jsonify,
+    make_response,
     redirect,
     render_template_string,
     request,
@@ -95,6 +97,58 @@ def _read_messages_log_tail(log_path: str, max_lines: int = 500) -> str:
     return "\n".join(gefiltert)
 
 
+# Kürzere Sitzungsschlüssel gelten als schwach (Warnung beim Start und im ACP).
+_MIN_SECRET_KEY_LEN = 32
+
+_TEMPLATE_LITERALS: Optional[frozenset] = None
+
+
+def _template_literals() -> frozenset:
+    """Alle String-Literale aus create_app (samt verschachtelter Funktionen).
+
+    Eine Vorlage, die als Literal im Quelltext steht, ist darunter; ein zur
+    Laufzeit zusammengesetzter Text (f-String, Verkettung mit Daten) nicht.
+    """
+    global _TEMPLATE_LITERALS
+    if _TEMPLATE_LITERALS is None:
+        found = set()
+        stack = [create_app.__code__]
+        while stack:
+            code = stack.pop()
+            for const in code.co_consts:
+                if isinstance(const, str):
+                    found.add(const)
+                elif hasattr(const, "co_consts"):
+                    stack.append(const)
+        _TEMPLATE_LITERALS = frozenset(found)
+    return _TEMPLATE_LITERALS
+
+
+def _editor_path_allowed(pfad: str) -> bool:
+    """Die Text-Editoren (Alert, News) lesen und schreiben nur unter data/.
+
+    Ausnahme für Altbestand: ``alert.txt`` direkt im Bot-Verzeichnis (kein Link).
+    Ein per Einstellung umgebogener Pfad darf nicht dazu führen, dass das ACP
+    beliebige Dateien des Bot-Benutzers anzeigt oder überschreibt.
+    """
+    from modules.admin_config import path_is_inside
+
+    if not pfad:
+        return False
+    data_dir = path_in_repo("data")
+    if path_is_inside(pfad, data_dir) and os.path.realpath(pfad) != os.path.realpath(data_dir):
+        return True
+    legacy = path_in_repo("alert.txt")
+    same = os.path.normcase(os.path.abspath(pfad)) == os.path.normcase(os.path.abspath(legacy))
+    return same and not os.path.islink(pfad)
+
+
+_EDITOR_PATH_HINT = (
+    "Diese Datei liegt außerhalb von data/ im Bot-Verzeichnis und wird im ACP weder "
+    "angezeigt noch gespeichert. Pfad in config.ini auf data/… setzen."
+)
+
+
 def _safe_log_file(log_dir: str, filename: str) -> Optional[str]:
     base = os.path.realpath(log_dir)
     cand = os.path.realpath(os.path.join(log_dir, os.path.basename(filename)))
@@ -115,6 +169,7 @@ def create_app(
     trust_cloudflare_headers: bool = True,
     security_headers: bool = True,
     auth_fail_log: bool = True,
+    session_hours: float = 12,
 ):
     app = Flask(
         __name__,
@@ -130,6 +185,19 @@ def create_app(
     # Secure is applied per-request when the request is HTTPS (incl. behind cloudflared).
     app.config["SESSION_COOKIE_SECURE"] = False
     app.config["REMEMBER_COOKIE_SECURE"] = False
+    # Sitzungen laufen nach so vielen Stunden ohne Aktivität ab ([webAdmin] sessionHours).
+    try:
+        session_hours = float(session_hours)
+    except (TypeError, ValueError):
+        session_hours = 12.0
+    if not 0 < session_hours <= 24 * 31:
+        session_hours = 12.0
+    app.config["PERMANENT_SESSION_LIFETIME"] = datetime.timedelta(hours=session_hours)
+    # Anfragen größer als 1 MiB lehnt Flask mit 413 ab (Formulare, JSON). Der Ingest
+    # der Warn-Gateways hat sein eigenes Limit, siehe _ingest_keeps_own_body_limit.
+    app.config["MAX_CONTENT_LENGTH"] = 1024 * 1024
+    # Ein kurzer Sitzungsschlüssel lässt sich offline erraten (Hinweis im ACP).
+    app.config["HB_WEAK_SECRET"] = len(str(secret_key or "")) < _MIN_SECRET_KEY_LEN
     app.config["HB_TRUST_CLOUDFLARE_HEADERS"] = bool(trust_cloudflare_headers)
     app.config["HB_SECURITY_HEADERS"] = bool(security_headers)
     app.config["HB_AUTH_FAIL_LOG"] = bool(auth_fail_log)
@@ -152,13 +220,28 @@ def create_app(
     login_manager.init_app(app)
     login_manager.login_view = "admin_login"
 
+    def _session_stamp(user) -> str:
+        return awa.session_stamp(
+            user,
+            store=user_store,
+            bootstrap_password=admin_password,
+            secret_key=app.secret_key,
+        )
+
     @login_manager.user_loader
     def load_user(user_id):
-        return awa.resolve_user_loader(
+        user = awa.resolve_user_loader(
             user_id,
             bootstrap_username=admin_username,
             store=user_store,
         )
+        if user is None:
+            return None
+        # Sitzung gilt nur, solange ihr Stempel zum Benutzer passt: Logout und
+        # Passwortwechsel (auch des Bootstrap-Admins) beenden alte Sitzungen.
+        if not awa.session_stamp_ok(session.get(awa.SESSION_STAMP_KEY), _session_stamp(user)):
+            return None
+        return user
 
     def _trust_cf() -> bool:
         return bool(app.config.get("HB_TRUST_CLOUDFLARE_HEADERS", True))
@@ -180,6 +263,14 @@ def create_app(
     def _enforce_mutating_csrf():
         return awa.enforce_mutating_csrf(session, request)
 
+    @app.before_request
+    def _ingest_keeps_own_body_limit():
+        # [warnIngest] maxRequestBytes darf über dem Limit der App liegen; die
+        # Ingest-Routen begrenzen und verwerfen den Body selbst. (None hieße hier
+        # "Limit der App", deshalb ein Wert, der nie greift.)
+        if request.endpoint in ("warn_ingest", "warn_receiver_status"):
+            request.max_content_length = 1 << 62
+
     @app.after_request
     def _apply_security_headers(response):
         for key, value in websec.security_headers_for_request(
@@ -188,7 +279,32 @@ def create_app(
             trust_cloudflare=_trust_cf(),
         ).items():
             response.headers.setdefault(key, value)
+        # ACP-Seiten und -APIs nicht im Browser- oder Proxy-Cache ablegen (auch der
+        # einmalig angezeigte Service- oder Gateway-Token). Öffentliche Seiten und
+        # statische Dateien bleiben cachebar.
+        endpoint = request.endpoint
+        if endpoint and endpoint not in awa.PUBLIC_ENDPOINTS and current_user.is_authenticated:
+            response.headers["Cache-Control"] = "no-store"
         return response
+
+    def _weak_secret_hint_html() -> str:
+        """Hinweis für Administratoren, wenn der Sitzungsschlüssel zu kurz ist."""
+        if not app.config.get("HB_WEAK_SECRET"):
+            return ""
+        is_admin = bool(getattr(current_user, "is_bootstrap", False)) or (
+            getattr(current_user, "role", "") == awa.ROLE_ADMINISTRATOR
+        )
+        if not is_admin:
+            return ""
+        return (
+            '<div class="alert alert-warning small" role="alert">'
+            "<strong>Sitzungsschlüssel zu kurz:</strong> "
+            "<code>[webAdmin] secret_key</code> bzw. <code>HESSENBOT_WEB_SECRET</code> hat weniger als "
+            f"{_MIN_SECRET_KEY_LEN} Zeichen. Ein kurzer Schlüssel lässt sich erraten; damit ließen sich "
+            "Anmeldungen fälschen. Bitte einen langen Zufallswert setzen, z. B. mit "
+            "<code>python3 -c &quot;import secrets; print(secrets.token_hex(32))&quot;</code> "
+            "(danach müssen sich alle neu anmelden).</div>"
+        )
 
     def _admin_tabs_html(active: str) -> str:
         # Effective perms (role preset + per-user overrides); hide tabs without access.
@@ -204,8 +320,14 @@ def create_app(
                 f'<a href="{url_for(endpoint)}" class="{cls}">{html_escape(label)}</a>'
             )
         parts.append('<span class="admin-tab-spacer"></span>')
+        # Logout ist ein POST mit CSRF-Token (ein Link ließe sich von fremden Seiten auslösen).
         parts.append(
-            f'<a href="{url_for("logout")}" class="admin-tab admin-tab--logout">Logout</a>'
+            f'<form method="post" action="{url_for("logout")}" class="d-flex m-0">'
+            f'<input type="hidden" name="csrf_token" '
+            f'value="{html_escape(awa.ensure_csrf_token(session), quote=True)}">'
+            '<button type="submit" class="admin-tab admin-tab--logout" '
+            'style="border-top:0;border-left:0;border-right:0;background:transparent">'
+            "Logout</button></form>"
         )
         parts.append("</nav>")
         return "".join(parts)
@@ -237,7 +359,32 @@ def create_app(
             + portal_shell_end()
         )
 
+    def _render_admin_html(html: str, *, title: str, active_tab: str):
+        """Fertiges HTML in die ACP-Seite setzen, ohne Jinja-Durchlauf.
+
+        Der Normalfall für Seiten, deren HTML mit f-Strings gebaut wird: Daten
+        (Node-Namen, Nachrichten, Logzeilen, Config-Werte) werden dort mit
+        html_escape eingesetzt und dürfen nie Vorlagen-Quelltext werden, denn
+        html_escape lässt ``{{ }}``, ``{% %}`` und ``{# #}`` stehen.
+        """
+        return _render_admin_page(
+            _flash_markup() + str(html), title=title, active_tab=active_tab
+        )
+
     def _render_admin_template(template: str, *, title: str, active_tab: str, **ctx):
+        """Jinja-Vorlage rendern. NUR für Vorlagen, die als Literal im Quelltext stehen.
+
+        Daten kommen ausschließlich über ``ctx`` hinein (automatisch escaped,
+        fertiges HTML als ``Markup``). Ein zusammengesetzter Vorlagentext
+        (f-String, ``+ html``) wird abgelehnt: Darin stünden Daten als
+        Vorlagen-Quelltext (Template-Injection bis zur Codeausführung).
+        Für fertiges HTML gibt es ``_render_admin_html``.
+        """
+        if template not in _template_literals():
+            raise RuntimeError(
+                "_render_admin_template nimmt nur konstante Vorlagen an; "
+                "fertiges HTML gehört in _render_admin_html"
+            )
         body = render_template_string(template, **ctx)
         return _render_admin_page(_flash_markup() + str(body), title=title, active_tab=active_tab)
 
@@ -278,8 +425,10 @@ def create_app(
     def faq_help():
         return _render_faq_page()
 
-    @limiter.limit("20 per minute")
+    # Reihenfolge zählt: app.route muss außen stehen, sonst registriert Flask die
+    # Funktion ohne das Limit.
     @app.route("/faq/pki-check", methods=["POST"])
+    @limiter.limit("20 per minute")
     def faq_pki_check():
         from modules.web_faq_pki_check import scan_pki_log_for_node
 
@@ -385,6 +534,8 @@ def create_app(
                 admin_href=url_for(
                     "choose" if current_user.is_authenticated else "admin_login"
                 ),
+                # csrf.js trägt das Token in die Formulare des Editors ein.
+                csrf_token=awa.ensure_csrf_token(session),
             )
             + '<div class="portal-wrapper portal-wrapper--stats"><main class="portal-main">'
             + '<div class="home-content container-fluid py-4">'
@@ -405,6 +556,10 @@ def create_app(
         location_on = bool(getattr(st, "location_enabled", True))
 
         if request.method == "POST":
+            # Öffentliche Seite: CSRF auch ohne ACP-Login prüfen (Token liegt in der Session).
+            if not awa.csrf_ok_request(session, request):
+                flash(awa.CSRF_FAIL_MESSAGE, "error")
+                return redirect(url_for("blitzwatch_public"))
             action = (request.form.get("action") or "").strip()
             if action == "logout":
                 _bw_portal_clear()
@@ -426,13 +581,14 @@ def create_app(
             form["node_id"] = str(nid)
             ok, msg, _redir = ops.apply_blitzwatch_admin_form(form)
             flash(msg, "success" if ok else "error")
-            _bw_portal_set(nid)
+            # Die Sitzung endet eine Stunde nach dem Einlösen, nicht nach der letzten Eingabe.
             return redirect(url_for("blitzwatch_public"))
 
         body = ops.build_blitzwatch_public_html(
             node_id=_bw_portal_nid(),
             global_on=global_on,
             location_on=location_on,
+            csrf_token=awa.ensure_csrf_token(session),
         )
         return _render_public_blitzwatch(body)
 
@@ -508,7 +664,7 @@ def create_app(
             if not nid:
                 flash("Bitte zuerst den Code aus der Bot-DM eingeben.", "error")
                 return redirect(url_for("antenna_public"))
-            _ant_portal_set(nid)
+            # Kein Verlängern: die Sitzung endet eine Stunde nach dem Einlösen.
             if action == "delete":
                 if ant.delete_entry(nid):
                     ant.kick_sync()
@@ -541,21 +697,23 @@ def create_app(
         return _render_public_antenna(body)
 
     def _public_dashboard_response(view: str, *, title: str, active_nav: str):
-        from modules.web_dashboard import LIVE_VIEWS, collect_dashboard, render_dashboard_page
+        from modules.web_dashboard import LIVE_VIEWS, render_public_dashboard
 
         if view not in LIVE_VIEWS:
             view = "stats"
         try:
-            data = collect_dashboard(log_dir, view=view)
-            body = render_dashboard_page(data, view=view)
-        except Exception as e:
-            # Prefer Type: msg so KeyError(0) is not shown as bare "Dashboard: 0".
+            # Kurzer Cache; Zeilen zu DMs an den Bot nur für angemeldete Betrachter.
+            body = render_public_dashboard(
+                log_dir, view, viewer_authenticated=bool(current_user.is_authenticated)
+            )
+        except Exception:
+            # Ursache nur ins Log: die Seite ist ohne Anmeldung erreichbar.
             from modules.log import logger
 
             logger.exception("System: Public dashboard render failed (%s)", view)
-            detail = f"{type(e).__name__}: {e}"
             body = (
-                f'<p class="alert alert-danger">Dashboard: {html_escape(detail)}</p>'
+                '<p class="alert alert-danger">Das Dashboard ist gerade nicht verfügbar. '
+                "Bitte später erneut versuchen.</p>"
             )
         return (
             portal_shell_start(
@@ -575,18 +733,21 @@ def create_app(
         )
 
     @app.route("/")
+    @limiter.limit("60 per minute")
     def index_dashboard():
         return _public_dashboard_response(
             "stats", title="Statistik – Hessenbot", active_nav="stats"
         )
 
     @app.route("/bbs")
+    @limiter.limit("60 per minute")
     def public_bbs():
         return _public_dashboard_response(
             "bbs", title="BBS – Hessenbot", active_nav="bbs"
         )
 
     @app.route("/nodedb")
+    @limiter.limit("60 per minute")
     def public_nodedb():
         return _public_dashboard_response(
             "nodedb", title="NodeDB – Hessenbot", active_nav="nodedb"
@@ -646,6 +807,8 @@ def create_app(
         include_mqtt = request.args.get("include_mqtt", "0") in ("1", "true", "True")
         center_arg = (request.args.get("center") or "").strip().lower()
         center_mode = center_arg if center_arg in ("bot", "region") else None
+        # Ohne Anmeldung gerundete Koordinaten; angemeldete Betrachter sehen sie genau.
+        precise = bool(current_user.is_authenticated)
         try:
             payload = collect_lagebild_payload(
                 window_s=window_s,
@@ -654,15 +817,16 @@ def create_app(
                 include_mqtt=include_mqtt,
                 detail=detail,
                 center_mode=center_mode,
+                precise=precise,
             )
         except Exception:
             from modules.lagebild_radar_geo import parse_window_seconds
             from modules.log import logger
             from modules.lagebild_tiles import map_payload_fields
-            from modules.web_lagebild import resolve_bot_center
+            from modules.web_lagebild import public_view_center
 
             logger.exception("System: lagebild API failed")
-            center = resolve_bot_center()
+            center = public_view_center(center_mode, precise=precise)
             window_s = parse_window_seconds(window_min=window_min, window_s=window_s)
             payload = {
                 "error": "lagebild_unavailable",
@@ -834,7 +998,10 @@ def create_app(
                 messages_channel = None
         try:
             payload = collect_live_payload(
-                log_dir, view, messages_channel=messages_channel
+                log_dir,
+                view,
+                messages_channel=messages_channel,
+                viewer_authenticated=bool(current_user.is_authenticated),
             )
         except Exception:
             from modules.log import logger
@@ -852,8 +1019,10 @@ def create_app(
     def login_legacy_redirect():
         return redirect(url_for("admin_login"), code=301)
 
-    @limiter.limit("5 per minute")
+    # Reihenfolge zählt: @app.route außen, sonst registriert Flask die Funktion
+    # ohne Limit. Gezählt werden nur Anmeldeversuche (POST), nicht Seitenaufrufe.
     @app.route("/admin", methods=["GET", "POST"])
+    @limiter.limit("5 per minute", methods=["POST"])
     def admin_login():
         if request.method == "GET" and current_user.is_authenticated:
             return redirect(url_for("choose"))
@@ -875,6 +1044,9 @@ def create_app(
                 )
             if user is not None:
                 login_user(user)
+                session[awa.SESSION_STAMP_KEY] = _session_stamp(user)
+                # Ablauf nach PERMANENT_SESSION_LIFETIME ohne Aktivität
+                session.permanent = True
                 return redirect(url_for("choose"))
             websec.log_login_failure(
                 log_dir=str(app.config.get("HB_LOG_DIR") or log_dir),
@@ -942,7 +1114,15 @@ def create_app(
         from modules import host_power
 
         dash = collect_dashboard(log_dir)
-        alerts_html = render_admin_log_alerts_html(dash["log"])
+        # Logzeilen (mit Nachrichtentexten) nur für Benutzer mit dem Recht „Logs“.
+        alerts_block = ""
+        if getattr(current_user, "can_access", lambda _t: False)("logs"):
+            alerts_block = (
+                '<hr class="my-3">\n'
+                '<h3 class="h6 section-title mb-2"><i class="bi bi-exclamation-triangle me-2 '
+                'text-warning"></i>Log-Warnungen &amp; Fehler</h3>\n'
+                + render_admin_log_alerts_html(dash["log"])
+            )
         can_control = bool(
             getattr(current_user, "can_write", lambda _t: False)("link_control")
         )
@@ -1090,6 +1270,7 @@ def create_app(
             can_reset_net=is_admin,
         )
         host_block = f"""
+{_weak_secret_hint_html()}
 <h3 class="h6 section-title mb-2"><i class="bi bi-activity me-2 text-success"></i>Verbindung</h3>
 {render_link_status_html(can_control=can_control, control_api="/api/admin/link-control")}
 <hr class="my-3">
@@ -1097,15 +1278,13 @@ def create_app(
 <h3 class="h6 section-title mb-2"><i class="bi bi-pc-display me-2 text-success"></i>Host</h3>
 {host_metrics}
 {system_block}
-<hr class="my-3">
-<h3 class="h6 section-title mb-2"><i class="bi bi-exclamation-triangle me-2 text-warning"></i>Log-Warnungen &amp; Fehler</h3>
-{alerts_html}
+{alerts_block}
 """
-        return _render_admin_template(
+        return _render_admin_html(
             host_block
-            + """
+            + f"""
 <p class="text-center mt-3 mb-0">
-  <a href="{{ url_for('index_dashboard') }}" class="btn btn-sm btn-link text-muted">
+  <a href="{url_for('index_dashboard')}" class="btn btn-sm btn-link text-muted">
     <i class="bi bi-bar-chart me-1"></i>Öffentliche Statistik
   </a>
 </p>
@@ -1124,6 +1303,18 @@ def create_app(
         pfad = dateien.get(dateiname)
         if not pfad:
             return "Ungültiger Dateiname.", 404
+
+        allowed = _editor_path_allowed(pfad)
+        if not allowed:
+            if request.method == "POST":
+                flash(_EDITOR_PATH_HINT, "error")
+                return redirect(request.url)
+            return _render_admin_html(
+                f'<p class="text-muted small mb-3">Datei: <code>{html_escape(pfad)}</code></p>'
+                f'<p class="alert alert-danger">{html_escape(_EDITOR_PATH_HINT)}</p>',
+                title=page_title,
+                active_tab=active_tab,
+            )
 
         parent = os.path.dirname(pfad)
         if parent and not os.path.isdir(parent):
@@ -1157,18 +1348,17 @@ def create_app(
             f'<p class="text-muted small mb-3">Datei: <code>{html_escape(pfad)}</code></p>'
         )
 
-        return _render_admin_template(
+        return _render_admin_html(
             f"""
 {path_line}
 {hint_html}
 <form method="post">
-  <textarea name="text" rows="9" class="form-control font-monospace mb-3 admin-text-editor">{{{{ inhalt }}}}</textarea>
+  <textarea name="text" rows="9" class="form-control font-monospace mb-3 admin-text-editor">{html_escape(inhalt)}</textarea>
   <button type="submit" class="btn btn-success">Speichern</button>
 </form>
 """,
             title=page_title,
             active_tab=active_tab,
-            inhalt=inhalt,
         )
 
     @app.route("/alert-text", methods=["GET", "POST"])
@@ -1260,7 +1450,7 @@ def create_app(
             <span class="form-check-label">Lesebestätigung</span>
           </label>
           <label class="form-check form-check-inline mb-0">
-            <input type="checkbox" class="form-check-input" id="group-dm-public" value="1" checked>
+            <input type="checkbox" class="form-check-input" id="group-dm-public" value="1">
             <span class="form-check-label">Öffentlich</span>
           </label>
         </div>
@@ -1472,8 +1662,13 @@ def create_app(
         if not pfad:
             return "Ungültiger Dateiname.", 404
 
+        allowed = _editor_path_allowed(pfad)
+        if not allowed and request.method == "POST":
+            flash(_EDITOR_PATH_HINT, "error")
+            return redirect(url_for("edit_news"))
+
         parent = os.path.dirname(pfad)
-        if parent and not os.path.isdir(parent):
+        if allowed and parent and not os.path.isdir(parent):
             os.makedirs(parent, exist_ok=True)
 
         if request.method == "POST":
@@ -1484,11 +1679,14 @@ def create_app(
             except ValueError:
                 flash("Interface/Kanal ungültig.", "error")
                 return redirect(url_for("edit_news"))
-            if enabled:
+            # Format immer prüfen (auch ausgeschaltet): die Werte landen in config.ini
+            # und im Formular.
+            err = ops.validate_broadcast_schedule_format(mode, interval, sched_time)
+            if not err and enabled:
                 err = ops.validate_broadcast_schedule(mode, interval, sched_time)
-                if err:
-                    flash(err, "error")
-                    return redirect(url_for("edit_news"))
+            if err:
+                flash(err, "error")
+                return redirect(url_for("edit_news"))
             try:
                 with open(pfad, "w", encoding="utf-8") as f:
                     f.write(request.form.get("text", ""))
@@ -1513,11 +1711,17 @@ def create_app(
                 )
             return redirect(url_for("edit_news"))
 
-        if os.path.isfile(pfad):
+        if allowed and os.path.isfile(pfad):
             with open(pfad, encoding="utf-8") as f:
                 inhalt = f.read()
         else:
             inhalt = ""
+        path_hint = (
+            ""
+            if allowed
+            else f'<p class="alert alert-danger">{html_escape(_EDITOR_PATH_HINT)} '
+            f"(<code>{html_escape(pfad)}</code>)</p>"
+        )
 
         bc_form = ops.broadcast_schedule_form_html(
             enabled=st.news_broadcast_enabled,
@@ -1529,11 +1733,12 @@ def create_app(
             config_section="newsBroadcast",
             show_intro=False,
         )
-        return _render_admin_template(
-            """
+        return _render_admin_html(
+            f"""
+{path_hint}
 <form method="post">
   <h2 class="h5 mb-3">News-Text</h2>
-  <textarea name="text" rows="9" class="form-control font-monospace mb-3 admin-text-editor">{{ inhalt }}</textarea>
+  <textarea name="text" rows="9" class="form-control font-monospace mb-3 admin-text-editor">{html_escape(inhalt)}</textarea>
 """
             + bc_form
             + """
@@ -1543,7 +1748,6 @@ def create_app(
 """,
             title="News",
             active_tab="news",
-            inhalt=inhalt,
         )
 
     @app.route("/edit/<dateiname>", methods=["GET", "POST"])
@@ -1571,11 +1775,11 @@ def create_app(
 
         items = "".join(
             f'<a href="{url_for("view_log", filename=f)}" '
-            f'class="btn btn-dark mb-2 w-100">📄 {f}</a>'
+            f'class="btn btn-dark mb-2 w-100">📄 {html_escape(f)}</a>'
             for f in sorted(dateien_liste)
         )
 
-        return _render_admin_template(
+        return _render_admin_html(
             f"""
 <div class="text-center">
   <p class="text-muted small mb-3">Ordner: <code>{html_escape(log_dir)}</code></p>
@@ -1599,7 +1803,7 @@ def create_app(
         except OSError:
             inhalt = "[Fehler beim Öffnen der Datei]"
 
-        return _render_admin_template(
+        return _render_admin_html(
             f"""
 <div class="admin-log-view">
   <p class="text-muted small mb-2">Datei: <code>{html_escape(filename)}</code></p>
@@ -1776,6 +1980,9 @@ def create_app(
         }
         import json
 
+        # ``<`` maskieren, damit ein Kanalname den JSON-Scriptblock nicht verlassen kann.
+        cfg_json_text = json.dumps(cfg_json).replace("<", "\\u003c")
+
         if kind == "dm":
             inner = f"""
 <div class="mesh-chat-shell mesh-chat-shell--dm">
@@ -1807,7 +2014,7 @@ def create_app(
     </div>
   </div>
 </div>
-<script type="application/json" id="mesh-chat-config">{json.dumps(cfg_json)}</script>
+<script type="application/json" id="mesh-chat-config">{cfg_json_text}</script>
 <script>window.__MESH_CHAT__ = JSON.parse(document.getElementById('mesh-chat-config').textContent);</script>
 <script src="/static/portal/mesh-chat.js?v=25"></script>
 """
@@ -1823,11 +2030,11 @@ def create_app(
   </form>
   {feed_block}
 </div>
-<script type="application/json" id="mesh-chat-config">{json.dumps(cfg_json)}</script>
+<script type="application/json" id="mesh-chat-config">{cfg_json_text}</script>
 <script>window.__MESH_CHAT__ = JSON.parse(document.getElementById('mesh-chat-config').textContent);</script>
 <script src="/static/portal/mesh-chat.js?v=25"></script>
 """
-        return _render_admin_template(
+        return _render_admin_html(
             inner,
             title=title,
             active_tab=active_tab,
@@ -2279,12 +2486,37 @@ def create_app(
         # Mesh-Stack erst nach kompletter Validierung laden (schwerer Import)
         from modules import admin_mesh_chat as chat
 
+        default_interface = chat.default_mesh_interface()
+        default_channel = chat.default_mesh_channel()
         if interface is None:
-            interface = chat.default_mesh_interface()
+            interface = default_interface
         if channel is None:
-            channel = chat.default_mesh_channel()
+            channel = default_channel
+        # Vom Aufrufer gewählte Werte nur annehmen, wenn Interface und Kanal am
+        # Funkgerät eingerichtet sind (kein beliebiger Kanal über den DM-Token).
+        if (interface, channel) != (default_interface, default_channel):
+            route_err = chat.dm_route_error(interface, channel)
+            if route_err:
+                sapi_mod.log_request(
+                    endpoint="/api/v1/dm", method="POST", status=400,
+                    client_ip=client_ip, error="invalid_channel_or_interface",
+                )
+                return (
+                    jsonify({
+                        "ok": False,
+                        "error": "invalid_channel_or_interface",
+                        "message": route_err,
+                    }),
+                    400,
+                )
 
         dest_node, resolve_err = chat.resolve_dest_node(dest_raw, interface)
+        # Der Token ist nur für DMs gedacht: 0 und die Rundrufadresse würden auf
+        # dem Kanal an alle gehen (resolve_dest_node lehnt sie selbst schon ab).
+        if not resolve_err and (
+            not isinstance(dest_node, int) or dest_node <= 0 or dest_node >= 0xFFFFFFFF
+        ):
+            resolve_err = "Rundruf-Adresse ist als Empfänger nicht erlaubt."
         if resolve_err or not dest_node:
             sapi_mod.log_request(
                 endpoint="/api/v1/dm", method="POST", status=400,
@@ -2299,13 +2531,27 @@ def create_app(
                 400,
             )
 
+        dest_id = f"!{dest_node:08x}"
+        if not sapi_mod.take_send_slot():
+            retry_after = sapi_mod.send_budget_retry_after()
+            sapi_mod.log_request(
+                endpoint="/api/v1/dm", method="POST", status=429,
+                client_ip=client_ip, error="send_budget_exceeded", dest_node_id=dest_id,
+            )
+            resp = jsonify({
+                "ok": False,
+                "error": "send_budget_exceeded",
+                "message": "Sendebudget des API-Keys für diese Minute verbraucht.",
+            })
+            resp.headers["Retry-After"] = str(retry_after)
+            return resp, 429
+
         ok, msg = chat.send_mesh_message(
             text,
             channel=channel,
             interface=interface,
             dest_node=dest_node,
         )
-        dest_id = f"!{dest_node:08x}"
         status = 200 if ok else 502
         sapi_mod.log_request(
             endpoint="/api/v1/dm",
@@ -2368,7 +2614,10 @@ def create_app(
     def service_api_admin():
         from modules import service_api as sapi
 
-        once_token = session.pop("api_token_once", None)
+        # Früher lag der neue Key bis zum nächsten Seitenaufruf im (nur signierten)
+        # Sitzungs-Cookie. Einen Rest davon entfernen, nicht anzeigen.
+        session.pop("api_token_once", None)
+        once_token = None
 
         if request.method == "POST":
             action = (request.form.get("action") or "").strip()
@@ -2379,15 +2628,14 @@ def create_app(
                 sapi.set_enabled(False)
                 flash("Service-API ausgeschaltet.", "success")
             elif action == "generate":
-                plain = sapi.generate_token()
-                session["api_token_once"] = plain
+                # Der Klartext-Key steht nur in dieser einen Antwort (ohne Umleitung).
+                once_token = sapi.generate_token()
                 if not sapi.is_enabled():
                     sapi.set_enabled(True)
                 flash(
                     "Neuer API-Key erzeugt. Kopiere ihn jetzt — er wird nicht erneut angezeigt.",
                     "success",
                 )
-                return redirect(url_for("service_api_admin"))
             elif action == "revoke":
                 sapi.revoke_token()
                 flash("API-Key widerrufen. Die API ist ohne Key nicht nutzbar.", "success")
@@ -2396,7 +2644,8 @@ def create_app(
                 flash(f"Anzeige-Log geleert ({n} Einträge). Datei logs/service_api.log bleibt erhalten.", "success")
             else:
                 flash("Unbekannte Aktion.", "error")
-            return redirect(url_for("service_api_admin"))
+            if once_token is None:
+                return redirect(url_for("service_api_admin"))
 
         st = sapi.status_snapshot()
         logs = sapi.recent_logs(80)
@@ -2491,7 +2740,8 @@ def create_app(
     Key widerrufen</button>
 </form>
 <p class="small text-muted">Der Klartext-Key wird nur einmal nach dem Erzeugen angezeigt.
-  In der Config liegt ausschließlich der SHA-256-Hash. Rate-Limit: {html_escape(st["rate_limit"])},
+  In der Config liegt ausschließlich der SHA-256-Hash. Rate-Limit: {html_escape(st["rate_limit"])} je Client-IP,
+  dazu höchstens {int(st["send_budget"])} Nachrichten pro Minute für den Key insgesamt;
   max. Textlänge: {st["max_text_len"]} Zeichen.</p>
 
 <h2 class="h5 section-title mt-4">Dokumentation</h2>
@@ -2505,10 +2755,13 @@ def create_app(
   -H "Content-Type: application/json" \\
   -d '{{"node_id":"!aabbccdd","text":"Hallo","channel":2,"interface":1}}'</pre>
 <p class="small"><code>node_id</code>: <code>!hex</code>, Dezimalnummer oder NodeDB-Name.
-  <code>channel</code>/<code>interface</code> optional (Defaults wie Admin-Chat).
+  Nur Einzelempfänger: Rundruf (<code>!ffffffff</code>, <code>0</code>) und der Bot selbst werden abgelehnt.
+  <code>channel</code>/<code>interface</code> optional (Defaults wie Admin-Chat); angenommen werden nur
+  verbundene Interfaces und am Funkgerät eingerichtete Kanäle.
   Antwort <code>200</code>: <code>{{ok,message,dest_node,dest_node_id}}</code>;
-  Fehler u. a. <code>400</code> Validierung / <code>dest_not_resolved</code> / <code>text_too_long</code>,
-  <code>502</code> Sendefehler.</p>
+  Fehler u. a. <code>400</code> Validierung / <code>dest_not_resolved</code> / <code>text_too_long</code> /
+  <code>invalid_channel_or_interface</code>, <code>429</code> Limit bzw. Sendebudget
+  (<code>send_budget_exceeded</code>), <code>502</code> Sendefehler.</p>
 
 <h3 class="h6 mt-3">GET /api/v1/whoami</h3>
 <pre class="small bg-dark text-light p-3 rounded">curl -sS "http://&lt;host&gt;:&lt;port&gt;/api/v1/whoami" \\
@@ -2539,14 +2792,18 @@ def create_app(
 </table>
 </div>
 """
-        return _render_admin_template(
-            """
+        resp = make_response(
+            _render_admin_template(
+                """
   {{ body|safe }}
 """,
-            title="Service-API",
-            active_tab="api",
-            body=Markup(body),
+                title="Service-API",
+                active_tab="api",
+                body=Markup(body),
+            )
         )
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
 
     @app.route("/live/messages")
     @login_required
@@ -3028,11 +3285,14 @@ def create_app(
             except ValueError:
                 flash("Interface/Kanal ungültig.", "error")
                 return redirect(url_for("motd_edit"))
-            if enabled:
+            # Format immer prüfen (auch ausgeschaltet): die Werte landen in config.ini
+            # und im Formular.
+            err = ops.validate_broadcast_schedule_format(mode, interval, sched_time)
+            if not err and enabled:
                 err = ops.validate_broadcast_schedule(mode, interval, sched_time)
-                if err:
-                    flash(err, "error")
-                    return redirect(url_for("motd_edit"))
+            if err:
+                flash(err, "error")
+                return redirect(url_for("motd_edit"))
             try:
                 ops.save_motd_to_config(text)
                 ops.save_motd_broadcast_to_config(
@@ -3059,11 +3319,11 @@ def create_app(
             sched_time=st.motd_broadcast_time,
             config_section="motdBroadcast",
         )
-        return _render_admin_template(
-            """
+        return _render_admin_html(
+            f"""
   <form method="post">
     <h2 class="h5 mb-3">MOTD-Text</h2>
-    <textarea name="motd" rows="8" class="form-control mb-3">{{ motd }}</textarea>
+    <textarea name="motd" rows="8" class="form-control mb-3">{html_escape(str(st.MOTD))}</textarea>
 """
             + bc_form
             + """
@@ -3073,7 +3333,6 @@ def create_app(
 """,
             title="MOTD",
             active_tab="motd",
-            motd=st.MOTD,
         )
 
     @app.route("/scheduler", methods=["GET", "POST"])
@@ -3751,7 +4010,7 @@ def create_app(
             f'onsubmit="return confirm(\'Group-DM löschen?\');">'
             '<button type="submit" class="btn btn-sm btn-danger">Löschen</button></form>'
         )
-        return _render_admin_template(
+        return _render_admin_html(
             f"""
   <p class="small text-muted">ID <code>{html_escape(str(gid))}</code> ·
   Status <code>{html_escape(str(g.get("state") or ""))}</code> ·
@@ -3763,7 +4022,7 @@ def create_app(
   <thead><tr><th>Node</th><th>Status</th><th>Letzter Statuswechsel</th><th></th></tr></thead>
   <tbody>{table}</tbody></table></div>
   <div class="text-center mt-3">
-    <a href="{{{{ url_for('bbs_index') }}}}" class="btn btn-outline-secondary btn-sm">Zurück</a>
+    <a href="{url_for('bbs_index')}" class="btn btn-outline-secondary btn-sm">Zurück</a>
   </div>
 """,
             title="Group-DM Details",
@@ -3805,7 +4064,7 @@ def create_app(
         hist_table = (
             "".join(hist_rows) if hist_rows else '<tr><td colspan="3">Kein Verlauf.</td></tr>'
         )
-        return _render_admin_template(
+        return _render_admin_html(
             f"""
   <p class="small text-muted">Group <code>{html_escape(str(gid))}</code> ·
   Node <code>{node_h}</code> · Status <code>{st_l}</code> ·
@@ -3854,7 +4113,7 @@ def create_app(
         fn = row[3] if len(row) > 3 else 0
         fn_h = html_escape(bbs.bbs_party_display_label(fn))
         when = html_escape(bbs.format_bbs_timestamp_display(row[4] if len(row) > 4 else ""))
-        return _render_admin_template(
+        return _render_admin_html(
             f"""
   <p><strong>Betreff:</strong> {subj}</p>
   <p><strong>Von:</strong> {fn_h} &nbsp; <strong>Zeit:</strong> {when}</p>
@@ -4043,20 +4302,19 @@ def create_app(
                 f"Versuche: {int(row.get('attempt_count') or 0)} · "
                 f"Node-ACK: {row.get('mesh_acked')} · Nutzer-ACK: {bool(row.get('user_acked'))}</p>"
             )
-        # Body as Jinja var (not f-string interpolate) — avoids SSTI/RCE via mesh DM text.
-        # url_for braces doubled so the f-string leaves {{ url_for(...) }} for Jinja.
-        return _render_admin_template(
+        # Kein Jinja-Durchlauf: Text und Node-Namen kommen aus dem Mesh und werden
+        # nur escaped eingesetzt (als Vorlagen-Quelltext wären sie SSTI/RCE).
+        return _render_admin_html(
             f"""
   <p><strong>An:</strong> {to_h} &nbsp; <strong>Von:</strong> {from_h}</p>
   {meta}
-  <pre class="admin-pre">{{{{ dm_body }}}}</pre>
+  <pre class="admin-pre">{html_escape(str(text))}</pre>
   <div class="text-center mt-3">
-    <a href="{{{{ url_for('bbs_dm_index') }}}}" class="btn btn-outline-secondary btn-sm">Zurück</a>
+    <a href="{url_for('bbs_dm_index')}" class="btn btn-outline-secondary btn-sm">Zurück</a>
   </div>
 """,
             title=f"BBS-DM #{idx}",
             active_tab="bbs",
-            dm_body=text,
         )
 
     @app.route("/bbs/dm/new", methods=["GET", "POST"])
@@ -4091,8 +4349,17 @@ def create_app(
             except ValueError:
                 from_node = 0
 
+            # Ziel und Absender müssen Einzel-Nodes sein: An die Rundrufadresse ginge
+            # die Zustellung bzw. die Statusmeldung an den Absender an alle im Kanal.
+            from modules import admin_mesh_chat as chat
+
+            dest_err = None if to_node == 0 else chat.dm_dest_error(to_node)
             if to_node == 0:
                 flash("Ziel-Node ungültig (Dezimal oder !hex, z. B. !1234abcd).", "error")
+            elif dest_err:
+                flash(f"Ziel-Node: {dest_err}", "error")
+            elif from_node != 0 and not 0 < from_node < chat.BROADCAST_NODE_NUM:
+                flash("Absender-Node ungültig (0 = Web oder eine einzelne Node-ID).", "error")
             elif not body_txt.strip():
                 flash("Nachricht darf nicht leer sein.", "error")
             else:
@@ -4128,10 +4395,10 @@ def create_app(
                 "(<code>bbsDmUserAckEnabled = False</code>).</p>"
             )
 
-        return _render_admin_template(
+        return _render_admin_html(
             f"""
   <p class="small text-muted">Wie <code>bbspost @Ziel #Text</code>: Ziel als Dezimal-Node-ID oder Meshtastic-<code>!hex</code>.
-  Alternativ im <a href="{{{{ url_for('edit_dm') }}}}">Mesh-DM-Tab</a> Empfänger wählen und „als BBS-DM“ anhaken.</p>
+  Alternativ im <a href="{url_for('edit_dm')}">Mesh-DM-Tab</a> Empfänger wählen und „als BBS-DM“ anhaken.</p>
   <form method="post">
     <label>Ziel-Node</label>
     <input type="text" name="to_node" class="form-control mb-2" placeholder="z.B. 2813308004 oder !a1b2c3d4" required>
@@ -4151,7 +4418,7 @@ def create_app(
     <input type="submit" value="Absenden" class="btn btn-success w-100">
   </form>
   <div class="text-center mt-3">
-    <a href="{{{{ url_for('bbs_dm_index') }}}}" class="btn btn-outline-secondary btn-sm">Abbrechen</a>
+    <a href="{url_for('bbs_dm_index')}" class="btn btn-outline-secondary btn-sm">Abbrechen</a>
   </div>
 """,
             title="Neue BBS-DM",
@@ -4196,9 +4463,14 @@ def create_app(
         import modules.settings as st
         from modules.admin_config import build_settings_form_html
 
+        # Zugangsdaten des Portals ([webAdmin] password, secret_key, …) nur für
+        # Administratoren, auch wenn „Einstellungen“ an andere delegiert ist.
+        is_admin = bool(getattr(current_user, "is_bootstrap", False)) or (
+            getattr(current_user, "role", "") == awa.ROLE_ADMINISTRATOR
+        )
         if request.method == "POST":
             try:
-                full_reload = ops.save_config_from_admin_form(request.form)
+                full_reload = ops.save_config_from_admin_form(request.form, is_admin=is_admin)
                 msg = "Einstellungen gespeichert und übernommen."
                 if not full_reload:
                     msg += " Einige Werte (z. B. Radio-Interface) erst nach Bot-Neustart aktiv."
@@ -4237,8 +4509,8 @@ def create_app(
                     pass
             if not hasattr(st, "web_admin_public_url"):
                 st.web_admin_public_url = st.config["webAdmin"].get("publicUrl", "")
-        return _render_admin_template(
-            build_settings_form_html(st.config),
+        return _render_admin_html(
+            _weak_secret_hint_html() + build_settings_form_html(st.config, is_admin=is_admin),
             title="Einstellungen",
             active_tab="settings",
         )
@@ -4294,7 +4566,7 @@ def create_app(
                 flash("Channel-Test-Einstellungen gespeichert.", "success")
             return redirect(url_for("channel_test_index"))
 
-        return _render_admin_template(
+        return _render_admin_html(
             ops.build_channel_test_html(
                 st.channel_test_enabled,
                 st.channel_test_channels,
@@ -4665,7 +4937,7 @@ def create_app(
                 return redirect(url_for("polls_view", poll_id=_pid))
             return redirect(url_for("polls_new"))
 
-        return _render_admin_template(
+        return _render_admin_html(
             f"""
   <p class="small text-muted">Pro Zeile eine Antwortoption (mind. 2, max. {max_opt}).</p>
   <form method="post">
@@ -4751,7 +5023,7 @@ def create_app(
     <a href="{url_for('polls_index')}" class="btn btn-sm btn-outline-secondary">Zurück</a>
   </div>
 """
-        return _render_admin_template(
+        return _render_admin_html(
             body,
             title=f"Umfrage #{poll_id}",
             active_tab="polls",
@@ -5146,13 +5418,39 @@ def create_app(
         flash(msg, "success" if ok else "error")
         return redirect(url_for("users_index"))
 
-    @app.route("/logout")
+    @app.route("/logout", methods=["GET", "POST"])
     @login_required
     def logout():
+        # Abmelden nur per POST (CSRF-geprüft in before_request). Ein GET, etwa aus
+        # einem alten Lesezeichen oder von einer fremden Seite, meldet nicht ab.
+        if request.method != "POST":
+            return redirect(url_for("choose"))
+        # Zähler erhöhen: damit sind alle Sitzungen dieses Kontos beendet, auch
+        # kopierte Cookies und andere Geräte.
+        try:
+            if getattr(current_user, "is_bootstrap", False):
+                user_store.bump_bootstrap_session_epoch()
+            elif getattr(current_user, "db_id", None) is not None:
+                user_store.bump_session_epoch(int(current_user.db_id))
+        except Exception:
+            from modules.log import logger
+
+            logger.exception("Web admin: Sitzungszähler beim Logout nicht erhöht")
         logout_user()
+        session.pop(awa.SESSION_STAMP_KEY, None)
         return redirect(url_for("index_dashboard"))
 
     return app
+
+
+def _configured_session_hours(settings_mod) -> float:
+    """[webAdmin] sessionHours (Standard 12); ungültige Werte fallen auf 12 zurück."""
+    try:
+        raw = settings_mod.config["webAdmin"].get("sessionHours", "12")
+        hours = float(str(raw).strip() or "12")
+    except Exception:
+        return 12.0
+    return hours if 0 < hours <= 24 * 31 else 12.0
 
 
 def start_admin_web_background():
@@ -5175,6 +5473,14 @@ def start_admin_web_background():
         sk = secrets.token_hex(32)
         logger.warning(
             "Web admin: no secret_key / HESSENBOT_WEB_SECRET; using a random session key (restarts log you out)."
+        )
+    elif len(sk) < _MIN_SECRET_KEY_LEN:
+        # Nicht abweisen (das würde Betreiber aussperren), aber deutlich warnen.
+        logger.warning(
+            "Web admin: secret_key / HESSENBOT_WEB_SECRET hat weniger als %d Zeichen. Ein kurzer "
+            "Sitzungsschlüssel lässt sich erraten; bitte einen langen Zufallswert setzen "
+            "(z. B. python3 -c 'import secrets; print(secrets.token_hex(32))').",
+            _MIN_SECRET_KEY_LEN,
         )
 
     alert_p = (
@@ -5217,6 +5523,7 @@ def start_admin_web_background():
         ),
         security_headers=bool(getattr(my_settings, "web_admin_security_headers", True)),
         auth_fail_log=bool(getattr(my_settings, "web_admin_auth_fail_log", True)),
+        session_hours=_configured_session_hours(my_settings),
     )
 
     host = my_settings.web_admin_host

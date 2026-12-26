@@ -10,6 +10,7 @@ from modules.settings import (
     IMAP_USERNAME, IMAP_PASSWORD, IMAP_FOLDER, sysopEmails, bbs_ban_list
 )
 import pickle
+import re
 import time
 import smtplib
 from email.mime.text import MIMEText
@@ -19,6 +20,51 @@ from email.mime.multipart import MIMEMultipart
 trap_list_smtp = ("email:", "setemail", "sms:", "setsms", "clearsms")
 smtpThrottle = {}
 SMTP_TIMEOUT = 10
+SMTP_THROTTLE_SECONDS = 120
+SMTP_THROTTLE_MAX_ENTRIES = 500
+# genau eine Adresse: kein Komma, Semikolon, Leerzeichen oder zweites @ (keine Empfängerlisten)
+_SINGLE_ADDRESS_RE = re.compile(r'^[^@\s,;<>"]+@[^@\s,;<>"]+\.[^@\s,;<>"]+$')
+# Tageszähler für Mails, die Mesh-Nutzer auslösen (email:/sms:)
+_mail_day = ""
+_mail_count_total = 0
+_mail_count_node = {}
+
+
+def is_single_email_address(address) -> bool:
+    return bool(_SINGLE_ADDRESS_RE.match(str(address or "").strip()))
+
+
+def _mail_limits():
+    import modules.settings as st
+
+    def _limit(name, default):
+        try:
+            return max(0, int(getattr(st, name, default)))
+        except (TypeError, ValueError):
+            return default
+
+    return _limit("smtp_max_per_node_per_day", 10), _limit("smtp_max_per_day", 50)
+
+
+def _mail_quota_ok(nodeID) -> bool:
+    """Tageslimit je Node und gesamt prüfen und mitzählen (0 = kein Limit)."""
+    global _mail_day, _mail_count_total
+    today = time.strftime("%Y-%m-%d")
+    if today != _mail_day:
+        _mail_day = today
+        _mail_count_total = 0
+        _mail_count_node.clear()
+    per_node, total = _mail_limits()
+    key = str(nodeID)
+    if total and _mail_count_total >= total:
+        logger.warning("System: Email daily limit reached (all nodes)")
+        return False
+    if per_node and _mail_count_node.get(key, 0) >= per_node:
+        logger.warning("System: Email daily limit reached for " + key)
+        return False
+    _mail_count_total += 1
+    _mail_count_node[key] = _mail_count_node.get(key, 0) + 1
+    return True
 
 if enableImap:
     # Import IMAP library
@@ -32,22 +78,33 @@ def send_email(to_email, message, nodeID=0):
     # Clean up email address
     to_email = to_email.strip()
     
-    # Basic email validation
-    if "@" not in to_email or "." not in to_email:
+    # Basic email validation: genau ein Empfänger je Nachricht
+    if not is_single_email_address(to_email):
         logger.warning(f"System: Invalid email address format: {to_email}")
         return False
-        
-    # throttle email to prevent abuse
-    if to_email in smtpThrottle:
-        if smtpThrottle[to_email] > time.time() - 120:
-            logger.warning("System: Email throttled for " + to_email[:-6])
-            return "⛔️Email throttled, try again later"
-    smtpThrottle[to_email] = time.time()
 
-    # check if email is in the ban list
-    if nodeID in bbs_ban_list:
+    # check if the node is in the ban list (Liste enthält Zeichenketten)
+    if str(nodeID) in bbs_ban_list:
         logger.warning("System: Email blocked for " + str(nodeID))
         return "⛔️Email throttled, try again later"
+
+    # throttle email to prevent abuse
+    now = time.time()
+    if to_email in smtpThrottle:
+        if smtpThrottle[to_email] > now - SMTP_THROTTLE_SECONDS:
+            logger.warning("System: Email throttled for " + to_email[:-6])
+            return "⛔️Email throttled, try again later"
+    if len(smtpThrottle) >= SMTP_THROTTLE_MAX_ENTRIES:
+        for addr in [a for a, ts in smtpThrottle.items() if ts <= now - SMTP_THROTTLE_SECONDS]:
+            del smtpThrottle[addr]
+        while len(smtpThrottle) >= SMTP_THROTTLE_MAX_ENTRIES:
+            del smtpThrottle[min(smtpThrottle, key=smtpThrottle.get)]
+
+    # Tageslimit für Mails von Mesh-Nutzern; Betreiber-Mails (Notruf, Sentry) zählen nicht
+    if nodeID and to_email not in [s.strip() for s in sysopEmails]:
+        if not _mail_quota_ok(nodeID):
+            return "⛔️Tageslimit für E-Mails erreicht"
+    smtpThrottle[to_email] = now
     # Send email
     try:
         # Create message
@@ -192,7 +249,7 @@ def handle_sms(nodeID, message):
         address = parts[1].strip() if len(parts) > 1 else ""
         if len(address) < 5:
             return "?📲setsms: example@phone.co"
-        if "@" not in address or "." not in address:
+        if not is_single_email_address(address):
             return "📲Please provide a valid email address"
         if store_sms(nodeID, address):
             return "📲SMS address set 📪"
@@ -212,8 +269,11 @@ def handle_sms(nodeID, message):
                 sent_any = True
                 smsEmail = item['sms']
                 logger.info("System: Sending SMS for " + str(nodeID) + " to " + smsEmail)
-                if send_email(smsEmail, body, nodeID):
+                sms_result = send_email(smsEmail, body, nodeID)
+                if sms_result is True:
                     count += 1
+                elif isinstance(sms_result, str):
+                    return sms_result
                 else:
                     return "⛔️Failed to send SMS"
         if sent_any:
@@ -232,7 +292,7 @@ def handle_email(nodeID, message):
             if len(message) < 2:
                 return "📧Please provide an email address"
             email_addr = message[1].strip()
-            if "@" not in email_addr or "." not in email_addr:
+            if not is_single_email_address(email_addr):
                 return "📧Please provide a valid email address"
             if store_email(nodeID, email_addr):
                 return "📧Email address set 📪"
@@ -255,17 +315,21 @@ def handle_email(nodeID, message):
                 to_email = addr_msg[0].strip()
                 message_body = addr_msg[1].strip()
                 
+                if not is_single_email_address(to_email):
+                    return "⛔️Nur eine E-Mail-Adresse je Nachricht"
                 logger.info(f"System: Sending email for {nodeID} to {to_email}")
-                if send_email(to_email, message_body, nodeID): 
+                result = send_email(to_email, message_body, nodeID)
+                if result is True:
                     return "📧Email-sent 📤"
-                return "⛔️Failed to send email"
+                return result if isinstance(result, str) else "⛔️Failed to send email"
                 
             # Using stored email address
             elif nodeID in email_db:
                 logger.info(f"System: Sending email for {nodeID} to stored address")
-                if send_email(email_db[nodeID], content, nodeID):
+                result = send_email(email_db[nodeID], content, nodeID)
+                if result is True:
                     return "📧Email-sent 📤"
-                return "⛔️Failed to send email"
+                return result if isinstance(result, str) else "⛔️Failed to send email"
         
         return "Error: ⛔️ no email on file. use: setemail"
             

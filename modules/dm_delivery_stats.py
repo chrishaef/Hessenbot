@@ -8,6 +8,9 @@ from collections import defaultdict
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
+import threading
+import time
+
 from modules.log import logger
 from modules.web_faq_pki_check import _strip_ansi, resolve_meshbot_log_paths
 
@@ -74,6 +77,18 @@ def _parse_line_timestamp(line: str) -> Optional[datetime]:
         return None
 
 
+# Die Auswertung liest bis zu 4 MB je Logdatei und läuft für die öffentliche Statistik:
+# Ergebnis kurz zwischenspeichern, nur ein Lauf zur Zeit.
+_STATS_TTL_SEC = 5.0
+_stats_cache: Dict[Tuple[str, float, int], Tuple[float, Dict[str, Any]]] = {}
+_stats_lock = threading.Lock()
+
+
+def reset_cache_for_tests() -> None:
+    with _stats_lock:
+        _stats_cache.clear()
+
+
 def parse_dm_delivery_stats_24h(
     log_dir: str,
     *,
@@ -82,7 +97,28 @@ def parse_dm_delivery_stats_24h(
 ) -> Dict[str, Any]:
     """
     Zählt DM delivery confirmed / failed (PKI) / failed (other) in den letzten `hours` Stunden.
+
+    Ergebnis für ``_STATS_TTL_SEC`` Sekunden aus dem Cache.
     """
+    key = (str(log_dir), float(hours), int(max_bytes_per_file))
+    with _stats_lock:
+        now = time.time()
+        hit = _stats_cache.get(key)
+        if hit is not None and (now - hit[0]) < _STATS_TTL_SEC:
+            return hit[1]
+        stats = _parse_dm_delivery_stats_24h_uncached(
+            log_dir, hours=hours, max_bytes_per_file=max_bytes_per_file
+        )
+        _stats_cache[key] = (now, stats)
+        return stats
+
+
+def _parse_dm_delivery_stats_24h_uncached(
+    log_dir: str,
+    *,
+    hours: float = 24.0,
+    max_bytes_per_file: int = 4_000_000,
+) -> Dict[str, Any]:
     cutoff = datetime.now() - timedelta(hours=hours)
     confirmed = 0
     failed_pki = 0

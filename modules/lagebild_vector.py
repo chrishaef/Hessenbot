@@ -13,6 +13,7 @@ from urllib.parse import quote, unquote, urlparse
 from modules.lagebild_tiles import (
     BACKOFF_429_S,
     BACKOFF_5XX_S,
+    BACKOFF_MAX_S,
     DEFAULT_CACHE_MB,
     FETCH_TIMEOUT_S,
     UPSTREAM_FAIL_LOG_INTERVAL_S,
@@ -57,6 +58,17 @@ _COLOR_PAINT_KEYS = (
 _HEX_RE = re.compile(r"^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$")
 _FONTSTACK_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ,._-]{0,120}$")
 _RANGE_RE = re.compile(r"^\d{1,6}-\d{1,6}$")
+# MapLibre fragt Glyphen in 256er-Blöcken ab: 0-255, 256-511, … bis 65280-65535.
+GLYPH_RANGE_SIZE = 256
+GLYPH_RANGE_MAX_START = 65280
+# Schrift, die MapLibre nimmt, wenn ein Layer kein text-font nennt.
+DEFAULT_FONTSTACK = "Open Sans Regular,Arial Unicode MS Regular"
+# Glyphen, die die Quelle nicht liefert: so lange nicht noch einmal anfragen.
+GLYPH_MISS_TTL_S = 300.0
+_GLYPH_MISS_MAX = 4096
+# Ohne geladenen Style gibt es keine Liste erlaubter Schriften; neuer Ladeversuch
+# frühestens nach dieser Zeit, sonst löst jede Glyphen-Anfrage einen Abruf aus.
+STYLE_RETRY_S = 30.0
 _VARIANT_RE = re.compile(r"^[a-z0-9-]{1,32}$")
 
 _inflight_lock = threading.Lock()
@@ -68,6 +80,9 @@ _warn_fail_last = 0.0
 # Captured after a successful style fetch (hosts + templates). Never log these.
 _style_meta: Dict[str, Dict[str, Any]] = {}
 _meta_lock = threading.Lock()
+_glyph_miss: Dict[str, float] = {}
+_glyph_miss_lock = threading.Lock()
+_style_retry_ts = 0.0
 
 
 def vector_style_upstream(settings: Any, kind: str) -> str:
@@ -257,7 +272,7 @@ def _fetch_url(url: str, *, settings: Any, cap: int, accept: str) -> Optional[by
                 backoff = BACKOFF_429_S
                 if retry_after:
                     try:
-                        backoff = max(backoff, float(retry_after))
+                        backoff = min(BACKOFF_MAX_S, max(backoff, float(retry_after)))
                     except (TypeError, ValueError):
                         pass
                 _apply_backoff(backoff)
@@ -390,6 +405,106 @@ def _templates_from_source(src: dict, *, settings: Any) -> list[str]:
     return tiles[:4]
 
 
+def _style_fontstacks(style: dict) -> list[str]:
+    """Font stacks the style can ask glyphs for (``text-font`` of its layers, joined by comma)."""
+    found: set[str] = set()
+
+    def _walk(val: Any) -> None:
+        if isinstance(val, list):
+            if val and all(isinstance(x, str) for x in val):
+                stack = ",".join(x.strip() for x in val if x.strip())
+                if _FONTSTACK_RE.match(stack):
+                    found.add(stack)
+                return
+            for item in val:
+                _walk(item)
+        elif isinstance(val, dict):
+            for item in val.values():
+                _walk(item)
+
+    layers = style.get("layers")
+    if isinstance(layers, list):
+        for layer in layers:
+            if not isinstance(layer, dict):
+                continue
+            layout = layer.get("layout")
+            if isinstance(layout, dict) and "text-font" in layout:
+                _walk(layout["text-font"])
+    return sorted(found)
+
+
+def _glyph_range_ok(range_id: str) -> bool:
+    """Only the 256 aligned blocks MapLibre requests: ``0-255``, ``256-511``, …"""
+    if not _RANGE_RE.match(range_id or ""):
+        return False
+    start_s, end_s = range_id.split("-", 1)
+    start, end = int(start_s), int(end_s)
+    return (
+        range_id == f"{start}-{end}"
+        and start % GLYPH_RANGE_SIZE == 0
+        and start <= GLYPH_RANGE_MAX_START
+        and end == start + GLYPH_RANGE_SIZE - 1
+    )
+
+
+def _known_fontstacks() -> set[str]:
+    """Font stacks of the styles fetched so far; empty while no style is known."""
+    allowed: set[str] = set()
+    with _meta_lock:
+        for meta in _style_meta.values():
+            allowed.update(meta.get("fontstacks") or [])
+        if _style_meta:
+            allowed.add(DEFAULT_FONTSTACK)
+    return allowed
+
+
+def _fontstack_allowed(stack: str, settings: Any) -> bool:
+    """True if a fetched style uses this font stack.
+
+    A configured style that was not fetched yet (bot restart with the page still
+    open) is loaded once, at most every ``STYLE_RETRY_S`` seconds.
+    """
+    global _style_retry_ts
+    if stack in _known_fontstacks():
+        return True
+    with _meta_lock:
+        missing = [
+            kind
+            for kind in ("osm", "dark")
+            if kind not in _style_meta and _http_url(vector_style_upstream(settings, kind))
+        ]
+    now = time.time()
+    if not missing or now < _style_retry_ts:
+        return False
+    _style_retry_ts = now + STYLE_RETRY_S
+    for kind in missing:
+        _load_upstream_style(settings, kind)
+    return stack in _known_fontstacks()
+
+
+def _glyph_recently_missing(rel: str) -> bool:
+    now = time.time()
+    with _glyph_miss_lock:
+        until = _glyph_miss.get(rel)
+        if until is None:
+            return False
+        if now < until:
+            return True
+        _glyph_miss.pop(rel, None)
+        return False
+
+
+def _remember_glyph_miss(rel: str) -> None:
+    now = time.time()
+    with _glyph_miss_lock:
+        if len(_glyph_miss) >= _GLYPH_MISS_MAX:
+            for key in [k for k, until in _glyph_miss.items() if until <= now]:
+                _glyph_miss.pop(key, None)
+            if len(_glyph_miss) >= _GLYPH_MISS_MAX:
+                _glyph_miss.clear()
+        _glyph_miss[rel] = now + GLYPH_MISS_TTL_S
+
+
 def _extract_hosts_and_templates(
     style: dict, style_url: str, *, settings: Any
 ) -> Dict[str, Any]:
@@ -413,6 +528,7 @@ def _extract_hosts_and_templates(
         "glyphs": glyphs,
         "sprite": sprite,
         "style_url": style_url,
+        "fontstacks": _style_fontstacks(style),
     }
 
 
@@ -1098,15 +1214,21 @@ def get_vector_tile_bytes(
 
 def get_vector_glyphs(fontstack: str, range_id: str, *, settings: Any = None) -> Optional[bytes]:
     stack = unquote(fontstack or "")
-    if not _FONTSTACK_RE.match(stack) or not _RANGE_RE.match(range_id or ""):
+    if not _FONTSTACK_RE.match(stack) or not _glyph_range_ok(range_id or ""):
         return None
     if settings is None:
         import modules.settings as st
 
         settings = st
+    # Nur Schriften des geladenen Styles: sonst wäre jeder erfundene Name ein
+    # Abruf bei der Quelle (und eine Datei im Cache).
+    if not _fontstack_allowed(stack, settings):
+        return None
     root = cache_root(settings)
     safe = quote(stack, safe=" ")
     rel = f"glyphs/{safe}/{range_id}.pbf"
+    if _glyph_recently_missing(rel):
+        return None
     try:
         ensure_cache_dir(root)
     except OSError:
@@ -1132,12 +1254,16 @@ def get_vector_glyphs(fontstack: str, range_id: str, *, settings: Any = None) ->
         if not glyphs:
             return None
         url = glyphs.replace("{fontstack}", quote(stack)).replace("{range}", range_id)
+        in_backoff = time.time() < _backoff_until
         body = _fetch_url(
             url,
             settings=settings,
             cap=MAX_VECTOR_BYTES,
             accept="application/x-protobuf,application/octet-stream,*/*;q=0.5",
         )
+        if not body and not in_backoff and time.time() >= _backoff_until:
+            # Die Quelle hat geantwortet und hat den Block nicht (404 o. ä.).
+            _remember_glyph_miss(rel)
         if body and root:
             try:
                 max_mb = clamp_cache_mb(getattr(settings, "lagebild_tile_cache_mb", DEFAULT_CACHE_MB))
@@ -1212,7 +1338,7 @@ def proxy_vector_style_url(name: str) -> str:
 
 
 def reset_vector_state_for_tests() -> None:
-    global _next_fetch_ts, _backoff_until, _warn_fail_last
+    global _next_fetch_ts, _backoff_until, _warn_fail_last, _style_retry_ts
     with _fetch_gate:
         _next_fetch_ts = 0.0
         _backoff_until = 0.0
@@ -1220,4 +1346,7 @@ def reset_vector_state_for_tests() -> None:
         _inflight.clear()
     with _meta_lock:
         _style_meta.clear()
+    with _glyph_miss_lock:
+        _glyph_miss.clear()
+    _style_retry_ts = 0.0
     _warn_fail_last = 0.0

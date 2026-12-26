@@ -70,6 +70,7 @@ LABELS: Dict[LabelKey, str] = {
     # ── Allgemein ──
     ("general", "packetDedupHopWaitMs"): "Wartezeit auf die UDP-Kopie (ms)",
     ("general", "autoPingInChannel"): "Mehrfach-Ping im Kanal",
+    ("general", "autoPingMax"): "Auto-Pings je Anfrage höchstens",
     ("general", "defaultChannel"): "Öffentlicher Standardkanal",
     ("general", "ignoreDefaultChannel"): "Standardkanal ignorieren",
     ("general", "ignoreChannels"): "Ignorierte Kanäle",
@@ -152,6 +153,8 @@ LABELS: Dict[LabelKey, str] = {
     ("bbs", "bbsDmAckMaxAttempts"): "Zustellversuche höchstens",
     ("bbs", "bbsDmAckExpireSeconds"): "DM verfällt nach (s)",
     ("bbs", "bbsDmNotifySender"): "Absender über den Stand informieren",
+    ("bbs", "adminRequirePki"): "Admin-Befehle nur per verschlüsselter DM",
+    ("bbs", "dmQueueMaxDays"): "Unzustellbare DMs löschen nach (Tagen)",
     # ── Umfragen ──
     ("polls", "enabled"): "Umfragen",
     ("polls", "max_options"): "Antwortoptionen höchstens",
@@ -271,6 +274,8 @@ LABELS: Dict[LabelKey, str] = {
     ("smtp", "IMAP_USERNAME"): "IMAP-Benutzername",
     ("smtp", "IMAP_PASSWORD"): "IMAP-Passwort",
     ("smtp", "IMAP_FOLDER"): "IMAP-Ordner",
+    ("smtp", "maxMailsPerNodePerDay"): "Mails je Node und Tag höchstens",
+    ("smtp", "maxMailsPerDay"): "Mails je Tag insgesamt höchstens",
     # ── Nachrichten ──
     ("messagingSettings", "responseDelay"): "Wartezeit vor einer Antwort (s)",
     ("messagingSettings", "splitDelay"): "Pause zwischen Antwortteilen (s)",
@@ -293,6 +298,9 @@ LABELS: Dict[LabelKey, str] = {
     ("messagingSettings", "autoBanThreshold"): "Verstöße bis zur Sperre",
     ("messagingSettings", "apiThrottleValue"): "Abrufe je Node bis zur Drosselung",
     ("messagingSettings", "autoBanTimeframe"): "Zeitfenster für Verstöße (s)",
+    ("messagingSettings", "maxReplyChunks"): "Teile je Antwort höchstens",
+    ("messagingSettings", "maxReplyPacketsPerMin"): "Antwortpakete je Minute höchstens",
+    ("mqttListener", "acceptPlaintext"): "Unverschlüsselte Pakete auswerten",
     # ── Datenspeicher ──
     ("dataPersistence", "enabled"): "Daten regelmäßig sichern",
     ("dataPersistence", "interval"): "Abstand der Sicherung (s)",
@@ -332,7 +340,8 @@ LABELS: Dict[LabelKey, str] = {
     ("warnings", "onlinePollMin"): "Abstand der Online-Abfrage (Min.)",
     ("warnings", "maxBytes"): "Größte Funknachricht (Byte)",
     ("warnings", "minIntervalSec"): "Mindestabstand zwischen Sendungen (s)",
-    ("warnings", "maxPerHour"): "Höchstzahl Sendungen je Stunde",
+    ("warnings", "maxPerHour"): "Höchstzahl Wetterwarnungen je Stunde",
+    ("warnings", "gatewayAutoPerHour"): "Automatische Sendungen je Gateway und Stunde",
     ("warnings", "maxAgeMin"): "Höchstalter für automatischen Versand (Min.)",
     ("warnings", "regionDistricts"): "Zielkreise",
     ("warnings", "regionFile"): "Eigene Gebietsdatei",
@@ -356,6 +365,7 @@ LABELS: Dict[LabelKey, str] = {
     ("warnIngest", "allowInsecureHttp"): "HTTP ohne TLS erlauben",
     ("warnIngest", "maxRequestBytes"): "Größte Anfrage (Byte)",
     ("warnIngest", "rateLimitPerMin"): "Anfragen je Minute",
+    ("warnIngest", "maxBytesPerDay"): "Gespeicherte Byte je Gateway und Tag",
     # ── Web ──
     ("webAdmin", "enabled"): "Web-Oberfläche",
     ("webAdmin", "host"): "Adresse, an der der Webserver lauscht",
@@ -364,6 +374,8 @@ LABELS: Dict[LabelKey, str] = {
     ("webAdmin", "username"): "Benutzername des ersten Admins",
     ("webAdmin", "password"): "Passwort des ersten Admins",
     ("webAdmin", "hostNetCheckTarget"): "Ziel der Online-Prüfung",
+    ("webAdmin", "publicChannels"): "Öffentlich gezeigte Funkkanäle",
+    ("webAdmin", "proxyMode"): "Reverse-Proxy vor dem Portal",
 }
 
 # Beschreibungen für Einstellungen, zu denen admin_config_tooltips.py nichts sagt.

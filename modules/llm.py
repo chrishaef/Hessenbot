@@ -8,6 +8,8 @@ from modules.settings import (llmModel, ollamaHostName, rawLLMQuery,
 
 # Ollama Client
 # https://github.com/ollama/ollama/blob/main/docs/faq.md#how-do-i-configure-ollama-server
+import ast
+import operator
 import requests
 import json
 from datetime import datetime
@@ -66,6 +68,37 @@ def llmTool_current_time():
     """
     return datetime.now().strftime('%Y-%m-%d %H:%M:%S %Z')
 
+_MATH_BINARY_OPS = {
+    ast.Add: operator.add,
+    ast.Sub: operator.sub,
+    ast.Mult: operator.mul,
+    ast.Div: operator.truediv,
+    ast.FloorDiv: operator.floordiv,
+    ast.Mod: operator.mod,
+    ast.Pow: operator.pow,
+}
+_MATH_UNARY_OPS = {ast.UAdd: operator.pos, ast.USub: operator.neg}
+
+
+def _safe_math_eval(node, depth=0):
+    """Nur Zahlen und + - * / // % ** auswerten; alles andere (Namen, Aufrufe, Attribute) ist ein Fehler."""
+    if depth > 20:
+        raise ValueError("expression too deep")
+    if isinstance(node, ast.Expression):
+        return _safe_math_eval(node.body, depth + 1)
+    if isinstance(node, ast.Constant) and type(node.value) in (int, float):
+        return node.value
+    if isinstance(node, ast.UnaryOp) and type(node.op) in _MATH_UNARY_OPS:
+        return _MATH_UNARY_OPS[type(node.op)](_safe_math_eval(node.operand, depth + 1))
+    if isinstance(node, ast.BinOp) and type(node.op) in _MATH_BINARY_OPS:
+        left = _safe_math_eval(node.left, depth + 1)
+        right = _safe_math_eval(node.right, depth + 1)
+        if isinstance(node.op, ast.Pow) and (abs(right) > 64 or abs(left) > 1e6):
+            raise ValueError("power too large")
+        return _MATH_BINARY_OPS[type(node.op)](left, right)
+    raise ValueError("only numbers and + - * / // % ** are allowed")
+
+
 def llmTool_math_calculator(expression):
     """
     Example tool function to perform basic math calculations.
@@ -73,10 +106,11 @@ def llmTool_math_calculator(expression):
     :return: The result of the calculation as a string.
     """
     try:
-        # WARNING: Using eval can be dangerous if not controlled properly.
-        # This is a simple example; in production, consider using a safe math parser.
-        result = eval(expression, {"__builtins__": None}, {})
-        return str(result)
+        # bewusst ohne eval: der Ausdruck käme vom Sprachmodell und damit mittelbar aus dem Mesh
+        expression = str(expression)
+        if len(expression) > 200:
+            raise ValueError("expression too long")
+        return str(_safe_math_eval(ast.parse(expression, mode="eval")))
     except Exception as e:
         return f"Error in calculation: {e}"
 
@@ -293,7 +327,7 @@ def send_ollama_tooling_query(prompt, functions, model=None, max_tokens=450):
         "stream": False,
         "max_tokens": max_tokens
     }
-    result = requests.post(ollamaAPI, data=json.dumps(payload))
+    result = requests.post(ollamaAPI, data=json.dumps(payload), timeout=urlTimeoutSeconds * 5)
     if result.status_code == 200:
         return result.json()
     else:

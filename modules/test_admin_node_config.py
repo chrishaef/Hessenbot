@@ -812,9 +812,9 @@ class RouteTests(NodeConfigTestBase):
         self.app = app
         self.client = app.test_client()
         self.token = "t" * 43
+        # Echter Login: eine Sitzung nur mit ``_user_id`` (ohne Sitzungsstempel) gilt nicht mehr.
+        self.client.post("/admin", data={"username": "admin", "password": "pw"})
         with self.client.session_transaction() as sess:
-            sess["_user_id"] = "admin"
-            sess["_fresh"] = True
             sess[anc.CSRF_SESSION_KEY] = self.token
 
     def test_session_cookie_samesite(self) -> None:

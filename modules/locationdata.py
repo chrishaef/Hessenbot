@@ -19,6 +19,13 @@ trap_list_location = ("whereami", "wx", "rlist", "howfar", "map", "loc",)
 
 _place_name_cache: dict[tuple[float, float], tuple[float, str]] = {}
 _geocode_cache: dict[str, tuple[float, object]] = {}
+GEO_CACHE_MAX_ENTRIES = 500
+
+
+def _bound_cache(cache: dict, max_entries: int = GEO_CACHE_MAX_ENTRIES) -> None:
+    """Cache begrenzen: die Schlüssel stammen aus Nachrichtentext bzw. gemeldeten Positionen."""
+    while len(cache) > max_entries:
+        del cache[min(cache, key=lambda k: cache[k][0])]
 
 _OPEN_METEO_GEOCODE_URL = "https://geocoding-api.open-meteo.com/v1/search"
 
@@ -123,8 +130,10 @@ def geocode_place_name(name: str, country: str = "DE", max_age: float = 86400):
             if country:
                 result = geocode_place_name(query, country="", max_age=max_age)
                 _geocode_cache[cache_key] = (now, result)
+                _bound_cache(_geocode_cache)
                 return result
             _geocode_cache[cache_key] = (now, None)
+            _bound_cache(_geocode_cache)
             return None
         hit = results[0]
         lat = float(hit["latitude"])
@@ -248,6 +257,7 @@ def get_place_name(lat=0, lon=0, max_age: float = 86400) -> str:
             or "?"
         )
         _place_name_cache[key] = (now, name)
+        _bound_cache(_place_name_cache)
         return name
     except Exception as e:
         logger.debug(f"Location: get_place_name failed: {e}")
@@ -1112,8 +1122,8 @@ def save_location_to_db(location_name, lat, lon, description="", userID="", is_p
         
         # Check if public locations are admin-only and user is not admin
         if is_public and get_public_location_admin_manage():
-            from modules.system import isNodeAdmin
-            if not isNodeAdmin(userID):
+            from modules.system import is_authenticated_admin
+            if not is_authenticated_admin(userID):
                 return False, "Only admins can save public locations.", None
         
         conn = sqlite3.connect(my_settings.locations_db)
@@ -1268,12 +1278,29 @@ def get_public_location_from_db(location_name):
         logger.error(f"Location: Failed to retrieve public location: {e}")
         return None
 
-def list_locations_from_db(userID=None):
+MAP_LIST_PAGE_SIZE = 10
+
+
+def parse_map_list_page(command):
+    """„list“ oder „list 2“ → Seitenzahl; sonst None (kein list-Befehl)."""
+    words = str(command or "").strip().lower().split()
+    if not words or words[0] != "list" or len(words) > 2:
+        return None
+    if len(words) == 2:
+        if not words[1].isdigit():
+            return None
+        return max(1, int(words[1]))
+    return 1
+
+
+def list_locations_from_db(userID=None, page=1):
     """List saved locations
     
     Shows:
         - User's private locations
         - All public locations
+
+    Seitenweise (10 je Seite), damit eine Anfrage nicht beliebig viele Pakete auslöst.
     """
     try:
         conn = sqlite3.connect(my_settings.locations_db)
@@ -1299,8 +1326,10 @@ def list_locations_from_db(userID=None):
             return "Keine gespeicherten Orte"
         
         locations_list = f"Saved Locations ({len(results)} total):\n"
-        # Return ALL results, not limited
-        for result in results:
+        pages = max(1, -(-len(results) // MAP_LIST_PAGE_SIZE))
+        page = min(max(1, int(page or 1)), pages)
+        start = (page - 1) * MAP_LIST_PAGE_SIZE
+        for result in results[start:start + MAP_LIST_PAGE_SIZE]:
             is_public = bool(result[5])
             visibility = "🌐Public" if is_public else "🔒Private"
             locations_list += f"  • {result[0]} ({result[1]:.5f}, {result[2]:.5f})"
@@ -1310,6 +1339,10 @@ def list_locations_from_db(userID=None):
             if result[4]:  # description
                 locations_list += f" - {result[4]}"
             locations_list += "\n"
+        if pages > 1:
+            locations_list += f"Seite {page}/{pages}"
+            if page < pages:
+                locations_list += f" · weiter: map list {page + 1}"
         return locations_list.strip()
     except Exception as e:
         logger.error(f"Location: Failed to list locations: {e}")
@@ -1361,8 +1394,8 @@ def delete_location_from_db(location_name, userID=""):
         # Admins can delete any location if delete_public_locations_admins_only is enabled
         is_admin = False
         if get_delete_public_locations_admins_only():
-            from modules.system import isNodeAdmin
-            is_admin = isNodeAdmin(userID)
+            from modules.system import is_authenticated_admin
+            is_admin = is_authenticated_admin(userID)
         
         # Check if user owns this location
         is_owner = (str(location_userID) == str(userID))
@@ -1487,7 +1520,7 @@ def mapHandler(userID, deviceID, channel_number, message, snr, rssi, hop):
         )
 
     cmd_l = command.lower().strip()
-    needs_gps = not (cmd_l == "list" or cmd_l.startswith("delete "))
+    needs_gps = not (parse_map_list_page(cmd_l) is not None or cmd_l.startswith("delete "))
 
     def _run_with_loc(lat, lon, location):
         return _map_handler_body(
@@ -1569,8 +1602,9 @@ def _map_handler_body(userID, deviceID, channel_number, command, snr, rssi, hop,
             return f"🚫{msg}"
     
     # Handle "list" command
-    if command.strip().lower() == "list":
-        return list_locations_from_db(str(userID))
+    list_page = parse_map_list_page(command)
+    if list_page is not None:
+        return list_locations_from_db(str(userID), page=list_page)
     
     # Handle "delete" command
     if command.lower().startswith("delete "):

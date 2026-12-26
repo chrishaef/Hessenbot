@@ -30,7 +30,8 @@ RUN pip install --no-cache-dir -r /app/requirements.txt
 COPY . /app
 COPY config.template /app/config.ini
 
-RUN chmod +x /app/script/docker/entrypoint.sh
+# data/ and logs/ are not copied (.dockerignore keeps local runtime data and secrets out of the image).
+RUN chmod +x /app/script/docker/entrypoint.sh && mkdir -p /app/data /app/logs
 
 # Add a non-root user and switch to it
 # RUN useradd -m appuser && usermod -a -G dialout appuser

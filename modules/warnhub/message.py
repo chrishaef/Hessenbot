@@ -36,9 +36,33 @@ CRITICAL_PATTERN = re.compile(
 _SENTENCE_END = re.compile(r"(?<=[.!?])\s+(?=[A-ZÄÖÜ0-9„\"(])")
 
 
+# Zeichen, die in einer Funknachricht nichts verloren haben: Steuerzeichen (C0, C1), unsichtbare
+# Zeichen der Breite null und Zeichen, die die Schreibrichtung umkehren. Sie tragen keinen Inhalt,
+# können aber Anzeige und Protokolle der Empfänger stören oder Text verbergen.
+_HIDDEN = re.compile(
+    "[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\ufeff]"
+)
+
+
 def normalize_text(text: Optional[str]) -> str:
-    """Leerraum und Zeilenumbrüche zu einem Leerzeichen. Sonst keine Änderung."""
-    return " ".join((text or "").split())
+    """Leerraum und Zeilenumbrüche zu einem Leerzeichen; Steuer- und unsichtbare Zeichen entfallen.
+
+    Am Wortlaut ändert sich sonst nichts.
+    """
+    collapsed = " ".join((text or "").split())
+    if _HIDDEN.search(collapsed):
+        collapsed = " ".join(_HIDDEN.sub("", collapsed).split())
+    return collapsed
+
+
+def has_hidden_characters(text: Optional[str]) -> bool:
+    """Enthält ein Text Steuerzeichen oder unsichtbare Zeichen (Leerraum und Zeilenumbrüche zählen nicht)?"""
+    return bool(_HIDDEN.search(" ".join((text or "").split())))
+
+
+def clip_bytes(text: str, max_bytes: int) -> str:
+    """Text auf höchstens max_bytes UTF-8-Byte kürzen, ohne ein Zeichen zu zerteilen."""
+    return text.encode("utf-8")[:max_bytes].decode("utf-8", "ignore")
 
 
 def split_sentences(text: str) -> List[str]:
@@ -137,6 +161,8 @@ def check_manual_text(text: str, short_id: str, kind: str, test_status: str, max
     durch Bearbeiten nicht entfernen.
     """
     problems: List[str] = []
+    if has_hidden_characters(text):
+        problems.append("Text enthält Steuerzeichen oder unsichtbare Zeichen")
     text = normalize_text(text)
     if not text:
         return ["Text ist leer"]

@@ -48,7 +48,7 @@ def auto_response(message, snr, rssi, hop, pkiStatus, message_from_id, channel_n
     "bbshelp": bbs_help,
     "bbsinfo": lambda: get_bbs_stats(),
     "bbslink": lambda: bbs_sync_posts(message, message_from_id, deviceID),
-    "bbslist": bbs_list_messages,
+    "bbslist": lambda: bbs_list_messages(message),
     "bbspost": lambda: handle_bbspost(message, message_from_id, deviceID),
     "bbsread": lambda: handle_bbsread(message),
     "approvecl": lambda: handle_checklist(message, message_from_id, deviceID),
@@ -150,6 +150,9 @@ def auto_response(message, snr, rssi, hop, pkiStatus, message_from_id, channel_n
     cmds = [] # list to hold the commands found in the message
     # check the message for commands words list, processed after system.messageTrap
     for key in command_handler:
+        # nur Befehle eingeschalteter Funktionen (aktuelle trap_list) dürfen ausgeführt werden
+        if not command_is_enabled(key):
+            continue
         word = message_lower.split(' ')
         if my_settings.cmdBang:
             # strip the !
@@ -246,10 +249,9 @@ def handle_ping(message_from_id, deviceID,  message, hop, snr, rssi, isDM, chann
     if " " in message:
         # if stop multi ping
         if "stop" in message.lower():
-            for i in range(0, len(multiPingList)):
-                if multiPingList[i].get('message_from_id') == message_from_id:
-                    multiPingList.pop(i)
-                    msg = "🛑 Auto-Ping gestoppt"
+            if any(job.get('message_from_id') == message_from_id for job in multiPingList):
+                multiPingList[:] = [job for job in multiPingList if job.get('message_from_id') != message_from_id]
+                msg = "🛑 Auto-Ping gestoppt"
 
         # if 3 or more entries (2 or more active), throttle the multi-ping for congestion
         if len(multiPingList) > 2:
@@ -265,19 +267,23 @@ def handle_ping(message_from_id, deviceID,  message, hop, snr, rssi, isDM, chann
                     # no autoping in channels
                     pingCount = 1
 
-                if pingCount > 51 and pingCount <= 101:
-                    pingCount = 50
-                if pingCount > 800:
-                    ban_hammer(message_from_id, deviceID, reason="Excessive auto-ping request")
-                    return "🚫⛔️ Auto-Ping abgelehnt."
+                # Obergrenze [general] autoPingMax: größere Zahlen werden gekürzt, nie gesperrt
+                ping_max = max(1, int(getattr(my_settings, "autoPingMax", 10)))
+                if pingCount > ping_max:
+                    pingCount = ping_max
             except ValueError:
                 pingCount = -1
-    
+
+        if pingCount > 1 and any(job.get('message_from_id') == message_from_id for job in multiPingList):
+            # je anfragender Node läuft höchstens ein Auto-Ping
+            msg = "🚫 Auto-Ping läuft bereits. Stoppen: ping stop"
+            pingCount = -1
+
         if pingCount > 1:
             multiPingList.append({'message_from_id': message_from_id, 'count': pingCount + 1, 'type': type, 'deviceID': deviceID, 'channel_number': channel_number, 'startCount': pingCount})
             logger.info(f"System: Starting auto-ping of type {type} for {pingCount} pings to {get_name_from_number(message_from_id, 'short', deviceID)}")
             if type == "🎙TEST":
-                msg = f"🛜 Puffertest: ~{int(maxBuffer // pingCount)} Zeichen/Teil, max {maxBuffer} in {pingCount} Nachrichten"
+                msg = f"🛜 Puffertest: ~{int(buffer_test_limit() // pingCount)} Zeichen/Teil, max {buffer_test_limit()} in {pingCount} Nachrichten"
             else:
                 msg = f"🚦 Starte {pingCount} Auto-Pings"
 
@@ -292,6 +298,11 @@ def handle_alertBell(message_from_id, deviceID, message):
     return random.choice(msg)
 
 def handle_emergency(message_from_id, deviceID, message):
+    if not my_settings.emergency_responder_enabled:
+        # [emergencyHandler] enabled = False: kein Notruf-Broadcast, keine Antwort
+        return ''
+    # Notrufmeldung und Antwort zählen nicht gegen das Antwortbudget (maxReplyPacketsPerMin)
+    exempt_reply_from_budget()
     myNodeNum = globals().get(f'myNodeNum{deviceID}', 777)
     # if user in bbs_ban_list return
     if str(message_from_id) in my_settings.bbs_ban_list:
@@ -305,7 +316,7 @@ def handle_emergency(message_from_id, deviceID, message):
         if not nodeLocation:
             nodeLocation = ["?", "?"]
         nodeInfo = (
-            f"{get_name_from_number(message_from_id, 'short', deviceID)} "
+            f"{clean_node_name(get_name_from_number(message_from_id, 'short', deviceID))} "
             f"via {get_name_from_number(myNodeNum, 'short', deviceID)} "
             f"GPS {nodeLocation[0]}, {nodeLocation[1]}"
         )
@@ -325,6 +336,8 @@ def handle_motd(message, message_from_id, isDM):
     if  "?" in message:
         msg = "Tagesnachricht (MOTD). Admin: motd $ Dein Text"
     elif "$" in message and isAdmin:
+        if not is_authenticated_admin(message_from_id):
+            return ADMIN_AUTH_REFUSED
         my_settings.MOTD = message.split("$")[1]
         my_settings.MOTD = my_settings.MOTD.rstrip()
         logger.debug(f"System: {message_from_id} temporarly changed my_settings.MOTD: {my_settings.MOTD}")
@@ -332,8 +345,13 @@ def handle_motd(message, message_from_id, isDM):
     return msg
 
 def handle_echo(message, message_from_id, deviceID, isDM, channel_number):
-    # Check if user is admin
-    isAdmin = isNodeAdmin(message_from_id)
+    if not my_settings.enableEcho:
+        # [general] enableEcho = False: auch für Admins kein Echo
+        return ''
+    # Check if user is admin (nur angemeldet: DM + PKI, siehe is_authenticated_admin)
+    isAdmin = is_authenticated_admin(message_from_id)
+    if not isAdmin and isNodeAdmin(message_from_id) and re.search(r"(^|\s)[cd]=\d+(\s|$)", message):
+        return ADMIN_AUTH_REFUSED
 
     # Admin extended syntax: echo <string> c=<channel> d=<device>
     if isAdmin and message.strip().lower().startswith("echo ") and not message.strip().endswith("?"):
@@ -910,6 +928,19 @@ def handle_satpass(message_from_id, deviceID, message):
     lat, lon, source, label = resolved
     return build(lat, lon, source, label)
 
+SYSENV_CACHE_SECONDS = 60
+_sysenv_cache = {"ts": 0.0, "data": None}
+
+
+def sysenv_script_output():
+    """Ausgabe von script/sysEnv.sh, höchstens einmal je Minute neu erzeugt (kein Prozess je Anfrage)."""
+    now = time.time()
+    if _sysenv_cache["data"] is None or (now - _sysenv_cache["ts"]) >= SYSENV_CACHE_SECONDS:
+        _sysenv_cache["data"] = call_external_script('', "script/sysEnv.sh")
+        _sysenv_cache["ts"] = now
+    return _sysenv_cache["data"]
+
+
 def sysinfo(message, message_from_id, deviceID, isDM):
     if "?" in message:
         return "sysinfo — System- und Telemetrie-Infos von Hessenbot."
@@ -920,13 +951,13 @@ def sysinfo(message, message_from_id, deviceID, isDM):
         if enable_runShellCmd and file_monitor_enabled:
             # get the system information from the shell script
             # this is an example of how to run a shell script and return the data
-            shellData = call_external_script('', "script/sysEnv.sh")
+            shellData = sysenv_script_output()
             # check if the script returned data
             if shellData == "" or shellData == None:
                 # no data returned from the script
                 shellData = "Shell-Skript lieferte keine Daten"
             # Local IP only for admin DMs (Public IP removed; portal URL comes from config)
-            if (str(message_from_id) not in bbs_admin_list) or (not isDM):
+            if not (isDM and is_authenticated_admin(message_from_id)):
                 shell_lines = shellData.splitlines()
                 filtered_lines = [line for line in shell_lines if 'IP:' not in line]
                 shellData = "\n".join(filtered_lines)
@@ -973,7 +1004,7 @@ def handle_history(message, nodeid, deviceID, isDM, lheard=False):
             prettyTime = getPrettyTime(cmdTime)
 
             # history display output
-            if str(nodeid) in bbs_admin_list and cmdHistory[i]['nodeID'] not in lheardCmdIgnoreNode:
+            if is_authenticated_admin(nodeid) and cmdHistory[i]['nodeID'] not in lheardCmdIgnoreNode:
                 buffer.append((get_name_from_number(cmdHistory[i]['nodeID'], 'short', deviceID), cmdHistory[i]['cmd'], prettyTime))
             elif cmdHistory[i]['nodeID'] == nodeid and cmdHistory[i]['nodeID'] not in lheardCmdIgnoreNode:
                 buffer.append((get_name_from_number(nodeid, 'short', deviceID), cmdHistory[i]['cmd'], prettyTime))
@@ -1140,6 +1171,8 @@ def handle_trace(message, message_from_id, deviceID, channel_number):
     if words and words[0].lower().rstrip("?") == "status":
         if not is_bbs_trace_admin(message_from_id):
             return "Trace-Status nur für Mesh-Admins."
+        if not is_authenticated_admin(message_from_id):
+            return ADMIN_AUTH_REFUSED
         return format_trace_admin_status(deviceID)
 
     dest_id, err = resolve_mesh_node_target(message, deviceID, default_id=message_from_id)
@@ -1177,6 +1210,9 @@ def handle_loc(message, message_from_id, deviceID, channel_number):
         return f"{short} {hex_id}: keine Koordinaten (NodeDB ohne GPS, keine Mesh-Karte)."
 
     lat, lon = info["lat"], info["lon"]
+    if node_id != message_from_id:
+        # fremde Node: immer höchstens 3 Dezimalstellen (rund 100 m); fuzzItAll rundet schon gröber
+        lat, lon = round(float(lat), 3), round(float(lon), 3)
     if info["from_gps"]:
         src = "GPS"
     elif info.get("from_mesh_map"):
@@ -1327,7 +1363,7 @@ def handle_whois(message, deviceID, channel_number, message_from_id):
             msg = "Gültige Knoten-ID, !hex oder Kurzname angeben"
         else:
             # if the user is an admin show the channel and interface and location
-            if str(message_from_id) in bbs_admin_list:
+            if is_authenticated_admin(message_from_id):
                 location = get_node_location(seenNodes[i]['nodeID'], deviceID, channel_number)
                 msg += f"Ch: {seenNodes[i]['channel']}, Int: {seenNodes[i]['rxInterface']}"
                 msg += f"Lat: {location[0]}, Lon: {location[1]}\n"
@@ -1634,8 +1670,13 @@ def onReceive(packet, interface):
             if node.get('nodeID') == message_from_id:
                 node['lastSeen'] = time.time()
                 break
+    # Gesperrte Nodes: keine Zustellung gespeicherter Post (Sperrprüfung vor der Zustellung)
+    _sender_banned = (
+        str(message_from_id) in my_settings.bbs_ban_list
+        or str(message_from_id) in my_settings.autoBanlist
+    )
     # BBS DM MAIL CHECKER (NodeDB/packet trigger; ACK-mails stay until user ack / expire)
-    if bbs_enabled and decoded:
+    if bbs_enabled and decoded and not _sender_banned:
         try:
             from modules.bbstools import bbs_try_deliver_for_node
 
@@ -1660,12 +1701,13 @@ def onReceive(packet, interface):
             logger.error(f"System: BBS DM delivery error: {e}")
 
     # CHECK with ban_hammer() if the node is banned
-    if str(message_from_id) in my_settings.bbs_ban_list or str(message_from_id) in my_settings.autoBanlist:
+    if _sender_banned:
         # Lagebild: gebannte Nodes trotzdem erfassen (exaktes Abbild); keine Antwort.
         if my_settings.mesh_store_enabled:
             try:
                 from modules.mesh_store.ingest import try_ingest_after_dedup
-                from modules.system import messageTrap
+                # messageTrap kommt aus dem Modul-Import oben: ein lokaler Import hier machte den
+                # Namen funktionslokal und ließ jede Textnachricht ohne meshStore scheitern.
 
                 _directed = None
                 _dec = packet.get("decoded") if isinstance(packet.get("decoded"), dict) else {}
@@ -1818,7 +1860,6 @@ def onReceive(packet, interface):
             if my_settings.mesh_store_enabled:
                 try:
                     from modules.mesh_store.ingest import try_ingest_after_dedup
-                    from modules.system import messageTrap
 
                     _to = packet.get("to")
                     _is_dm_us = _to in _my_nodes
@@ -1903,6 +1944,21 @@ def onReceive(packet, interface):
                     f"Device:{rxNode} {format_channel_log(channel_number, rxNode)} | "
                     f"{_msg_peer}{_msg_kind}{message_log_string}{via_log}"
                 )
+
+            # Admin-Anmeldung: Absender, DM-an-den-Bot und PKI-Status für die Befehls-Handler
+            # dieser Nachricht hinterlegen (is_authenticated_admin); wird unten wieder gelöscht.
+            set_rx_context(
+                node_id=message_from_id,
+                is_dm=_is_dm_to_us,
+                pki=packet_is_pki_encrypted(packet),
+                device_id=rxNode,
+                # DMs und Kanalbefehle beantwortet der Bot: Sendebudget und Teilegrenze gelten
+                reply=bool(
+                    _is_dm_to_us
+                    or message_string.strip().lower() == "test"
+                    or messageTrap(message_string, require_bang=True)
+                ),
+            )
 
             # If the packet is a DM (Direct Message) respond to it, otherwise validate its a message for us on the channel
             if _is_dm_to_us:
@@ -2157,6 +2213,8 @@ def onReceive(packet, interface):
     except Exception as e:
         logger.exception(f"System: Error processing packet: {e} Device:{rxNode}")
         logger.debug(f"System: Error Packet = {packet}")
+    finally:
+        clear_rx_context()
 
 async def start_rx():
     # Start the receive subscriber using pubsub via meshtastic library

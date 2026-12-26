@@ -117,6 +117,7 @@ FIELD_LABELS = {
     ("webAdmin", "trustCloudflareHeaders"): "Cloudflare-Header hinter Loopback vertrauen",
     ("webAdmin", "securityHeaders"): "Security-Header senden",
     ("webAdmin", "authFailLog"): "Login-Fehlversuche loggen (fail2ban)",
+    ("webAdmin", "sessionHours"): "Sitzungsdauer (Stunden)",
     ("webAdmin", "impressumOperator"): "Impressum: Betreiber / Name",
     ("webAdmin", "impressumAddress"): "Impressum: Anschrift",
     ("webAdmin", "impressumEmail"): "Impressum: E-Mail",
@@ -142,6 +143,7 @@ SELECT_CHOICES: Dict[Tuple[str, str], Tuple[str, ...]] = {
     ("interface", "type"): ("serial", "tcp", "ble"),
     ("interface2", "type"): ("serial", "tcp", "ble"),
     ("lagebild", "access"): ("public", "users"),
+    ("webAdmin", "proxyMode"): ("cloudflare", "forwarded", "none"),
     ("lagebild", "viewCenter"): ("region", "bot"),
 }
 
@@ -169,10 +171,69 @@ SETTINGS_SKIP_KEYS = frozenset(
     }
 )
 
+# Schalter und Skriptpfade, über die der Bot Befehle auf dem Host ausführt.
+# Im Web nur Anzeige: Wer einen ACP-Zugang mit Einstellungsrecht übernimmt, soll
+# damit nicht zu einer Shell auf dem Host kommen.
+CONFIG_ONLY_KEYS = frozenset(
+    {
+        ("fileMon", "allowXcmd"),
+        ("fileMon", "enable_runShellCmd"),
+        ("sentry", "cmdShellSentryAlerts"),
+        ("sentry", "sentryAlertNear"),
+        ("sentry", "sentryAlertAway"),
+        # Die Rückfrage vor x:-Befehlen: nicht aus dem Web abschaltbar.
+        ("fileMon", "twoFactor_enabled"),
+        ("fileMon", "twoFactor_timeout"),
+    }
+)
+CONFIG_ONLY_HINT = "nur in config.ini änderbar"
+
+# Dateien und Ordner, die der Bot anlegt, beschreibt, leert oder im ACP anzeigt.
+# Aus dem Web nur unter data/ oder logs/ im Bot-Verzeichnis.
+PATH_KEYS = frozenset(
+    {
+        ("fileMon", "file_path"),
+        ("fileMon", "news_file_path"),
+        ("webAdmin", "alert_file"),
+        ("webAdmin", "news_file"),
+        ("webAdmin", "log_dir"),
+        ("webAdmin", "users_db"),
+        ("meshStore", "db"),
+        ("warnings", "db"),
+        ("lagebild", "tileCacheDir"),
+        ("bbs", "bbsdb"),
+        ("location", "locations_db"),
+        ("location", "blitzwatch_db"),
+        ("checklist", "checklist_db"),
+        ("inventory", "inventory_db"),
+        ("qrz", "qrz_db"),
+        ("antenna", "antenna_db"),
+    }
+)
+# Altbestand: alert.txt direkt im Bot-Verzeichnis bleibt für die Alert-Datei gültig.
+_LEGACY_ALERT_KEYS = frozenset({("fileMon", "file_path"), ("webAdmin", "alert_file")})
+
+# Zugangsdaten des Portals selbst: nur Administratoren, auch wenn der Bereich
+# „Einstellungen“ an andere Rollen delegiert ist.
+ADMIN_ONLY_KEYS = frozenset(
+    {
+        ("webAdmin", "password"),
+        ("webAdmin", "secret_key"),
+        ("webAdmin", "username"),
+        ("webAdmin", "users_db"),
+    }
+)
+
 _BOOL_RE = re.compile(r"^(true|false|yes|no)$", re.I)
+# Alles, was nach Zugangsdaten klingt, wird als Passwortfeld gezeigt (nie vorbelegt).
+_SECRET_NAME_RE = re.compile(r"pass|token|secret|psk", re.I)
 
 _PASSWORD_KEYS_LOWER = frozenset(k.lower() for k in PASSWORD_KEYS)
 _SETTINGS_SKIP_LOWER = frozenset((s, k.lower()) for s, k in SETTINGS_SKIP_KEYS)
+_CONFIG_ONLY_LOWER = frozenset((s, k.lower()) for s, k in CONFIG_ONLY_KEYS)
+_PATH_KEYS_LOWER = frozenset((s, k.lower()) for s, k in PATH_KEYS)
+_LEGACY_ALERT_LOWER = frozenset((s, k.lower()) for s, k in _LEGACY_ALERT_KEYS)
+_ADMIN_ONLY_LOWER = frozenset((s, k.lower()) for s, k in ADMIN_ONLY_KEYS)
 
 
 def field_name(section: str, key: str) -> str:
@@ -193,7 +254,69 @@ def is_bool_value(value: str) -> bool:
 
 
 def is_password_key(key: str) -> bool:
-    return key in PASSWORD_KEYS or key.lower() in _PASSWORD_KEYS_LOWER
+    return (
+        key in PASSWORD_KEYS
+        or key.lower() in _PASSWORD_KEYS_LOWER
+        or bool(_SECRET_NAME_RE.search(key))
+    )
+
+
+def is_config_only_key(section: str, key: str) -> bool:
+    """Schlüssel, der im Web nur angezeigt wird (siehe CONFIG_ONLY_KEYS)."""
+    return (section, key.lower()) in _CONFIG_ONLY_LOWER
+
+
+def is_admin_only_key(section: str, key: str) -> bool:
+    """Schlüssel, den nur Administratoren sehen und ändern (siehe ADMIN_ONLY_KEYS)."""
+    return (section, key.lower()) in _ADMIN_ONLY_LOWER
+
+
+def is_path_key(section: str, key: str) -> bool:
+    return (section, key.lower()) in _PATH_KEYS_LOWER
+
+
+def path_is_inside(path: str, *bases: str) -> bool:
+    """True, wenn ``path`` (Links aufgelöst) eines der Verzeichnisse ist oder darin liegt."""
+    target = os.path.realpath(path)
+    for base in bases:
+        root = os.path.realpath(base)
+        if target == root or target.startswith(root + os.sep):
+            return True
+    return False
+
+
+def config_path_error(section: str, key: str, value: str) -> Optional[str]:
+    """Fehlertext, wenn ein Pfad-Wert aus dem Web nicht erlaubt ist, sonst None.
+
+    Erlaubt: leer (Standard) und relative Pfade, die unter data/ oder logs/ im
+    Bot-Verzeichnis landen. Abgelehnt: absolute Pfade, ``..`` und alles, was
+    (auch über Links) außerhalb davon liegt.
+    """
+    from modules.paths import path_in_repo
+
+    text = (value or "").strip()
+    if not text:
+        return None
+    if (section, key.lower()) in _LEGACY_ALERT_LOWER and text == "alert.txt":
+        return None
+    norm = text.replace("\\", "/")
+    bad = (
+        os.path.isabs(text)
+        or norm.startswith(("/", "~"))
+        or bool(re.match(r"^[A-Za-z]:", text))
+        or ".." in norm.split("/")
+    )
+    if not bad:
+        bad = not path_is_inside(
+            path_in_repo(text), path_in_repo("data"), path_in_repo("logs")
+        )
+    if bad:
+        return (
+            f"{field_label(section, key)} ([{section}] {key}): Der Pfad muss unter data/ oder "
+            "logs/ im Bot-Verzeichnis liegen (kein absoluter Pfad, kein „..“). "
+            "Andere Orte lassen sich nur direkt in config.ini eintragen."
+        )
+    return None
 
 
 def is_settings_skip_key(section: str, key: str) -> bool:
@@ -256,6 +379,42 @@ def canonical_option_case_map(config_file: str) -> Dict[str, Dict[str, str]]:
     return out
 
 
+# Abschnitts- und Schlüsselnamen, die das Web-Formular setzen darf.
+_CONFIG_NAME_RE = re.compile(r"^[A-Za-z0-9_]+$")
+# Steuerzeichen außer Tab und Zeilenumbruch, dazu die Unicode-Zeilentrenner.
+_CONFIG_CTRL_RE = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\x85\u2028\u2029]")
+
+
+def is_config_name(name: str) -> bool:
+    """True für Abschnitts-/Schlüsselnamen aus Buchstaben, Ziffern und Unterstrich."""
+    return bool(_CONFIG_NAME_RE.match(name or ""))
+
+
+def clean_config_value(value, *, multiline: bool = True) -> str:
+    """Wert für config.ini säubern.
+
+    CR LF und ein einzelnes CR werden zu LF: ConfigParser.write schützt nur LF,
+    beim Einlesen beendet aber auch ein einzelnes CR die Zeile, so dass sich über
+    einen Wert Schlüssel und Abschnitte einschleusen ließen. Übrige Steuerzeichen
+    fallen weg. ``multiline=False`` macht aus Zeilenumbrüchen Leerzeichen.
+    """
+    text = "" if value is None else str(value)
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    text = _CONFIG_CTRL_RE.sub("", text)
+    if not multiline:
+        text = text.replace("\n", " ")
+    return text
+
+
+def _ini_safe_name(name: str, *, section: bool) -> bool:
+    """Name lässt sich schreiben, ohne die Struktur der INI-Datei zu verändern."""
+    if not name or name != name.strip() or _CONFIG_CTRL_RE.search(name) or "\n" in name or "\r" in name:
+        return False
+    if section:
+        return "[" not in name and "]" not in name
+    return not any(ch in name for ch in "=:[]") and name[0] not in "#;"
+
+
 def write_config_file(config, config_file: str) -> None:
     """Write config.ini preserving canonical key case from template/live file.
 
@@ -263,16 +422,25 @@ def write_config_file(config, config_file: str) -> None:
     ``config.write()`` would permanently flatten camelCase keys (and drop
     comments). This helper restores template casing on write while keeping
     every in-memory section/key (including keys absent from the admin form).
+
+    Werte laufen durch clean_config_value; Namen, die die Dateistruktur
+    verändern würden, werden nicht geschrieben.
     """
     canon = canonical_option_case_map(config_file)
-    out = ConfigParser()
+    # Roh lesen und ohne Interpolation schreiben: ``%%`` und ``%(…)s`` bleiben, wie
+    # sie in der Datei stehen (sonst würde der ersetzte Wert festgeschrieben).
+    out = ConfigParser(interpolation=None)
     out.optionxform = str  # type: ignore[method-assign]
     for section in config.sections():
+        if not _ini_safe_name(section, section=True):
+            continue
         out[section] = {}
         section_canon = canon.get(section, {})
         for key in config[section]:
+            if not _ini_safe_name(key, section=False):
+                continue
             out_key = section_canon.get(key.lower(), key)
-            out[section][out_key] = config[section][key]
+            out[section][out_key] = clean_config_value(config.get(section, key, raw=True))
     with open(config_file, "w", encoding="utf-8") as fh:
         out.write(fh)
 
@@ -460,6 +628,14 @@ SETTINGS_PAGE_SCRIPT = """
 def _control_html(section: str, key: str, raw: str, fname: str, ident: str) -> Tuple[str, bool]:
     """Eingabeelement einer Einstellung. Gibt (HTML, ist_schalter) zurück."""
     name = html.escape(fname, quote=True)
+    if is_config_only_key(section, key):
+        # Nur Anzeige, ohne name-Attribut: Der Wert wird nicht gesendet und beim
+        # Speichern ohnehin ignoriert.
+        return (
+            f'<input type="text" class="form-control form-control-sm" id="{ident}" '
+            f'value="{html.escape(raw)}" disabled>'
+            f'<div class="form-text cfg-row__locked">{html.escape(CONFIG_ONLY_HINT)}</div>'
+        ), False
     if is_password_key(key):
         return (
             f'<input type="password" class="form-control form-control-sm" id="{ident}" '
@@ -500,7 +676,12 @@ def _control_html(section: str, key: str, raw: str, fname: str, ident: str) -> T
 def _row_html(section: str, key: str, raw: str, index: int) -> str:
     fname = field_name(section, key)
     ident = f"cfg-f-{index}"
-    is_bool = not is_password_key(key) and field_select_choices(section, key) is None and is_bool_value(raw)
+    is_bool = (
+        not is_config_only_key(section, key)
+        and not is_password_key(key)
+        and field_select_choices(section, key) is None
+        and is_bool_value(raw)
+    )
     title = field_label(section, key)
     description = field_description(section, key, is_bool=is_bool)
     control, _ = _control_html(section, key, raw, fname, ident)
@@ -525,8 +706,13 @@ def _row_html(section: str, key: str, raw: str, index: int) -> str:
     )
 
 
-def build_settings_form_html(config) -> str:
-    """Seite „Einstellungen“: links die Abschnitte, rechts je Einstellung Name, Erklärung und Eingabe."""
+def build_settings_form_html(config, *, is_admin: bool = True) -> str:
+    """Seite „Einstellungen“: links die Abschnitte, rechts je Einstellung Name, Erklärung und Eingabe.
+
+    Werte werden roh gezeigt (ohne ``%(…)s``-Ersetzung des Parsers), damit ein Wert
+    nicht den Inhalt eines anderen Schlüssels, etwa eines Passworts, sichtbar macht.
+    ``is_admin=False`` lässt die Zugangsdaten des Portals (ADMIN_ONLY_KEYS) weg.
+    """
     groups = grouped_sections(config)
     nav: List[str] = [
         '<nav class="acp-subnav" aria-label="Abschnitte der Einstellungen">',
@@ -560,8 +746,10 @@ def build_settings_form_html(config) -> str:
             for key in config[section]:
                 if is_settings_skip_key(section, key):
                     continue
+                if not is_admin and is_admin_only_key(section, key):
+                    continue
                 index += 1
-                body.append(_row_html(section, key, config[section][key], index))
+                body.append(_row_html(section, key, config.get(section, key, raw=True) or "", index))
             body.append("</div></section>")
     nav.append("</nav>")
     body.append(
@@ -578,7 +766,7 @@ def build_settings_form_html(config) -> str:
     )
 
 
-def apply_form_to_config(config, form, *, config_file: str) -> None:
+def apply_form_to_config(config, form, *, config_file: str, is_admin: bool = True) -> None:
     """Merge submitted cfg__* fields into config.ini; keep all non-form keys.
 
     Only keys present in the POST update existing options (matched
@@ -587,26 +775,40 @@ def apply_form_to_config(config, form, *, config_file: str) -> None:
     the save must not rebuild the INI from form fields alone. Password
     fields left blank stay unchanged. The file is rewritten with canonical
     camelCase from ``config.template`` where known.
+
+    Nicht aus dem Web änderbar: CONFIG_ONLY_KEYS (Befehlsausführung) und, ohne
+    ``is_admin``, ADMIN_ONLY_KEYS. Ein geänderter Pfad-Wert außerhalb von data/
+    und logs/ bricht das Speichern mit ValueError ab; es wird dann nichts
+    übernommen.
     """
     # Schalter senden ein verstecktes "False" und, wenn gesetzt, zusätzlich "True": Der letzte Wert zählt.
     if hasattr(form, "getlist"):
         pairs = [(name, form.getlist(name)[-1]) for name in form.keys()]
     else:
         pairs = list(form.items())
+    # Abschnitte, die es gibt: in der Datei oder in config.template. Der Feldname
+    # kommt vom Client; neue Abschnitte legt das Formular nicht an.
+    known_sections = set(config.sections()) | set(canonical_option_case_map(config_file))
+    changes: List[Tuple[str, str, str]] = []
+    errors: List[str] = []
     for name, value in pairs:
         parsed = parse_field_name(name)
         if not parsed:
             continue
         section, key = parsed
-        if is_settings_skip_key(section, key):
+        if not (is_config_name(section) and is_config_name(key)):
             continue
-        if section not in config:
-            config[section] = {}
+        if section not in known_sections:
+            continue
+        if is_settings_skip_key(section, key) or is_config_only_key(section, key):
+            continue
+        if not is_admin and is_admin_only_key(section, key):
+            continue
         if is_password_key(key) and not (value or "").strip():
             continue
-        existing = find_existing_option(config[section], key)
+        existing = find_existing_option(config[section], key) if section in config else None
         dest_key = existing if existing is not None else key
-        new_val = (value or "").strip()
+        new_val = clean_config_value(value).strip()
         allowed = field_select_choices(section, key)
         if allowed is not None:
             allowed_up = {a.upper() for a in allowed}
@@ -617,8 +819,21 @@ def apply_form_to_config(config, form, *, config_file: str) -> None:
                 if opt.upper() == new_val.upper():
                     new_val = opt
                     break
-        if existing is not None and config[section][existing] == new_val:
+        # Roh vergleichen: das Formular zeigt die Werte ohne %(…)s-Ersetzung.
+        if existing is not None and (config.get(section, existing, raw=True) or "") == new_val:
             continue
+        if is_path_key(section, key):
+            err = config_path_error(section, key, new_val)
+            if err:
+                errors.append(err)
+                continue
+        changes.append((section, dest_key, new_val))
+
+    if errors:
+        raise ValueError(" ".join(errors))
+    for section, dest_key, new_val in changes:
+        if section not in config:
+            config[section] = {}
         config[section][dest_key] = new_val
 
     write_config_file(config, config_file)

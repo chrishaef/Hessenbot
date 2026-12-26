@@ -25,10 +25,11 @@ import json
 import logging
 import threading
 from datetime import timedelta
-from typing import Any, Callable, Dict, Iterable, List, Optional, Set
+from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 
 from . import TRANSPORT_ONLINE, geo, message
 from .config import ROUTE_KEYS, SOURCE_DAB, SOURCE_DAB_TEST, HubConfig, online_source_key
+from .core import SIMILAR_CROSS_TRANSPORT, similarity
 from .db import Store
 from .util import age_seconds, canonical_json, iso, now_iso, now_utc, sha256_hex, utf8_len
 
@@ -46,6 +47,27 @@ def source_key(sw: dict) -> str:
     if sw.get("transport") == TRANSPORT_ONLINE:
         return online_source_key(sw.get("gateway_id") or "")
     return SOURCE_DAB_TEST if sw.get("test_status") == "test" else SOURCE_DAB
+
+
+# Reihenfolge in der Sendeschlange: Gefahrenwarnungen vor Wetter, Tests zuletzt.
+# Das ist eine Reihenfolge nach Quelle, keine Einstufung der Gefahr.
+_SEND_ORDER = {SOURCE_DAB: 0, "mowas": 0, "katwarn": 1, "nina": 1, "dwd": 2, SOURCE_DAB_TEST: 3}
+
+
+def is_weather(sw: Optional[dict]) -> bool:
+    return bool(sw) and source_key(sw) == "dwd"
+
+
+def send_rank(sw: Optional[dict]) -> Tuple[int, int]:
+    """Sortierschlüssel einer Warninstanz für die Sendeschlange (kleiner = früher).
+
+    DAB+ und MoWaS zuerst, dann Katwarn und übrige NINA-Meldungen, dann
+    Wetterwarnungen des DWD (höhere Stufe zuerst), zuletzt Testwarnungen.
+    """
+    if not sw:
+        return (len(_SEND_ORDER), 0)
+    key = source_key(sw)
+    return (_SEND_ORDER.get(key, 1), -int(sw.get("severity") or 0) if key == "dwd" else 0)
 
 
 class Dispatcher:
@@ -184,16 +206,20 @@ class Dispatcher:
         return [-1]  # DAB+ ohne Kanal: Kandidat zum Vergleich, nicht sendbar
 
     def _blockers(self, sw: dict, built_reasons: List[str], complete: bool, channel: int) -> List[str]:
-        """Gründe, aus denen ein Kandidat nicht automatisch freigegeben wird."""
+        """Gründe, aus denen ein Kandidat nicht automatisch freigegeben wird.
+
+        Die Art der Meldung ist kein Grund: Testwarnungen und Entwarnungen gehen
+        in einem Kanal mit „ohne Freigabe senden“ von selbst raus wie jede andere
+        Meldung. Wohin sie gehen, regelt allein die Kanal-Übersicht (Testwarnungen
+        nur in Kanäle mit dem Haken „DAB+ Testwarnungen“). Gehalten wird, was
+        unklar, unvollständig, alt oder schon gesendet ist. Unklar ist auch eine
+        Entwarnung, die nicht aus der Quelle der Warnung stammt.
+        """
         cfg = self.config
         out: List[str] = []
-        if sw["test_status"] == "test":
-            out.append("test")
-        elif sw["test_status"] != "actual":
+        if sw["test_status"] not in ("test", "actual"):
             out.append("test_status_unknown")
-        if sw["kind"] == "all_clear":
-            out.append("all_clear_needs_review")
-        elif sw["kind"] == "unknown":
+        if sw["kind"] == "unknown":
             out.append("kind_unknown")
         if sw["relevance"] == geo.ENSEMBLE and not cfg.auto_ensemble_scope:
             out.append("area_ensemble_scope")
@@ -216,21 +242,43 @@ class Dispatcher:
             out.append("time_in_future")
         if channel < 0:
             out.append("no_channel")
-        # Dieselbe Warnung (sicher zugeordnet) ging in diesem Kanal schon über eine andere Quelle raus
-        # oder ist dort dafür freigegeben. Sonst gingen zwei Fassungen raus, wenn beide Quellen fast
-        # gleichzeitig melden.
+        # Warnungen eines gesperrten oder gelöschten Gateways gehen nicht mehr von selbst raus,
+        # auch nicht in einen Kanal, der erst danach angehakt wird.
+        if sw["transport"] != TRANSPORT_ONLINE and not self.store.one(
+                "SELECT 1 FROM gateways WHERE gateway_id = ? AND enabled = 1", (sw["gateway_id"],)):
+            out.append("gateway_disabled")
+        # Ein einzelnes Gateway darf die Sendeschlange nicht füllen: Über seinem Stundenkontingent
+        # wartet eine Meldung auf Freigabe. Onlinequellen betrifft das nicht.
+        if sw["transport"] != TRANSPORT_ONLINE and cfg.gateway_auto_per_hour > 0 \
+                and self.auto_approved_last_hour(sw["gateway_id"]) >= cfg.gateway_auto_per_hour:
+            out.append("gateway_budget")
+        if sw["kind"] == "all_clear" and self._clear_from_other_source(sw):
+            out.append("all_clear_other_source")
+        # Dieselbe Warnung (sicher zugeordnet, gleicher Inhalt) ging in diesem Kanal schon über eine
+        # andere Quelle raus oder ist dort dafür freigegeben. Sonst gingen zwei Fassungen raus, wenn
+        # beide Quellen fast gleichzeitig melden. Das gilt nur in eine Richtung: Eine Meldung über
+        # DAB+ hält nie die amtliche Fassung einer Onlinequelle auf.
+        online = sw["transport"] == TRANSPORT_ONLINE
         taken = ", ".join(repr(x) for x in SENT_STATES + ("approved",))
-        if self.store.one(
-            "SELECT 1 FROM dispatch_candidates c JOIN source_warnings s ON s.id = c.source_warning_id"
-            f" WHERE c.incident_id = ? AND c.channel = ? AND s.transport != ? AND c.state IN ({taken})",
-            (sw["incident_id"], channel, sw["transport"]),
-        ):
-            out.append("already_sent_from_other_source")
+        if not online:
+            facts = self._facts(sw)
+            for other in self.store.all(
+                "SELECT c.facts_sha256, s.text FROM dispatch_candidates c"
+                " JOIN source_warnings s ON s.id = c.source_warning_id"
+                f" WHERE c.incident_id = ? AND c.channel = ? AND s.transport != ? AND c.state IN ({taken})",
+                (sw["incident_id"], channel, sw["transport"]),
+            ):
+                same_text = similarity(sw["text"], other["text"]) >= SIMILAR_CROSS_TRANSPORT
+                if other["facts_sha256"] == facts or same_text:
+                    out.append("already_sent_from_other_source")
+                    break
         correlations = self.store.all("SELECT * FROM correlations WHERE source_warning_id = ?", (sw["id"],))
         for correlation in correlations:
             if correlation["state"] == "confirmed" and self.store.one(
-                f"SELECT 1 FROM dispatch_candidates WHERE incident_id = ? AND channel = ? AND state IN ({taken})",
-                (correlation["other_id"], channel),
+                "SELECT 1 FROM dispatch_candidates c JOIN source_warnings s ON s.id = c.source_warning_id"
+                f" WHERE c.incident_id = ? AND c.channel = ? AND c.state IN ({taken})"
+                " AND (? = 0 OR s.transport = ?)",
+                (correlation["other_id"], channel, int(online), TRANSPORT_ONLINE),
             ) and "already_sent_from_other_source" not in out:
                 out.append("already_sent_from_other_source")
         if cfg.duplicate_policy == "hold" and any(c["state"] == "possible" for c in correlations):
@@ -244,6 +292,32 @@ class Dispatcher:
             if sibling and (sibling["first_observed_at"] or "") <= legacy:
                 out.append("already_broadcast_online")
         return out
+
+    def auto_approved_last_hour(self, gateway_id: str) -> int:
+        """Kandidaten eines Gateways, die in der letzten Stunde ohne Betreiber freigegeben wurden."""
+        return int(self.store.scalar(
+            "SELECT COUNT(*) FROM dispatch_candidates c JOIN source_warnings s ON s.id = c.source_warning_id"
+            " WHERE s.transport != ? AND s.gateway_id = ? AND c.approved_by = 'policy:auto' AND c.approved_at >= ?",
+            (TRANSPORT_ONLINE, gateway_id, iso(now_utc() - timedelta(hours=1))),
+        ) or 0)
+
+    def _clear_from_other_source(self, sw: dict) -> bool:
+        """Stammt eine Entwarnung aus einer anderen Quelle als die Warnung, die sie aufhebt?
+
+        Andere Quelle heißt: anderer Übertragungsweg oder ein anderes Gateway bzw. ein anderer
+        Online-Anbieter. Das trifft zu, wenn der Vorfall Warnungen einer anderen Quelle enthält
+        oder wenn sich die Entwarnung auf die Kennung einer anderen Quelle beruft, ohne dass
+        die Zuordnung bestätigt ist. Eine solche Entwarnung geht nie von selbst raus.
+        """
+        if self.store.one(
+            "SELECT 1 FROM source_warnings WHERE incident_id = ? AND id != ? AND kind != 'all_clear'"
+            " AND (transport != ? OR gateway_id != ?) LIMIT 1",
+            (sw["incident_id"], sw["id"], sw["transport"], sw["gateway_id"]),
+        ):
+            return True
+        return bool(self.store.one(
+            "SELECT 1 FROM correlations WHERE source_warning_id = ? AND reason = 'cap_identifier'"
+            " AND state != 'rejected' LIMIT 1", (sw["id"],)))
 
     def _state_for(self, sw: dict, blockers: List[str], channel: int) -> str:
         if sw["mode"] != "live":
@@ -498,9 +572,10 @@ class Dispatcher:
                 return ["Kandidat lässt sich in diesem Zustand nicht bearbeiten"]
             sw = self.store.one("SELECT * FROM source_warnings WHERE id = ?", (candidate["source_warning_id"],))
             incident = self.store.one("SELECT * FROM incidents WHERE id = ?", (candidate["incident_id"],))
+            # Geprüft wird die Eingabe selbst: Steuer- und unsichtbare Zeichen werden abgelehnt, nicht entfernt.
+            problems = message.check_manual_text(new_text, incident["short_id"], candidate["kind"],
+                                                 sw["test_status"], self.config.max_bytes, source=self._source(sw))
             text = message.normalize_text(new_text)
-            problems = message.check_manual_text(text, incident["short_id"], candidate["kind"], sw["test_status"],
-                                                 self.config.max_bytes, source=self._source(sw))
             if problems:
                 return problems
             if text == candidate["text"]:
@@ -571,7 +646,17 @@ class Dispatcher:
             "uncertain": self.store.scalar("SELECT COUNT(*) FROM dispatch_candidates WHERE state = 'uncertain'"),
             "sent_last_hour": self.store.scalar(
                 "SELECT COUNT(*) FROM dispatch_attempts WHERE result = 'accepted' AND finished_at >= ?", (hour_ago,)),
+            "weather_last_hour": self._weather_sent_since(hour_ago),
         }
+
+    def _weather_sent_since(self, since: str) -> int:
+        """Angenommene Aussendungen von Wetterwarnungen seit einem Zeitpunkt."""
+        rows = self.store.all(
+            "SELECT s.transport, s.gateway_id, s.test_status FROM dispatch_attempts a"
+            " JOIN dispatch_candidates c ON c.id = a.candidate_id"
+            " JOIN source_warnings s ON s.id = c.source_warning_id"
+            " WHERE a.result = 'accepted' AND a.finished_at >= ?", (since,))
+        return sum(1 for row in rows if is_weather(row))
 
     def run_once(self, send_fn: SendFn) -> int:
         """Freigegebene Kandidaten senden, soweit Schalter und Grenzen es erlauben."""
@@ -581,19 +666,33 @@ class Dispatcher:
         if not self._send_lock.acquire(blocking=False):
             return 0
         sent = 0
+        passed_over: Set[int] = set()
         try:
             while True:
                 if self.blocked() or (self.gate is not None and not self.gate()):
                     return sent
                 candidate = self._next(cfg)
-                if candidate is None:
+                if candidate is None or candidate["id"] in passed_over:
                     return sent
+                # Übernahme in einem Schritt: Zwischen der Auswahl und hier kann der Betreiber gesperrt,
+                # verworfen oder die Freigabe zurückgenommen haben. Gesendet wird nur, was in diesem
+                # Augenblick noch freigegeben ist.
                 with self.store.tx():
-                    self._set_state(candidate["id"], "attempted")
-                    attempt_id = self.store.execute(
-                        "INSERT INTO dispatch_attempts (candidate_id, started_at) VALUES (?, ?)",
-                        (candidate["id"], now_iso()),
-                    ).lastrowid
+                    if self.blocked():
+                        return sent
+                    claimed = self.store.execute(
+                        "UPDATE dispatch_candidates SET state = 'attempted', updated_at = ? WHERE id = ?"
+                        " AND state IN ('approved', 'failed') AND approved_by IS NOT NULL",
+                        (now_iso(), candidate["id"]),
+                    ).rowcount
+                    if claimed:
+                        attempt_id = self.store.execute(
+                            "INSERT INTO dispatch_attempts (candidate_id, started_at) VALUES (?, ?)",
+                            (candidate["id"], now_iso()),
+                        ).lastrowid
+                if not claimed:
+                    passed_over.add(candidate["id"])
+                    continue
                 packet_ids: list = []
                 error = None
                 try:
@@ -627,16 +726,29 @@ class Dispatcher:
             self._send_lock.release()
 
     def _next(self, cfg: HubConfig) -> Optional[dict]:
-        """Nächster sendbarer Kandidat oder None (auch bei erreichter Grenze)."""
+        """Nächster sendbarer Kandidat oder None (auch bei erreichter Grenze).
+
+        Der Mindestabstand gilt für jede Aussendung. Die Höchstzahl je Stunde
+        gilt nur für Wetterwarnungen: Eine Gefahrenwarnung darf nie warten, weil
+        Wetterwarnungen das Kontingent verbraucht haben. Gesendet wird in der
+        Reihenfolge von send_rank, innerhalb gleicher Stufe nach Eingang.
+        """
         hour_ago = iso(now_utc() - timedelta(hours=1))
-        recent = self.store.all(
+        last = self.store.one(
             "SELECT finished_at FROM dispatch_attempts WHERE result = 'accepted' AND finished_at >= ?"
-            " ORDER BY finished_at DESC", (hour_ago,),
+            " ORDER BY finished_at DESC LIMIT 1", (hour_ago,),
         )
-        if cfg.max_per_hour > 0 and len(recent) >= cfg.max_per_hour:
+        if last and (age_seconds(last["finished_at"]) or 0) < cfg.min_interval_s:
             return None
-        if recent and (age_seconds(recent[0]["finished_at"]) or 0) < cfg.min_interval_s:
-            return None
+        weather_full = cfg.max_per_hour > 0 and self._weather_sent_since(hour_ago) >= cfg.max_per_hour
+        ready: List[Tuple[Tuple[int, int], int, int, dict]] = []
+
+        def consider(row: dict, retry: int) -> None:
+            sw = self.store.one("SELECT * FROM source_warnings WHERE id = ?", (row["source_warning_id"],))
+            if weather_full and is_weather(sw):
+                return  # bleibt freigegeben in der Schlange
+            ready.append((send_rank(sw), retry, row["id"], row))
+
         for row in self.store.all("SELECT * FROM dispatch_candidates WHERE state = 'approved' ORDER BY id"):
             # Eine Freigabe gilt nicht unbegrenzt: Lag sie zu lange in der Schlange
             # (Sperre, Grenzen, Ausfall), muss neu entschieden werden.
@@ -645,7 +757,7 @@ class Dispatcher:
                     self._set_state(row["id"], "held", ["approval_expired"])
                     self.store.audit("system", "approval_expired", str(row["id"]))
                 continue
-            return row
+            consider(row, 0)
         for failed in self.store.all("SELECT * FROM dispatch_candidates WHERE state = 'failed'"
                                      " AND approved_by IS NOT NULL ORDER BY id"):
             attempts = self.store.all(
@@ -655,5 +767,5 @@ class Dispatcher:
                 continue
             if attempts and (age_seconds(attempts[0]["finished_at"]) or 0) < cfg.retry_delay_s:
                 continue
-            return failed
-        return None
+            consider(failed, 1)
+        return min(ready, key=lambda entry: entry[:3])[3] if ready else None

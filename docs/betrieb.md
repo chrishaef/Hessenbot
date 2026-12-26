@@ -56,8 +56,7 @@ Weitere Host-Helper-Pfade (`HB_HOSTUPDATE_*`, `HB_HOSTPOWER_*`, …) nur für Ad
 ## Installation — empfohlen (ein Befehl)
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/chrishaef/Hessenbot/main/bootstrap.sh -o /tmp/hb-bootstrap.sh
-sudo bash /tmp/hb-bootstrap.sh
+f="$(mktemp)" && curl -fsSL https://raw.githubusercontent.com/chrishaef/Hessenbot/main/bootstrap.sh -o "$f" && sudo bash "$f"
 ```
 
 Der Wizard klont nach `/opt/Hessenbot`, richtet SPI/`meshtasticd`/venv/systemd ein und fragt Preset, Kanäle, Standort und Web-Admin ab. **TX bleibt aus**, bis eine Antenne bestätigt ist.

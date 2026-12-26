@@ -23,22 +23,9 @@ fi
 # print telemetry data rounded to 2 decimal places
 printf "Disk:%s RAM:%.2f%% CPU:%.2f%% CPU-T:%.2f°C\n" "$free_space" "$ram_usage" "$cpu_usage" "$temp"
 
-# attempt check for updates
-if command -v git &> /dev/null
-then
-    if [ -d ../.git ]; then
-        # check for updates
-        git fetch --quiet
-        local_branch=$(git rev-parse --abbrev-ref HEAD)
-        if [ "$local_branch" != "HEAD" ] && git show-ref --verify --quiet "refs/remotes/origin/$local_branch"; then
-            local_commit=$(git rev-parse "$local_branch")
-            remote_commit=$(git rev-parse "origin/$local_branch")
-            if [ "$local_commit" != "$remote_commit" ]; then
-                echo "Bot Update Available!"
-            fi
-        fi
-    fi
-fi
+# Kein Update-Check mehr: "git fetch" je !sysinfo war ein Netzwerkzugriff pro Funkanfrage,
+# und die Zeile "Bot Update Available!" verriet jedem im Mesh einen ungepatchten Bot.
+# Updates zeigt das Admin-Portal.
 
 # Local IP only (public portal URL comes from [webAdmin] publicUrl in Python)
 local_ip=$(hostname -I 2>/dev/null | awk '{print $1}')

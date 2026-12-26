@@ -25,7 +25,7 @@ from datetime import timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
 from . import TRANSPORT_DAB, TRANSPORT_ONLINE, geo, message
-from .config import HubConfig
+from .config import HubConfig, online_source_key
 from .db import Store
 from .ingest import ORIGINAL_EVENTS
 from .util import age_seconds, canonical_json, iso, now_iso, now_utc, parse_iso, sha256_hex
@@ -37,6 +37,7 @@ FOLLOWUP_STAGES = (1, 2, 3, 5, 6)  # Update, Repeat, Critical
 TEST_STAGE = 7
 FUNCTION_TEST_NOTE = "asa_function_test"
 AREA_LABEL_BYTES = 36
+ENSEMBLE_LABEL_BYTES = 40   # Name des Sendegebiets, wie ihn das Gateway meldet
 ONLINE_AREA_BYTES = 90   # Onlinewarnungen haben kurze Überschriften: Platz für die Namen der Kreise
 
 # Zuordnungen, die auf einer festen Regel beruhen (keine Ähnlichkeitsvermutung)
@@ -45,7 +46,8 @@ SURE_LINKS = ("same_transmission", "incident_followup", "identical_repeat", "con
 
 _ID_LETTERS = "ABCDEFGHJKLMNPRSTUVWXYZ"
 _ID_DIGITS = "23456789"
-SHORT_ID_PATTERN = re.compile(r"^[A-HJ-NPR-Z][2-9][A-HJ-NPR-Z][2-9]$")
+# Üblich sind vier Zeichen (W7F2). Sind die knapp, wird die Kennung in derselben Art länger.
+SHORT_ID_PATTERN = re.compile(r"^(?:[A-HJ-NPR-Z][2-9]){2,4}$")
 
 _STOP_WORDS = frozenset(
     "eine einer einem einen eines der die das den dem des und oder nicht sie ihre ihren bitte werden wird "
@@ -67,6 +69,33 @@ def similarity(a: Optional[str], b: Optional[str]) -> float:
     return len(ta & tb) / float(min(len(ta), len(tb)))
 
 
+# Ab dieser Ähnlichkeit gelten zwei Texte als dieselbe Meldung. Zwischen DAB+ und einer
+# Onlinequelle liegt die Schwelle niedriger: Die Fassungen sind dort nie wortgleich.
+SIMILAR_SAME_TRANSPORT = 0.8
+SIMILAR_CROSS_TRANSPORT = 0.6
+# So viele andere Warninstanzen (die jüngsten) werden auf mögliche Dubletten verglichen
+DUPLICATE_CANDIDATES = 500
+
+
+def same_content(text_a: Optional[str], geometry_a: Any, text_b: Optional[str], geometry_b: Any,
+                 threshold: float, effort: Optional[geo.Effort] = None) -> Optional[float]:
+    """Ähnlicher Text und überlappendes Gebiet: Grad der Übereinstimmung, sonst None.
+
+    Die Flächen kommen als GeoJSON (Dict oder gespeicherter Text). Hat eine der
+    beiden Meldungen keine Fläche, entscheidet der Text allein. effort begrenzt die
+    Rechenzeit des Flächenvergleichs; reicht er nicht, gelten die Gebiete als überlappend.
+    """
+    score = similarity(text_a, text_b)
+    if score < threshold:
+        return None
+    if geometry_a and geometry_b:
+        a = json.loads(geometry_a) if isinstance(geometry_a, str) else geometry_a
+        b = json.loads(geometry_b) if isinstance(geometry_b, str) else geometry_b
+        if not geo.geometries_overlap(a, b, effort=effort):
+            return None
+    return score
+
+
 class Processor:
     def __init__(self, store: Store, config: HubConfig, region: geo.Region, places: geo.Places,
                  dispatcher: Any = None, districts: Optional[geo.Districts] = None) -> None:
@@ -76,6 +105,11 @@ class Processor:
         self.places = places
         self.dispatcher = dispatcher
         self.districts = districts if districts is not None else geo.Districts()
+        # Gebietsprüfung eines Ereignisses, vor der Transaktion gerechnet (event_id → Ergebnis)
+        self._areas: Dict[str, Tuple[Optional[dict], str, str]] = {}
+        # Ortsnamen zum Gebiet einer Warninstanz ((id, Revision) → Namen). Jede Ansicht eines
+        # Vorfalls braucht sie; gerechnet wird je Fassung nur einmal.
+        self._place_names: Dict[Tuple[Any, Any], List[str]] = {}
 
     # ------------------------------------------------------------ Schleife
 
@@ -97,10 +131,18 @@ class Processor:
 
     def _process_one(self, row: dict) -> Optional[str]:
         try:
+            envelope = json.loads(row["payload"])
+            if self.config.mode != "disabled" and row["event_type"] in ORIGINAL_EVENTS:
+                # Die Gebietsprüfung rechnet nur. Sie läuft vor der Transaktion, damit ein
+                # aufwendiges Gebiet den Speicher nicht für alle anderen sperrt.
+                self._areas[envelope["event_id"]] = self._area(envelope)
             with self.store.tx():
-                envelope = json.loads(row["payload"])
                 if self.config.mode == "disabled":
                     outcome: Optional[str] = "source_disabled"
+                elif not self.store.one("SELECT 1 FROM gateways WHERE gateway_id = ? AND enabled = 1",
+                                        (row["gateway_id"],)):
+                    # Gateway inzwischen gesperrt oder gelöscht: Was es noch geliefert hat, bleibt liegen.
+                    outcome = "gateway_disabled"
                 elif row["event_type"] in ORIGINAL_EVENTS:
                     outcome = self._apply_original(envelope)
                 else:
@@ -122,6 +164,27 @@ class Processor:
                 self.store.audit("system", "processing_error", row.get("event_id") or "", str(error)[:500])
                 self.store.count("processing_errors")
             return "error"
+        finally:
+            self._areas.pop(row.get("event_id"), None)
+
+    def _area(self, envelope: dict) -> Tuple[Optional[dict], str, str]:
+        """Fläche eines Ereignisses und ihre Relevanz für die Zielregion: (Geometrie, Relevanz, Vermerk).
+
+        Ein Gebiet aus einem Gateway mit mehr als geo.MAX_EVENT_POINTS Punkten wird nicht
+        ausgewertet und nicht als Fläche übernommen: Es gilt als unbekannt. Das unveränderte
+        Ereignis bleibt in events erhalten. Onlinewarnungen tragen die mitgelieferten
+        Flächen der Kreise; für sie gilt die Grenze nicht.
+        """
+        area = envelope["warning"]["area"]
+        geometry = area.get("geometry") or None
+        dropped = ""
+        if geometry and (envelope["source"].get("transport") or TRANSPORT_DAB) == TRANSPORT_DAB:
+            points = geo.point_count(geometry)
+            if points > geo.MAX_EVENT_POINTS:
+                geometry = None
+                dropped = f"Gebiet mit {points} Punkten nicht ausgewertet (Grenze {geo.MAX_EVENT_POINTS})"
+        rel, note = geo.relevance(area.get("scope"), area.get("status"), geometry, self.region)
+        return geometry, rel, (dropped if dropped and rel == geo.UNKNOWN else note)
 
     # ------------------------------------------------------------ Originalereignisse
 
@@ -158,7 +221,7 @@ class Processor:
             status = "updated"
         else:
             status = current["status"] if current is not None else "active"
-        rel, rel_note = geo.relevance(area.get("scope"), area.get("status"), area.get("geometry"), self.region)
+        geometry, rel, rel_note = self._areas.get(envelope["event_id"]) or self._area(envelope)
         fields: Dict[str, Any] = {
             "revision": revision,
             "mode": envelope["mode"],
@@ -183,7 +246,7 @@ class Processor:
             "area_status": area.get("status"),
             "area_codes": canonical_json(sorted(area.get("location_codes") or [])),
             "area_description": area.get("description"),
-            "geometry": canonical_json(area["geometry"]) if area.get("geometry") else None,
+            "geometry": canonical_json(geometry) if geometry else None,
             "relevance": rel,
             "relevance_note": rel_note,
             "time_quality": envelope["time_quality"],
@@ -209,7 +272,7 @@ class Processor:
             fields["end_observed"] = 1 if src.get("phase") == "end" else 0
 
         if current is None:
-            incident_id, reason = self._assign_incident(envelope)
+            incident_id, reason = self._assign_incident(envelope, geometry)
             fields.update(
                 incident_id=incident_id, transport=transport, gateway_id=gateway_id, alert_id=alert_id,
                 first_observed_at=observed, link_reason=reason, created_at=now_iso(),
@@ -220,6 +283,7 @@ class Processor:
                 f"INSERT INTO source_warnings ({columns}) VALUES ({marks})", list(fields.values())
             ).lastrowid
             self.store.count("warnings_new")
+            self._note_cap_claims(sw_id)
         else:
             sw_id = current["id"]
             assignments = ", ".join(f"{name} = ?" for name in fields)
@@ -227,6 +291,7 @@ class Processor:
                 f"UPDATE source_warnings SET {assignments} WHERE id = ?", list(fields.values()) + [sw_id]
             )
         self._reconsider_repeat(sw_id)
+        self._reconsider_cap_link(sw_id)
         self._find_possible_duplicates(sw_id)
         sw = self.source_warning(sw_id)
         self._refresh_incident(sw["incident_id"])
@@ -238,13 +303,14 @@ class Processor:
 
     def _new_incident(self) -> str:
         incident_id = str(uuid.uuid4())
-        for _ in range(200):
-            short_id = (secrets.choice(_ID_LETTERS) + secrets.choice(_ID_DIGITS)
-                        + secrets.choice(_ID_LETTERS) + secrets.choice(_ID_DIGITS))
+        # Vier Zeichen, solange welche frei sind; sonst sechs, dann acht. Jede Kennung bleibt
+        # in der Art Buchstabe-Ziffer und damit über !warning <ID> abfragbar.
+        for pairs in (2,) * 200 + (3,) * 200 + (4,) * 2000:
+            short_id = "".join(secrets.choice(_ID_LETTERS) + secrets.choice(_ID_DIGITS) for _ in range(pairs))
             if not self.store.one("SELECT 1 FROM incidents WHERE short_id = ?", (short_id,)):
                 break
-        else:  # praktisch nie: dann eine längere, weiterhin eindeutige Kennung
-            short_id = "X" + secrets.token_hex(3).upper()
+        else:
+            raise RuntimeError("keine freie Kennung für einen neuen Vorfall")
         now = now_iso()
         self.store.execute(
             "INSERT INTO incidents (id, short_id, created_at, updated_at, status) VALUES (?, ?, ?, ?, 'active')",
@@ -252,25 +318,30 @@ class Processor:
         )
         return incident_id
 
-    def _assign_incident(self, envelope: dict) -> Tuple[str, str]:
+    def _assign_incident(self, envelope: dict, geometry: Optional[dict] = None) -> Tuple[str, str]:
         """Vorfall für eine neue Warninstanz. Nur feste Regeln führen zusammen.
 
         Der Incident Identifier allein genügt nie: Er hat 16 Werte und wird
-        vom Sender wiederverwendet.
+        vom Sender wiederverwendet. geometry ist die übernommene Fläche (_area).
         """
         src, area = envelope["source"], envelope["warning"]["area"]
         gateway_id, mode = envelope["gateway_id"], envelope["mode"]
         transport = src.get("transport") or TRANSPORT_DAB
         cap = src.get("cap_identifier")
         if cap:
-            # Dieselbe amtliche Kennung in einer anderen Quelle: sicher dieselbe Warnung
-            other = self.store.one(
-                "SELECT incident_id FROM source_warnings WHERE mode = ? AND transport != ?"
-                " AND (alert_id = ? OR cap_identifier = ?) ORDER BY id LIMIT 1",
+            # Dieselbe amtliche Kennung in einer anderen Quelle. Die Kennung allein belegt nichts:
+            # Ein Gateway liefert sie selbst mit, und die Kennungen der Onlinequellen sind öffentlich.
+            # Zusammengeführt wird nur, wenn auch Text und Gebiet zusammenpassen. Sonst entsteht ein
+            # eigener Vorfall mit vorgemerkter möglicher Zuordnung (_note_cap_claims).
+            text = envelope["warning"].get("original_text")
+            for other in self.store.all(
+                "SELECT incident_id, text, geometry FROM source_warnings WHERE mode = ? AND transport != ?"
+                " AND (alert_id = ? OR cap_identifier = ?) ORDER BY id LIMIT 20",
                 (mode, transport, cap, cap),
-            )
-            if other:
-                return other["incident_id"], "cap_identifier"
+            ):
+                if same_content(text, geometry, other["text"], other["geometry"],
+                                SIMILAR_CROSS_TRANSPORT) is not None:
+                    return other["incident_id"], "cap_identifier"
         if transport != TRANSPORT_DAB:
             return self._new_incident(), "new"
         for note in (envelope.get("evidence") or {}).get("notes") or []:
@@ -308,6 +379,60 @@ class Processor:
                 return other["incident_id"], "identical_repeat"
         return self._new_incident(), "new"
 
+    def _note_cap_claims(self, sw_id: int) -> None:
+        """Gleiche amtliche Kennung in einer anderen Quelle, aber ein anderer Vorfall: nur vormerken.
+
+        Die Zuordnung steht immer an der DAB+-Meldung. Die Kennung hat das Gateway genannt; eine
+        offene Zuordnung hält deshalb dessen Meldung an, nie die amtliche Onlinewarnung.
+        """
+        sw = self.source_warning(sw_id)
+        cap = sw["cap_identifier"]
+        if not cap:
+            return
+        now = now_iso()
+        for other in self.store.all(
+            "SELECT id, incident_id, transport, text FROM source_warnings WHERE mode = ? AND transport != ?"
+            " AND (alert_id = ? OR cap_identifier = ?) AND incident_id != ? ORDER BY id LIMIT 20",
+            (sw["mode"], sw["transport"], cap, cap, sw["incident_id"]),
+        ):
+            claimant, official = (sw, other) if sw["transport"] == TRANSPORT_DAB else (other, sw)
+            self.store.execute(
+                "INSERT OR IGNORE INTO correlations (source_warning_id, other_kind, other_id, state, score,"
+                " reason, created_at) VALUES (?, 'incident', ?, 'possible', ?, 'cap_identifier', ?)",
+                (claimant["id"], official["incident_id"], similarity(sw["text"], other["text"]), now),
+            )
+
+    def _reconsider_cap_link(self, sw_id: int) -> None:
+        """Eine DAB+-Meldung, die nicht mehr zur Onlinewarnung gleicher Kennung passt, ist ein eigener Vorfall.
+
+        Die Zusammenführung über die amtliche Kennung setzt ähnlichen Text und überlappendes
+        Gebiet voraus. Das muss auch für jede spätere Revision des Gateways gelten; sonst ließe
+        sich nach der Zuordnung ein beliebiger Text unter der Kennung der amtlichen Warnung führen.
+        """
+        sw = self.source_warning(sw_id)
+        if sw["transport"] != TRANSPORT_DAB or not sw["cap_identifier"] or not sw["text"]:
+            return
+        partners = self.store.all(
+            "SELECT text, geometry FROM source_warnings WHERE incident_id = ? AND transport != ?"
+            " AND (alert_id = ? OR cap_identifier = ?)",
+            (sw["incident_id"], sw["transport"], sw["cap_identifier"], sw["cap_identifier"]),
+        )
+        if not partners or any(same_content(sw["text"], sw["geometry"], p["text"], p["geometry"],
+                                            SIMILAR_CROSS_TRANSPORT) is not None for p in partners):
+            return
+        old = sw["incident_id"]
+        new = self._new_incident()
+        self.store.execute(
+            "UPDATE source_warnings SET incident_id = ?, link_reason = 'split_cap_differs' WHERE id = ?",
+            (new, sw_id),
+        )
+        self.store.execute(
+            "UPDATE dispatch_candidates SET incident_id = ? WHERE source_warning_id = ?", (new, sw_id)
+        )
+        self.store.audit("system", "incident_split", new, f"aus {old}: gleiche amtliche Kennung, anderer Inhalt")
+        self._note_cap_claims(sw_id)
+        self._refresh_incident(old)
+
     def _reconsider_repeat(self, sw_id: int) -> None:
         """Eine als Wiederholung zugeordnete Meldung mit anderem Text ist ein eigener Vorfall."""
         sw = self.source_warning(sw_id)
@@ -338,32 +463,44 @@ class Processor:
         Verglichen wird über alle Quellen (DAB+ und Onlinequellen): ähnlicher
         Text und überlappendes Gebiet. Zwei Meldungen desselben Online-Anbieters
         gelten nicht als Dublette; er gibt sie bewusst getrennt heraus.
+
+        Zwischen DAB+ und einer Onlinequelle steht der Vermerk immer an der
+        DAB+-Meldung, gleich welche zuerst kam. Eine offene mögliche Dublette
+        hält die Aussendung an (duplicatePolicy = hold); die amtliche
+        Onlinewarnung darf deshalb nie warten, weil ein Gateway vorher einen
+        ähnlichen Text geliefert hat.
         """
         sw = self.source_warning(sw_id)
         if not sw["text"] or sw["relevance"] == geo.OUTSIDE:
             return
         now = now_iso()
         since = iso(now_utc() - timedelta(minutes=self.config.incident_window_min))
+        # Die jüngsten zuerst und nicht beliebig viele: Der Vergleich läuft unter der Sperre des Speichers.
         others = self.store.all(
-            "SELECT * FROM source_warnings WHERE incident_id != ? AND mode = ? AND text IS NOT NULL"
-            " AND last_observed_at >= ? AND relevance != ?",
-            (sw["incident_id"], sw["mode"], since, geo.OUTSIDE),
+            "SELECT id, incident_id, transport, gateway_id, text, geometry FROM source_warnings"
+            " WHERE incident_id != ? AND mode = ? AND text IS NOT NULL"
+            " AND last_observed_at >= ? AND relevance != ? ORDER BY id DESC LIMIT ?",
+            (sw["incident_id"], sw["mode"], since, geo.OUTSIDE, DUPLICATE_CANDIDATES),
         )
         geometry = json.loads(sw["geometry"]) if sw["geometry"] else None
+        effort = geo.Effort(geo.MAX_OVERLAP_EFFORT)   # ein Vorrat für alle Flächenvergleiche dieser Meldung
         for other in others:
             if sw["transport"] == TRANSPORT_ONLINE and other["transport"] == TRANSPORT_ONLINE \
                     and other["gateway_id"] == sw["gateway_id"]:
                 continue
-            score = similarity(sw["text"], other["text"])
-            if score < (0.6 if sw["transport"] != other["transport"] else 0.8):
+            score = same_content(
+                sw["text"], geometry, other["text"], other["geometry"],
+                SIMILAR_CROSS_TRANSPORT if sw["transport"] != other["transport"] else SIMILAR_SAME_TRANSPORT,
+                effort)
+            if score is None:
                 continue
-            other_geometry = json.loads(other["geometry"]) if other["geometry"] else None
-            if geometry and other_geometry and not geo.geometries_overlap(geometry, other_geometry):
-                continue
+            holder, incident = sw_id, other["incident_id"]
+            if sw["transport"] == TRANSPORT_ONLINE and other["transport"] != TRANSPORT_ONLINE:
+                holder, incident = other["id"], sw["incident_id"]
             self.store.execute(
                 "INSERT OR IGNORE INTO correlations (source_warning_id, other_kind, other_id, state, score,"
                 " reason, created_at) VALUES (?, 'incident', ?, 'possible', ?, 'text_and_area', ?)",
-                (sw_id, other["incident_id"], score, now),
+                (holder, incident, score, now),
             )
 
     def _refresh_incident(self, incident_id: str) -> None:
@@ -390,8 +527,21 @@ class Processor:
         """Deckt eine Entwarnung das Gebiet der übrigen Meldungen des Vorfalls?"""
         if clear["link_reason"] not in SURE_LINKS + ("new",):
             return False
+        # Eine Entwarnung hebt nur Meldungen der eigenen Quelle auf: gleicher Übertragungsweg, bei
+        # DAB+ dasselbe Gateway oder dieselbe Aussendung (Ensemble und Incident Identifier, beide
+        # auf beiden Seiten bekannt). Ein Gateway kann so keine Warnung einer Onlinequelle aufheben.
+        for other in others:
+            if other["transport"] != clear["transport"]:
+                return False
+            if other["gateway_id"] != clear["gateway_id"] and (
+                    clear["transport"] != TRANSPORT_DAB
+                    or clear["ensemble_id"] is None or other["ensemble_id"] != clear["ensemble_id"]
+                    or clear["incident_iid"] is None or other["incident_iid"] != clear["incident_iid"]):
+                return False
         if clear["area_scope"] == "ensemble":
-            return all(o["ensemble_id"] == clear["ensemble_id"] for o in others)
+            # Eine fehlende Ensemble-Kennung stimmt mit nichts überein, auch nicht mit einer fehlenden.
+            return all(clear["ensemble_id"] is not None and o["ensemble_id"] == clear["ensemble_id"]
+                       for o in others)
         if clear["area_scope"] != "coded" or clear["area_status"] != "known":
             return False
         cleared = set(json.loads(clear["area_codes"] or "[]"))
@@ -485,6 +635,13 @@ class Processor:
 
         complete: Die Abfrage hat alle Kreise erreicht. Nur dann gelten nicht
         mehr gelistete Warnungen als beendet — das ist keine Entwarnung.
+
+        Wetterwarnungen des DWD tragen als Kennung ihre Überschrift (der DWD
+        vergibt je Kreis eine eigene). Dieselbe Überschrift kommt deshalb bei
+        jeder neuen Warnlage wieder. War eine Wetterwarnung länger als
+        weather_gap_min nicht gelistet, beginnt mit ihrem Wiederauftauchen eine
+        neue Warninstanz mit eigenem Vorfall — sonst bliebe jede spätere
+        Warnlage gleichen Namens stumm.
         """
         now = now_iso()
         stats = {"new": 0, "changed": 0, "unchanged": 0, "ended": 0}
@@ -496,7 +653,6 @@ class Processor:
                 title = message.normalize_text(item.get("title"))[:300]
                 if not warning_id or not title:
                     continue
-                seen.add((provider, warning_id))
                 description = str(item.get("description") or "").strip()[:8000]
                 ars = sorted({str(a)[:5] for a in item.get("ars") or [] if str(a)[:5].isdigit()})
                 msg_type = str(item.get("msg_type") or "").casefold()
@@ -507,11 +663,26 @@ class Processor:
                 except (TypeError, ValueError):
                     severity = 0
                 content = sha256_hex(canonical_json([title, description, ars, kind, expires, severity]))
-                current = self.store.one(
-                    "SELECT id, revision, content_sha256, area_codes, text, headline, severity FROM source_warnings"
-                    " WHERE transport = ? AND gateway_id = ? AND alert_id = ?",
-                    (TRANSPORT_ONLINE, provider, warning_id),
-                )
+                columns = "id, alert_id, revision, content_sha256, area_codes, text, headline, severity, last_observed_at"
+                if online_source_key(provider) == "dwd":
+                    # jüngste Warnlage unter dieser Überschrift
+                    current = self.store.one(
+                        f"SELECT {columns} FROM source_warnings WHERE transport = ? AND gateway_id = ?"
+                        " AND (alert_id = ? OR substr(alert_id, 1, ?) = ?) ORDER BY id DESC LIMIT 1",
+                        (TRANSPORT_ONLINE, provider, warning_id, len(warning_id) + 1, warning_id + "@"),
+                    )
+                    gap_s = max(int(self.config.weather_gap_min), 3 * int(self.config.online_poll_min)) * 60
+                    if current is not None and (age_seconds(current["last_observed_at"]) or 0) > gap_s:
+                        current = None
+                        warning_id = f"{warning_id}@{now}"
+                    elif current is not None:
+                        warning_id = current["alert_id"]
+                else:
+                    current = self.store.one(
+                        f"SELECT {columns} FROM source_warnings WHERE transport = ? AND gateway_id = ? AND alert_id = ?",
+                        (TRANSPORT_ONLINE, provider, warning_id),
+                    )
+                seen.add((provider, warning_id))
                 if current is not None and not complete:
                     # Teilabfrage (ein Kreis, ohne Beschreibung): Bekanntes ergänzen, nie verkürzen
                     known = [c[4:] for c in json.loads(current["area_codes"] or "[]") if c.startswith("ARS:")]
@@ -625,11 +796,13 @@ class Processor:
         elif sw.get("area_description"):
             label = message.normalize_text(sw["area_description"])[:60]
         elif sw.get("area_scope") == "ensemble":
-            name = (sw.get("ensemble_label") or "").strip() or sw.get("channel") or sw.get("ensemble_id") or ""
-            label = f"Sendegebiet {name}".strip()
+            # Der Name kommt vom Gateway: einzeilig und kurz, sonst trüge er eigene Zeilen in die Funknachricht.
+            name = (message.normalize_text(sw.get("ensemble_label")) or message.normalize_text(sw.get("channel"))
+                    or message.normalize_text(sw.get("ensemble_id")))
+            label = f"Sendegebiet {message.clip_bytes(name, ENSEMBLE_LABEL_BYTES).strip()}".strip()
         elif sw.get("geometry"):
             geometry = json.loads(sw["geometry"])
-            names = self.places.within(geometry, 3)
+            names = list(self._names_in(sw, geometry))
             # Höchstens so viele Orte, wie in rund 36 Byte passen: Die Angabe zählt zum Budget.
             while len(names) > 1 and len(("Raum " + "/".join(names)).encode("utf-8")) > AREA_LABEL_BYTES:
                 names.pop()
@@ -643,6 +816,18 @@ class Processor:
         if label and sw.get("area_status") == "partial":
             label += " (unvollst.)"
         return label
+
+    def _names_in(self, sw: dict, geometry: dict) -> List[str]:
+        """Die größten Orte im Gebiet einer Warninstanz, je Fassung einmal gerechnet."""
+        key = (sw.get("id"), sw.get("revision"))
+        if None in key:
+            return self.places.within(geometry, 3)
+        names = self._place_names.get(key)
+        if names is None:
+            if len(self._place_names) >= 2000:
+                self._place_names.clear()
+            names = self._place_names[key] = self.places.within(geometry, 3)
+        return names
 
     def incident_state(self, incident: dict, sws: List[dict]) -> Tuple[str, str]:
         """Fachlicher Zustand zum jetzigen Zeitpunkt, mit Erläuterung.

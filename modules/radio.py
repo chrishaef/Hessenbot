@@ -14,6 +14,7 @@ import asyncio
 import socket
 import struct
 import json
+import time
 from modules.log import logger
 
 # verbose debug logging for trap words function
@@ -84,6 +85,34 @@ FREQ_NAME_MAP = {
 # --- WSJT-X and JS8Call Settings Initialization ---
 wsjtxMsgQueue = []  # Queue for WSJT-X detected messages
 js8callMsgQueue = []  # Queue for JS8Call detected messages
+DIGI_QUEUE_MAX = 20            # höchstens so viele wartende Meldungen je Quelle
+DIGI_MSG_MAX_CHARS = 150       # eine Meldung = ein Funkpaket
+DIGI_BROADCAST_MAX = 6         # Rundsendungen je Quelle ...
+DIGI_BROADCAST_WINDOW = 600    # ... in 10 Minuten
+JS8_BUFFER_MAX = 65536         # Empfangspuffer ohne Zeilenende begrenzen
+_digi_broadcast_times = {}
+
+
+def queue_digi_message(queue, text) -> bool:
+    """Meldung auf ein Funkpaket kürzen und einreihen; volle Warteschlange verwirft die neue."""
+    if len(queue) >= DIGI_QUEUE_MAX:
+        return False
+    text = " ".join(str(text).split())
+    if len(text) > DIGI_MSG_MAX_CHARS:
+        text = text[:DIGI_MSG_MAX_CHARS - 1] + "…"
+    queue.append(text)
+    return True
+
+
+def digi_broadcast_allowed(source, now=None) -> bool:
+    """Höchstens DIGI_BROADCAST_MAX Rundsendungen je Quelle (wsjtx/js8call) in 10 Minuten."""
+    now = time.time() if now is None else now
+    times = [t for t in _digi_broadcast_times.get(source, []) if now - t < DIGI_BROADCAST_WINDOW]
+    allowed = len(times) < DIGI_BROADCAST_MAX
+    if allowed:
+        times.append(now)
+    _digi_broadcast_times[source] = times
+    return allowed
 wsjtx_enabled = False
 js8call_enabled = False
 wsjtx_udp_port = 2237
@@ -535,7 +564,7 @@ async def wsjtxMonitor():
                     if check_callsign_match(message, watched_callsigns):
                         msg_text = f"WSJT-X {mode}: {message} (SNR: {snr:+d}dB)"
                         logger.info(f"System: RadioMon: {msg_text}")
-                        wsjtxMsgQueue.append(msg_text)
+                        queue_digi_message(wsjtxMsgQueue, msg_text)
                         
             except BlockingIOError:
                 # No data available
@@ -577,6 +606,10 @@ async def js8callMonitor():
                             break
                         
                         buffer += data.decode('utf-8', errors='ignore')
+                        if len(buffer) > JS8_BUFFER_MAX and '\n' not in buffer:
+                            # kein Zeilenende in Sicht: Puffer verwerfen statt unbegrenzt wachsen
+                            logger.debug("System: RadioMon: JS8Call buffer overflow, dropped")
+                            buffer = ""
                         
                         # Process complete JSON messages (newline delimited)
                         while '\n' in buffer:
@@ -598,7 +631,7 @@ async def js8callMonitor():
                                     if text and check_callsign_match(text, watched_callsigns):
                                         msg_text = f"JS8Call from {from_call}: {text} (SNR: {snr:+d}dB)"
                                         logger.info(f"System: RadioMon: {msg_text}")
-                                        js8callMsgQueue.append(msg_text)
+                                        queue_digi_message(js8callMsgQueue, msg_text)
                                         
                             except json.JSONDecodeError:
                                 logger.debug(f"System: RadioMon: Invalid JSON from JS8Call: {line[:100]}")

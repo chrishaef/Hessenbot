@@ -23,11 +23,41 @@ BBox = Tuple[float, float, float, float]  # west, south, east, north
 
 # Mehr Flächen als diese Zahl werden nicht einzeln geprüft (Schutz vor Last).
 MAX_DETAILED_POLYGONS = 3000
+# Höchstzahl der Punkte über alle Flächen eines Ereignisses. Ein Gebiet mit mehr Punkten wird
+# nicht ausgewertet und gilt als unbekannt (signalisierte Zellen brauchen je Fläche fünf Punkte).
+MAX_EVENT_POINTS = 5000
+# Rechenschritte, die eine Gebietsprüfung höchstens kosten darf (siehe Effort). Der Vergleich
+# zweier Warngebiete läuft unter der Sperre des Speichers und bekommt deshalb weniger.
+MAX_EFFORT = 1000000
+MAX_OVERLAP_EFFORT = 100000
 
 INTERSECTS = "intersects"
 OUTSIDE = "outside"
 ENSEMBLE = "ensemble"
 UNKNOWN = "unknown"
+
+
+class Effort:
+    """Vorrat an Rechenschritten für eine Gebietsprüfung.
+
+    Die Prüfungen laufen in reinem Python, und ein Gebiet kommt aus fremder Hand. Es darf
+    deshalb nur begrenzt Rechenzeit kosten. Ist der Vorrat aufgebraucht, bricht die Prüfung
+    ab; das Ergebnis heißt dann "nicht geprüft" (berührt bzw. unbekannt), nie "nicht betroffen".
+    """
+
+    __slots__ = ("left",)
+
+    def __init__(self, steps: int = MAX_EFFORT) -> None:
+        self.left = steps
+
+    def spend(self, steps: int) -> bool:
+        """Schritte abbuchen. False, wenn der Vorrat damit aufgebraucht ist."""
+        self.left -= steps
+        return self.left >= 0
+
+    @property
+    def exhausted(self) -> bool:
+        return self.left < 0
 
 
 def rings_of(geojson: Optional[dict]) -> List[Ring]:
@@ -47,6 +77,11 @@ def rings_of(geojson: Optional[dict]) -> List[Ring]:
     except (KeyError, IndexError, TypeError, ValueError):
         return []
     return []
+
+
+def point_count(geojson: Optional[dict]) -> int:
+    """Zahl der Punkte über alle Außenringe."""
+    return sum(len(ring) for ring in rings_of(geojson))
 
 
 def bbox_of(ring: Sequence[Tuple[float, float]]) -> BBox:
@@ -94,30 +129,81 @@ def _point_segment_km(p, a, b) -> float:
     return math.hypot(px - (ax + t * dx), py - (ay + t * dy))
 
 
-def rings_touch(a: Ring, b: Ring, tolerance_km: float = 0.0) -> bool:
-    """Überschneiden sich zwei Flächen oder liegen sie näher als die Toleranz?"""
+def _segments_near(ring: Ring, box: BBox, pad_x: float, pad_y: float) -> List[tuple]:
+    """Strecken eines Rings, die in ein (um die Toleranz geweitetes) Rechteck reichen.
+
+    Je Strecke: (x1, y1, x2, y2, west, south, east, north).
+    """
+    west, south, east, north = box[0] - pad_x, box[1] - pad_y, box[2] + pad_x, box[3] + pad_y
+    out = []
+    x1, y1 = ring[0]
+    for x2, y2 in ring[1:]:
+        lo_x, hi_x = (x1, x2) if x1 <= x2 else (x2, x1)
+        lo_y, hi_y = (y1, y2) if y1 <= y2 else (y2, y1)
+        if hi_x >= west and lo_x <= east and hi_y >= south and lo_y <= north:
+            out.append((x1, y1, x2, y2, lo_x, lo_y, hi_x, hi_y))
+        x1, y1 = x2, y2
+    return out
+
+
+def _points_near_segments(segments: List[tuple], others: List[tuple], pad_x: float, pad_y: float,
+                          tolerance_km: float, effort: Effort) -> bool:
+    """Liegt ein Endpunkt der einen Strecken näher als die Toleranz an einer der anderen?"""
+    points = {(s[0], s[1]) for s in segments} | {(s[2], s[3]) for s in segments}
+    for p in points:
+        if not effort.spend(4 * len(others)):
+            return True
+        x, y = p
+        for o in others:
+            if x < o[4] - pad_x or x > o[6] + pad_x or y < o[5] - pad_y or y > o[7] + pad_y:
+                continue
+            if _point_segment_km(p, (o[0], o[1]), (o[2], o[3])) <= tolerance_km:
+                return True
+    return False
+
+
+def _touch(a: Ring, b: Ring, box_a: BBox, box_b: BBox, tolerance_km: float, effort: Effort) -> bool:
+    """rings_touch für zwei Ringe, deren Hüllen sich berühren. True auch, wenn der Aufwand nicht reicht."""
+    if not effort.spend((len(a) + len(b)) // 2 + 1):
+        return True
+    if point_in_ring(a[0][0], a[0][1], b) or point_in_ring(b[0][0], b[0][1], a):
+        return True
+    # Nur Strecken, die in die Hülle der anderen Fläche reichen, können sie schneiden oder ihr
+    # nahekommen. Die Weitung rechnet mit dem höchsten Breitengrad beider Hüllen (sichere Seite).
+    pad_y = tolerance_km / 110.57
+    top = min(89.0, max(abs(box_a[1]), abs(box_a[3]), abs(box_b[1]), abs(box_b[3])))
+    pad_x = tolerance_km / max(1.0, 111.32 * math.cos(math.radians(top)))
+    near_a = _segments_near(a, box_b, pad_x, pad_y)
+    near_b = _segments_near(b, box_a, pad_x, pad_y)
+    if not near_a or not near_b:
+        return False
+    for x1, y1, x2, y2, lo_x, lo_y, hi_x, hi_y in near_a:
+        if not effort.spend(4 * len(near_b)):
+            return True
+        for o in near_b:
+            if o[4] > hi_x or o[6] < lo_x or o[5] > hi_y or o[7] < lo_y:
+                continue
+            if _segments_cross((x1, y1), (x2, y2), (o[0], o[1]), (o[2], o[3])):
+                return True
+    if tolerance_km > 0:
+        return (_points_near_segments(near_a, near_b, pad_x, pad_y, tolerance_km, effort)
+                or _points_near_segments(near_b, near_a, pad_x, pad_y, tolerance_km, effort))
+    return False
+
+
+def rings_touch(a: Ring, b: Ring, tolerance_km: float = 0.0, effort: Optional[Effort] = None) -> bool:
+    """Überschneiden sich zwei Flächen oder liegen sie näher als die Toleranz?
+
+    Reicht der Aufwand nicht (effort), gilt das als berührt.
+    """
     if len(a) < 3 or len(b) < 3:
         return False
     pad_y = tolerance_km / 110.57
     pad_x = tolerance_km / max(20.0, 111.32 * math.cos(math.radians(a[0][1])))
-    if not _bbox_overlap(bbox_of(a), bbox_of(b), pad_x, pad_y):
+    box_a, box_b = bbox_of(a), bbox_of(b)
+    if not _bbox_overlap(box_a, box_b, pad_x, pad_y):
         return False
-    if point_in_ring(a[0][0], a[0][1], b) or point_in_ring(b[0][0], b[0][1], a):
-        return True
-    for i in range(len(a) - 1):
-        for j in range(len(b) - 1):
-            if _segments_cross(a[i], a[i + 1], b[j], b[j + 1]):
-                return True
-    if tolerance_km > 0:
-        for p in a:
-            for j in range(len(b) - 1):
-                if _point_segment_km(p, b[j], b[j + 1]) <= tolerance_km:
-                    return True
-        for p in b:
-            for i in range(len(a) - 1):
-                if _point_segment_km(p, a[i], a[i + 1]) <= tolerance_km:
-                    return True
-    return False
+    return _touch(a, b, box_a, box_b, tolerance_km, effort if effort is not None else Effort())
 
 
 class Region:
@@ -138,8 +224,8 @@ class Region:
         self.bbox: BBox = (min(b[0] for b in boxes), min(b[1] for b in boxes),
                            max(b[2] for b in boxes), max(b[3] for b in boxes))
 
-    def touches(self, ring: Ring) -> bool:
-        return any(rings_touch(ring, own, self.tolerance_km) for own in self.rings)
+    def touches(self, ring: Ring, effort: Optional[Effort] = None) -> bool:
+        return any(rings_touch(ring, own, self.tolerance_km, effort) for own in self.rings)
 
     def contains_point(self, lat: float, lon: float) -> bool:
         return any(point_in_ring(lon, lat, r) for r in self.rings)
@@ -152,13 +238,14 @@ def load_region(path: str = "") -> Region:
 
 
 def relevance(area_scope: Optional[str], area_status: Optional[str], geometry: Optional[dict],
-              region: Region) -> Tuple[str, str]:
+              region: Region, effort: Optional[Effort] = None) -> Tuple[str, str]:
     """Betrifft das signalisierte Gebiet die Zielregion?
 
     intersects  mindestens eine Fläche berührt die Region
     outside     es gibt Flächen, und keine berührt die Region
     ensemble    Alarm für das ganze Sendegebiet; dessen Ausdehnung wird nicht übertragen
-    unknown     keine verwertbare Gebietsangabe — weder "betroffen" noch "nicht betroffen"
+    unknown     keine verwertbare Gebietsangabe — weder "betroffen" noch "nicht betroffen";
+                auch ein Gebiet, dessen Prüfung den Aufwand (effort) übersteigt
     """
     if area_scope == "ensemble":
         return ENSEMBLE, "Alarm für das gesamte Sendegebiet; Ausdehnung nicht übertragen"
@@ -175,7 +262,10 @@ def relevance(area_scope: Optional[str], area_status: Optional[str], geometry: O
         return OUTSIDE, f"{len(rings)} Fläche(n), keine berührt {region.name}"
     if len(near) > MAX_DETAILED_POLYGONS:
         return INTERSECTS, f"{len(near)} Flächen im Umfeld von {region.name} (nicht einzeln geprüft)"
-    hits = sum(1 for r in near if region.touches(r))
+    effort = effort if effort is not None else Effort()
+    hits = sum(1 for r in near if region.touches(r, effort))
+    if effort.exhausted:
+        return UNKNOWN, f"Gebiet zu aufwendig für die Prüfung gegen {region.name}; nicht ausgewertet"
     if hits:
         note = f"{hits} von {len(rings)} Fläche(n) berühren {region.name}"
         return INTERSECTS, note + ("; Gebiet unvollständig empfangen" if partial else "")
@@ -198,11 +288,34 @@ def point_in_geometry(lat: float, lon: float, geometry: Optional[dict], toleranc
     return False
 
 
-def geometries_overlap(a: Optional[dict], b: Optional[dict], tolerance_km: float = 0.5) -> bool:
-    rings_a, rings_b = rings_of(a), rings_of(b)
+def geometries_overlap(a: Optional[dict], b: Optional[dict], tolerance_km: float = 0.5,
+                       effort: Optional[Effort] = None) -> bool:
+    """Berühren sich zwei Warngebiete?
+
+    Zu viele Flächen oder Punkte, oder ein Vergleich, der den Aufwand (effort) übersteigt:
+    Dann wird nicht gerechnet, und die Gebiete gelten als überlappend.
+    """
+    rings_a = [r for r in rings_of(a) if len(r) >= 3]
+    rings_b = [r for r in rings_of(b) if len(r) >= 3]
+    if not rings_a or not rings_b:
+        return False
     if len(rings_a) * len(rings_b) > 250000:
         return True
-    return any(rings_touch(ra, rb, tolerance_km) for ra in rings_a for rb in rings_b)
+    if sum(len(r) for r in rings_a) + sum(len(r) for r in rings_b) > 4 * MAX_EVENT_POINTS:
+        return True
+    effort = effort if effort is not None else Effort(MAX_OVERLAP_EFFORT)
+    boxes_b = [bbox_of(r) for r in rings_b]
+    pad_y = tolerance_km / 110.57
+    for ring in rings_a:
+        if not effort.spend(len(rings_b) // 4 + 1):
+            return True
+        box = bbox_of(ring)
+        pad_x = tolerance_km / max(20.0, 111.32 * math.cos(math.radians(ring[0][1])))
+        for other, other_box in zip(rings_b, boxes_b):
+            if _bbox_overlap(box, other_box, pad_x, pad_y) and _touch(ring, other, box, other_box,
+                                                                      tolerance_km, effort):
+                return True
+    return False
 
 
 # --------------------------------------------------------------------------- Orte
@@ -228,16 +341,25 @@ class Places:
                 continue
         self.rows.sort(key=lambda r: -r[4])
 
-    def within(self, geometry: Optional[dict], limit: int = 3) -> List[str]:
-        """Die größten Orte, die in den Flächen liegen."""
+    def within(self, geometry: Optional[dict], limit: int = 3, effort: Optional[Effort] = None) -> List[str]:
+        """Die größten Orte, die in den Flächen liegen (soweit der Aufwand reicht)."""
         rings = [r for r in rings_of(geometry) if len(r) >= 4]
         if not rings:
             return []
         boxes = [bbox_of(r) for r in rings]
+        # Die größten Orte stehen vorn; ein Gebiet mit Orten ist nach wenigen Zeilen benannt.
+        # Der Vorrat begrenzt die Suche in Flächen, die keinen Ort enthalten.
+        effort = effort if effort is not None else Effort(MAX_OVERLAP_EFFORT)
         out: List[str] = []
         for name, lat, lon, _state, _pop in self.rows:
+            if not effort.spend(len(rings) // 4 + 1):
+                break
             for ring, box in zip(rings, boxes):
-                if box[0] <= lon <= box[2] and box[1] <= lat <= box[3] and point_in_ring(lon, lat, ring):
+                if not (box[0] <= lon <= box[2] and box[1] <= lat <= box[3]):
+                    continue
+                if not effort.spend(len(ring) // 4 + 1):
+                    break
+                if point_in_ring(lon, lat, ring):
                     out.append(name)
                     break
             if len(out) >= limit:
@@ -316,8 +438,8 @@ class District:
         return any(b[0] <= lon <= b[2] and b[1] <= lat <= b[3] and point_in_ring(lon, lat, r)
                    for r, b in zip(self.rings, self.boxes))
 
-    def touches(self, ring: Ring, tolerance_km: float = 0.0) -> bool:
-        return any(rings_touch(ring, own, tolerance_km) for own in self.rings)
+    def touches(self, ring: Ring, tolerance_km: float = 0.0, effort: Optional[Effort] = None) -> bool:
+        return any(rings_touch(ring, own, tolerance_km, effort) for own in self.rings)
 
 
 class Districts:
@@ -353,7 +475,15 @@ class Districts:
         rings = [r for r in rings_of(geometry) if len(r) >= 4]
         if not rings or len(rings) > MAX_DETAILED_POLYGONS:
             return []
-        return [d for d in self.items if any(d.touches(r, tolerance_km) for r in rings)]
+        effort = Effort()   # ein Vorrat für alle Kreise: begrenzt die Rechenzeit je Gebiet
+        out: List[District] = []
+        for district in self.items:
+            hit = any(district.touches(r, tolerance_km, effort) for r in rings)
+            if effort.exhausted:
+                break       # nicht zu Ende geprüft: lieber weniger nennen als geratene Kreise
+            if hit:
+                out.append(district)
+        return out
 
     def lookup(self, query: str) -> Optional[District]:
         """Kreis nach Name. Vorsätze wie "Kreis", "Landkreis", "Lkr", "Stadt" sind erlaubt."""

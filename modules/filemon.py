@@ -17,6 +17,8 @@ from modules.settings import (
 import asyncio
 import random
 import os
+import re
+import secrets
 import subprocess
 from datetime import datetime, timedelta
 
@@ -80,9 +82,24 @@ def parse_readnews_source(message: str):
     return source or None
 
 
+_NEWS_SOURCE_RE = re.compile(r'^[a-z0-9_-]+$')
+
+
+def is_valid_news_source(source) -> bool:
+    """Quelle für ``readnews <Quelle>``: bekannter Name oder nur a-z, 0-9, _ und - (kein Pfad)."""
+    name = str(source or "")
+    if _NEWS_SOURCE_RE.match(name):
+        return True
+    return name in [str(s).lower() for s in newsSourcesList]
+
+
 def read_news(source=None, random_line_only=False, news_block_mode=False):
     # Reads the news file. If a source is provided, reads {source}_news.txt.
     if source:
+        if not is_valid_news_source(source):
+            # der Name kommt aus dem Nachrichtentext: nichts außerhalb von data/ lesen
+            logger.warning("FileMon: readnews source rejected")
+            return None
         file_path = os.path.join(NEWS_DATA_DIR, f"{source}_news.txt")
     else:
         # Resolve the main news file relative to the repo root (same as the web
@@ -160,14 +177,27 @@ def call_external_script(message, script="runShell.sh"):
 
 
 waitingXroom = {}   # {message_from_id: (expected_answer, original_command, timestamp)}
+X2FA_MAX_AGE_SECONDS = 60  # die Rückfrage verfällt spätestens nach 60 s
+
+
 def handleShellCmd(message, message_from_id, channel_number, isDM, deviceID):
     if not allowXcmd:
         return "x: command is disabled"
+    if not enable_runShellCmd:
+        # gilt auch für den 2FA-Zweig: ohne enable_runShellCmd wird nichts ausgeführt
+        logger.debug("FileMon: x: command is disabled by no enable_runShellCmd")
+        return "command is disabled"
     if str(message_from_id) not in bbs_admin_list:
         logger.warning(f"FileMon: Unauthorized x: command attempt from {message_from_id}")
         return "x: command not authorized"
     if not isDM:
         return "x: command not authorized in group chat"
+    # Admin-Nummer allein reicht nicht (fälschbar): DM an den Bot + PKI
+    from modules.system import ADMIN_AUTH_REFUSED, is_authenticated_admin
+
+    if not is_authenticated_admin(message_from_id):
+        logger.warning(f"FileMon: x: command from {message_from_id} without authenticated admin DM refused")
+        return ADMIN_AUTH_REFUSED
 
     # 2FA logic
     if xCmd2factorEnabled:
@@ -175,12 +205,11 @@ def handleShellCmd(message, message_from_id, channel_number, isDM, deviceID):
         # If user is waiting for 2FA, treat message as answer
         if message_from_id in waitingXroom:
             answer = message[2:].strip() if message.lower().startswith("x:") else message.strip()
-            expected, orig_command, ts = waitingXroom[message_from_id]
-            if timeNOW - ts > timedelta(seconds=xCmd2factor_timeout):
-                del waitingXroom[message_from_id]
+            # ein Versuch: die wartende Rückfrage wird in jedem Fall verbraucht
+            expected, orig_command, ts = waitingXroom.pop(message_from_id)
+            if timeNOW - ts > timedelta(seconds=min(int(xCmd2factor_timeout), X2FA_MAX_AGE_SECONDS)):
                 return "x2FA timed out, please try again"
-            if answer == str(expected):
-                del waitingXroom[message_from_id]
+            if secrets.compare_digest(answer.encode("utf-8"), str(expected).encode("utf-8")):
                 # Run the original command
                 try:
                     logger.info(f"FileMon: Running shell command from {message_from_id}: {orig_command}")
@@ -192,16 +221,14 @@ def handleShellCmd(message, message_from_id, channel_number, isDM, deviceID):
                     logger.debug(f"FileMon: This command is not good for use over the mesh network")
                     return "x: error running command"
             else:
-                logger.warning(f"FileMon: 🚨Incorrect 2FA answer from {message_from_id}")
-                return "x2FA incorrect, try again"
+                logger.warning(f"FileMon: 🚨Incorrect 2FA answer from {message_from_id}, pending command cancelled")
+                return "x2FA incorrect, command cancelled"
         # If not waiting, treat as new command and issue challenge
         if message.lower().startswith("x:"):
             command = message[2:].strip()
-            # Generate two random numbers, seed with message_from_id and time of day
-            seed = timeNOW.second + timeNOW.minute * 60 + timeNOW.hour * 3600 + int(message_from_id)
-            rnd = random.Random(seed)
-            a = rnd.randint(10, 99)
-            b = rnd.randint(10, 99)
+            # Zwei nicht vorhersagbare Zahlen (secrets statt Uhrzeit + Node-Nummer)
+            a = 10 + secrets.randbelow(90)
+            b = 10 + secrets.randbelow(90)
             expected = a + b
             waitingXroom[message_from_id] = (expected, command, timeNOW)
             return f"x2FA required.\nReply `x: answer`\nWhat is {a} + {b}? "

@@ -110,11 +110,46 @@ def _tail_lines(path: str, max_bytes: int = 4_000_000) -> List[str]:
     return text.splitlines()
 
 
-def _line_mentions_node(line: str, node_id: int, hex_id: str) -> bool:
+# Felder, in denen der Bot eine Node nennt. Verglichen wird der ganze Wert, nicht
+# eine Teilzeichenkette der Zeile: sonst träfe „1“ jede Zeile mit einer 1 darin.
+_NODE_NUM_FIELD_RE = re.compile(r"\b(RequesterNode|TargetNode|Node):\s*(\d+)\b")
+_NODE_HEX_FIELD_RE = re.compile(r"\b(RequesterID|To):\s*(![0-9a-fA-F]{8})\b")
+_FIELD_ROLES = {
+    "TargetNode": "Ziel",
+    "Node": "Ziel (DM)",
+    "To": "Ziel (DM)",
+    "RequesterNode": "Absender",
+    "RequesterID": "Absender",
+}
+_LINE_TS_RE = re.compile(r"^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):\d{2}")
+
+
+def _node_role_in_line(line: str, node_id: int, hex_id: str) -> Optional[str]:
+    """Rolle der Node in dieser Zeile, oder None, wenn kein Node-Feld sie nennt."""
     plain = _strip_ansi(line)
-    if str(node_id) in plain:
-        return True
-    return hex_id.lower() in plain.lower()
+    for m in _NODE_NUM_FIELD_RE.finditer(plain):
+        try:
+            if int(m.group(2)) == node_id:
+                return _FIELD_ROLES[m.group(1)]
+        except ValueError:
+            continue
+    for m in _NODE_HEX_FIELD_RE.finditer(plain):
+        if m.group(2).lower() == hex_id.lower():
+            return _FIELD_ROLES[m.group(1)]
+    return None
+
+
+def _line_mentions_node(line: str, node_id: int, hex_id: str) -> bool:
+    return _node_role_in_line(line, node_id, hex_id) is not None
+
+
+def _line_time_display(line: str) -> str:
+    """Zeitstempel der Logzeile als TT.MM.JJJJ HH:MM (leer, wenn keiner am Zeilenanfang steht)."""
+    m = _LINE_TS_RE.match(_strip_ansi(line).strip())
+    if not m:
+        return ""
+    year, month, day, hour, minute = m.groups()
+    return f"{day}.{month}.{year} {hour}:{minute}"
 
 
 def _extract_problem_reason(line: str) -> str:
@@ -132,17 +167,7 @@ def _extract_problem_reason(line: str) -> str:
 
 
 def _hit_role(line: str, node_id: int) -> str:
-    plain = _strip_ansi(line)
-    dec = str(node_id)
-    if re.search(rf"TargetNode:\s*{dec}\b", plain):
-        return "Ziel"
-    if re.search(rf"\bNode:\s*{dec}\b", plain):
-        return "Ziel (DM)"
-    if re.search(rf"RequesterNode:\s*{dec}\b", plain):
-        return "Absender"
-    if re.search(rf"\bTo:.*\b{dec}\b", plain):
-        return "Ziel (DM)"
-    return "erwähnt"
+    return _node_role_in_line(line, node_id, decimal_to_hex(node_id)) or "erwähnt"
 
 
 def _is_problem_line(line: str) -> bool:
@@ -194,14 +219,16 @@ def scan_pki_log_for_node(
             lines_scanned += 1
             if not _is_problem_line(line):
                 continue
-            if not _line_mentions_node(line, node_id, hex_id):
+            role = _node_role_in_line(line, node_id, hex_id)
+            if role is None:
                 continue
-            reason = _extract_problem_reason(line)
+            # Nur Grund, Rolle und Zeit: die Logzeile selbst (mit Namen und IDs
+            # anderer Nodes) verlässt den Bot nicht.
             hits.append(
                 {
-                    "line": _strip_ansi(line).strip(),
-                    "reason": reason,
-                    "role": _hit_role(line, node_id),
+                    "reason": _extract_problem_reason(_strip_ansi(line)),
+                    "role": role,
+                    "time": _line_time_display(line),
                 }
             )
             if len(hits) >= max_hits:
@@ -267,14 +294,12 @@ def render_pki_checker_html(result: Optional[Dict[str, Any]] = None) -> str:
             if hits:
                 items = []
                 for h in hits[:12]:
-                    line_short = h["line"]
-                    if len(line_short) > 200:
-                        line_short = line_short[:197] + "…"
+                    when = html_escape(h.get("time") or "Zeit unbekannt")
                     items.append(
                         '<li class="mb-2">'
                         f'<span class="badge text-bg-secondary me-1">{html_escape(h["role"])}</span>'
                         f'<span class="badge text-bg-warning me-1">{html_escape(h["reason"])}</span>'
-                        f'<code class="small d-block mt-1 text-wrap">{html_escape(line_short)}</code>'
+                        f'<span class="text-muted">{when}</span>'
                         "</li>"
                     )
                 hit_rows = f'<ul class="list-unstyled small mb-2 mt-2">{"".join(items)}</ul>'

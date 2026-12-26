@@ -3,6 +3,11 @@ services:
     #devices:
       #- /dev/ttyUSB0:/dev/tty #update your config.ini to /dev/tty
       #- /dev/ttyACM0:/dev/tty #if using serial select proper port
+    # Sicherheit: Das ganze Repository ist schreibbar in den Container eingehängt, und der Container läuft
+    # als root (user: unten ist auskommentiert). Wer den Bot-Prozess übernimmt, kann damit den Code auf dem
+    # Host ändern. Enger wäre: nur ./data, ./logs und ./config.ini einhängen und user: setzen.
+    # Das Admin-Portal (Port 5000) wird hier nicht veröffentlicht. Wer es braucht, bindet es an den
+    # eigenen Rechner: ports: ["127.0.0.1:5000:5000"]
     volumes:
       - .:/app:rw
     build: .
@@ -42,6 +47,11 @@ services:
       - hessenbot-network
 
   meshtasticd:
+    # Sicherheit: Beide Ports sind auf ALLEN Netzwerkschnittstellen des Hosts erreichbar.
+    #   4403 = Meshtastic-API von meshtasticd, ohne Anmeldung: wer sie erreicht, steuert den Knoten
+    #   443  = Weboberfläche von meshtasticd
+    # Nur vom eigenen Rechner erreichbar: "127.0.0.1:4403:4403" und "127.0.0.1:443:443" eintragen.
+    # Der Bot braucht die veröffentlichten Ports nicht, er erreicht meshtasticd:4403 im Netz hessenbot-network.
     ports:
       - 4403:4403
       - 443:443
@@ -54,6 +64,9 @@ services:
       - hessenbot-network
 
   ollama:
+    # Sicherheit: 11434 (Ollama-API, ohne Anmeldung) ist auf ALLEN Netzwerkschnittstellen des Hosts erreichbar.
+    # Nur vom eigenen Rechner erreichbar: "127.0.0.1:11434:11434" eintragen.
+    # Der Bot braucht den veröffentlichten Port nicht, er nutzt http://ollama:11434 im Netz hessenbot-network.
     ports:
       - 11434:11434
     container_name: ollama

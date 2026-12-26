@@ -838,20 +838,86 @@ def list_send_targets(iface_id: int) -> Tuple[Optional[str], List[Dict[str, str]
     return None, out
 
 
+# Meshtastic-Rundrufadresse: eine „DM“ dorthin geht an alle auf dem Kanal.
+BROADCAST_NODE_NUM = 0xFFFFFFFF
+
+
+def own_node_numbers() -> set:
+    """Node-Nummern der eigenen Funkgeräte (alle Interfaces).
+
+    Liest nur ein bereits geladenes modules.system: im laufenden Bot ist es da,
+    und ein Import nur für diese Prüfung würde die Funkverbindung aufbauen.
+    """
+    import sys
+
+    sm = sys.modules.get("modules.system")
+    if sm is None:
+        return set()
+    out = set()
+    for i in range(1, 10):
+        num = getattr(sm, f"myNodeNum{i}", None)
+        # 777 = Platzhalter aus system.py für nicht initialisierte Interfaces
+        if isinstance(num, int) and not isinstance(num, bool) and num not in (0, 777):
+            out.add(num)
+    return out
+
+
+def dm_dest_error(node_num: Any) -> Optional[str]:
+    """Fehlertext, wenn ``node_num`` kein Einzelempfänger ist, sonst None.
+
+    Abgelehnt werden 0, die Rundrufadresse (``!ffffffff``), alles außerhalb von
+    32 Bit und die eigenen Funkgeräte des Bots.
+    """
+    try:
+        num = int(node_num)
+    except (TypeError, ValueError):
+        return "Ungültige Ziel-Node-ID."
+    if num <= 0 or num >= BROADCAST_NODE_NUM:
+        return "Rundruf-Adresse ist als Empfänger nicht erlaubt."
+    if num in own_node_numbers():
+        return "Der Bot selbst ist kein gültiger Empfänger."
+    return None
+
+
+def dm_route_error(interface: int, channel: int) -> Optional[str]:
+    """Fehlertext, wenn Interface/Kanal für eine DM nicht eingerichtet sind, sonst None."""
+    from modules import admin_web_ops as ops
+
+    if interface not in ops.iter_radio_interfaces():
+        return f"Interface {interface} ist nicht verbunden."
+    try:
+        known = {int(c["number"]) for c in ops.list_radio_channels(interface)}
+    except Exception:
+        known = set()
+    if channel not in known:
+        return f"Kanal {channel} ist auf Interface {interface} nicht eingerichtet."
+    return None
+
+
 def resolve_dest_node(raw: str, interface: int) -> Tuple[Optional[int], Optional[str]]:
-    """Resolve UI peer id / node num / hex to decimal node id for send_message."""
+    """Resolve UI peer id / node num / hex to decimal node id for send_message.
+
+    Liefert nur Einzelempfänger: Rundrufadresse, 0 und der Bot selbst werden
+    abgelehnt (siehe dm_dest_error).
+    """
     raw = (raw or "").strip()
     if not raw:
         return None, "Bitte Empfänger wählen."
 
-    if raw.isdigit():
-        return int(raw), None
+    if raw.isascii() and raw.isdigit():
+        if len(raw) > 10:
+            return None, "Ungültige Ziel-Node-ID."
+        num = int(raw)
+        err = dm_dest_error(num)
+        return (None, err) if err else (num, None)
 
     if raw.startswith("!"):
         try:
-            return int(raw[1:], 16), None
+            num = int(raw[1:], 16)
         except ValueError:
             return None, "Ungültige Hex-Adresse."
+        err = dm_dest_error(num)
+        return (None, err) if err else (num, None)
 
     target = raw[2:].strip().lower() if raw.startswith("n:") else raw.strip().lower()
     if not target:
@@ -881,7 +947,8 @@ def resolve_dest_node(raw: str, interface: int) -> Tuple[Optional[int], Optional
         }
         candidates.discard("")
         if target in candidates or (target_norm and target_norm in candidates):
-            return num, None
+            err = dm_dest_error(num)
+            return (None, err) if err else (num, None)
 
     return None, f"Empfänger nicht in NodeDB gefunden ({raw})."
 

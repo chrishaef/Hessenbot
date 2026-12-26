@@ -36,6 +36,8 @@ packetDedupHopWaitMs = 800
 respond_by_dm_only = True
 # Allows auto-ping feature in a channel, False forces to 1 ping only
 autoPingInChannel = False
+# Höchstzahl der Auto-Pings je Anfrage (ping <Zahl> / test <Zahl>); größere Zahlen werden auf diesen Wert gekürzt
+autoPingMax = 10
 # defaultChannel is the meshtastic default public channel, e.g. LongFast (if none use -1)
 defaultChannel = 0
 # ignoreDefaultChannel, the bot will ignore the default channel set above
@@ -174,6 +176,7 @@ SentryRadius = 1000
 SentryHoldoff = 9
 
 # Enable running external shell command when sentry alert is triggered
+# Schalter und Skriptpfade sind nur hier in config.ini änderbar (im ACP nur Anzeige).
 cmdShellSentryAlerts = False
 # External shell command to run when sentry alert is triggered
 sentryAlertNear = sentry_alert_near.sh
@@ -218,6 +221,13 @@ bbsDmNotifySender = True
 bbsGroupDmMaxRecipients = 20
 # Group-DM: Pause zwischen Einzelzustellungen in Sekunden (Airtime)
 bbsGroupDmSendGapSeconds = 5
+# Nie zugestellte BBS-DMs (Empfänger wurde nie gehört) nach so vielen Tagen aus der Warteschlange
+# entfernen; der Absender bekommt einen Hinweis. 0 = nie löschen
+dmQueueMaxDays = 0
+# Admin-Befehle aus dem Mesh (bannode, motd $, echo c=, bbsdelete fremder Beiträge, x: …) nur
+# annehmen, wenn sie als PKI-verschlüsselte DM an den Bot ankommen. Absendernummern lassen sich
+# fälschen; False = wie früher nur die Nummer aus bbs_admin_list prüfen (nicht empfohlen).
+adminRequirePki = True
 
 [polls]
 # Einfache Umfragen: !poll im Mesh, Verwaltung im Admin-Backend (/umfragen)
@@ -457,6 +467,7 @@ news_random_line = False
 news_block_mode = True
 
 # enable the use of exernal shell commands, this enables some data in `sysinfo`
+# enable_runShellCmd und allowXcmd sind nur hier in config.ini änderbar (im ACP nur Anzeige).
 enable_runShellCmd = True
 # if runShellCmd and you think it is safe to allow the x: command to run
 # direct shell command handler the x: command in DMs
@@ -482,6 +493,10 @@ SMTP_AUTH = True
 SMTP_USERNAME = none@gmail.com
 SMTP_PASSWORD = none
 EMAIL_SUBJECT = Meshtastic✉️
+# Tageslimit für E-Mails/SMS, die Mesh-Nutzer auslösen (email:, sms:): je Node und insgesamt.
+# Betreiber-Mails (Notruf, Sentry) zählen nicht. 0 = kein Limit
+maxMailsPerNodePerDay = 10
+maxMailsPerDay = 50
 
 # IMAP not implimented yet
 IMAP_SERVER = imap.gmail.com
@@ -507,6 +522,11 @@ wantAckOnDm = True
 dmDeliveryFailAlertThreshold = 3
 # Max limit buffer for radio testing in bytes
 maxBuffer = 200
+# Höchstzahl der Teile (Funkpakete) je Befehlsantwort; längere Antworten enden mit „… gekürzt“. 0 = aus
+maxReplyChunks = 6
+# Gesamtbudget: so viele Antwortpakete auf Befehle/DMs je Minute über alle Nodes. Ist es erschöpft,
+# bleibt der Bot für Befehle still. Warnungen und andere Rundsendungen zählen nicht. 0 = aus
+maxReplyPacketsPerMin = 40
 #Enable Extra logging of Hop count data
 enableHopLogs = True
 # Tunneled RX (MQTT/Gateway/TCP meshtasticd): use NodeDB/trace fallbacks when hop metadata is 0. Off = packet fields only. Local serial/BLE always uses packet metadata.
@@ -588,6 +608,10 @@ tls = False
 rootTopic =
 # Leer = automatisch. Nur setzen, wenn der Broker eine bestimmte Client-ID verlangt.
 clientId =
+# True: auch unverschlüsselt hochgeladene Pakete auswerten (Gateways ohne MQTT-Verschlüsselung).
+# Solche Pakete sind an keinen Kanalschlüssel gebunden: wer am Broker veröffentlichen darf,
+# kann damit beliebige Traceroutes ins Lagebild bringen. Standard False.
+acceptPlaintext = False
 
 [warnings]
 # Warnspeicher für externe Warnquellen. Erste Quelle: DAB+ (ASA) über ein
@@ -614,9 +638,18 @@ interface = 1
 onlinePollMin = 10
 # Budget der kompletten Funknachricht in UTF-8-Byte (höchstens maxBuffer).
 maxBytes = 200
-# Mindestabstand zwischen zwei Aussendungen und Höchstzahl je Stunde.
+# Mindestabstand zwischen zwei Aussendungen (gilt für jede Quelle) und
+# Höchstzahl der Wetterwarnungen (DWD) je Stunde; 0 = keine Höchstzahl.
+# Gefahrenwarnungen (DAB+, MoWaS, Katwarn, NINA) zählen nicht mit und warten
+# nie auf dieses Kontingent. Reihenfolge in der Sendeschlange: DAB+ und MoWaS,
+# dann Katwarn und NINA, dann DWD (höhere Stufe zuerst), zuletzt Testwarnungen.
 minIntervalSec = 60
 maxPerHour = 6
+# Höchstzahl der Meldungen, die je DAB+-Gateway und Stunde ohne Freigabe rausgehen
+# (gezählt je Kanal); 0 = keine Höchstzahl. Was darüber liegt, wartet im ACP auf
+# Freigabe und geht nicht verloren. Ein einzelnes Gateway kann die Sendeschlange
+# so nicht füllen; die Reihenfolge der Quellen bleibt davon unberührt.
+gatewayAutoPerHour = 10
 # Ältere Ereignisse (z. B. nach einem Ausfall nachgeliefert) werden nicht
 # automatisch gesendet; eine Freigabe verfällt nach dieser Zeit.
 maxAgeMin = 60
@@ -653,6 +686,9 @@ enabled = True
 # True: Annahme über das Webportal, also am Port aus [webAdmin] (Standard 5000),
 # unter /api/v1/warnings/… — kein zweiter Port nötig. Am Gateway:
 # bot.url = http://<adresse>:5000
+# Ohne HTTPS nimmt das Portal Meldungen nur von diesem Gerät und aus privaten
+# Netzen an (192.168.x, 10.x, 172.16–31.x, Docker-Bridge, Tailscale). Von einer
+# öffentlichen Adresse nur über HTTPS, sonst 403 (siehe allowInsecureHttp).
 portal = True
 # Zusätzlich ein eigener Listener nur für den Ingest. Läuft nur, wenn port gesetzt
 # ist (üblich: 8443). Gedacht für: TLS direkt am Bot, ein vom Internet erreichbares
@@ -665,10 +701,16 @@ port =
 tlsCert =
 tlsKey =
 # Ohne TLS an einer von außen erreichbaren Adresse lauschen. Nur für die
-# Docker-Bridge oder einen gesicherten Tunnel (z. B. WireGuard).
+# Docker-Bridge oder einen gesicherten Tunnel (z. B. WireGuard). Gilt auch für
+# das Webportal: True nimmt dort Meldungen ohne HTTPS von jeder Adresse an; der
+# Token des Gateways geht dann im Klartext über die Leitung.
 allowInsecureHttp = False
 maxRequestBytes = 262144
 rateLimitPerMin = 600
+# Höchstens so viele Byte speichert der Bot je Gateway und Tag (UTC); 0 = keine
+# Grenze. Darüber antwortet er mit 429, das Gateway behält seine Ereignisse und
+# liefert sie am nächsten Tag nach. Standard: 50 MB.
+maxBytesPerDay = 52428800
 
 [lagebild]
 # Portal Lagebild page + API. True shows Nav/Route (empty until meshStore enabled).
@@ -739,9 +781,11 @@ password =
 # Empty = data/web_admin_users.db under the repo. File is created on first use; do not commit it.
 users_db = data/web_admin_users.db
 # Optional path overrides (project-relative if not absolute). Empty = use [fileMon] file_path / news_file_path and logs/
+# Die Editoren im ACP (Alert-Text, News) arbeiten nur mit Dateien unter data/ (und der alten alert.txt
+# im Bot-Verzeichnis). Im ACP lassen sich Pfade nur unter data/ bzw. logs/ eintragen.
 alert_file =
 news_file =
-# empty = logs/ under repo root (/opt/Hessenbot/logs); absolute path also allowed
+# empty = logs/ under repo root (/opt/Hessenbot/logs); absolute path also allowed (nur hier, nicht im ACP)
 log_dir =
 # Öffentliche Basis-URL des Portals (ohne Slash), z. B. https://bot.chrishaef.de
 # erscheint in !sysinfo, !blitzwatch web / set und im DM-Hinweis auf /befehle
@@ -751,10 +795,23 @@ hostNetCheckTarget = 1.1.1.1:443
 # CF-Connecting-IP / X-Forwarded-Proto / CF-Visitor nur vertrauen, wenn der TCP-Peer Loopback ist (cloudflared).
 # Spoofing von LAN/Tailscale aus wird ignoriert. False = immer request.remote_addr.
 trustCloudflareHeaders = True
+# Welcher Reverse-Proxy läuft auf demselben Rechner vor dem Portal? Bestimmt, woher die Besucheradresse
+# für Limits, Sperrliste und Auth-Log kommt (immer nur, wenn der TCP-Peer Loopback ist):
+#   cloudflare = cloudflared-Tunnel: CF-Connecting-IP (Standard; trustCloudflareHeaders muss True sein)
+#   forwarded  = nginx, Caddy, Apache, tailscale serve: letzter Eintrag von X-Forwarded-For
+#   none       = kein Proxy: immer die Adresse der TCP-Verbindung
+# Hinter nginx & Co. nicht "cloudflare" lassen: dort kann jeder Besucher CF-Connecting-IP selbst setzen.
+proxyMode = cloudflare
 # Security-Header (CSP, X-Frame-Options DENY, nosniff, Referrer-Policy; HSTS nur bei HTTPS-Anfragen).
 securityHeaders = True
 # Fehlgeschlagene /admin-Logins nach logs/web_auth.log (fail2ban-lesbar). Keine Passwörter.
 authFailLog = True
+# ACP-Sitzung läuft nach so vielen Stunden ohne Aktivität ab (Standard 12). Logout und
+# Passwortwechsel beenden alle Sitzungen des Kontos sofort.
+sessionHours = 12
+# Funkkanäle, deren Nachrichten und Namen die Seiten ohne Anmeldung zeigen dürfen (Kanalindex 0–7, mit Komma getrennt).
+# Leer = nur der Messages-Kanal ([general] messagesChannel). Private Kanäle mit eigenem Schlüssel hier nicht eintragen.
+publicChannels =
 
 # Impressum für die öffentliche Webseite (/impressum) — Pflichtangaben des Betreibers
 impressumOperator =

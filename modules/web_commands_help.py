@@ -299,7 +299,7 @@ def _sections() -> List[CommandSection]:
                 ),
                 _cmd(
                     f"{p}blitzwatch web · set",
-                    "Nur per DM: 5-stelligen Code für /mein-blitzwatch (Menü Blitzwatch).",
+                    "Nur per DM: 8-stelligen Code für /mein-blitzwatch (Menü Blitzwatch).",
                     enabled=lambda: getattr(st, "location_enabled", False)
                     and getattr(st, "blitz_watch_enabled", True),
                 ),
@@ -510,7 +510,7 @@ def _sections() -> List[CommandSection]:
                     "ant z- leert sie.",
                 ),
                 _cmd(f"{p}ant del", "Löscht die Antennendaten deiner Node."),
-                _cmd(f"{p}ant web", "Schickt den 5-stelligen Code für /antenne (Menü Antenne)."),
+                _cmd(f"{p}ant web", "Schickt den 8-stelligen Code für /antenne (Menü Antenne)."),
                 _cmd(f"{p}ant?", "Kurzhilfe per Funk."),
             ),
             section_enabled=lambda: getattr(st, "antenna_enabled", False),
@@ -834,7 +834,7 @@ def render_blitzwatch_guide() -> str:
           <td>Web</td>
           <td>
             <code>{p}blitzwatch web</code> · <code>{p}blitzwatch set</code> —
-            nur als <strong>DM</strong>: 5-stelliger Code,
+            nur als <strong>DM</strong>: 8-stelliger Code,
             15&nbsp;Minuten, einmalig. Eingabe oben auf dieser Seite.
           </td>
         </tr>
@@ -857,10 +857,20 @@ def render_blitzwatch_guide() -> str:
 
 
 def _radio_channels() -> List[Dict[str, Any]]:
+    """Funkkanäle für die öffentliche Seite: nur die in ``[webAdmin] publicChannels`` freigegebenen."""
     try:
         from modules.admin_web_ops import list_radio_channels
+        from modules.web_dashboard import _public_channel_allowlist
 
-        return list_radio_channels()
+        allowed = set(_public_channel_allowlist())
+        out = []
+        for ch in list_radio_channels():
+            try:
+                if int(ch["number"]) in allowed:
+                    out.append(ch)
+            except (KeyError, TypeError, ValueError):
+                continue
+        return out
     except Exception:
         return []
 

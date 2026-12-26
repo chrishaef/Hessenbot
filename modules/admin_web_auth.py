@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import hmac
 import json
 import secrets
@@ -11,6 +12,7 @@ import threading
 from datetime import datetime, timezone
 from functools import wraps
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
+from urllib.parse import urlsplit
 
 from flask import flash, jsonify, redirect, request, url_for
 from flask_login import UserMixin, current_user
@@ -236,8 +238,11 @@ ENDPOINT_TAB: Dict[str, Tuple[str, bool]] = {
     "api_admin_host_update_status": ("host_update", False),
     "api_admin_host_update_log": ("host_update", False),
     "edit_dm": ("dm", False),
-    "edit_alert_text": ("dm", False),
+    # Alert-Text steht unter „Einstellungen“ und speist den Datei-Monitor (Aussendung).
+    "edit_alert_text": ("settings", False),
     "edit": ("dm", False),
+    # Die drei Mesh-Endpunkte bedienen Mesh-DM und Kanal-Chat; welches Recht gilt,
+    # entscheidet enforce_endpoint_access je Anfrage (DM → dm, Kanal → messages).
     "api_mesh_messages": ("dm", False),
     "api_mesh_send": ("dm", True),
     "api_mesh_channels": ("dm", False),
@@ -303,10 +308,53 @@ ENDPOINT_TAB: Dict[str, Tuple[str, bool]] = {
     "users_reset_permissions": ("users", True),
 }
 
+# Endpunkte ohne ACP-Recht: öffentliche Seiten, Login/Logout und Token-APIs.
+# Jeder andere Endpunkt, der nicht in ENDPOINT_TAB steht, ist für angemeldete
+# Nicht-Administratoren gesperrt. Eine neue Route gehört also in eine der beiden
+# Listen (der Test test_every_route_is_classified prüft das).
+PUBLIC_ENDPOINTS = frozenset(
+    {
+        "static",
+        # Login / Logout
+        "admin_login",
+        "login_legacy_redirect",
+        "logout",
+        # Öffentliches Portal
+        "index_dashboard",
+        "public_bbs",
+        "public_nodedb",
+        "faq_help",
+        "faq_pki_check",
+        "commands_help",
+        "impressum_page",
+        "datenschutz_page",
+        "blitzwatch_public",
+        "antenna_public",
+        "api_public_dashboard_live",
+        # Lagebild: eigene Zugangsprüfung ([lagebild] access)
+        "lagebild_page",
+        "api_public_lagebild",
+        "api_public_lagebild_tile",
+        "api_public_lagebild_vector_glyphs",
+        "api_public_lagebild_vector_sprite",
+        "api_public_lagebild_vector_style",
+        "api_public_lagebild_vector_tile",
+        # Token-APIs (Service-Token bzw. Gateway-Token, keine Sitzung)
+        "api_v1_dm",
+        "api_v1_whoami",
+        "warn_ingest",
+        "warn_receiver_status",
+        "warn_health",
+        "warn_active",
+    }
+)
+
 _WRITE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 _ACCESS_LEVELS = frozenset({ACCESS_NONE, ACCESS_RO, ACCESS_RW})
 
 _store_lock = threading.Lock()
+
+_META_BOOTSTRAP_EPOCH = "bootstrap_session_epoch"
 
 
 def utc_now_iso() -> str:
@@ -529,7 +577,11 @@ class AdminUser(UserMixin):
         enabled: bool = True,
         db_id: Optional[int] = None,
         permissions: Optional[Dict[str, str]] = None,
+        session_epoch: int = 0,
     ) -> None:
+        # Zähler aus der Benutzer-DB; steigt bei Logout und Passwortwechsel und
+        # macht damit ältere Sitzungen ungültig (siehe session_stamp).
+        self.session_epoch = int(session_epoch or 0)
         self.id = uid
         self.username = username
         self.role = normalize_role(role) or ROLE_USER
@@ -619,6 +671,18 @@ class WebUserStore:
                     conn.execute(
                         "ALTER TABLE web_users ADD COLUMN permissions_json TEXT"
                     )
+                # Sitzungszähler je Benutzer (Logout / Passwortwechsel beenden Sitzungen).
+                if "session_epoch" not in cols:
+                    conn.execute(
+                        "ALTER TABLE web_users ADD COLUMN session_epoch "
+                        "INTEGER NOT NULL DEFAULT 0"
+                    )
+                # Kleine Schlüssel/Wert-Tabelle, u. a. für den Sitzungszähler des
+                # Bootstrap-Admins (der keine Zeile in web_users hat).
+                conn.execute(
+                    "CREATE TABLE IF NOT EXISTS web_meta ("
+                    "key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+                )
                 conn.commit()
             finally:
                 conn.close()
@@ -645,7 +709,7 @@ class WebUserStore:
         try:
             row = conn.execute(
                 "SELECT id, username, password_hash, role, enabled, created_at, updated_at, "
-                "permissions_json FROM web_users WHERE id = ?",
+                "permissions_json, session_epoch FROM web_users WHERE id = ?",
                 (int(user_id),),
             ).fetchone()
             return self._row_to_dict(row) if row else None
@@ -660,7 +724,7 @@ class WebUserStore:
         try:
             row = conn.execute(
                 "SELECT id, username, password_hash, role, enabled, created_at, updated_at, "
-                "permissions_json FROM web_users WHERE username = ? COLLATE NOCASE",
+                "permissions_json, session_epoch FROM web_users WHERE username = ? COLLATE NOCASE",
                 (name,),
             ).fetchone()
             return self._row_to_dict(row) if row else None
@@ -761,10 +825,13 @@ class WebUserStore:
             # Allowed: config bootstrap still works. Soft message only.
             pass
         pw_hash = row["password_hash"]
+        epoch_step = 0
         if password is not None and password != "":
             if len(password) < 8:
                 return False, "Passwort muss mindestens 8 Zeichen haben."
             pw_hash = generate_password_hash(password)
+            # Neues Passwort beendet alle bestehenden Sitzungen dieses Benutzers.
+            epoch_step = 1
         # Permissions: administrator role always clears overrides; otherwise
         # update only when explicitly requested (form save / reset).
         if new_role == ROLE_ADMINISTRATOR or clear_permissions:
@@ -781,11 +848,59 @@ class WebUserStore:
             try:
                 conn.execute(
                     "UPDATE web_users SET role = ?, enabled = ?, password_hash = ?, "
-                    "permissions_json = ?, updated_at = ? WHERE id = ?",
-                    (new_role, new_enabled, pw_hash, perms_json, now, int(user_id)),
+                    "permissions_json = ?, updated_at = ?, "
+                    "session_epoch = session_epoch + ? WHERE id = ?",
+                    (new_role, new_enabled, pw_hash, perms_json, now, epoch_step, int(user_id)),
                 )
                 conn.commit()
                 return True, "Benutzer gespeichert."
+            finally:
+                conn.close()
+
+    def bump_session_epoch(self, user_id: int) -> None:
+        """Alle Sitzungen eines DB-Benutzers beenden (Logout)."""
+        with _store_lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    "UPDATE web_users SET session_epoch = session_epoch + 1 WHERE id = ?",
+                    (int(user_id),),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+    def bootstrap_session_epoch(self) -> int:
+        """Sitzungszähler des Bootstrap-Admins (steigt bei dessen Logout)."""
+        conn = self._connect()
+        try:
+            row = conn.execute(
+                "SELECT value FROM web_meta WHERE key = ?", (_META_BOOTSTRAP_EPOCH,)
+            ).fetchone()
+        finally:
+            conn.close()
+        try:
+            return int(row["value"]) if row else 0
+        except (TypeError, ValueError):
+            return 0
+
+    def bump_bootstrap_session_epoch(self) -> None:
+        """Alle Sitzungen des Bootstrap-Admins beenden (Logout)."""
+        with _store_lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    "SELECT value FROM web_meta WHERE key = ?", (_META_BOOTSTRAP_EPOCH,)
+                ).fetchone()
+                try:
+                    current = int(row["value"]) if row else 0
+                except (TypeError, ValueError):
+                    current = 0
+                conn.execute(
+                    "INSERT OR REPLACE INTO web_meta (key, value) VALUES (?, ?)",
+                    (_META_BOOTSTRAP_EPOCH, str(current + 1)),
+                )
+                conn.commit()
             finally:
                 conn.close()
 
@@ -809,6 +924,9 @@ class WebUserStore:
     def verify_login(self, username: str, password: str) -> Optional[AdminUser]:
         row = self.get_by_username(username)
         if not row or not int(row["enabled"]):
+            # Gleicher Rechenaufwand wie bei einem vorhandenen Benutzer, damit die
+            # Antwortzeit nicht verrät, ob es den Namen gibt.
+            check_password_hash(_dummy_password_hash(), password or "")
             return None
         if not check_password_hash(row["password_hash"], password or ""):
             return None
@@ -820,6 +938,7 @@ class WebUserStore:
             enabled=True,
             db_id=int(row["id"]),
             permissions=row.get("permissions") or {},
+            session_epoch=int(row.get("session_epoch") or 0),
         )
 
     def load_admin_user(self, user_id: str) -> Optional[AdminUser]:
@@ -840,7 +959,55 @@ class WebUserStore:
             enabled=True,
             db_id=int(row["id"]),
             permissions=row.get("permissions") or {},
+            session_epoch=int(row.get("session_epoch") or 0),
         )
+
+
+# Sitzungsschlüssel für den Stempel aus session_stamp()
+SESSION_STAMP_KEY = "_hb_stamp"
+
+
+def session_stamp(
+    user: AdminUser,
+    *,
+    store: WebUserStore,
+    bootstrap_password: str,
+    secret_key: Any,
+) -> str:
+    """Stempel, der beim Login in die Sitzung kommt und bei jedem Request passen muss.
+
+    DB-Benutzer: Zähler aus der Benutzer-DB (steigt bei Logout und Passwortwechsel).
+    Bootstrap-Admin: HMAC über Benutzername, Passwort (wie konfiguriert) und den
+    Logout-Zähler. Ein geändertes Bootstrap-Passwort beendet so alle alten
+    Sitzungen. Das Sitzungs-Cookie ist nur signiert, nicht verschlüsselt; der
+    HMAC mit dem Session-Secret gibt das Passwort nicht preis.
+    """
+    if getattr(user, "is_bootstrap", False):
+        key = secret_key if isinstance(secret_key, bytes) else str(secret_key or "").encode("utf-8")
+        msg = "\0".join(
+            ("hb-session", str(user.username), str(bootstrap_password or ""),
+             str(store.bootstrap_session_epoch()))
+        ).encode("utf-8")
+        return "cfg:" + hmac.new(key, msg, hashlib.sha256).hexdigest()[:32]
+    return f"db:{int(getattr(user, 'session_epoch', 0) or 0)}"
+
+
+def session_stamp_ok(stored: Any, expected: str) -> bool:
+    """True, wenn der Stempel der Sitzung zum aktuellen Stand des Benutzers passt."""
+    if not isinstance(stored, str) or not stored or not expected:
+        return False
+    return hmac.compare_digest(stored.encode("utf-8"), expected.encode("utf-8"))
+
+
+_DUMMY_PASSWORD_HASH: Optional[str] = None
+
+
+def _dummy_password_hash() -> str:
+    """Hash eines Zufallswerts im selben Verfahren wie echte Benutzer-Passwörter."""
+    global _DUMMY_PASSWORD_HASH
+    if _DUMMY_PASSWORD_HASH is None:
+        _DUMMY_PASSWORD_HASH = generate_password_hash(secrets.token_urlsafe(24))
+    return _DUMMY_PASSWORD_HASH
 
 
 _HASH_PREFIXES = ("pbkdf2:", "scrypt:", "argon2:")
@@ -985,17 +1152,51 @@ def require_tab(tab_id: str, *, write: Optional[bool] = None) -> Callable:
     return decorator
 
 
-def enforce_endpoint_access(endpoint: Optional[str]) -> Optional[Any]:
-    """before_request helper: role-gate only ACP endpoints listed in ENDPOINT_TAB.
+def _is_administrator(user: Any) -> bool:
+    return bool(getattr(user, "is_bootstrap", False)) or (
+        getattr(user, "role", "") == ROLE_ADMINISTRATOR
+    )
 
-    Public portal routes (``/``, ``/befehle``, ``/faq``, …) and token APIs are
-    intentionally unmapped and stay open for everyone — including logged-in
-    Manager/User sessions. ACP views still use ``@login_required``; capability
-    checks apply only when the endpoint is registered in ``ENDPOINT_TAB``.
-    """
-    if not endpoint or endpoint == "static":
+
+def _truthy_form_flag(value: Any) -> bool:
+    return str(value or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _mesh_endpoint_denied(endpoint: str) -> Optional[Any]:
+    """Recht für die gemeinsamen Mesh-Endpunkte: DM → ``dm``, Kanal → ``messages``."""
+    if endpoint == "api_mesh_send":
+        form = request.form
+        # Gleiche Entscheidung wie in der Route: Empfänger oder BBS-DM = Direktnachricht.
+        is_dm = (
+            (form.get("kind") or "").strip().lower() == "dm"
+            or bool((form.get("dest_node") or "").strip())
+            or _truthy_form_flag(form.get("bbs_dm"))
+        )
+        return check_tab_access("dm" if is_dm else "messages", write=True)
+    if endpoint == "api_mesh_messages":
+        kind = (request.args.get("kind") or "").strip().lower()
+        if kind == "dm":
+            return check_tab_access("dm")
+        if kind == "channel":
+            return check_tab_access("messages")
+        # Ohne Filter kommen DMs und Kanalnachrichten zurück: beide Rechte nötig.
+        return check_tab_access("dm") or check_tab_access("messages")
+    # api_mesh_channels: Kanalliste für beide Tabs
+    if current_user.can_access("dm") or current_user.can_access("messages"):
         return None
-    if endpoint in ("logout", "admin_login", "login_legacy_redirect"):
+    return check_tab_access("messages")
+
+
+def enforce_endpoint_access(endpoint: Optional[str]) -> Optional[Any]:
+    """before_request helper: Rechteprüfung für angemeldete Benutzer.
+
+    ACP-Endpunkte stehen in ``ENDPOINT_TAB`` und brauchen das dort genannte
+    Recht. Öffentliche Seiten, Login/Logout und Token-APIs stehen in
+    ``PUBLIC_ENDPOINTS`` und bleiben für alle offen, auch für angemeldete
+    Manager/User. Alles andere (eine Route, die in keiner der beiden Listen
+    steht) ist nur für Administratoren erreichbar.
+    """
+    if not endpoint or endpoint in PUBLIC_ENDPOINTS:
         return None
     if not current_user.is_authenticated:
         return None
@@ -1010,10 +1211,15 @@ def enforce_endpoint_access(endpoint: Optional[str]) -> Optional[Any]:
             return None
         return check_tab_access("dm", write=need_write)
 
+    if endpoint in ("api_mesh_send", "api_mesh_messages", "api_mesh_channels"):
+        return _mesh_endpoint_denied(endpoint)
+
     mapped = ENDPOINT_TAB.get(endpoint)
     if mapped is None:
-        # Not an ACP capability route (public pages, service APIs, …).
-        return None
+        # Weder ACP-Recht noch öffentlich eingetragen: nur Administratoren.
+        if _is_administrator(current_user):
+            return None
+        return deny_access(write=request.method in _WRITE_METHODS)
     tab_id, force_write = mapped
     need_write = True if force_write else (request.method in _WRITE_METHODS)
     return check_tab_access(tab_id, write=need_write)
@@ -1108,14 +1314,36 @@ def csrf_ok_request(session: Any, req: Any) -> bool:
     return _csrf_matches(session, _csrf_sent_value(req=req))
 
 
+def _same_origin_path(referrer: Optional[str]) -> Optional[str]:
+    """Pfad (mit Query) des Referers, wenn er auf dieses Portal zeigt, sonst None.
+
+    Der Referer kommt vom Client; eine fremde Adresse darin darf nicht Ziel
+    einer Umleitung werden.
+    """
+    if not referrer:
+        return None
+    try:
+        parts = urlsplit(referrer)
+    except ValueError:
+        return None
+    if parts.scheme not in ("http", "https") or not parts.netloc:
+        return None
+    if parts.netloc.lower() != (request.host or "").lower():
+        return None
+    path = parts.path or "/"
+    if not path.startswith("/") or path.startswith("//") or "\\" in path:
+        return None
+    return path + (f"?{parts.query}" if parts.query else "")
+
+
 def csrf_failure_response():
     """Clear reload hint (JSON for APIs, flash+redirect for HTML forms)."""
     if _wants_json():
         return jsonify({"ok": False, "error": CSRF_FAIL_MESSAGE, "csrf_required": True}), 400
     flash(CSRF_FAIL_MESSAGE, "error")
-    ref = request.referrer
-    if ref:
-        return redirect(ref)
+    back = _same_origin_path(request.referrer)
+    if back:
+        return redirect(back)
     if current_user.is_authenticated:
         return redirect(url_for("choose"))
     return redirect(url_for("admin_login"))

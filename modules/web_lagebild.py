@@ -13,14 +13,38 @@ _ROUTER_ROLES = frozenset({2, 3, 4, 11})  # ROUTER, ROUTER_CLIENT, REPEATER, ROU
 _CENTER_TTL_S = 45.0
 _NODES_ROW_CAP = 500
 _UNPOSITIONED_CAP = 40
-_COORD_DECIMALS = 5  # public Lagebild JSON only (NodeDB JSON unchanged)
+_COORD_DECIMALS = 5  # full precision, logged-in viewers only
+_DIST_DECIMALS = 1  # distance to the bot in the public JSON: 0.1 km
 _center_cache: Dict[str, Any] = {"ts": 0.0, "value": None}
 
 
-def _round_coord(value: Optional[float]) -> Optional[float]:
+def _round_coord(value: Optional[float], digits: int = _COORD_DECIMALS) -> Optional[float]:
     if value is None:
         return None
-    return round(float(value), _COORD_DECIMALS)
+    return round(float(value), int(digits))
+
+
+def _coord_decimals(precise: bool) -> tuple[int, int]:
+    """(digits for nodes, digits for the bot's own position) in the Lagebild JSON."""
+    try:
+        from modules.admin_web_ops import public_coord_decimals
+
+        return public_coord_decimals(viewer_authenticated=bool(precise))
+    except Exception:
+        return (_COORD_DECIMALS, _COORD_DECIMALS) if precise else (3, 2)
+
+
+def public_view_center(mode: Optional[str] = None, *, precise: bool = False) -> Dict[str, Any]:
+    """View centre for the public JSON; a bot-centred view is rounded like the bot position."""
+    node_digits, bot_digits = _coord_decimals(precise)
+    center = resolve_view_center(mode)
+    digits = bot_digits if center.get("mode") == "bot" else node_digits
+    return {
+        "lat": _round_coord(float(center["lat"]), digits),
+        "lon": _round_coord(float(center["lon"]), digits),
+        "node_id": center.get("node_id", 0),
+        "mode": center.get("mode", "bot"),
+    }
 
 
 def reset_bot_center_cache_for_tests() -> None:
@@ -239,10 +263,15 @@ def collect_lagebild_payload(
     detail: int = 100,
     live: bool = True,  # ignored; kept for call-site compatibility
     center_mode: Optional[str] = None,
+    precise: bool = False,
 ) -> Dict[str, Any]:
+    """Lagebild JSON. ``precise`` (logged-in viewer) keeps 5 decimals; the default
+    public view rounds coordinates (3 decimals, bot per fuzz settings) and
+    gives distances in 0.1 km steps."""
     import modules.settings as st
 
     _ = live
+    node_digits, bot_digits = _coord_decimals(precise)
     window_s = _parse_window_seconds(
         window_min=window_min,
         window_s=window_s if window_min is None else None,
@@ -254,24 +283,25 @@ def collect_lagebild_payload(
     bot = resolve_bot_center()
     center = resolve_view_center(center_mode)
     bot_public = {
-        "lat": _round_coord(float(bot["lat"])),
-        "lon": _round_coord(float(bot["lon"])),
+        "lat": _round_coord(float(bot["lat"]), bot_digits),
+        "lon": _round_coord(float(bot["lon"]), bot_digits),
         "node_id": bot.get("node_id", 0),
     }
+    center_digits = bot_digits if center.get("mode") == "bot" else node_digits
     opacity = int(getattr(st, "lagebild_map_opacity_default", 45) or 45)
     opacity = max(0, min(100, opacity))
     now = time.time()
     cut = now - float(window_s)
 
     center_public = {
-        "lat": _round_coord(float(center["lat"])),
-        "lon": _round_coord(float(center["lon"])),
+        "lat": _round_coord(float(center["lat"]), center_digits),
+        "lon": _round_coord(float(center["lon"]), center_digits),
         "node_id": center.get("node_id", 0),
     }
     from modules.lagebild_tiles import map_payload_fields
 
     map_info = map_payload_fields(
-        center=center,
+        center=center_public,
         radius_km=radius_km,
         detail=detail,
         opacity=opacity,
@@ -355,6 +385,33 @@ def collect_lagebild_payload(
             bot_ids.add(cid)
         blat, blon = float(bot["lat"]), float(bot["lon"])
         bot_center = {"lat": blat, "lon": blon}
+
+        def _pub(value: Any, node_id: Any = None) -> Optional[float]:
+            # Die eigene Position des Bots wird überall gleich grob ausgegeben,
+            # auch wenn er als Node, Absender oder Traceroute-Ecke auftaucht.
+            if value is None:
+                return None
+            is_bot = False
+            try:
+                is_bot = node_id is not None and int(node_id) in bot_ids
+            except (TypeError, ValueError):
+                is_bot = False
+            return _round_coord(float(value), bot_digits if is_bot else node_digits)
+
+        def _dist_to_bot(lat_v: float, lon_v: float, node_id: Any = None) -> float:
+            # Abstand aus den ausgegebenen (gerundeten) Koordinaten: genaue Abstände
+            # zu mehreren Nodes würden die unscharfe Bot-Position wieder verraten.
+            if precise:
+                return round(_haversine_km(blat, blon, lat_v, lon_v), 2)
+            return round(
+                _haversine_km(
+                    float(bot_public["lat"]),
+                    float(bot_public["lon"]),
+                    float(_pub(lat_v, node_id)),
+                    float(_pub(lon_v, node_id)),
+                ),
+                _DIST_DECIMALS,
+            )
 
         event_limit = 80 + int(detail) * 4  # 80–480 non-TR
         # Pos + BBox in SQL so LIMIT applies after discarding null/far rows (W2).
@@ -477,8 +534,8 @@ def collect_lagebild_payload(
             nodes_out.append(
                 {
                     "id": int(n["node_id"]),
-                    "lat": _round_coord(nlat),
-                    "lon": _round_coord(nlon),
+                    "lat": _pub(nlat, n["node_id"]),
+                    "lon": _pub(nlon, n["node_id"]),
                     "role": role,
                     "short_name": n["short_name"] or "",
                     "via_mqtt": via,
@@ -489,7 +546,7 @@ def collect_lagebild_payload(
                     "in_window": bool(rf_in_window or mqtt_in_window),
                     "last_heard": display_heard,
                     "is_router": is_router,
-                    "dist_km": round(_haversine_km(blat, blon, nlat, nlon), 2),
+                    "dist_km": _dist_to_bot(nlat, nlon, n["node_id"]),
                 }
             )
 
@@ -532,10 +589,10 @@ def collect_lagebild_payload(
                 "port": port,
                 "ack_state": row["ack_state"],
                 "via_mqtt": via,
-                "from_lat": _round_coord(flat_f),
-                "from_lon": _round_coord(flon_f),
-                "to_lat": _round_coord(to_lat),
-                "to_lon": _round_coord(to_lon),
+                "from_lat": _pub(flat_f, from_id),
+                "from_lon": _pub(flon_f, from_id),
+                "to_lat": _pub(to_lat, to_id),
+                "to_lon": _pub(to_lon, to_id),
                 "hops": int(row["hops"]) if row["hops"] is not None else None,
                 "direct_rf": bool(int(row["direct_rf"] or 0)),
                 "directed": lclass == "directed",
@@ -576,8 +633,8 @@ def collect_lagebild_payload(
         def _vertex(v: Dict[str, Any]) -> Dict[str, Any]:
             return {
                 "id": v["id"],
-                "lat": _round_coord(float(v["lat"])),
-                "lon": _round_coord(float(v["lon"])),
+                "lat": _pub(v["lat"], v["id"]),
+                "lon": _pub(v["lon"], v["id"]),
             }
 
         def _chain(segments: List[Dict[str, Any]], direction: str) -> List[Dict[str, Any]]:
@@ -676,10 +733,10 @@ def collect_lagebild_payload(
                     "to_id": target,
                     "port": "TRACEROUTE",
                     "via_mqtt": 0,
-                    "from_lat": _round_coord(req_lat),
-                    "from_lon": _round_coord(req_lon),
-                    "to_lat": _round_coord(tgt_lat),
-                    "to_lon": _round_coord(tgt_lon),
+                    "from_lat": _pub(req_lat, requester),
+                    "from_lon": _pub(req_lon, requester),
+                    "to_lat": _pub(tgt_lat, target),
+                    "to_lon": _pub(tgt_lon, target),
                     "hops": hops_val,
                     "direct_rf": direct_val,
                     "directed": False,
@@ -757,16 +814,14 @@ def collect_lagebild_payload(
                     is_router = role in _ROUTER_ROLES if role is not None else False
                     by_id[nid] = {
                         "id": nid,
-                        "lat": _round_coord(float(lat_v)),
-                        "lon": _round_coord(float(lon_v)),
+                        "lat": _pub(lat_v, nid),
+                        "lon": _pub(lon_v, nid),
                         "role": role,
                         "short_name": short,
                         "via_mqtt": via,
                         "last_heard": float(ev.get("ts") or now),
                         "is_router": is_router,
-                        "dist_km": round(
-                            _haversine_km(blat, blon, float(lat_v), float(lon_v)), 2
-                        ),
+                        "dist_km": _dist_to_bot(float(lat_v), float(lon_v), nid),
                     }
             nodes_out = list(by_id.values())
         else:
@@ -819,11 +874,7 @@ def collect_lagebild_payload(
             "radius_km": radius_km,
             "include_mqtt": include_mqtt,
             "detail": detail,
-            "center": {
-                "lat": _round_coord(clat),
-                "lon": _round_coord(clon),
-                "node_id": center.get("node_id", 0),
-            },
+            "center": center_public,
             "center_mode": center.get("mode", "bot"),
             "bot": bot_public,
             "nodes": nodes_out,

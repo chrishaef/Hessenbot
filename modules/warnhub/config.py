@@ -52,6 +52,7 @@ class HubConfig:
     max_request_bytes: int = 262144
     rate_limit_per_min: int = 600
     unauth_limit_per_min: int = 60
+    max_bytes_per_day: int = 52428800   # gespeicherte Byte je Gateway und Tag (UTC); 0 = keine Grenze
 
     # --- Betrieb ---
     mode: str = "shadow"
@@ -62,6 +63,7 @@ class HubConfig:
     max_bytes: int = 200
     min_interval_s: int = 60
     max_per_hour: int = 6
+    gateway_auto_per_hour: int = 10     # automatische Freigaben je Gateway und Stunde; 0 = keine Grenze
     max_age_min: int = 60
     retry_limit: int = 2
     retry_delay_s: int = 120
@@ -70,6 +72,7 @@ class HubConfig:
     region_file: str = ""
     region_districts: List[str] = field(default_factory=list)
     online_poll_min: int = 10
+    weather_gap_min: int = 60        # so lange nicht gelistet: gleiche Überschrift ist eine neue Wetterwarnung
     status_stale_s: int = 180
     active_hold_min: int = 120
     list_hours: int = 12

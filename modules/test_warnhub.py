@@ -450,17 +450,19 @@ class LifecycleTests(HubCase):
         # Der andere Vorfall (anderer IId) ist davon nicht berührt
         self.assertEqual(self.incident(other)["state"], "active")
 
-    def test_all_clear_is_never_sent_without_review(self):
+    def test_all_clear_goes_out_marked_where_the_channel_sends_without_approval(self):
         self.hub.config.mode = "automatic"
+        self.hub.dispatcher.save_routes({2: ["dab"], 4: ["dab"]}, [2], "op")   # Kanal 4 nur nach Freigabe
         start = env(text=TEXT)
         clear = env(event_type="warning.all_clear", kind="all_clear", stage=1, text="Entwarnung. Gefahr vorüber.",
                     notes=("all_clear_basis: Text",))
         self.feed(start, clear)
-        held = self.candidates("kind = 'all_clear'")
-        self.assertEqual([c["state"] for c in held], ["held"])
-        self.assertIn("all_clear_needs_review", self.reasons(held[0]))
-        self.assertTrue(held[0]["text"].startswith("DAB/ASA "))
-        self.assertIn("ENTWARNUNG", held[0]["text"])
+        clears = {c["channel"]: c for c in self.candidates("kind = 'all_clear'")}
+        self.assertEqual({ch: c["state"] for ch, c in clears.items()}, {2: "accepted_by_transport", 4: "held"})
+        self.assertEqual(self.reasons(clears[4]), ["channel_manual"])
+        self.assertTrue(clears[2]["text"].startswith("DAB/ASA "))
+        self.assertIn("ENTWARNUNG", clears[2]["text"])
+        self.assertEqual([ch for text, ch in self.sent if "ENTWARNUNG" in text], [2])
 
     def test_b10_same_incident_id_alone_never_merges(self):
         a = env(text=TEXT, ensemble="10BC", iid=5)
@@ -674,15 +676,21 @@ class CorrelationTests(HubCase):
         held = self.candidates("source_warning_id = %d" % self.sw(envelope)["id"])[0]
         self.assertEqual(held["state"], "held")
         self.assertIn("already_sent_from_other_source", self.reasons(held))
-        # umgekehrte Reihenfolge: DAB+ zuerst, dann die Onlinequelle
+        # umgekehrte Reihenfolge: DAB+ zuerst, dann die Onlinequelle. Die amtliche Fassung der
+        # Onlinequelle geht trotzdem raus: Eine Meldung über DAB+ hält sie nie auf.
         self.sent.clear()
-        other = env(text="Bombenfund in Offenbach. Evakuierung ab 14 Uhr.", cap="mow.DE-HE-OF-9", iid=6)
+        other = env(text="Bombenfund in Offenbach am Mainufer. Evakuierung der Innenstadt ab 14 Uhr.",
+                    cap="mow.DE-HE-OF-9", iid=6)
         self.post(other)
         self.hub.processor.process_pending()
-        self.hub.processor.sync_online([online(), online(id="mow.DE-HE-OF-9", title="Bombenfund in Offenbach",
-                                                         ars=["06413"])])
+        self.hub.processor.sync_online([online(), online(
+            id="mow.DE-HE-OF-9", title="Bombenfund in Offenbach am Mainufer",
+            description="Evakuierung der Innenstadt ab 14 Uhr.", ars=["06413"])])
         self.hub.tick()
-        self.assertEqual([text.split(" ")[0] for text, _ in self.sent], ["DAB/ASA"])
+        self.assertEqual([text.split(" ")[0] for text, _ in self.sent], ["DAB/ASA", "MoWaS"])
+        both = self.hub.store.all("SELECT DISTINCT incident_id FROM source_warnings WHERE cap_identifier = ?",
+                                  ("mow.DE-HE-OF-9",))
+        self.assertEqual(len(both), 1)                                   # ein Vorfall, eine Kennung
 
     def test_b09_dab_after_the_legacy_collective_broadcast_waits_for_review(self):
         self.hub.processor.sync_online([online(ars=[])], complete=False)    # nur gespiegelt, ohne Gebiet
@@ -824,12 +832,13 @@ class RoutingTests(HubCase):
         self.assertEqual(self.hub.dispatcher.approve(public["id"], "op", public["text_sha256"]), [])
         self.hub.tick()
         self.assertEqual(sorted(ch for _, ch in self.sent), [0, 5])
-        # Testwarnungen des Senders: nur im Kanal mit dem Haken, und auch dort erst nach Freigabe
+        # Testwarnungen des Senders: nur im Kanal mit dem Haken; dort ohne Freigabe, weil der Kanal so eingestellt ist
         self.sent.clear()
         self.feed(env(text="Probealarm. Es besteht keine Gefahr.", stage=7, test_status="test", iid=9))
         test = self.candidates("kind = 'alert' AND text LIKE '%TEST %'")
-        self.assertEqual([(c["channel"], c["state"]) for c in test], [(5, "held")])
-        self.assertEqual(self.sent, [])
+        self.assertEqual([(c["channel"], c["state"]) for c in test], [(5, "accepted_by_transport")])
+        self.assertEqual([ch for _, ch in self.sent], [5])
+        self.sent.clear()
         # Replay-Daten gehen auch im Testkanal nie raus
         self.feed(env(text=TEXT, mode="replay", iid=3))
         self.assertEqual(self.sent, [])
@@ -937,15 +946,23 @@ class OnlineSourceTests(HubCase):
         self.assertIsNone(self.online_sw()["ended_at"])
         self.assertEqual(len(self.sent), 1)
 
-    def test_official_cancel_is_an_all_clear_that_waits_for_review(self):
+    def test_official_cancel_is_an_all_clear_and_is_sent_like_any_other_message(self):
         self.sync(online())
         self.sync(online(title="Entwarnung: Großbrand in Frankfurt-Höchst", msg_type="cancel"))
         row = self.hub.store.one("SELECT * FROM incidents WHERE id = ?", (self.online_sw()["incident_id"],))
         self.assertEqual(self.hub.incident_view(row)["state"], "official_all_clear")
         clear = self.candidates("kind = 'all_clear'")[0]
-        self.assertEqual(clear["state"], "held")
+        self.assertEqual(clear["state"], "accepted_by_transport")
         self.assertIn("ENTWARNUNG ", clear["text"])
-        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(len(self.sent), 2)
+        self.assertIn("ENTWARNUNG ", self.sent[1][0])
+        # In einem Kanal ohne „ohne Freigabe senden“ wartet sie wie jede andere Meldung
+        self.hub.dispatcher.save_routes({2: ["mowas"]}, [], "op")
+        self.sync(online(title="Entwarnung: Großbrand in Frankfurt-Höchst", msg_type="cancel"),
+                  online(id="mow.2", title="AUFHEBUNG: Bombenfund in Kassel", ars=["06611"], msg_type="cancel"))
+        waiting = self.candidates("kind = 'all_clear' AND state = 'held'")
+        self.assertEqual([self.reasons(c) for c in waiting], [["channel_manual"]])
+        self.assertEqual(len(self.sent), 2)
 
     def test_warnings_that_were_issued_long_ago_are_not_sent_on_first_sight(self):
         self.sync(online(sent=ts(180)))
@@ -962,6 +979,51 @@ class OnlineSourceTests(HubCase):
         self.sync(online(**frost, ars=["06440", "06435", "06631", "06535"]))
         self.assertEqual(self.online_sw("dwd:frost")["revision"], 2)      # gespeichert …
         self.assertEqual(len(self.sent), 1)                               # … aber keine neue Funknachricht
+
+    def test_same_weather_headline_after_a_gap_is_a_new_warning(self):
+        """Der DWD-Schlüssel ist die Überschrift: Die nächste Warnlage gleichen Namens muss wieder gesendet werden."""
+        rain = dict(id="dwd:regen", provider="DWD", title="Amtliche WARNUNG vor DAUERREGEN", description="Regen.",
+                    ars=["06532", "06631"], severity=2)
+        self.sync(online(**rain))
+        self.assertEqual(len(self.sent), 1)
+        self.sync(online(**rain))                                         # läuft weiter: nichts Neues
+        self.sync()                                                       # nicht mehr gelistet
+        first = self.online_sw("dwd:regen")
+        self.assertIsNotNone(first["ended_at"])
+        # kurze Lücke (unter weather_gap_min): dieselbe Warnlage, keine zweite Meldung
+        self.hub.store.execute("UPDATE source_warnings SET last_observed_at = ? WHERE id = ?", (ts(20), first["id"]))
+        self.sync(online(**rain))
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(self.hub.store.scalar("SELECT COUNT(*) FROM source_warnings"), 1)
+        # zwei Tage später dieselbe Überschrift: neue Warninstanz, neuer Vorfall, neue Meldung
+        self.sync()
+        self.hub.store.execute("UPDATE source_warnings SET last_observed_at = ? WHERE id = ?", (ts(2880), first["id"]))
+        self.sync(online(**dict(rain, ars=["06440"])))
+        rows = self.hub.store.all("SELECT * FROM source_warnings ORDER BY id")
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0]["alert_id"], "dwd:regen")
+        self.assertTrue(rows[1]["alert_id"].startswith("dwd:regen@"))
+        self.assertNotEqual(rows[0]["incident_id"], rows[1]["incident_id"])
+        self.assertEqual((rows[1]["revision"], rows[1]["ended_at"]), (1, None))
+        self.assertIsNotNone(self.hub.store.one("SELECT ended_at FROM source_warnings WHERE id = ?",
+                                                (first["id"],))["ended_at"])
+        self.assertEqual(len(self.sent), 2)
+        self.assertIn("Wetteraukreis: Amtliche WARNUNG vor DAUERREGEN", self.sent[1][0])
+        self.assertNotIn("UPDATE", self.sent[1][0])
+        self.assertEqual(self.candidates()[-1]["state"], "accepted_by_transport")   # nicht als Dublette angehalten
+        # die neue Warnlage läuft weiter und wandert: gespeichert, aber keine dritte Meldung
+        self.sync(online(**dict(rain, ars=["06440", "06435"])))
+        self.assertEqual(self.hub.store.one("SELECT revision FROM source_warnings WHERE id = ?",
+                                            (rows[1]["id"],))["revision"], 2)
+        self.assertEqual((len(self.sent), self.hub.store.scalar("SELECT COUNT(*) FROM source_warnings")), (2, 2))
+        self.assertEqual(self.hub.store.scalar("SELECT COUNT(*) FROM events WHERE gateway_id = 'DWD'"), 3)
+
+    def test_other_online_sources_keep_their_identifier_after_a_gap(self):
+        self.sync(online())
+        self.sync()
+        self.hub.store.execute("UPDATE source_warnings SET last_observed_at = ?", (ts(2880),))
+        self.sync(online())                                               # amtliche Kennung: dieselbe Warnung
+        self.assertEqual((self.hub.store.scalar("SELECT COUNT(*) FROM source_warnings"), len(self.sent)), (1, 1))
 
     def test_weather_warnings_need_the_minimum_level_chosen_for_the_channel(self):
         """Je Kanal eine Mindeststufe: Der öffentliche Kanal bekommt erst Unwetter, der Testkanal alles."""
@@ -1138,7 +1200,7 @@ class DispatchTests(HubCase):
         self.feed(env(envelope["alert_id"], 2, "warning.transmission_ended", text=TEXT), env(text=TEXT))
         self.assertEqual(len(self.sent), 1)
 
-    def test_b14_replay_test_and_unknown_test_status_are_never_sent_automatically(self):
+    def test_b14_replay_is_never_sent_and_tests_go_only_where_the_channel_overview_sends_them(self):
         replay = env(text=TEXT, mode="replay")
         simulation = env(text=TEXT, mode="simulation", iid=6)
         test = env(text="Probealarm. Es besteht keine Gefahr.", stage=7, test_status="test", iid=7)
@@ -1155,7 +1217,7 @@ class DispatchTests(HubCase):
         candidate = by_sw[self.sw(test)["id"]]
         self.assertEqual((candidate["state"], candidate["channel"]), ("held", 7))   # nur der Testkanal
         self.assertIn("TEST ", candidate["text"])
-        self.assertIn("test", self.reasons(candidate))
+        self.assertEqual(self.reasons(candidate), ["channel_manual"])    # der Testkanal sendet hier nur nach Freigabe
         candidate = by_sw[self.sw(unknown)["id"]]
         self.assertEqual(candidate["state"], "held")
         self.assertIn("test_status_unknown", self.reasons(candidate))
@@ -1165,6 +1227,15 @@ class DispatchTests(HubCase):
         test_candidate = by_sw[self.sw(test)["id"]]
         self.assertEqual(self.hub.dispatcher.approve(test_candidate["id"], "op", test_candidate["text_sha256"]), [])
         self.hub.tick()
+        self.assertEqual([(t.split(":")[1].strip()[:4], ch) for t, ch in self.sent], [("TEST", 7)])
+        # „ohne Freigabe senden“ im Testkanal: Die Testwarnung geht von selbst raus, und nur dort
+        self.sent.clear()
+        self.hub.dispatcher.save_routes({2: ["dab"], 7: ["dab_test"]}, [2, 7], "op")
+        self.feed(env(text="Sirenenprobe der Stadt Kassel um elf Uhr. Kein Handlungsbedarf.", stage=7,
+                      test_status="test", iid=4, cells=(KASSEL,)),
+                  env(text="Übung: Hochwasser in Musterdorf. Uferbereiche meiden.", test_status="unknown", iid=10,
+                      cells=(KASSEL,)),
+                  env(text=TEXT, mode="replay", iid=11))
         self.assertEqual([(t.split(":")[1].strip()[:4], ch) for t, ch in self.sent], [("TEST", 7)])
 
     def test_test_warning_without_test_channel_cannot_be_released(self):
@@ -1328,15 +1399,52 @@ class DispatchTests(HubCase):
         self.assertIn("approval_expired", self.reasons(candidate))
 
     def test_b22_airtime_limits_hold_back_instead_of_dropping(self):
+        """Die Höchstzahl je Stunde bremst Wetterwarnungen, der Mindestabstand jede Aussendung."""
+        self.hub.dispatcher.save_routes({2: ["dab", "dwd"]}, [2], "op")
         self.hub.config.max_per_hour = 2
-        self.feed(*[env(text=f"Warnung Nummer {i} für Frankfurt. Bitte Fenster schließen.", iid=i) for i in range(6)])
+        weather = [online(id=f"dwd:{i}", provider="DWD", title=f"Amtliche WARNUNG vor Wetterlage {i}", description="",
+                          ars=["06440"], severity=1) for i in range(6)]
+        self.hub.processor.sync_online(weather)
+        self.hub.tick()
         self.assertEqual(len(self.sent), 2)
         info = self.hub.dispatcher.queue_info()
-        self.assertEqual((info["approved"], info["sent_last_hour"]), (4, 2))
+        self.assertEqual((info["approved"], info["sent_last_hour"], info["weather_last_hour"]), (4, 2, 2))
+        # Eine Gefahrenwarnung wartet nicht auf das Kontingent der Wetterwarnungen
+        self.feed(env(text=TEXT))
+        self.assertEqual(len(self.sent), 3)
+        self.assertTrue(self.sent[2][0].startswith("DAB/ASA "))
+        info = self.hub.dispatcher.queue_info()
+        self.assertEqual((info["approved"], info["sent_last_hour"], info["weather_last_hour"]), (4, 3, 2))
         self.hub.config.max_per_hour = 0
         self.hub.config.min_interval_s = 3600
+        self.feed(env(text="Hochwasser an der Nidda. Uferbereiche in Bad Vilbel meiden.", iid=9))
+        self.assertEqual(len(self.sent), 3)                              # Mindestabstand greift, auch für DAB+
+        self.assertEqual(self.hub.dispatcher.queue_info()["approved"], 5)
+
+    def test_b22_queue_sends_danger_warnings_before_weather_and_tests_last(self):
+        self.hub.dispatcher.save_routes({2: ["dab", "dab_test", "mowas", "katwarn", "nina", "dwd"]}, [2], "op")
+        self.hub.dispatcher.set_blocked(True, "op")
+        self.hub.processor.sync_online([
+            online(id="dwd:frost", provider="DWD", title="Amtliche WARNUNG vor FROST", description="", ars=["06440"],
+                   severity=1),
+            online(id="dwd:orkan", provider="DWD", title="Amtliche UNWETTERWARNUNG vor ORKANBÖEN", description="",
+                   ars=["06440"], severity=3),
+            online(id="biw.1", provider="BIWAPP", title="Stromausfall in Darmstadt", description="", ars=["06411"]),
+            online(id="kat.1", provider="Katwarn", title="Trinkwasser in Fulda abkochen", description="", ars=["06631"]),
+            online(id="mow.1", provider="MoWaS", title="Bombenfund in Kassel", description="", ars=["06611"]),
+        ])
+        self.feed(env(alert="11111111-2222-4333-8444-555555555555", text="Probealarm der Leitstelle. Es besteht keine Gefahr.", test_status="test",
+                      stage=7, iid=3),
+                  env(text=TEXT))
+        self.assertEqual({c["state"] for c in self.candidates()}, {"approved"})
+        self.assertEqual(self.sent, [])
+        self.hub.dispatcher.set_blocked(False, "op")
         self.hub.tick()
-        self.assertEqual(len(self.sent), 2)                              # Mindestabstand greift
+        self.assertEqual([text.split(" ")[0] for text, _ in self.sent],
+                         ["MoWaS", "DAB/ASA", "BIWAPP", "Katwarn", "DWD", "DWD", "DAB/ASA"])
+        self.assertIn("ORKANBÖEN", self.sent[4][0])                       # höhere Stufe zuerst
+        self.assertIn("FROST", self.sent[5][0])
+        self.assertIn(" TEST ", self.sent[6][0])
 
     def test_several_channels_get_one_message_each(self):
         self.hub.dispatcher.save_routes({2: ["dab"], 4: ["dab"]}, [2, 4], "op")
@@ -1579,8 +1687,11 @@ class CommandTests(HubCase):
         ensemble = env(text="Stromausfall im Sendegebiet. Radio eingeschaltet lassen.", scope="ensemble", iid=11)
         self.feed(ensemble)
         lines = commands.location_lines(self.hub, 51.31, 9.48)          # Kassel
-        self.assertIn("Fulda", lines[0])
-        self.assertIn("Ausdehnung nicht übertragen", lines[1])           # Gebiet unbekannt: genannt, nicht verschwiegen
+        self.assertEqual(len(lines), 3)
+        # Reihenfolge nach letzter Änderung (Sekunden): hier nicht festgelegt, deshalb beide Zeilen zusammen prüfen
+        warnings_text = " ".join(lines[:2])
+        self.assertIn("Fulda", warnings_text)
+        self.assertIn("Ausdehnung nicht übertragen", warnings_text)      # Gebiet unbekannt: genannt, nicht verschwiegen
 
     def test_status_reports_sources_and_block(self):
         self.hub.processor.record_online_failure()

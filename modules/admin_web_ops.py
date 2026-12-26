@@ -69,10 +69,11 @@ def format_node_location_html(
     lon: Optional[float] = None,
     *,
     source: str = "gps",
+    digits: int = 5,
 ) -> str:
     if not has_position or lat is None or lon is None:
         return '<span class="text-muted" title="Keine Position (weder NodeDB noch Mesh-Karte)">—</span>'
-    coords = html.escape(f"{lat:.5f}, {lon:.5f}")
+    coords = html.escape(f"{lat:.{digits}f}, {lon:.{digits}f}")
     if source == "map":
         badge = (
             '<span class="badge bg-info me-1" title="Position aus Mesh-Karte (nodes.json)">Karte</span>'
@@ -80,6 +81,62 @@ def format_node_location_html(
     else:
         badge = '<span class="badge bg-success me-1" title="Position in der NodeDB">GPS</span>'
     return f'{badge}<code class="small text-nowrap">{coords}</code>'
+
+
+# Seiten ohne Anmeldung: Koordinaten auf 3 Nachkommastellen (rund 100 m), mit
+# fuzzItAll bzw. fuzzConfigLocation auf 2 (rund 1 km), wie in den Funkantworten.
+PUBLIC_COORD_DECIMALS = 3
+PUBLIC_FUZZ_DECIMALS = 2
+FULL_COORD_DECIMALS = 5
+
+
+def public_coord_decimals(*, viewer_authenticated: bool = False) -> Tuple[int, int]:
+    """(Nachkommastellen für Nodes, für die eigene Position des Bots) auf öffentlichen Seiten.
+
+    Angemeldete Betrachter behalten die volle Genauigkeit. Sonst gilt: 3 Stellen,
+    mit ``fuzzItAll`` 2 Stellen für alle, mit ``fuzzConfigLocation`` 2 Stellen für den Bot.
+    """
+    if viewer_authenticated:
+        return FULL_COORD_DECIMALS, FULL_COORD_DECIMALS
+    nodes = PUBLIC_COORD_DECIMALS
+    bot = PUBLIC_COORD_DECIMALS
+    try:
+        import modules.settings as st
+
+        if bool(getattr(st, "fuzzItAll", False)):
+            nodes = bot = PUBLIC_FUZZ_DECIMALS
+        elif bool(getattr(st, "fuzz_config_location", True)):
+            bot = PUBLIC_FUZZ_DECIMALS
+    except Exception:
+        bot = PUBLIC_FUZZ_DECIMALS
+    return nodes, bot
+
+
+def public_node_rows(
+    rows: List[Dict[str, Any]], *, viewer_authenticated: bool = False
+) -> List[Dict[str, Any]]:
+    """Kopie der NodeDB-Zeilen für Seiten ohne Anmeldung, mit gerundeten Koordinaten."""
+    node_digits, bot_digits = public_coord_decimals(viewer_authenticated=viewer_authenticated)
+    out: List[Dict[str, Any]] = []
+    for row in rows:
+        pub = dict(row)
+        if pub.get("has_gps") and pub.get("lat") is not None and pub.get("lon") is not None:
+            digits = bot_digits if pub.get("is_self") else node_digits
+            try:
+                pub["lat"] = round(float(pub["lat"]), digits)
+                pub["lon"] = round(float(pub["lon"]), digits)
+            except (TypeError, ValueError):
+                pub["has_gps"] = False
+                pub["lat"] = pub["lon"] = None
+            pub["location_html"] = format_node_location_html(
+                bool(pub["has_gps"]),
+                pub["lat"],
+                pub["lon"],
+                source=str(pub.get("location_source") or "gps"),
+                digits=digits,
+            )
+        out.append(pub)
+    return out
 
 
 def _map_position_for_node(node_num: int) -> Tuple[bool, Optional[float], Optional[float]]:
@@ -660,8 +717,9 @@ def remove_node_from_radio(iface_id: int, node_num: int) -> str:
 
 def save_motd_to_config(motd: str) -> None:
     import modules.settings as st
+    from modules.admin_config import clean_config_value
 
-    text = motd.replace("\r\n", "\n").strip()
+    text = clean_config_value(motd).strip()
     if "general" not in st.config:
         st.config["general"] = {}
     st.config["general"]["motd"] = text
@@ -700,6 +758,26 @@ def parse_broadcast_schedule_form(form) -> Tuple[bool, int, int, str, str, str]:
 def split_schedule_times(sched_time: str) -> list[str]:
     """Split a comma-separated time list ("06:00, 18:00") into clean parts."""
     return [t.strip() for t in str(sched_time or "").split(",") if t.strip()]
+
+
+def validate_broadcast_schedule_format(mode: str, interval: str, sched_time: str) -> Optional[str]:
+    """Format der Zeitplan-Felder, unabhängig davon, ob der Versand eingeschaltet ist.
+
+    Art nur aus der festen Liste, Intervall eine ganze Zahl ab 1, Uhrzeiten HH:MM
+    (leer erlaubt). Ob eine Uhrzeit nötig ist, prüft validate_broadcast_schedule.
+    """
+    mode = (mode or "").strip().lower()
+    if mode not in {val for val, _label in BROADCAST_MODES}:
+        return "Art des Zeitplans ungültig."
+    interval = str(interval or "").strip()
+    if not (interval.isascii() and interval.isdigit()) or len(interval) > 6:
+        return "Intervall muss eine Zahl sein."
+    if int(interval) < 1:
+        return "Intervall muss mindestens 1 sein."
+    for tim in split_schedule_times(sched_time):
+        if not re.fullmatch(r"(?:[01]?\d|2[0-3]):[0-5]\d", tim):
+            return "Uhrzeit im Format HH:MM (z. B. 09:30) — mehrere mit Komma trennen."
+    return None
 
 
 def validate_broadcast_schedule(mode: str, interval: str, sched_time: str) -> Optional[str]:
@@ -1045,6 +1123,7 @@ def _save_broadcast_section(
     prefix: str,
 ) -> None:
     import modules.settings as st
+    from modules.admin_config import clean_config_value
 
     if section not in st.config:
         st.config[section] = {}
@@ -1052,9 +1131,9 @@ def _save_broadcast_section(
     sec["enabled"] = "True" if enabled else "False"
     sec["interface"] = str(iface)
     sec["channel"] = str(channel)
-    sec["mode"] = mode.strip().lower()
-    sec["interval"] = interval.strip()
-    sec["time"] = sched_time.strip()
+    sec["mode"] = clean_config_value(mode, multiline=False).strip().lower()
+    sec["interval"] = clean_config_value(interval, multiline=False).strip()
+    sec["time"] = clean_config_value(sched_time, multiline=False).strip()
     _write_st_config(st)
 
     setattr(st, f"{prefix}_enabled", enabled)
@@ -1076,6 +1155,7 @@ def save_scheduler_to_config(
     sched_time: str,
 ) -> None:
     import modules.settings as st
+    from modules.admin_config import clean_config_value
 
     if "scheduler" not in st.config:
         st.config["scheduler"] = {}
@@ -1083,11 +1163,11 @@ def save_scheduler_to_config(
     sec["enabled"] = "True" if enabled else "False"
     sec["interface"] = str(iface)
     sec["channel"] = str(channel)
-    sec["message"] = message.replace("\r\n", "\n")
+    sec["message"] = clean_config_value(message)
     sec["schedulerMotd"] = "True" if scheduler_motd else "False"
-    sec["value"] = value.strip()
-    sec["interval"] = interval.strip()
-    sec["time"] = sched_time.strip()
+    sec["value"] = clean_config_value(value, multiline=False).strip()
+    sec["interval"] = clean_config_value(interval, multiline=False).strip()
+    sec["time"] = clean_config_value(sched_time, multiline=False).strip()
     _write_st_config(st)
 
     st.scheduler_enabled = enabled
@@ -1888,13 +1968,17 @@ def reload_runtime_settings() -> bool:
     return full_reload
 
 
-def save_config_from_admin_form(form) -> None:
-    """Alle cfg__* Formularfelder in config.ini schreiben und Runtime aktualisieren."""
+def save_config_from_admin_form(form, *, is_admin: bool = True) -> None:
+    """Alle cfg__* Formularfelder in config.ini schreiben und Runtime aktualisieren.
+
+    ``is_admin=False``: Zugangsdaten des Portals bleiben unangetastet
+    (admin_config.ADMIN_ONLY_KEYS).
+    """
     import modules.settings as st
     from modules.admin_config import apply_form_to_config
 
     st.config.read(st.config_file, encoding="utf-8")
-    apply_form_to_config(st.config, form, config_file=st.config_file)
+    apply_form_to_config(st.config, form, config_file=st.config_file, is_admin=is_admin)
     full = reload_runtime_settings()
     return full
 
@@ -3157,10 +3241,19 @@ def build_blitzwatch_public_html(
     node_id: Optional[int],
     global_on: bool,
     location_on: bool,
+    csrf_token: str = "",
 ) -> str:
+    from modules.blitzwatch import WEB_CODE_DIGITS, WEB_CODE_TTL_SEC
     from modules.web_commands_help import render_blitzwatch_guide
 
     guide = render_blitzwatch_guide()
+    digits = int(WEB_CODE_DIGITS)
+    mins = max(1, int(WEB_CODE_TTL_SEC // 60))
+    csrf_field = (
+        f'<input type="hidden" name="csrf_token" value="{html.escape(csrf_token, quote=True)}">'
+        if csrf_token
+        else ""
+    )
     if not location_on or not global_on:
         return (
             '<p class="alert alert-warning">Blitzwatch ist derzeit deaktiviert.</p>'
@@ -3179,16 +3272,17 @@ def build_blitzwatch_public_html(
   <ol class="text-muted small mb-4">
     <li>In der Meshtastic-App eine <strong>DM an den Bot</strong> senden:
       <code>!blitzwatch web</code> (oder <code>!blitzwatch set</code>)</li>
-    <li>Den <strong>5-stelligen Code</strong> unten eingeben (15 Minuten gültig, einmalig).</li>
+    <li>Den <strong>{digits}-stelligen Code</strong> unten eingeben ({mins} Minuten gültig, einmalig).</li>
   </ol>
   <form method="post" class="row g-2 align-items-end" style="max-width: 22rem;">
+    {csrf_field}
     <input type="hidden" name="action" value="unlock">
     <div class="col-8">
       <label class="form-label" for="bwCode">Code</label>
       <input class="form-control form-control-lg text-center font-monospace bw-pin-input"
-             id="bwCode" name="code" inputmode="numeric" pattern="[0-9]{{5}}"
-             maxlength="5" minlength="5" autocomplete="one-time-code" required
-             placeholder="•••••">
+             id="bwCode" name="code" inputmode="numeric" pattern="[0-9]{{{digits}}}"
+             maxlength="{digits}" minlength="{digits}" autocomplete="one-time-code" required
+             placeholder="{"•" * digits}">
     </div>
     <div class="col-4">
       <button class="btn btn-success w-100" type="submit">Öffnen</button>
@@ -3201,8 +3295,9 @@ def build_blitzwatch_public_html(
 </div>
 {guide}
 """
-    logout = """
+    logout = f"""
 <form method="post" class="mt-3">
+  {csrf_field}
   <input type="hidden" name="action" value="logout">
   <button class="btn btn-sm btn-outline-secondary" type="submit">Sitzung beenden</button>
 </form>

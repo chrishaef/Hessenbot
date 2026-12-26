@@ -350,6 +350,7 @@ def read_warning_settings(cfg) -> dict:
         'warn_max_bytes': _int('warnings', 'maxBytes', 200, 60, 228),
         'warn_min_interval_s': _int('warnings', 'minIntervalSec', 60, 0, 86400),
         'warn_max_per_hour': _int('warnings', 'maxPerHour', 6, 0, 1000),
+        'warn_gateway_auto_per_hour': _int('warnings', 'gatewayAutoPerHour', 10, 0, 1000),
         'warn_max_age_min': _int('warnings', 'maxAgeMin', 60, 1, 10080),
         'warn_region_file': _text('warnings', 'regionFile'),
         'warn_region_districts': [
@@ -378,6 +379,7 @@ def read_warning_settings(cfg) -> dict:
         'warn_allow_insecure_http': cfg.getboolean('warnIngest', 'allowInsecureHttp', fallback=False),
         'warn_max_request_bytes': _int('warnIngest', 'maxRequestBytes', 262144, 16384, 16777216),
         'warn_rate_limit_per_min': _int('warnIngest', 'rateLimitPerMin', 600, 0, 100000),
+        'warn_max_bytes_per_day': _int('warnIngest', 'maxBytesPerDay', 52428800, 0, 1099511627776),
     }
 
 
@@ -410,6 +412,8 @@ def read_mqtt_listener_settings(cfg) -> dict:
         'mqtt_listener_tls': cfg.getboolean('mqttListener', 'tls', fallback=False),
         'mqtt_listener_root': (cfg.get('mqttListener', 'rootTopic', fallback='') or '').strip(),
         'mqtt_listener_client_id': (cfg.get('mqttListener', 'clientId', fallback='') or '').strip(),
+        # unverschlüsselt hochgeladene Pakete (Gateway ohne MQTT-Verschlüsselung) auswerten
+        'mqtt_listener_accept_plaintext': cfg.getboolean('mqttListener', 'acceptPlaintext', fallback=False),
     }
 
 
@@ -485,6 +489,7 @@ try:
     motd_enabled = config['general'].getboolean('motdEnabled', True)
     MOTD = config['general'].get('motd', MOTD)
     autoPingInChannel = config['general'].getboolean('autoPingInChannel', False)
+    autoPingMax = max(1, config['general'].getint('autoPingMax', 10)) # höchstens so viele Auto-Pings je Anfrage
     enableCmdHistory = config['general'].getboolean('enableCmdHistory', True)
     # Template: lheardCmdIgnoreNodes · älterer Name: lheardCmdIgnoreNode
     _lheard_ignore = config['general'].get(
@@ -636,6 +641,8 @@ try:
     bbsdb = config['bbs'].get('bbsdb', 'data/bbsdb.pkl')
     bbs_ban_list = config['bbs'].get('bbs_ban_list', '').split(',')
     bbs_admin_list = config['bbs'].get('bbs_admin_list', '').split(',')
+    # Admin-Befehle aus dem Mesh nur per PKI-verschlüsselter DM (Absendernummern sind fälschbar)
+    bbs_admin_require_pki = config['bbs'].getboolean('adminRequirePki', True)
     bbs_link_enabled = config['bbs'].getboolean('bbslink_enabled', False)
     bbs_link_whitelist = config['bbs'].get('bbslink_whitelist', '').split(',')
     bbsAPI_enabled = config['bbs'].getboolean('bbsAPI_enabled', False)
@@ -646,6 +653,7 @@ try:
     bbs_dm_notify_sender = config['bbs'].getboolean('bbsDmNotifySender', True)
     bbs_group_dm_max_recipients = config['bbs'].getint('bbsGroupDmMaxRecipients', 20)
     bbs_group_dm_send_gap_seconds = config['bbs'].getint('bbsGroupDmSendGapSeconds', 5)
+    bbs_dm_queue_max_days = max(0, config['bbs'].getint('dmQueueMaxDays', 0)) # 0 = nie zugestellte Post nie löschen
 
     # Umfragen
     polls_enabled = config['polls'].getboolean('enabled', True)
@@ -690,6 +698,9 @@ try:
     IMAP_USERNAME = config['smtp'].get('IMAP_USERNAME', SMTP_USERNAME)
     IMAP_PASSWORD = config['smtp'].get('IMAP_PASSWORD', SMTP_PASSWORD)
     IMAP_FOLDER = config['smtp'].get('IMAP_FOLDER', 'inbox')
+    # Tageslimits für Mails, die Mesh-Nutzer auslösen (email:/sms:); 0 = kein Limit
+    smtp_max_per_node_per_day = max(0, config['smtp'].getint('maxMailsPerNodePerDay', 10))
+    smtp_max_per_day = max(0, config['smtp'].getint('maxMailsPerDay', 50))
 
     # repeater
     repeater_enabled = config['repeater'].getboolean('enabled', False)
@@ -806,6 +817,8 @@ try:
     wantAckOnDm = config['messagingSettings'].getboolean('wantAckOnDm', True) # default True — first DM chunk only
     dm_delivery_fail_alert_threshold = config['messagingSettings'].getint('dmDeliveryFailAlertThreshold', 3)
     maxBuffer = config['messagingSettings'].getint('maxBuffer', 200) # default 200 bytes
+    maxReplyChunks = max(0, config['messagingSettings'].getint('maxReplyChunks', 6)) # Teile je Befehlsantwort, 0 = aus
+    maxReplyPacketsPerMin = max(0, config['messagingSettings'].getint('maxReplyPacketsPerMin', 40)) # Antwortpakete/min gesamt, 0 = aus
     enableHopLogs = config['messagingSettings'].getboolean('enableHopLogs', False) # default False
     mqtt_hop_fallbacks = config['messagingSettings'].getboolean('mqttHopFallbacks', True) # tunneled RX only
     # Admin LoRa packetrate: poll own-node LocalStats over the API (no LoRa); 0 = off
@@ -970,6 +983,7 @@ try:
     mqtt_listener_tls = _mqtt_listener_cfg['mqtt_listener_tls']
     mqtt_listener_root = _mqtt_listener_cfg['mqtt_listener_root']
     mqtt_listener_client_id = _mqtt_listener_cfg['mqtt_listener_client_id']
+    mqtt_listener_accept_plaintext = _mqtt_listener_cfg['mqtt_listener_accept_plaintext']
 
     # Warnspeicher für externe Warnquellen (DAB+-Gateways): [warnings] und [warnIngest].
     # Legt die Attribute warn_* an (siehe read_warning_settings).

@@ -39,7 +39,8 @@ def format_wx_info_header(lat, lon, from_gps=None, *, source=None, label=None) -
 
 
 def get_weather_data(api_url, params):
-    response = requests.get(api_url, params=params)
+    # Timeout: ein hängender Server darf die Paketverarbeitung nicht blockieren
+    response = requests.get(api_url, params=params, timeout=10)
     response.raise_for_status()  # Raise an error for bad status codes
     return response.json()
 

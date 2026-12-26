@@ -14,14 +14,75 @@ Notable changes for Hessenbot (Meshhessen). Format inspired by [Keep a Changelog
 
 ### Changed
 
+- **Warnspeicher, „ohne Freigabe senden“:** Der Haken gilt jetzt für jede Art von Meldung. Entwarnungen und Testwarnungen des Senders gehen in einem solchen Kanal im Modus `automatic` von selbst raus (bisher immer erst nach Freigabe). Testwarnungen weiter nur in Kanäle mit dem Haken „DAB+ Testwarnungen“. Gehalten wird weiter, was unklar, unvollständig, älter als `maxAgeMin` oder schon gesendet ist. Wer Entwarnungen einzeln freigeben will, nimmt den Haken im Kanal heraus.
+- **Warnspeicher, Sendeschlange:** Freigegebene Meldungen gehen nach Quelle geordnet raus statt nach Eingang: DAB+ und MoWaS, dann Katwarn und NINA, dann DWD (höhere Stufe zuerst), zuletzt Testwarnungen. `maxPerHour` begrenzt nur noch Wetterwarnungen des DWD; bisher konnte eine Gefahrenwarnung bis zu einer Stunde warten, wenn Wetterwarnungen das Kontingent verbraucht hatten. `minIntervalSec` gilt weiter für jede Aussendung.
 - **Warn-Ingest über das Webportal:** Gateways liefern jetzt am Port des Portals ab (`/api/v1/warnings/…`, Standard 5000), neben der Service-API; ein zweiter Port ist nicht mehr nötig. Der eigene Listener startet nur noch, wenn in `[warnIngest]` ein `port` eingetragen ist (bisher immer auf 8443). Neuer Schalter `[warnIngest] portal` (Standard an; aus für ein vom Internet erreichbares Portal). Wer `port = 8443` in der `config.ini` hat, behält den Listener; ohne den Eintrag am Gateway `bot.url` auf den Portal-Port umstellen. Das ACP nennt die Adresse in der Übersicht.
 - **ACP Einstellungen:** Neue Seite statt Akkordeon mit Rohnamen. Links die Abschnitte in Gruppen mit Suche, rechts je Einstellung ein lesbarer Name, die Erklärung im Klartext (bisher nur im Tooltip) und klein der Schlüssel aus `config.ini`. Alle gut 300 Einstellungen der Vorlage haben jetzt einen Namen. Schalter statt `True`/`False`, Auswahllisten für feste Werte, Hinweis auf den Standardwert bei Abweichung, Zähler für ungespeicherte Änderungen. Gespeichert wird wie bisher in einem Formular.
 - **ACP Node Settings:** Die Bereiche (Radio-Konfiguration, Module, Administration) stehen als Navigation links im selben Stil wie die Reiter oben statt als blaue Link-Zeilen; auf schmalen Bildschirmen als Leiste zum Wischen.
 - **Lagebild Traceroutes:** Anfrage, Antwort und die auf MQTT gesehenen Zwischenstände werden zu einer Traceroute zusammengesetzt (über die Paket-ID der Anfrage). Gezeichnet wird, was gesehen wurde, auch Teilstrecken: Funk gestrichelt, MQTT-Abschnitt violett gepunktet, ein nur von einem Gateway gehörter Abschnitt dünn und blass, Lücke (Hop unbekannt oder ohne Position) fein gepunktet. Jede Traceroute hat eine eigene Farbe, die sie über die Abfragen hinweg behält; teilen sich mehrere eine Strecke, liegen sie nebeneinander und nie in derselben Farbe, solange die 24 Farben reichen (die klarsten zuerst; Violett bleibt MQTT, Rot den Fehlern vorbehalten). Wird dieselbe Strecke mehrfach geprüft, zeigt das Lagebild je Richtung die neueste Traceroute (die Liste nennt die Anzahl). Neue Liste „Traceroutes“ unter dem Radar. „MQTT einbeziehen“ aus blendet nur noch die MQTT-Abschnitte aus, nicht mehr die ganze Traceroute. Unbekannte Hops (`0xFFFFFFFF`) verschieben die SNR-Zuordnung nicht mehr; Cache-Bust `lagebild.css?v=25`, `lagebild-radar.js?v=33`
 - **Portal Dashboard-Routen:** Statistik `/`, BBS `/bbs`, NodeDB `/nodedb` als eigene Seiten (nur jeweiliger Content); Admin-BBS-Liste unter `/bbs/posts`; Legacy `/#bbs`/`/#nodedb` redirecten; Cache-Bust `dashboard-live.js?v=7`, `style.css?v=40`
 
+### Security
+
+Ergebnis eines Sicherheitsaudits. Betreiber sollten die Hinweise „Nach dem Update“ lesen.
+
+**Nach dem Update**
+
+- `sudo ./update.sh` zweimal ausführen: Der erste Lauf arbeitet noch mit dem alten Skript und trägt den falschen Benutzer für die Helfer ein.
+- Der Code gehört root, nur `data/`, `logs/` und `config.ini` dem Dienstbenutzer. Sonst lehnt der Update-Knopf im ACP ab und nennt den Befehl zum Beheben (`sudo chown -R root:root /opt/Hessenbot && sudo bash /opt/Hessenbot/etc/set-permissions.sh <Dienstbenutzer> /opt/Hessenbot`).
+- Alle ACP-Benutzer melden sich einmal neu an.
+- Öffentliches Dashboard: Ohne `[webAdmin] publicChannels` ist nur noch der Nachrichtenkanal sichtbar. Weitere öffentliche Kanäle dort eintragen, zum Beispiel `publicChannels = 0,1,2`.
+- Hinter nginx, Caddy oder `tailscale serve` auf demselben Rechner `[webAdmin] proxyMode = forwarded` setzen.
+- Admins im Mesh senden Admin-Befehle als PKI-verschlüsselte DM an den Bot (`[bbs] adminRequirePki`, Standard an).
+
+**ACP und Portal**
+
+- **Template-Injection geschlossen:** Texte aus dem Mesh (Nachrichten, BBS-Beiträge, Node-Namen, Logzeilen) und gespeicherte Einstellungen wurden auf mehreren ACP-Seiten als Vorlagentext ausgewertet. Jetzt rendert keine Seite mehr Daten als Vorlage.
+- **Login:** Das Limit von 5 Anmeldeversuchen pro Minute je Adresse greift jetzt wirklich (stand vorher wirkungslos im Code), ebenso das Limit von `/faq/pki-check`.
+- **Sitzungen:** Abmelden (jetzt ein Knopf) und Passwortwechsel beenden alle Sitzungen des Kontos; Ablauf nach `[webAdmin] sessionHours` (Standard 12) ohne Aktivität.
+- **Einstellungen:** Schalter für Befehlsausführung (`allowXcmd`, `enable_runShellCmd`, `twoFactor_*`, `cmdShellSentryAlerts`, Sentry-Skripte) sind im Web nur noch lesbar. Pfade nur unter `data/` oder `logs/`. Passwörter, Token und Schlüssel werden nie vorbefüllt. Ein Wagenrücklauf in einem Wert fügt keine Abschnitte mehr in die `config.ini` ein. Zugangsdaten des Portals sieht nur der Administrator.
+- **Rechte:** Alert-Text braucht das Recht „Einstellungen“; Kanal-Chat braucht „Kanal“, Mesh-DM braucht „Mesh-DM“; Log-Warnungen auf der Übersicht nur mit „Logs“. Nicht zugeordnete Seiten sind für Nicht-Administratoren gesperrt.
+- **Service-API:** `POST /api/v1/dm` lehnt die Rundruf-Adresse, 0 und den Bot selbst als Ziel ab; `channel`/`interface` müssen am Funkgerät existieren; 30 Nachrichten pro Minute je Token. Das neue Token wird direkt nach dem Erzeugen angezeigt.
+- **Öffentliche Seiten:** nur freigegebene Kanäle (`publicChannels`); Zeilen zu DMs an den Bot und genaue Positionen nur für angemeldete Betrachter (sonst auf etwa 100 m gerundet, `fuzzItAll`/`fuzzConfigLocation` werden beachtet); BBS-DM und Gruppen-DM ohne Kennzeichen „öffentlich“ gelten als privat; `/`, `/bbs`, `/nodedb` mit Limit und kurzem Zwischenspeicher; Fehlermeldungen ohne Interna.
+- **Web-Codes** für `/mein-blitzwatch` und `/antenne`: 8 statt 5 Ziffern, Bremse nach 30 Fehlversuchen.
+- **Besucheradresse:** neues `[webAdmin] proxyMode` (`cloudflare` wie bisher, `forwarded`, `none`); IPv6 wird für Limits je /64 gezählt.
+- Anfragen über 1 MiB werden abgelehnt; Hinweis im ACP bei einem Sitzungsschlüssel unter 32 Zeichen.
+
+**Host, Installation, Update**
+
+- **Root-Helfer:** Der Update-Helfer liest den Repo-Pfad aus `/etc/hessenbot/hostupdate.repo` statt aus einem Verzeichnis des Dienstbenutzers und führt nur einen Code-Baum aus, der root gehört. Die Helfer bekommen den Benutzer des Dienstes statt des Besitzers des Repos.
+- **`etc/set-permissions.sh`** fasst nur noch Pfade unter `data/` und `logs/` an (dazu `config.ini` und `alert.txt`) und folgt keinen Links. Wer Kacheln oder Datenbanken woanders ablegt, setzt die Rechte dort selbst.
+- **fail2ban:** Die Sperrliste liegt in `/var/lib/hessenbot-fail2ban/`; eine vorhandene Liste wird übernommen.
+- **`update.sh`** übergibt nach dem Pull einmal an die neue Fassung und führt pip als Besitzer des venv aus.
+- `config.ini` in allen Installationswegen mit Modus 600; `.dockerignore` hält `config.ini`, `data/` und `logs/` aus dem Image; die Standortabfrage des alten Installers wird geprüft.
+
+**Funk**
+
+- **Admin-Befehle** (`bannode`, `motd $`, `echo … c=`, fremde BBS-Beiträge löschen, `leaderboard reset`, Checklisten-Freigabe, `x:`) gelten nur noch als PKI-verschlüsselte DM an den Bot; die Node-Nummer allein reicht nicht.
+- **Lange Antworten** werden nach Byte statt nach Zeichen geteilt. Ein zu großes Paket baut nicht mehr die Funkverbindung neu auf (bisher genügte eine `bbslist` mit Emoji-Betreffs).
+- **Auto-Ping:** höchstens `[general] autoPingMax` (Standard 10) je Auftrag, ein Auftrag je Node. Bisher liefen Werte bis 800 durch.
+- **Sendebudget:** höchstens `[messagingSettings] maxReplyChunks` (6) Teile je Antwort, `maxReplyPacketsPerMin` (40) Antwortpakete pro Minute; `bbslist` und `map list` mit Seiten zu 10 Einträgen. Warnungen, Zeitplan-Aussendungen und Notruf-Schlüsselwörter sind ausgenommen.
+- **Auto-Sperre** nur noch mit eingeschaltetem Schalter; abgeschaltete Befehle sind nicht mehr über `<befehl>?` erreichbar.
+- **Automatische Meldungen:** Höhenflug und Sentry höchstens 4 pro 30 Minuten; Sentry meldet eine Node erst, wenn sie 10 Minuten bekannt ist.
+- **BBS:** DMs aus dem Mesh erscheinen nicht mehr im öffentlichen Portal; Betreff höchstens 60 Zeichen; optional `[bbs] dmQueueMaxDays`.
+- **Privatsphäre:** `!loc <andere Node>` mit 3 Nachkommastellen; `fuzzConfigLocation` wirkt jetzt (Ort des Bots und Sentry-Abstände gerundet).
+- **Logs:** Ein Eintrag ist immer eine Zeile; Steuerzeichen aus Nachrichten werden maskiert.
+- **Kleineres:** `!sysinfo` ohne `git fetch`; `readnews` nur für bekannte Quellen; E-Mail-Gateway mit einem Empfänger je Befehl und Tageslimits; `itemreset`/`itemremove` nur für Admins; MQTT-Mithörer wertet unverschlüsselte Uploads nur mit `[mqttListener] acceptPlaintext` aus.
+
+**Warnspeicher**
+
+- **Ein Gateway spricht nur für sich:** Die CAP-Kennung aus einem Gateway verbindet seine Meldung nur noch bei ähnlichem Text und überlappendem Gebiet mit einer Onlinewarnung. Eine Meldung aus DAB+ hält die amtliche Onlinewarnung nicht mehr zurück, auch nicht als mögliche Dublette mit ähnlichem Text; kommt DAB+ zuerst, gehen beide raus. Eine Entwarnung aus anderer Quelle als die Warnung wartet immer auf Freigabe, auch in Kanälen mit „ohne Freigabe senden“.
+- **Kontingente je Gateway:** `[warnings] gatewayAutoPerHour` (Standard 10 automatisch freigegebene Meldungen je Stunde, der Rest wartet), `[warnIngest] maxBytesPerDay` (Standard 50 MB, darüber 429). Kennungen wachsen bei Bedarf auf sechs und acht Zeichen.
+- **Gebietsprüfung begrenzt:** Ein Ereignis mit sehr großer Geometrie blockierte den Speicher bis zu einer Minute. Gebiete über 5000 Punkte gelten als unbekannt.
+- **`!warning <ID>`** antwortet mit höchstens etwa 300 Byte und verweist auf `!warning details <ID>`; Replay- und Simulationsdaten werden über Funk nicht mehr beantwortet.
+- **Eingaben:** Unsinnige Zeitangaben und `NaN` werden abgewiesen; die ACP-Übersicht mit dem Sperrschalter bleibt bedienbar, wenn ein Abschnitt nicht darstellbar ist.
+- **Ingest am Webportal** ohne HTTPS nur vom eigenen Gerät und aus privaten Netzen (`[warnIngest] allowInsecureHttp = True` hebt das auf). Eigener TLS-Listener: Handshake je Verbindung mit Frist; eine stumme Verbindung blockiert nicht mehr alle Gateways.
+- **Sperren und Löschen eines Gateways** hält auch dessen schon gelieferte Ereignisse und freigegebene Meldungen an. Die Sperre der Aussendung gilt bis zur Übergabe an das Funkgerät. Steuerzeichen und unsichtbare Zeichen entfallen aus Funktexten.
+
 ### Fixed
 
+- **Bot ohne meshStore:** Mit `[meshStore] enabled = False` scheiterte jede Textnachricht an einem Namensfehler im Empfang.
+- **Wetterwarnungen des DWD:** Eine neue Warnlage mit derselben Überschrift wie eine frühere („Amtliche WARNUNG vor DAUERREGEN“) blieb in einem Kanal stumm, in dem die frühere schon gemeldet war. War die Überschrift länger als eine Stunde nicht gelistet, beginnt jetzt eine neue Warnung mit eigener Kennung.
 - **Warnspeicher-Ingest:** Scheitert das Binden von `[warnIngest] host`/`port` (Adresse nicht lokal oder Port belegt), bleibt der Bot mit Mesh und Webportal aktiv; nur der Gateway-Listener bleibt aus.
 - **!warning ohne Internet:** Scheitert NINA oder DWD, antwortet der Bot „NINA/DWD nicht erreichbar - keine Aussage zu Online-Warnungen“ statt „Keine Aktiven Nina oder Katwarn Meldungen“. Gemeindeliste nach Fehlschlag alle fünf Minuten neu.
 - **ACP Einstellungen:** Channel-Test und `blitzwatch_db` zeigen die hinterlegte Beschreibung statt des allgemeinen Tooltip-Fallbacks.
