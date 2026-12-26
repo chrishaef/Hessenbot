@@ -372,10 +372,20 @@ def _format_command_line(ts_iso: str, label: str) -> str:
     return f"{_short_timestamp(ts_iso)} · {label}"
 
 
-def _command_list_items(entries: List[tuple], empty: str = "Keine Befehle") -> str:
+def _command_entry_is_dm(entry: tuple) -> bool:
+    """``command_timestamps`` rows are ``(ts, label, is_dm)``; older 2-tuples carry no flag."""
+    return bool(entry[2]) if len(entry) > 2 else False
+
+
+def _command_list_items(
+    entries: List[tuple], empty: str = "Keine Befehle", *, include_dm: bool = False
+) -> str:
+    """Newest 12 commands. Commands sent as DM are listed only with ``include_dm``."""
+    if not include_dm:
+        entries = [e for e in entries if not _command_entry_is_dm(e)]
     if not entries:
         return f'<li class="text-muted">{html_escape(empty)}</li>'
-    lines = [_format_command_line(ts, label) for ts, label in reversed(entries[-12:])]
+    lines = [_format_command_line(e[0], e[1]) for e in reversed(entries[-12:])]
     return "".join(f"<li>{html_escape(line)}</li>" for line in lines)
 
 
@@ -505,7 +515,12 @@ _LEADERBOARD_24H_SEC = 86400
 # path; served for up to _LOG_PARSE_TTL seconds and invalidated when meshbot.log or
 # messages.log change (size/mtime, including the newest rotated backup).
 _LOG_PARSE_TTL = 30.0
+# Auf einem aktiven Mesh ändert sich das Log ständig. Ein neuer Stand wird deshalb
+# frühestens nach dieser Zeit ausgewertet, sonst kostet jeder Seitenaufruf ohne
+# Anmeldung einen vollen Parse-Lauf im Bot-Prozess.
+_LOG_PARSE_MIN_INTERVAL = 5.0
 _log_parse_cache: Dict[str, Dict[str, Any]] = {}
+_log_parse_lock = threading.Lock()
 
 
 def _log_sources_fingerprint(log_path: str) -> tuple:
@@ -542,29 +557,55 @@ def _log_sources_fingerprint(log_path: str) -> tuple:
 
 
 def parse_meshbot_log(log_path: str, max_lines: int = 25000) -> Dict[str, Any]:
-    """Parse meshbot.log with a short-TTL cache (see _log_parse_cache)."""
-    now = time.time()
-    fp = _log_sources_fingerprint(log_path)
-    cached = _log_parse_cache.get(log_path)
-    if (
-        cached is not None
-        and (now - cached["ts"]) < _LOG_PARSE_TTL
-        and cached.get("fp") == fp
-        and not cached["stats"].get("log_error")
-    ):
-        return cached["stats"]
+    """Parse meshbot.log with a short-TTL cache (see _log_parse_cache).
 
-    stats = _parse_meshbot_log_uncached(log_path, max_lines)
-    _log_parse_cache[log_path] = {"ts": now, "fp": fp, "stats": stats}
-    return stats
+    One parse at a time; a changed log is re-read at most every
+    ``_LOG_PARSE_MIN_INTERVAL`` seconds.
+    """
+    with _log_parse_lock:
+        now = time.time()
+        cached = _log_parse_cache.get(log_path)
+        usable = cached is not None and not cached["stats"].get("log_error")
+        if usable and (now - cached["ts"]) < _LOG_PARSE_MIN_INTERVAL:
+            return cached["stats"]
+        fp = _log_sources_fingerprint(log_path)
+        if usable and (now - cached["ts"]) < _LOG_PARSE_TTL and cached.get("fp") == fp:
+            return cached["stats"]
+
+        stats = _parse_meshbot_log_uncached(log_path, max_lines)
+        _log_parse_cache[log_path] = {"ts": now, "fp": fp, "stats": stats}
+        return stats
+
+
+_missing_logfile_warned = 0.0
+
+
+def _log_missing_logfile(log_path: str) -> None:
+    """Warn about a missing meshbot.log at most every five minutes."""
+    global _missing_logfile_warned
+    now = time.time()
+    if now - _missing_logfile_warned < 300.0:
+        return
+    _missing_logfile_warned = now
+    try:
+        from modules.log import logger
+
+        logger.warning("System: Dashboard: Logdatei nicht gefunden: %s", log_path)
+    except Exception:
+        pass
 
 
 def _bbs_dm_log_is_public(plain: str) -> bool:
-    """Parse ``public=`` from BBS-DM log lines; missing → public (legacy default)."""
+    """Parse ``public=`` from BBS-DM log lines; missing → private (not shown publicly)."""
     m = re.search(r"\bpublic=(True|False|1|0|yes|no)\b", plain or "", re.IGNORECASE)
     if not m:
-        return True
+        return False
     return m.group(1).lower() in ("true", "1", "yes")
+
+
+def _flag_is_public(entry: Any) -> bool:
+    """True only for a dict row that carries an explicit, set ``public`` flag."""
+    return isinstance(entry, dict) and "public" in entry and bool(entry.get("public"))
 
 
 def _parse_meshbot_log_uncached(log_path: str, max_lines: int = 25000) -> Dict[str, Any]:
@@ -578,7 +619,9 @@ def _parse_meshbot_log_uncached(log_path: str, max_lines: int = 25000) -> Dict[s
     # Top-Befehle / Aktivität look empty until the new day accumulates lines.
     paths = _resolve_rotated_log_paths(log_dir, basename, max_backups=1)
     if not paths:
+        # Der Pfad steht nur im Log; die öffentliche Seite zeigt einen neutralen Hinweis.
         stats["log_error"] = f"Logdatei nicht gefunden: {log_path}"
+        _log_missing_logfile(log_path)
         return stats
 
     lines = _tail_merged_log_paths(paths, max_lines)
@@ -613,13 +656,17 @@ def _parse_meshbot_log_uncached(log_path: str, max_lines: int = 25000) -> Dict[s
             user = re.search(r"From: (.+)$", line)
             if "LLM Query:" in line and timestamp:
                 command_counts["LLM Query"] += 1
-                command_timestamps.append((timestamp.isoformat(), "LLM Query"))
+                command_timestamps.append((timestamp.isoformat(), "LLM Query", False))
             if command and timestamp:
                 cmd = command.group(1)
                 command_counts[cmd] += 1
                 who_raw = user.group(1) if user else ""
                 command_timestamps.append(
-                    (timestamp.isoformat(), _format_command_label(cmd, who_raw))
+                    (
+                        timestamp.isoformat(),
+                        _format_command_label(cmd, who_raw),
+                        _parse_command_from_suffix(who_raw)[1],
+                    )
                 )
 
         ns_match = re.search(r"NodeID:(\d+)\s+ShortName:(\S+)", plain)
@@ -927,19 +974,19 @@ def _load_bbs_dm_queue() -> List[Any]:
     try:
         from modules.bbstools import is_placeholder_dm
 
-        from modules.bbstools import dm_is_public
-
         out: List[Any] = []
         for idx, row in enumerate(rows):
             if idx == 0 or is_placeholder_dm(row, idx):
                 continue
-            # Public portal only — Admin-CP reads bbs_dm directly.
-            if not dm_is_public(row):
+            # Public portal only — Admin-CP reads bbs_dm directly. A row without
+            # an explicit public flag counts as private.
+            if not _flag_is_public(row):
                 continue
             out.append(row)
         return out
     except Exception:
-        return rows[1:] if len(rows) > 1 else []
+        # Lieber nichts zeigen als ungefiltert alles.
+        return []
 
 
 def _format_dm_timestamp(iso_time: str) -> str:
@@ -1747,6 +1794,28 @@ def _render_messages_channel_select(selected: int, channels: List[Dict[str, Any]
     )
 
 
+_TOPLIST_TTL_SEC = 5.0
+_toplist_cache: Dict[Any, Dict[str, Any]] = {}
+_toplist_lock = threading.Lock()
+
+
+def _cached_public_channel_toplist(
+    log_dir: str, channel: int, *, limit: int = 10
+) -> List[Dict[str, Any]]:
+    """``load_public_channel_toplist`` (reads up to 30,000 log lines) from a short cache."""
+    from modules.admin_mesh_chat import load_public_channel_toplist
+
+    key = (log_dir, int(channel), int(limit))
+    with _toplist_lock:
+        now = time.time()
+        hit = _toplist_cache.get(key)
+        if hit is not None and (now - hit["ts"]) < _TOPLIST_TTL_SEC:
+            return hit["entries"]
+        entries = load_public_channel_toplist(log_dir, channel, limit=limit)
+        _toplist_cache[key] = {"ts": now, "entries": entries}
+        return entries
+
+
 def _render_toplist_html(
     log: Dict[str, Any],
     *,
@@ -1756,9 +1825,7 @@ def _render_toplist_html(
     if channel is None:
         channel = _public_default_channel()
     if log_dir:
-        from modules.admin_mesh_chat import load_public_channel_toplist
-
-        entries = load_public_channel_toplist(log_dir, channel, limit=10)
+        entries = _cached_public_channel_toplist(log_dir, channel, limit=10)
     else:
         entries = _channel_recent_messages(log, channel=channel, limit=10)
     ch_title = _dashboard_channel_title(channel)
@@ -2377,10 +2444,13 @@ def _safe_link_status() -> Optional[Dict[str, Any]]:
 LIVE_VIEWS = ("stats", "bbs", "nodedb")
 
 
-def collect_runtime_stats(*, view: str = "stats") -> Dict[str, Any]:
+def collect_runtime_stats(
+    *, view: str = "stats", viewer_authenticated: bool = False
+) -> Dict[str, Any]:
     """Runtime fragments for one public dashboard view (stats | bbs | nodedb).
 
     Only the active view loads its heavy lists (BBS messages / NodeDB rows).
+    Without ``viewer_authenticated`` NodeDB coordinates are rounded for the public.
     """
     import modules.settings as st
 
@@ -2418,7 +2488,7 @@ def collect_runtime_stats(*, view: str = "stats") -> Dict[str, Any]:
             try:
                 from modules import bbs_group_dm as gdm
 
-                groups = gdm.list_public_group_dms()
+                groups = [g for g in gdm.list_public_group_dms() if _flag_is_public(g)]
                 out["bbs_group_dm_count"] = len(groups)
                 if view == "bbs":
                     out["bbs_group_dm"] = groups
@@ -2447,6 +2517,9 @@ def collect_runtime_stats(*, view: str = "stats") -> Dict[str, Any]:
             for i in ifaces:
                 err, rows = ops.list_node_rows(i)
                 if view == "nodedb":
+                    rows = ops.public_node_rows(
+                        rows or [], viewer_authenticated=viewer_authenticated
+                    )
                     out["node_tables"].append({"iface": i, "error": err, "rows": rows})
                 if err:
                     if view == "nodedb":
@@ -2493,7 +2566,9 @@ def _empty_dashboard_log() -> Dict[str, Any]:
     }
 
 
-def collect_dashboard(log_dir: str, view: str = "stats") -> Dict[str, Any]:
+def collect_dashboard(
+    log_dir: str, view: str = "stats", *, viewer_authenticated: bool = False
+) -> Dict[str, Any]:
     """Collect data for one public dashboard view (default: Statistik)."""
     if view not in LIVE_VIEWS:
         view = "stats"
@@ -2541,7 +2616,9 @@ def collect_dashboard(log_dir: str, view: str = "stats") -> Dict[str, Any]:
         "log_path": log_path,
         "log_dir": os.path.dirname(os.path.realpath(log_path)),
         "log": log_data,
-        "runtime": collect_runtime_stats(view=view),
+        "runtime": collect_runtime_stats(
+            view=view, viewer_authenticated=viewer_authenticated
+        ),
         "want_ack_on_dm": want_ack_dm,
         "dm_delivery_24h": dm_delivery_24h,
         "view": view,
@@ -2895,7 +2972,25 @@ def _render_public_nodedb(node_tables: List[Dict[str, Any]], *, with_script: boo
     )
 
 
-def _message_list_items(entries: List[Dict[str, Any]], empty: str = "Keine Nachrichten") -> str:
+def _public_message_entries(entries: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Rows a visitor without login may see: no DMs, only publicly allowed channels."""
+    allowed = set(_public_channel_allowlist())
+    return [
+        e
+        for e in entries
+        if e.get("kind") == "channel" and e.get("channel") in allowed
+    ]
+
+
+def _message_list_items(
+    entries: List[Dict[str, Any]],
+    empty: str = "Keine Nachrichten",
+    *,
+    include_dm: bool = False,
+) -> str:
+    """Newest 12 messages. DM rows (who wrote to the bot, and when) only with ``include_dm``."""
+    if not include_dm:
+        entries = _public_message_entries(entries)
     if not entries:
         return f'<li class="text-muted">{html_escape(empty)}</li>'
     ordered = sorted(entries, key=lambda e: e.get("time") or "")
@@ -3019,8 +3114,16 @@ def _chart_payload(data: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-def _stats_sections(data: Dict[str, Any], *, messages_channel: Optional[int] = None) -> Dict[str, str]:
-    """Inner HTML of every live-refreshed card on the Statistik view."""
+def _stats_sections(
+    data: Dict[str, Any],
+    *,
+    messages_channel: Optional[int] = None,
+    viewer_authenticated: bool = False,
+) -> Dict[str, str]:
+    """Inner HTML of every live-refreshed card on the Statistik view.
+
+    Rows about DMs to the bot are part of the lists only for a logged-in viewer.
+    """
     log = data["log"]
     rt = data["runtime"]
     charts = _chart_payload(data)
@@ -3092,12 +3195,16 @@ def _stats_sections(data: Dict[str, Any], *, messages_channel: Optional[int] = N
             "clock-history",
             "Letzte Befehle",
             f'<ul class="dash-list dash-list--mono dash-scroll mb-0">'
-            f'{_command_list_items(log["command_timestamps"][-12:])}</ul>',
+            f'{_command_list_items(log["command_timestamps"], include_dm=viewer_authenticated)}</ul>',
         ),
         "recent_msgs": _section_html(
             "chat-dots",
             "Letzte Nachrichten",
-            f'<ul class="dash-list dash-scroll mb-0">{_message_list_items(log.get("recent_messages") or [])}</ul>',
+            '<ul class="dash-list dash-scroll mb-0">'
+            + _message_list_items(
+                log.get("recent_messages") or [], include_dm=viewer_authenticated
+            )
+            + "</ul>",
         ),
     }
 
@@ -3172,6 +3279,16 @@ def _render_bbs_group_dm_public_html(groups: List[Any], *, enabled: bool) -> str
     )
 
 
+def _log_render_failure(what: str) -> None:
+    """Detail of a failed public dashboard block goes to the log, not to the page."""
+    try:
+        from modules.log import logger
+
+        logger.exception("System: Public dashboard block failed (%s)", what)
+    except Exception:
+        pass
+
+
 def _bbs_sections(data: Dict[str, Any]) -> Dict[str, str]:
     log = data["log"]
     rt = data["runtime"]
@@ -3186,21 +3303,21 @@ def _bbs_sections(data: Dict[str, Any]) -> Dict[str, str]:
             log.get("bbs_dm_queued") or [],
             enabled=bool(rt.get("bbs_enabled")),
         )
-    except Exception as e:
+    except Exception:
         # Isolate BBS-DM render failures (e.g. unexpected queue shape) so the
         # rest of the public dashboard (NodeDB / Blitzwatch / charts) still loads.
+        _log_render_failure("BBS-DM")
         bbs_dm_html = (
-            '<p class="alert alert-warning mb-0">BBS-DMs konnten nicht geladen '
-            f"werden ({html_escape(type(e).__name__)}).</p>"
+            '<p class="alert alert-warning mb-0">BBS-DMs konnten nicht geladen werden.</p>'
         )
     try:
         bbs_group_html = _render_bbs_group_dm_public_html(
             bbs_group, enabled=bool(rt.get("bbs_enabled"))
         )
-    except Exception as e:
+    except Exception:
+        _log_render_failure("Group-DM")
         bbs_group_html = (
-            '<p class="alert alert-warning mb-0">Group-DMs konnten nicht geladen '
-            f"werden ({html_escape(type(e).__name__)}).</p>"
+            '<p class="alert alert-warning mb-0">Group-DMs konnten nicht geladen werden.</p>'
         )
     dm_badge = _bbs_dm_public_badge_count(bbs_dm_queue, bbs_dm_delivered)
     return {
@@ -3234,10 +3351,18 @@ def _nodedb_sections(data: Dict[str, Any]) -> Dict[str, str]:
 
 
 def _live_sections(
-    data: Dict[str, Any], view: str, *, messages_channel: Optional[int] = None
+    data: Dict[str, Any],
+    view: str,
+    *,
+    messages_channel: Optional[int] = None,
+    viewer_authenticated: bool = False,
 ) -> Dict[str, str]:
     if view == "stats":
-        return _stats_sections(data, messages_channel=messages_channel)
+        return _stats_sections(
+            data,
+            messages_channel=messages_channel,
+            viewer_authenticated=viewer_authenticated,
+        )
     builder = {"bbs": _bbs_sections, "nodedb": _nodedb_sections}[view]
     return builder(data)
 
@@ -3245,10 +3370,67 @@ def _live_sections(
 _LIVE_TTL_SEC = 5.0
 _live_cache: Dict[Any, Dict[str, Any]] = {}
 _live_cache_lock = threading.Lock()
+# Seiten und Live-Daten werden nacheinander aufgebaut: gleichzeitige Aufrufe nach
+# Ablauf des Caches warten auf das eine Ergebnis, statt alle selbst zu rechnen.
+_build_lock = threading.RLock()
+_page_cache: Dict[Any, Dict[str, Any]] = {}
+
+
+def reset_caches_for_tests() -> None:
+    with _live_cache_lock:
+        _live_cache.clear()
+        _page_cache.clear()
+    with _toplist_lock:
+        _toplist_cache.clear()
+    with _log_parse_lock:
+        _log_parse_cache.clear()
+    try:
+        from modules.dm_delivery_stats import reset_cache_for_tests
+
+        reset_cache_for_tests()
+    except Exception:
+        pass
+
+
+def render_public_dashboard(
+    log_dir: str, view: str = "stats", *, viewer_authenticated: bool = False
+) -> str:
+    """Body of ``/``, ``/bbs`` or ``/nodedb`` from the same short cache as the live data.
+
+    The pages need no login, so every request would otherwise collect and render anew.
+    """
+    if view not in LIVE_VIEWS:
+        view = "stats"
+    viewer_authenticated = bool(viewer_authenticated)
+    key = (log_dir, view, viewer_authenticated)
+
+    def _hit() -> Optional[str]:
+        with _live_cache_lock:
+            hit = _page_cache.get(key)
+            if hit is not None and (time.time() - hit["ts"]) < _LIVE_TTL_SEC:
+                return hit["html"]
+        return None
+
+    cached = _hit()
+    if cached is not None:
+        return cached
+    with _build_lock:
+        cached = _hit()
+        if cached is not None:
+            return cached
+        data = collect_dashboard(log_dir, view=view, viewer_authenticated=viewer_authenticated)
+        html = render_dashboard_page(data, view=view, viewer_authenticated=viewer_authenticated)
+        with _live_cache_lock:
+            _page_cache[key] = {"ts": time.time(), "html": html}
+        return html
 
 
 def collect_live_payload(
-    log_dir: str, view: str = "stats", *, messages_channel: Optional[int] = None
+    log_dir: str,
+    view: str = "stats",
+    *,
+    messages_channel: Optional[int] = None,
+    viewer_authenticated: bool = False,
 ) -> Dict[str, Any]:
     """Public JSON for live dashboard refresh of one view (rendered fragments only, no secrets).
 
@@ -3263,25 +3445,42 @@ def collect_live_payload(
             if messages_channel is not None
             else _public_default_channel()
         )
-    now = time.time()
-    key = (log_dir, view, channel)
-    with _live_cache_lock:
-        hit = _live_cache.get(key)
-        if hit is not None and (now - hit["ts"]) < _LIVE_TTL_SEC:
-            return hit["payload"]
-    data = collect_dashboard(log_dir, view=view)
-    payload: Dict[str, Any] = {
-        "ts": now,
-        "view": view,
-        "sections": _live_sections(data, view, messages_channel=channel),
-    }
-    if view == "stats":
-        payload["tiles"] = {k: h.strip() for k, h in _kpi_cards(data["log"], data["runtime"], _command_counter(data["log"]))}
-        payload["charts"] = _chart_payload(data)
-        payload["messages_channel"] = channel
-    with _live_cache_lock:
-        _live_cache[key] = {"ts": now, "payload": payload}
-    return payload
+    viewer_authenticated = bool(viewer_authenticated)
+    key = (log_dir, view, channel, viewer_authenticated)
+
+    def _hit() -> Optional[Dict[str, Any]]:
+        with _live_cache_lock:
+            hit = _live_cache.get(key)
+            if hit is not None and (time.time() - hit["ts"]) < _LIVE_TTL_SEC:
+                return hit["payload"]
+        return None
+
+    cached = _hit()
+    if cached is not None:
+        return cached
+    with _build_lock:
+        cached = _hit()
+        if cached is not None:
+            return cached
+        now = time.time()
+        data = collect_dashboard(log_dir, view=view, viewer_authenticated=viewer_authenticated)
+        payload: Dict[str, Any] = {
+            "ts": now,
+            "view": view,
+            "sections": _live_sections(
+                data,
+                view,
+                messages_channel=channel,
+                viewer_authenticated=viewer_authenticated,
+            ),
+        }
+        if view == "stats":
+            payload["tiles"] = {k: h.strip() for k, h in _kpi_cards(data["log"], data["runtime"], _command_counter(data["log"]))}
+            payload["charts"] = _chart_payload(data)
+            payload["messages_channel"] = channel
+        with _live_cache_lock:
+            _live_cache[key] = {"ts": now, "payload": payload}
+        return payload
 
 
 def _command_counter(log: Dict[str, Any]) -> Counter:
@@ -3289,8 +3488,13 @@ def _command_counter(log: Dict[str, Any]) -> Counter:
     return raw_cmd if isinstance(raw_cmd, Counter) else Counter(raw_cmd)
 
 
-def render_dashboard_page(data: Dict[str, Any], view: str = "stats") -> str:
-    """Render one public dashboard page (stats | bbs | nodedb) — no multi-panel payload."""
+def render_dashboard_page(
+    data: Dict[str, Any], view: str = "stats", *, viewer_authenticated: bool = False
+) -> str:
+    """Render one public dashboard page (stats | bbs | nodedb) — no multi-panel payload.
+
+    Default is the view for visitors without login (no rows about DMs to the bot).
+    """
     if view not in LIVE_VIEWS:
         view = str(data.get("view") or "stats")
     if view not in LIVE_VIEWS:
@@ -3299,9 +3503,10 @@ def render_dashboard_page(data: Dict[str, Any], view: str = "stats") -> str:
     log = data["log"]
     log_note = ""
     if log.get("log_error"):
+        # Ursache (mit Pfad) steht im Bot-Log, nicht auf der öffentlichen Seite.
         log_note = (
-            f'<p class="alert alert-info mb-3"><i class="bi bi-info-circle me-2"></i>'
-            f'{html_escape(log["log_error"])}</p>'
+            '<p class="alert alert-info mb-3"><i class="bi bi-info-circle me-2"></i>'
+            "Es liegen noch keine Protokolldaten vor.</p>"
         )
 
     hero = """
@@ -3336,7 +3541,7 @@ def render_dashboard_page(data: Dict[str, Any], view: str = "stats") -> str:
         rt = data["runtime"]
         chart_data_json = json.dumps(_chart_payload(data), ensure_ascii=False)
         cards = [html for _key, html in _kpi_cards(log, rt, _command_counter(log))]
-        st = _stats_sections(data)
+        st = _stats_sections(data, viewer_authenticated=viewer_authenticated)
         panel = f"""
 <div class="stat-grid" id="dash-kpi-grid">{"".join(cards)}</div>
 <div class="section-card mb-4" data-live-section="motd">{st["motd"]}</div>

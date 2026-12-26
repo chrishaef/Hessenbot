@@ -69,10 +69,11 @@ def format_node_location_html(
     lon: Optional[float] = None,
     *,
     source: str = "gps",
+    digits: int = 5,
 ) -> str:
     if not has_position or lat is None or lon is None:
         return '<span class="text-muted" title="Keine Position (weder NodeDB noch Mesh-Karte)">—</span>'
-    coords = html.escape(f"{lat:.5f}, {lon:.5f}")
+    coords = html.escape(f"{lat:.{digits}f}, {lon:.{digits}f}")
     if source == "map":
         badge = (
             '<span class="badge bg-info me-1" title="Position aus Mesh-Karte (nodes.json)">Karte</span>'
@@ -80,6 +81,62 @@ def format_node_location_html(
     else:
         badge = '<span class="badge bg-success me-1" title="Position in der NodeDB">GPS</span>'
     return f'{badge}<code class="small text-nowrap">{coords}</code>'
+
+
+# Seiten ohne Anmeldung: Koordinaten auf 3 Nachkommastellen (rund 100 m), mit
+# fuzzItAll bzw. fuzzConfigLocation auf 2 (rund 1 km), wie in den Funkantworten.
+PUBLIC_COORD_DECIMALS = 3
+PUBLIC_FUZZ_DECIMALS = 2
+FULL_COORD_DECIMALS = 5
+
+
+def public_coord_decimals(*, viewer_authenticated: bool = False) -> Tuple[int, int]:
+    """(Nachkommastellen für Nodes, für die eigene Position des Bots) auf öffentlichen Seiten.
+
+    Angemeldete Betrachter behalten die volle Genauigkeit. Sonst gilt: 3 Stellen,
+    mit ``fuzzItAll`` 2 Stellen für alle, mit ``fuzzConfigLocation`` 2 Stellen für den Bot.
+    """
+    if viewer_authenticated:
+        return FULL_COORD_DECIMALS, FULL_COORD_DECIMALS
+    nodes = PUBLIC_COORD_DECIMALS
+    bot = PUBLIC_COORD_DECIMALS
+    try:
+        import modules.settings as st
+
+        if bool(getattr(st, "fuzzItAll", False)):
+            nodes = bot = PUBLIC_FUZZ_DECIMALS
+        elif bool(getattr(st, "fuzz_config_location", True)):
+            bot = PUBLIC_FUZZ_DECIMALS
+    except Exception:
+        bot = PUBLIC_FUZZ_DECIMALS
+    return nodes, bot
+
+
+def public_node_rows(
+    rows: List[Dict[str, Any]], *, viewer_authenticated: bool = False
+) -> List[Dict[str, Any]]:
+    """Kopie der NodeDB-Zeilen für Seiten ohne Anmeldung, mit gerundeten Koordinaten."""
+    node_digits, bot_digits = public_coord_decimals(viewer_authenticated=viewer_authenticated)
+    out: List[Dict[str, Any]] = []
+    for row in rows:
+        pub = dict(row)
+        if pub.get("has_gps") and pub.get("lat") is not None and pub.get("lon") is not None:
+            digits = bot_digits if pub.get("is_self") else node_digits
+            try:
+                pub["lat"] = round(float(pub["lat"]), digits)
+                pub["lon"] = round(float(pub["lon"]), digits)
+            except (TypeError, ValueError):
+                pub["has_gps"] = False
+                pub["lat"] = pub["lon"] = None
+            pub["location_html"] = format_node_location_html(
+                bool(pub["has_gps"]),
+                pub["lat"],
+                pub["lon"],
+                source=str(pub.get("location_source") or "gps"),
+                digits=digits,
+            )
+        out.append(pub)
+    return out
 
 
 def _map_position_for_node(node_num: int) -> Tuple[bool, Optional[float], Optional[float]]:

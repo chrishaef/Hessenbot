@@ -541,21 +541,23 @@ def create_app(
         return _render_public_antenna(body)
 
     def _public_dashboard_response(view: str, *, title: str, active_nav: str):
-        from modules.web_dashboard import LIVE_VIEWS, collect_dashboard, render_dashboard_page
+        from modules.web_dashboard import LIVE_VIEWS, render_public_dashboard
 
         if view not in LIVE_VIEWS:
             view = "stats"
         try:
-            data = collect_dashboard(log_dir, view=view)
-            body = render_dashboard_page(data, view=view)
-        except Exception as e:
-            # Prefer Type: msg so KeyError(0) is not shown as bare "Dashboard: 0".
+            # Kurzer Cache; Zeilen zu DMs an den Bot nur für angemeldete Betrachter.
+            body = render_public_dashboard(
+                log_dir, view, viewer_authenticated=bool(current_user.is_authenticated)
+            )
+        except Exception:
+            # Ursache nur ins Log: die Seite ist ohne Anmeldung erreichbar.
             from modules.log import logger
 
             logger.exception("System: Public dashboard render failed (%s)", view)
-            detail = f"{type(e).__name__}: {e}"
             body = (
-                f'<p class="alert alert-danger">Dashboard: {html_escape(detail)}</p>'
+                '<p class="alert alert-danger">Das Dashboard ist gerade nicht verfügbar. '
+                "Bitte später erneut versuchen.</p>"
             )
         return (
             portal_shell_start(
@@ -575,18 +577,21 @@ def create_app(
         )
 
     @app.route("/")
+    @limiter.limit("60 per minute")
     def index_dashboard():
         return _public_dashboard_response(
             "stats", title="Statistik – Hessenbot", active_nav="stats"
         )
 
     @app.route("/bbs")
+    @limiter.limit("60 per minute")
     def public_bbs():
         return _public_dashboard_response(
             "bbs", title="BBS – Hessenbot", active_nav="bbs"
         )
 
     @app.route("/nodedb")
+    @limiter.limit("60 per minute")
     def public_nodedb():
         return _public_dashboard_response(
             "nodedb", title="NodeDB – Hessenbot", active_nav="nodedb"
@@ -646,6 +651,8 @@ def create_app(
         include_mqtt = request.args.get("include_mqtt", "0") in ("1", "true", "True")
         center_arg = (request.args.get("center") or "").strip().lower()
         center_mode = center_arg if center_arg in ("bot", "region") else None
+        # Ohne Anmeldung gerundete Koordinaten; angemeldete Betrachter sehen sie genau.
+        precise = bool(current_user.is_authenticated)
         try:
             payload = collect_lagebild_payload(
                 window_s=window_s,
@@ -654,15 +661,16 @@ def create_app(
                 include_mqtt=include_mqtt,
                 detail=detail,
                 center_mode=center_mode,
+                precise=precise,
             )
         except Exception:
             from modules.lagebild_radar_geo import parse_window_seconds
             from modules.log import logger
             from modules.lagebild_tiles import map_payload_fields
-            from modules.web_lagebild import resolve_bot_center
+            from modules.web_lagebild import public_view_center
 
             logger.exception("System: lagebild API failed")
-            center = resolve_bot_center()
+            center = public_view_center(center_mode, precise=precise)
             window_s = parse_window_seconds(window_min=window_min, window_s=window_s)
             payload = {
                 "error": "lagebild_unavailable",
@@ -834,7 +842,10 @@ def create_app(
                 messages_channel = None
         try:
             payload = collect_live_payload(
-                log_dir, view, messages_channel=messages_channel
+                log_dir,
+                view,
+                messages_channel=messages_channel,
+                viewer_authenticated=bool(current_user.is_authenticated),
             )
         except Exception:
             from modules.log import logger
@@ -1260,7 +1271,7 @@ def create_app(
             <span class="form-check-label">Lesebestätigung</span>
           </label>
           <label class="form-check form-check-inline mb-0">
-            <input type="checkbox" class="form-check-input" id="group-dm-public" value="1" checked>
+            <input type="checkbox" class="form-check-input" id="group-dm-public" value="1">
             <span class="form-check-label">Öffentlich</span>
           </label>
         </div>
