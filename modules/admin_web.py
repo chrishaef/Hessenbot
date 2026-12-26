@@ -4330,8 +4330,17 @@ def create_app(
             except ValueError:
                 from_node = 0
 
+            # Ziel und Absender müssen Einzel-Nodes sein: An die Rundrufadresse ginge
+            # die Zustellung bzw. die Statusmeldung an den Absender an alle im Kanal.
+            from modules import admin_mesh_chat as chat
+
+            dest_err = None if to_node == 0 else chat.dm_dest_error(to_node)
             if to_node == 0:
                 flash("Ziel-Node ungültig (Dezimal oder !hex, z. B. !1234abcd).", "error")
+            elif dest_err:
+                flash(f"Ziel-Node: {dest_err}", "error")
+            elif from_node != 0 and not 0 < from_node < chat.BROADCAST_NODE_NUM:
+                flash("Absender-Node ungültig (0 = Web oder eine einzelne Node-ID).", "error")
             elif not body_txt.strip():
                 flash("Nachricht darf nicht leer sein.", "error")
             else:

@@ -252,6 +252,41 @@ class AcpMeshSendTests(_ApiCase):
             self.assertEqual(send.call_args.kwargs["dest_node"], 0)
 
 
+@_NEEDS_312
+class BbsDmFormTests(_ApiCase):
+    """ACP „Neue BBS-DM“: weder Ziel noch Absender dürfen die Rundrufadresse sein."""
+
+    def _post(self, **fields):
+        from modules import admin_web_auth as awa
+
+        with self.client.session_transaction() as sess:
+            token = awa.ensure_csrf_token(sess)
+        data = {"to_node": "!11223344", "from_node": "0", "body": "hallo", "csrf_token": token}
+        data.update(fields)
+        return self.client.post("/bbs/dm/new", data=data)
+
+    def test_broadcast_target_and_sender_are_refused(self):
+        import modules.bbstools as bbs
+
+        r = self.client.post("/admin", data={"username": "admin", "password": "test-password-xyz"})
+        self.assertEqual(r.status_code, 302)
+        with mock.patch.object(bbs, "bbs_post_dm", return_value="DM gespeichert.") as post_dm:
+            for bad in (
+                {"to_node": "!ffffffff"},
+                {"to_node": "4294967295"},
+                {"to_node": "99999999999"},
+                {"from_node": "4294967295"},
+                {"from_node": "-5"},
+            ):
+                self.assertEqual(self._post(**bad).status_code, 302, bad)
+                post_dm.assert_not_called()
+            self.assertEqual(self._post().status_code, 302)
+            post_dm.assert_called_once()
+            self.assertEqual(post_dm.call_args.args[0], 0x11223344)
+            self.assertEqual(self._post(from_node="287454021").status_code, 302)
+            self.assertEqual(post_dm.call_count, 2)
+
+
 try:  # braucht jsonschema (im CI vorhanden, lokal nur mit PYTHONPATH)
     from modules.test_warnhub import HubCase
     from modules.warnhub import hub as hub_module
