@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import re
 from html import escape as html_escape
 from typing import List, Tuple
 
@@ -75,8 +76,92 @@ ADMIN_TABS: List[Tuple[str, str, str]] = [
 ]
 
 
+# Public link previews (Open Graph / Twitter). Image is 1280×640.
+SOCIAL_PREVIEW_PATH = "/static/portal/social-preview.png"
+SOCIAL_PREVIEW_SITE = "bot.meshhessen.de"
+SOCIAL_PREVIEW_DESCRIPTION = (
+    "Meshtastic-Bot für Mesh Hessen · bot.meshhessen.de"
+)
+_HOST_RE = re.compile(
+    r"^(?:"
+    r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+    r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*"
+    r"|(?:\d{1,3}\.){3}\d{1,3}"
+    r"|\[[0-9A-Fa-f:.]+\]"
+    r")(?::\d{1,5})?$"
+)
+
+
 def portal_head(title: str = "Hessenbot") -> str:
     return THEME_SCRIPT + PORTAL_ASSETS + f"<title>{html_escape(title)}</title>"
+
+
+def _safe_request_host(host: str) -> str:
+    text = (host or "").strip()
+    if not text or not _HOST_RE.match(text):
+        return ""
+    return text
+
+
+def request_public_origin() -> str:
+    """Absolute origin from the current request host, or empty outside a request."""
+    try:
+        from flask import has_request_context, request
+        from modules.web_security import request_is_https
+    except Exception:
+        return ""
+    if not has_request_context():
+        return ""
+    host = _safe_request_host(getattr(request, "host", "") or "")
+    if not host:
+        return ""
+    scheme = "https" if request_is_https(request) else "http"
+    return f"{scheme}://{host}"
+
+
+def portal_social_meta(*, title: str, public: bool) -> str:
+    """Open Graph / Twitter tags for public pages. Admin pages stay generic."""
+    origin = request_public_origin()
+    if not origin:
+        return ""
+    image = html_escape(origin + SOCIAL_PREVIEW_PATH, quote=True)
+    if public:
+        page_title = title or "Hessenbot"
+        try:
+            from flask import request
+
+            path = request.path or "/"
+        except Exception:
+            path = "/"
+        if not path.startswith("/"):
+            path = "/"
+        page_url = origin + path
+        description = SOCIAL_PREVIEW_DESCRIPTION
+    else:
+        # Login/ACP: no page title or body text in crawler previews.
+        page_title = "Hessenbot"
+        page_url = origin + "/"
+        description = SOCIAL_PREVIEW_DESCRIPTION
+    title_esc = html_escape(page_title, quote=True)
+    desc_esc = html_escape(description, quote=True)
+    url_esc = html_escape(page_url, quote=True)
+    site_esc = html_escape(SOCIAL_PREVIEW_SITE, quote=True)
+    return (
+        f'<meta name="description" content="{desc_esc}">\n'
+        f'  <meta property="og:type" content="website">\n'
+        f'  <meta property="og:site_name" content="{site_esc}">\n'
+        f'  <meta property="og:title" content="{title_esc}">\n'
+        f'  <meta property="og:description" content="{desc_esc}">\n'
+        f'  <meta property="og:url" content="{url_esc}">\n'
+        f'  <meta property="og:image" content="{image}">\n'
+        f'  <meta property="og:image:width" content="1280">\n'
+        f'  <meta property="og:image:height" content="640">\n'
+        f'  <meta property="og:image:alt" content="Hessenbot – Meshhessen">\n'
+        f'  <meta name="twitter:card" content="summary_large_image">\n'
+        f'  <meta name="twitter:title" content="{title_esc}">\n'
+        f'  <meta name="twitter:description" content="{desc_esc}">\n'
+        f'  <meta name="twitter:image" content="{image}">'
+    )
 
 
 def _dash_nav_link(label: str, icon: str, href: str, *, active: bool = False) -> str:
@@ -218,11 +303,13 @@ def portal_shell_start(
             '<script src="/static/portal/csrf.js?v=1"></script>'
         )
     hash_boot = DASH_HASH_REDIRECT if hash_redirect else ""
+    social = portal_social_meta(title=title, public=(active_nav != "admin"))
+    social_bits = f"\n  {social}" if social else ""
     return f"""<!DOCTYPE html>
 <html lang="de">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1">{social_bits}
   {csrf_bits}
   {hash_boot}
   {portal_head(title)}

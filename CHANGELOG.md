@@ -6,6 +6,7 @@ Notable changes for Hessenbot (Meshhessen). Format inspired by [Keep a Changelog
 
 ### Added
 
+- **Portal Social Preview:** Öffentliche Portalseiten liefern Open-Graph- und Twitter-Karten mit Titel, `bot.meshhessen.de` und dem Vorschaubild `/static/portal/social-preview.png` (1280×640). Die Bild-URL ist absolut und folgt dem Request-Host.
 - **Warnspeicher und DAB+-Warnungen:** Gateway-Listener (`[warnings]`, `[warnIngest]`, Default aus), Speicher `data/warnings.db`, Modi `disabled`/`shadow`/`manual`/`automatic`, ACP **Warnungen**. Neue Befehle `!warning <ID>`, `!warning details <ID>`, `!warning status`. Abhängigkeit `jsonschema`. Anleitung: [docs/dab-warnungen.md](docs/dab-warnungen.md).
 - **Kanal-Übersicht für Warnungen:** ACP Warnungen → Kanäle: Quelle je Kanal (MoWaS, Katwarn, NINA, DWD, DAB+, DAB+-Test) und „ohne Freigabe senden“. Onlinequellen über denselben Speicher (`onlinePollMin`). DWD-Mindeststufe je Kanal.
 - **Kreisgrenzen:** 27 hessische Kreise (BKG VG250). `regionDistricts`, `!warning <Kreis>`, Kreisnamen in Online-Funknachrichten.
