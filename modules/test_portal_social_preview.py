@@ -70,11 +70,26 @@ class PortalSocialPreviewTests(unittest.TestCase):
             self.assertEqual(resp.status_code, 200)
             html = resp.get_data(as_text=True)
             image = "http://bot.meshhessen.de" + SOCIAL_PREVIEW_PATH
-            self.assertIn('property="og:title" content="Statistik – Hessenbot"', html)
-            self.assertIn(f'property="og:description" content="Meshtastic-Bot für Mesh Hessen · {SOCIAL_PREVIEW_SITE}"', html)
+            self.assertIn('property="og:title" content="Der Hessenbot"', html)
+            self.assertIn('name="twitter:title" content="Der Hessenbot"', html)
+            self.assertNotIn('property="og:title" content="Statistik – Hessenbot"', html)
+            self.assertIn(
+                'property="og:description" content="Meshtastic-Bot für Mesh Hessen"',
+                html,
+            )
+            self.assertIn(
+                'name="twitter:description" content="Meshtastic-Bot für Mesh Hessen"',
+                html,
+            )
+            self.assertNotIn(
+                'property="og:description" content="Meshtastic-Bot für Mesh Hessen · '
+                + SOCIAL_PREVIEW_SITE
+                + '"',
+                html,
+            )
             self.assertIn(f'property="og:image" content="{image}"', html)
-            self.assertIn('property="og:image:width" content="1280"', html)
-            self.assertIn('property="og:image:height" content="640"', html)
+            self.assertIn('property="og:image:width" content="1200"', html)
+            self.assertIn('property="og:image:height" content="1200"', html)
             self.assertIn('name="twitter:card" content="summary_large_image"', html)
             self.assertIn(f'name="twitter:image" content="{image}"', html)
             self.assertIn(SOCIAL_PREVIEW_SITE, html)
@@ -168,7 +183,7 @@ class PortalSocialPreviewTests(unittest.TestCase):
             self.assertEqual(resp.status_code, 200)
             self.assertIn("image/png", resp.headers.get("Content-Type", ""))
             width, height = _png_size(resp.data)
-            self.assertEqual((width, height), (1280, 640))
+            self.assertEqual((width, height), (1200, 1200))
 
     def test_admin_preview_text_stays_generic(self):
         with tempfile.TemporaryDirectory() as td:
@@ -177,7 +192,8 @@ class PortalSocialPreviewTests(unittest.TestCase):
             login = client.get("/admin", headers={"Host": "bot.meshhessen.de"})
             self.assertEqual(login.status_code, 200)
             login_html = login.get_data(as_text=True)
-            self.assertIn('property="og:title" content="Hessenbot"', login_html)
+            self.assertIn('property="og:title" content="Der Hessenbot"', login_html)
+            self.assertIn('name="twitter:title" content="Der Hessenbot"', login_html)
             self.assertNotIn('property="og:title" content="Admin – Hessenbot"', login_html)
             self.assertNotIn('name="twitter:title" content="Admin – Hessenbot"', login_html)
 
@@ -189,8 +205,8 @@ class PortalSocialPreviewTests(unittest.TestCase):
             logs = client.get("/logs", headers={"Host": "bot.meshhessen.de"})
             self.assertEqual(logs.status_code, 200)
             head = logs.get_data(as_text=True).split("<body", 1)[0]
-            self.assertIn('property="og:title" content="Hessenbot"', head)
-            self.assertIn('name="twitter:title" content="Hessenbot"', head)
+            self.assertIn('property="og:title" content="Der Hessenbot"', head)
+            self.assertIn('name="twitter:title" content="Der Hessenbot"', head)
             self.assertNotIn('property="og:title" content="Logdateien – Hessenbot"', head)
             self.assertNotIn(PASSWORD, head)
             self.assertNotIn("unit-test-secret-key", head)
@@ -210,8 +226,8 @@ class PortalSocialPreviewTests(unittest.TestCase):
                 or 'name="twitter:' in line
                 or 'name="description"' in line
             )
-            self.assertIn('property="og:title" content="Hessenbot"', preview)
-            self.assertIn('name="twitter:title" content="Hessenbot"', preview)
+            self.assertIn('property="og:title" content="Der Hessenbot"', preview)
+            self.assertIn('name="twitter:title" content="Der Hessenbot"', preview)
             self.assertNotIn(secret_name, preview)
             self.assertNotIn("psk=not-for-preview", preview)
             self.assertNotIn("Log:", preview)

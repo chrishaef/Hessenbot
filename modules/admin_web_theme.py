@@ -76,12 +76,14 @@ ADMIN_TABS: List[Tuple[str, str, str]] = [
 ]
 
 
-# Public link previews (Open Graph / Twitter). Image is 1280×640.
+# Public link previews (Open Graph / Twitter). Square image stays readable
+# when messengers crop to a small thumbnail.
 SOCIAL_PREVIEW_PATH = "/static/portal/social-preview.png"
 SOCIAL_PREVIEW_SITE = "bot.meshhessen.de"
-SOCIAL_PREVIEW_DESCRIPTION = (
-    "Meshtastic-Bot für Mesh Hessen · bot.meshhessen.de"
-)
+SOCIAL_PREVIEW_TITLE = "Der Hessenbot"
+SOCIAL_PREVIEW_DESCRIPTION = "Meshtastic-Bot für Mesh Hessen"
+SOCIAL_PREVIEW_WIDTH = 1200
+SOCIAL_PREVIEW_HEIGHT = 1200
 _HOST_RE = re.compile(
     r"^(?:"
     r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
@@ -133,7 +135,6 @@ def portal_social_meta(*, title: str, public: bool) -> str:
         return ""
     image = html_escape(origin + SOCIAL_PREVIEW_PATH, quote=True)
     if public:
-        page_title = title or "Hessenbot"
         try:
             from flask import request
 
@@ -144,9 +145,14 @@ def portal_social_meta(*, title: str, public: bool) -> str:
             path = "/"
         page_url = origin + path
         description = SOCIAL_PREVIEW_DESCRIPTION
+        # Shared homepage uses the default card title, not the Statistik page title.
+        if path.rstrip("/") == "":
+            page_title = SOCIAL_PREVIEW_TITLE
+        else:
+            page_title = title or SOCIAL_PREVIEW_TITLE
     else:
         # Login/ACP: no page title or body text in crawler previews.
-        page_title = "Hessenbot"
+        page_title = SOCIAL_PREVIEW_TITLE
         page_url = origin + "/"
         description = SOCIAL_PREVIEW_DESCRIPTION
     title_esc = html_escape(page_title, quote=True)
@@ -161,8 +167,8 @@ def portal_social_meta(*, title: str, public: bool) -> str:
         f'  <meta property="og:description" content="{desc_esc}">\n'
         f'  <meta property="og:url" content="{url_esc}">\n'
         f'  <meta property="og:image" content="{image}">\n'
-        f'  <meta property="og:image:width" content="1280">\n'
-        f'  <meta property="og:image:height" content="640">\n'
+        f'  <meta property="og:image:width" content="{SOCIAL_PREVIEW_WIDTH}">\n'
+        f'  <meta property="og:image:height" content="{SOCIAL_PREVIEW_HEIGHT}">\n'
         f'  <meta property="og:image:alt" content="Hessenbot – Meshhessen">\n'
         f'  <meta name="twitter:card" content="summary_large_image">\n'
         f'  <meta name="twitter:title" content="{title_esc}">\n'
