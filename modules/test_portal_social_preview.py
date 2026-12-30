@@ -90,7 +90,9 @@ class PortalSocialPreviewTests(unittest.TestCase):
             self.assertIn(f'property="og:image" content="{image}"', html)
             self.assertIn('property="og:image:width" content="1200"', html)
             self.assertIn('property="og:image:height" content="1200"', html)
-            self.assertIn('name="twitter:card" content="summary_large_image"', html)
+            self.assertIn('name="twitter:card" content="summary"', html)
+            self.assertNotIn('name="twitter:card" content="summary_large_image"', html)
+            self.assertNotIn("/static/portal/social-preview.png", html)
             self.assertIn(f'name="twitter:image" content="{image}"', html)
             self.assertIn(SOCIAL_PREVIEW_SITE, html)
 
@@ -113,7 +115,7 @@ class PortalSocialPreviewTests(unittest.TestCase):
                 html,
             )
             self.assertIn(
-                'property="og:image" content="https://bot.meshhessen.de/static/portal/social-preview.png"',
+                'property="og:image" content="https://bot.meshhessen.de/static/portal/social-preview-square.png"',
                 html,
             )
             self.assertIn('property="og:title" content="Befehle – Hessenbot"', html)
@@ -137,7 +139,7 @@ class PortalSocialPreviewTests(unittest.TestCase):
                 html,
             )
             self.assertIn(
-                'property="og:image" content="https://bot.meshhessen.de/static/portal/social-preview.png"',
+                'property="og:image" content="https://bot.meshhessen.de/static/portal/social-preview-square.png"',
                 html,
             )
 
@@ -157,7 +159,7 @@ class PortalSocialPreviewTests(unittest.TestCase):
                 lan_html,
             )
             self.assertIn(
-                'property="og:image" content="http://192.168.1.10:5000/static/portal/social-preview.png"',
+                'property="og:image" content="http://192.168.1.10:5000/static/portal/social-preview-square.png"',
                 lan_html,
             )
             spoof = client.get(
@@ -171,7 +173,7 @@ class PortalSocialPreviewTests(unittest.TestCase):
             self.assertEqual(spoof.status_code, 200)
             spoof_html = spoof.get_data(as_text=True)
             self.assertIn(
-                'property="og:image" content="http://bot.meshhessen.de/static/portal/social-preview.png"',
+                'property="og:image" content="http://bot.meshhessen.de/static/portal/social-preview-square.png"',
                 spoof_html,
             )
 
@@ -182,8 +184,11 @@ class PortalSocialPreviewTests(unittest.TestCase):
             resp = client.get(SOCIAL_PREVIEW_PATH)
             self.assertEqual(resp.status_code, 200)
             self.assertIn("image/png", resp.headers.get("Content-Type", ""))
+            self.assertLess(len(resp.data), 300 * 1024)
             width, height = _png_size(resp.data)
             self.assertEqual((width, height), (1200, 1200))
+            stale = client.get("/static/portal/social-preview.png")
+            self.assertEqual(stale.status_code, 404)
 
     def test_admin_preview_text_stays_generic(self):
         with tempfile.TemporaryDirectory() as td:
