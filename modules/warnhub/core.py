@@ -566,13 +566,19 @@ class Processor:
             "SELECT * FROM source_warnings WHERE transport = ? AND gateway_id = ? AND alert_id = ?",
             (TRANSPORT_DAB, gateway_id, alert_id),
         )
+        # Die Nachrichten des Ergebnisses: parts, wenn die Liste nicht leer ist, sonst summary allein.
+        messages = message.result_messages(processor)
+        needed = processor.get("parts_needed")
         base = (row["event_id"], sw["id"] if sw else None, gateway_id, alert_id, revision, row["received_at"],
                 processor.get("status"), processor.get("method"), processor.get("processor_id"),
                 processor.get("ruleset_version"), processor.get("summary"),
-                len((processor.get("summary") or "").encode("utf-8")))
+                len((processor.get("summary") or "").encode("utf-8")),
+                canonical_json(messages), needed if isinstance(needed, int) else None,
+                processor.get("input_sha256"), processor.get("job_id"), processor.get("model_id"))
         insert = ("INSERT OR REPLACE INTO enrichments (event_id, source_warning_id, gateway_id, alert_id, revision,"
-                  " received_at, status, method, processor_id, ruleset_version, summary, summary_bytes, state,"
-                  " reasons) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+                  " received_at, status, method, processor_id, ruleset_version, summary, summary_bytes, parts,"
+                  " parts_needed, input_sha256, job_id, model_id, state, reasons)"
+                  " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
         if original is None or sw is None:
             # Ergebnis vor seinem Original: begrenzt parken, nie verwenden.
             if not row["parked_until"]:
@@ -602,26 +608,52 @@ class Processor:
             prefix_bytes=prefix_bytes,
             max_bytes=self.config.max_bytes,
             allowed_methods=self.config.allowed_aux_methods,
+            max_parts=self.config.max_parts,
+            short_id=incident["short_id"],
+            kind=sw["kind"],
+            test_status=sw["test_status"],
         )
         # Dieselbe Textfassung kann unter einer späteren Revision weiterleben
         # (z. B. nach dem Ende der Aussendung). Dann ist das Ergebnis nicht überholt.
         if "stale_revision" in reasons and original_text and sha256_hex(original_text) == sw["text_sha256"]:
             reasons.remove("stale_revision")
-        if not reasons:
-            state = "valid"
-        elif reasons == ["method_not_released"]:
-            state = "review"
-        elif "stale_revision" in reasons:
-            state = "stale"
-        else:
-            state = "rejected"
+        state = self._enrichment_state(reasons, len(messages) > 1)
         self.store.execute(insert, base + (state, canonical_json(reasons)))
         if state in ("rejected", "stale"):
             self.store.count("enrichments_rejected")
             self.store.audit("system", "enrichment_rejected", row["event_id"], ", ".join(reasons))
+        elif state == "unused":
+            self.store.count("enrichments_unused")
         elif self.dispatcher is not None:
             self.dispatcher.evaluate_enrichment(row["event_id"])
         return f"enrichment_{state}"
+
+    def _enrichment_state(self, reasons: List[str], multipart: bool) -> str:
+        """Zustand eines geprüften AUX-Ergebnisses aus den Gründen der Prüfung.
+
+          valid       formal gültig, Verfahren zugelassen
+          review      formal gültig, aber nur von Hand freizugeben (Verfahren nicht zugelassen
+                      oder Sprachmodell beteiligt)
+          incomplete  mehrere Nachrichten, als unvollständig gemeldet: wartet auf Entscheidung
+                      oder geht mit sendIncomplete gekennzeichnet raus
+          unused      mehrere Nachrichten, aber der Mehrteil-Versand ist aus: nur Archiv und ACP
+          stale       überholt
+          rejected    nicht verwendbar
+
+        Ein Ergebnis aus einer Nachricht, das als unvollständig gemeldet ist, bleibt wie bisher
+        abgelehnt. reasons wird um multipart_disabled ergänzt, wenn das der Grund ist.
+        """
+        soft = message.INCOMPLETE_REASONS + message.REVIEW_REASONS
+        if any(reason not in soft for reason in reasons):
+            return "stale" if "stale_revision" in reasons else "rejected"
+        if any(reason in message.INCOMPLETE_REASONS for reason in reasons):
+            state = "incomplete" if multipart else "rejected"
+        else:
+            state = "review" if reasons else "valid"
+        if multipart and state != "rejected" and not self.config.multipart:
+            reasons.append("multipart_disabled")
+            return "unused"
+        return state
 
     # ------------------------------------------------------------ Onlinequellen
 

@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: AUX Processor API
-  version: 1.0.0
+  version: 1.1.0
   summary: Austauschbare Nachrichtenaufbereitung (Gateway-Auftrag Abschnitt 6)
   description: |
     Optionaler lokaler Dienst, der eine Kopie der Originalrevision verkürzt,
@@ -34,6 +34,15 @@ paths:
         max_utf8_bytes minus reserved_utf8_bytes ein und ist weder unvollständig noch
         mit kritischen Auslassungen markiert. Ein Ergebnis zu einer inzwischen
         überholten Revision wird nur archiviert.
+
+        Seit 1.1 darf ein Ergebnis aus mehreren Funknachrichten bestehen. Die Anfrage
+        nennt in constraints.max_parts, wie viele es höchstens sein dürfen, und in
+        constraints.target_parts, wie viele es möglichst sein sollen. Die Antwort
+        trägt sie in parts (Sendereihenfolge) und in parts_needed die Zahl, die das
+        vollständige Ergebnis bräuchte. Das Gateway prüft: parts[0] ist summary, es
+        sind nicht mehr als max_parts, jede Nachricht hält das Bytebudget ein, und ein
+        Kandidat liefert so viele, wie er braucht. Ein Processor, der parts nicht
+        kennt, antwortet wie bisher mit einem Text.
       requestBody:
         required: true
         content:

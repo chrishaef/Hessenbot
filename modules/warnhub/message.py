@@ -13,6 +13,10 @@ Grundsätze:
   geht nie automatisch raus.
 - Nichts wird ergänzt: keine Warnstufe, keine Handlung, kein Ortsname aus
   eigener Deutung. Die Gebietsangabe ist als Signalisierung gekennzeichnet.
+- Ein AUX-Kurztext kann aus mehreren Funknachrichten bestehen (processor.parts).
+  Jede bekommt Quelle, Kurz-ID, Kennzeichnung und Zähler vorangestellt
+  ("DAB W7F2 1/2: ..."). An den Nachrichten selbst ändert der Bot nichts; passt
+  eine mit Präfix nicht ins Budget, wird das ganze Ergebnis nicht gesendet.
 """
 
 from __future__ import annotations
@@ -21,9 +25,20 @@ import re
 from dataclasses import dataclass, field
 from typing import List, Optional
 
+from .config import aux_method_key, split_aux_methods
 from .util import sha256_hex, utf8_len
 
 SOURCE_LABEL = "DAB/ASA"
+# Quelle in den Nachrichten eines mehrteiligen Kurztextes. Kürzer als SOURCE_LABEL, damit das
+# längste übliche Präfix ("DAB W7F2 TEST 4/4+: ", 20 Byte) in die Reserve des Gateways passt
+# (aux.reserved_utf8_bytes, Voreinstellung 20). Reserve und Präfix müssen zusammenpassen.
+PARTS_SOURCE_LABEL = "DAB"
+INCOMPLETE_MARK = "+"
+
+# Gründe, aus denen ein AUX-Ergebnis als unvollständig gilt, und Gründe, aus denen es nur von
+# Hand freigegeben werden kann. Alle anderen Gründe schließen die Verwendung aus.
+INCOMPLETE_REASONS = ("status_over_budget", "incomplete", "critical_omissions", "parts_needed")
+REVIEW_REASONS = ("method_not_released", "model_generated")
 
 # Wörter, die die Bedeutung eines Satzes tragen: Verneinung, Bedingung,
 # Ausnahme, zeitliche oder räumliche Einschränkung.
@@ -91,6 +106,47 @@ def prefix_for(short_id: str, kind: str, test_status: str, partial: bool = False
     if partial:
         head += " Teilinfo"
     return f"{head}: {marker_for(kind, test_status)}"
+
+
+def part_prefix(short_id: str, kind: str, test_status: str, part: int, total: int, incomplete: bool = False,
+                source: str = PARTS_SOURCE_LABEL) -> str:
+    """Präfix einer Nachricht eines mehrteiligen Kurztextes: Quelle, Kurz-ID, Kennzeichnung, Zähler.
+
+    Die Kennzeichnung ist dieselbe, die eine einzelne Nachricht trüge (TEST, TESTSTATUS UNKLAR,
+    ENTWARNUNG, UPDATE), und steht in jeder Nachricht: Jede wird für sich gelesen. Ein
+    unvollständiges Ergebnis trägt in jeder Nachricht ein "+" am Zähler.
+    """
+    mark = INCOMPLETE_MARK if incomplete else ""
+    return f"{source} {short_id} {marker_for(kind, test_status)}{part}/{total}{mark}: "
+
+
+def build_parts(short_id: str, kind: str, test_status: str, parts: List[str], incomplete: bool = False,
+                source: str = PARTS_SOURCE_LABEL) -> List[str]:
+    """Die fertigen Funknachrichten eines mehrteiligen Kurztextes, in der gelieferten Reihenfolge.
+
+    Die Teile werden nicht verändert: nicht gekürzt, nicht zusammengelegt, nicht umsortiert.
+    """
+    total = len(parts)
+    return [part_prefix(short_id, kind, test_status, number, total, incomplete, source) + part
+            for number, part in enumerate(parts, 1)]
+
+
+def result_messages(processor: dict) -> List[str]:
+    """Die Nachrichten eines AUX-Ergebnisses: parts, wenn die Liste nicht leer ist, sonst summary allein."""
+    parts = processor.get("parts")
+    if isinstance(parts, list) and parts:
+        return [part if isinstance(part, str) else "" for part in parts]
+    summary = processor.get("summary")
+    return [summary] if isinstance(summary, str) and summary else []
+
+
+def part_format_problem(part: str) -> bool:
+    """Eine Nachricht eines mehrteiligen Kurztextes muss unverändert sendbar sein.
+
+    Der Bot ändert an ihr nichts. Zeilenumbrüche, Steuerzeichen, unsichtbare Zeichen und
+    Leerraum am Rand werden deshalb nicht entfernt, sondern führen zur Ablehnung des Ergebnisses.
+    """
+    return part != part.strip() or any(c in part for c in "\n\r\t\v\f") or bool(_HIDDEN.search(part))
 
 
 @dataclass
@@ -178,11 +234,18 @@ def check_manual_text(text: str, short_id: str, kind: str, test_status: str, max
 
 def check_enrichment(processor: dict, *, current_revision: int, event_revision: int, text_sha256: Optional[str],
                      envelope_text_sha256: Optional[str], original_text: Optional[str], prefix_bytes: int,
-                     max_bytes: int, allowed_methods: List[str]) -> List[str]:
+                     max_bytes: int, allowed_methods: List[str], max_parts: int = 4, short_id: str = "",
+                     kind: str = "alert", test_status: str = "actual") -> List[str]:
     """Gründe, warum ein AUX-Kandidat nicht verwendet wird. Leer = formal gültig.
 
     Die Prüfungen sind mechanisch. Sie belegen nicht, dass die Kurzfassung
     inhaltlich stimmt; deshalb zählt zusätzlich die Freigabe der Methode.
+
+    Besteht das Ergebnis aus mehreren Nachrichten, wird jede einzeln geprüft: mit dem Präfix,
+    das der Bot ihr voranstellt (short_id, kind, test_status), gegen max_bytes. Auf die
+    Prüfung des Gateways verlässt sich der Bot nicht. Die Gründe aus INCOMPLETE_REASONS
+    heißen "unvollständig", die aus REVIEW_REASONS "nur von Hand"; jeder andere Grund
+    schließt die Verwendung aus.
     """
     reasons: List[str] = []
     if processor.get("status") != "candidate":
@@ -197,6 +260,10 @@ def check_enrichment(processor: dict, *, current_revision: int, event_revision: 
         reasons.append("incomplete")
     if processor.get("critical_omissions"):
         reasons.append("critical_omissions")
+    messages = result_messages(processor)
+    needed = processor.get("parts_needed")
+    if isinstance(needed, int) and not isinstance(needed, bool) and needed > max(1, len(messages)):
+        reasons.append("parts_needed")
     summary = processor.get("summary") or ""
     if not summary.strip():
         reasons.append("no_summary")
@@ -205,15 +272,35 @@ def check_enrichment(processor: dict, *, current_revision: int, event_revision: 
     declared = processor.get("summary_utf8_bytes")
     if summary and declared != utf8_len(summary):
         reasons.append("byte_count_wrong")
-    if summary and utf8_len(summary) + prefix_bytes > max_bytes:
+    parts = processor.get("parts")
+    if isinstance(parts, list) and parts:
+        if parts[0] != processor.get("summary"):
+            reasons.append("parts_summary_mismatch")
+        if any(not isinstance(part, str) or not part.strip() for part in parts):
+            reasons.append("empty_part")
+    if len(messages) > max_parts:
+        reasons.append("too_many_parts")
+    if len(messages) > 1:
+        if any(part_format_problem(part) for part in messages) and "format" not in reasons:
+            reasons.append("format")
+        incomplete = any(reason in INCOMPLETE_REASONS for reason in reasons)
+        if any(utf8_len(text) > max_bytes
+               for text in build_parts(short_id, kind, test_status, messages, incomplete)):
+            reasons.append("part_over_budget")
+    elif summary and utf8_len(summary) + prefix_bytes > max_bytes:
         reasons.append("over_budget")
     length = len(original_text or "")
     for span in processor.get("evidence_spans") or []:
         if not (0 <= span.get("start", -1) < span.get("end", -1) <= length):
             reasons.append("evidence_span_out_of_range")
             break
-    method = str(processor.get("method") or "")
-    ruleset = str(processor.get("ruleset_version") or "")
-    if method not in allowed_methods and f"{method}@{ruleset}" not in allowed_methods:
+    # Zugelassen ist ein Verfahren nur über processor_id, method und ruleset_version zusammen.
+    released, _legacy = split_aux_methods(allowed_methods)
+    names = [processor.get("processor_id"), processor.get("method"), processor.get("ruleset_version")]
+    if not all(isinstance(name, str) and name.strip() for name in names) \
+            or aux_method_key(*(name.strip() for name in names)) not in released:
         reasons.append("method_not_released")
+    # Hat ein Sprachmodell mitgewirkt, gilt nur Schatten oder Freigabe von Hand, gleich was zugelassen ist.
+    if processor.get("model_id") is not None:
+        reasons.append("model_generated")
     return reasons

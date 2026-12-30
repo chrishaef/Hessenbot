@@ -3,6 +3,10 @@
 render() liefert den Seiteninhalt, apply() führt eine Aktion aus einem Formular
 aus. Alles, was von einem Gateway stammt, wird vor der Ausgabe maskiert.
 
+Ein AUX-Kurztext aus mehreren Funknachrichten erscheint als ein Sendeauftrag: Original und
+Nachrichten stehen nebeneinander; freigegeben, zurückgenommen oder verworfen wird immer das
+Ergebnis als Ganzes.
+
 Rechte: Ansehen = Lesezugriff auf den Bereich "Warnungen", Freigeben und
 Bearbeiten = Schreibzugriff. Quellen, Tokens, Betriebsmodus und Sperre
 verlangen zusätzlich den Bereich "Warnungen: Quellen & Sperre".
@@ -12,13 +16,15 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from html import escape
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlsplit
 
 from . import geo
-from .config import DWD_MIN_CHOICES, MODES, ONLINE_SOURCES, ROUTE_KEYS, ROUTE_SOURCES, SEVERITY_LABELS
-from .util import age_seconds, local_hm
+from .config import (DWD_MIN_CHOICES, MODES, ONLINE_SOURCES, ROUTE_KEYS, ROUTE_SOURCES, SEVERITY_LABELS,
+                     split_aux_methods)
+from .util import age_seconds, local_hm, utf8_len
 
 logger = logging.getLogger("warnhub")
 
@@ -41,9 +47,11 @@ CANDIDATE_STATES = {
     "held": "wartet auf Prüfung",
     "approved": "freigegeben, wartet auf Versand",
     "attempted": "an Funk übergeben",
+    "sending": "Versand läuft",
     "accepted_by_transport": "vom Funkzugang angenommen",
     "failed": "Übergabe fehlgeschlagen",
     "uncertain": "Ausgang unbekannt",
+    "aborted": "abgebrochen",
     "superseded": "ersetzt",
     "cancelled": "verworfen",
 }
@@ -85,6 +93,43 @@ REASONS = {
     "all_clear_other_source": "Entwarnung aus anderer Quelle als die Warnung",
     "gateway_budget": "Gateway hat das Stundenkontingent für automatische Aussendungen erreicht",
     "gateway_disabled": "Gateway wurde gesperrt oder gelöscht",
+    # Kurztexte (AUX) und Sendeaufträge aus mehreren Nachrichten
+    "incomplete": "als unvollständig gemeldet",
+    "status_over_budget": "Processor meldet: passt nicht in die erlaubten Nachrichten",
+    "critical_omissions": "kritische Auslassungen gemeldet",
+    "parts_needed": "mehr Nachrichten nötig als geliefert",
+    "model_generated": "Sprachmodell beteiligt: nur nach Freigabe",
+    "multipart_disabled": "Mehrteil-Versand ist ausgeschaltet ([warnings] multipart)",
+    "parts_summary_mismatch": "erste Nachricht weicht von summary ab",
+    "empty_part": "eine Nachricht ist leer",
+    "too_many_parts": "mehr Nachrichten als erlaubt (maxParts)",
+    "part_over_budget": "eine Nachricht passt mit dem Präfix des Bots nicht ins Bytebudget",
+    "format": "unzulässige Zeichen oder Zeilenumbrüche",
+    "no_summary": "kein Kurztext",
+    "byte_count_wrong": "gemeldete Bytezahl stimmt nicht",
+    "hash_mismatch": "Hash passt nicht zum gespeicherten Original",
+    "revision_mismatch": "Revision passt nicht zum Ereignis",
+    "stale_revision": "zu einer überholten Revision gerechnet",
+    "evidence_span_out_of_range": "Belegstelle liegt außerhalb des Originals",
+    "original_missing": "Original nicht eingetroffen",
+    "text_changed": "Originaltext hat sich geändert",
+    "kind_or_test_status_changed": "Art oder Teststatus der Warnung haben sich geändert",
+    "all_clear_received": "Entwarnung liegt vor",
+    "kill_switch": "Aussendung wurde gesperrt",
+    "sending_disabled": "Betriebsmodus lässt keine Aussendung mehr zu",
+    "mode_not_live": "Test-/Replay-Daten",
+    "source_gone": "Warnung nicht mehr gespeichert",
+    "part_already_handed_over": "Nachricht wurde schon einmal übergeben",
+    "cancelled": "vom Betreiber abgebrochen",
+}
+ENRICHMENT_STATES = {
+    "valid": "gültig, Verfahren freigegeben",
+    "review": "formal gültig, nur manuell",
+    "incomplete": "unvollständig",
+    "unused": "nicht verwendet",
+    "rejected": "abgelehnt",
+    "stale": "überholt",
+    "parked": "wartet auf Original",
 }
 LINK_REASONS = {
     "new": "eigener Vorfall",
@@ -325,6 +370,18 @@ def _overview_status(hub, url: str, channels: List[Tuple[int, str]], portal_url:
         out.append(f'<p class="alert alert-danger">{_e(hub.listener.error)}</p>')
     if hub.region_error:
         out.append(f'<p class="alert alert-warning">{_e(hub.region_error)}</p>')
+    released, legacy = split_aux_methods(cfg.allowed_aux_methods)
+    if legacy:
+        out.append('<p class="alert alert-warning"><code>allowedAuxMethods</code> enthält Einträge in der früheren '
+                   f"Form: <code>{_e(', '.join(legacy))}</code>. Sie geben nichts mehr frei. Nötig ist "
+                   "<code>processor_id/method@ruleset_version</code>, zum Beispiel "
+                   "<code>mh-warning-shortener/block_table@0.1.0</code>.</p>")
+    if cfg.multipart:
+        parts_info = (f"aus mehreren Nachrichten: an, höchstens {cfg.max_parts} je Kurztext, Abstand "
+                      f"{cfg.part_delay_s} s; unvollständige "
+                      + ("gehen mit „+“ am Zähler raus" if cfg.send_incomplete else "warten auf Freigabe"))
+    else:
+        parts_info = "aus mehreren Nachrichten: aus (werden gespeichert und angezeigt, nicht gesendet)"
     out.append(
         '<table class="table table-sm w-auto"><tbody>'
         f"<tr><th>Betriebsmodus</th><td>{_badge(cfg.mode, 'primary')} "
@@ -337,8 +394,11 @@ def _overview_status(hub, url: str, channels: List[Tuple[int, str]], portal_url:
         f"<small class=\"text-muted\">{_e(hub.region.source)}, Toleranz {hub.region.tolerance_km:g} km</small></td></tr>"
         f"<tr><th>Onlinequellen</th><td>{_e(_online_status(hub))}</td></tr>"
         f"<tr><th>Ingest</th><td>{_ingest_info(hub, portal_url)}</td></tr>"
+        f"<tr><th>Kurztexte (AUX)</th><td>ohne Freigabe: "
+        f"{_e(', '.join(released)) if released else 'kein Verfahren zugelassen'}<br>"
+        f"<small>{_e(parts_info)}</small></td></tr>"
         f"<tr><th>Sendeschlange</th><td>{queue['held']} zur Prüfung · {queue['approved']} freigegeben · "
-        f"{queue['failed']} fehlgeschlagen · {queue['uncertain']} unklar · "
+        f"{queue['sending']} läuft · {queue['failed']} fehlgeschlagen · {queue['uncertain']} unklar · "
         f"{queue['sent_last_hour']} gesendet in der letzten Stunde, davon {queue['weather_last_hour']} "
         f"Wetterwarnungen (Grenze {cfg.max_per_hour or 'keine'})</td></tr>"
         "</tbody></table>"
@@ -669,16 +729,11 @@ def _detail(hub, short_id: str, csrf: str, url: str, can_write: bool) -> str:
         "SELECT * FROM enrichments WHERE source_warning_id IN (SELECT id FROM source_warnings WHERE incident_id = ?)"
         " ORDER BY received_at", (view["id"],))
     if enrichments:
-        out.append('<h3 class="h5 mt-3">Aufbereitung (AUX)</h3><table class="table table-sm"><thead><tr>'
-                   "<th>Kurztext</th><th>Verfahren</th><th>Rev.</th><th>Prüfung</th></tr></thead><tbody>")
+        out.append('<h3 class="h5 mt-3">Aufbereitung (AUX)</h3><p class="small text-muted">Links das Original, '
+                   "rechts die Nachrichten des Kurztextes, wie der Processor sie geliefert hat. Freigegeben wird "
+                   "unten unter „Funknachricht“ immer das Ergebnis als Ganzes, nie eine einzelne Nachricht.</p>")
         for en in enrichments:
-            state = {"valid": "gültig, Verfahren freigegeben", "review": "formal gültig, nur manuell",
-                     "rejected": "abgelehnt", "stale": "überholt", "parked": "wartet auf Original"}.get(en["state"])
-            out.append(f"<tr><td>{_e(en['summary'] or '—')} <small>({en['summary_bytes']} Byte)</small></td>"
-                       f"<td>{_e(en['method'])} <small>{_e(en['processor_id'])} / Regeln {_e(en['ruleset_version'])}"
-                       f"</small></td><td>{en['revision']}</td><td>{_e(state)}<br><small>{_reasons(en['reasons'])}"
-                       "</small></td></tr>")
-        out.append("</tbody></table>")
+            out.append(_section("AUX-Ergebnis", lambda en=en: _enrichment_block(hub, en)))
 
     # --- Funknachrichten
     out.append('<h3 class="h5 mt-3">Funknachricht</h3>')
@@ -714,6 +769,86 @@ def _detail(hub, short_id: str, csrf: str, url: str, can_write: bool) -> str:
     return "".join(out)
 
 
+_OMISSION_SPAN = re.compile(r"^(?P<label>[^@\s]{1,40})@\[(?P<start>\d{1,7}),(?P<end>\d{1,7})\)$")
+
+
+def _enrichment_block(hub, en: dict) -> str:
+    """Ein AUX-Ergebnis: Original und Nachrichten nebeneinander, dazu Verfahren, Regeln und was fehlt.
+
+    Alles hier stammt vom Gateway bzw. vom Processor und wird maskiert ausgegeben.
+    """
+    event = hub.store.one("SELECT payload FROM events WHERE event_id = ?", (en["event_id"],))
+    processor: Dict[str, Any] = {}
+    if event is not None:
+        loaded = json.loads(event["payload"]).get("processor")
+        processor = loaded if isinstance(loaded, dict) else {}
+    original_row = hub.store.one(
+        "SELECT e.payload FROM revisions r JOIN events e ON e.event_id = r.event_id"
+        " WHERE r.gateway_id = ? AND r.alert_id = ? AND r.revision = ?",
+        (en["gateway_id"], en["alert_id"], en["revision"]))
+    original = ""
+    if original_row is not None:
+        original = (json.loads(original_row["payload"]).get("warning") or {}).get("original_text") or ""
+    messages = json.loads(en.get("parts") or "[]") or ([en["summary"]] if en["summary"] else [])
+    needed = en.get("parts_needed")
+    reasons = json.loads(en["reasons"] or "[]")
+    incomplete = any(r in ("status_over_budget", "incomplete", "critical_omissions", "parts_needed") for r in reasons)
+    tone = {"valid": "success", "review": "warning", "incomplete": "warning", "rejected": "danger"}.get(
+        en["state"], "secondary")
+
+    head = (f'{_badge(ENRICHMENT_STATES.get(en["state"], en["state"]), tone)} · Verfahren '
+            f'<strong>{_e(en["method"])}</strong> · Processor {_e(en["processor_id"])} '
+            f'{_e(processor.get("processor_version") or "")} · Regelversion {_e(en["ruleset_version"] or "—")}')
+    if en.get("model_id") is not None:
+        head += (f' · {_badge("Sprachmodell", "warning")} {_e(en["model_id"])} '
+                 f'{_e(processor.get("model_version") or "")}')
+    head += f' · Rev. {en["revision"]} · Prüfung: {_reasons(en["reasons"])}'
+
+    if messages:
+        listed = "".join(
+            f'<li><code style="white-space:pre-wrap">{_e(part)}</code> '
+            f'<small class="text-muted">{utf8_len(part)} Byte</small></li>' for part in messages)
+        right = [f'<ol class="mb-2 ps-3">{listed}</ol>']
+    else:
+        right = ['<p><em>Kein Kurztext geliefert.</em></p>']
+    count = f"{len(messages)} Nachricht{'en' if len(messages) != 1 else ''}"
+    if needed is not None and needed > len(messages):
+        right.append(f'<p class="mb-1"><strong>Unvollständig: {len(messages)} von {int(needed)} Nachrichten.'
+                     "</strong> Das vollständige Ergebnis bräuchte mehr Nachrichten, als erlaubt sind.</p>")
+    elif incomplete:
+        right.append('<p class="mb-1"><strong>Als unvollständig gemeldet.</strong></p>')
+    omissions = processor.get("critical_omissions") or []
+    if omissions:
+        items = []
+        for omission in omissions[:50]:
+            match = _OMISSION_SPAN.match(str(omission))
+            passage = ""
+            if match and 0 <= int(match["start"]) < int(match["end"]) <= len(original):
+                passage = original[int(match["start"]):int(match["end"])]
+            items.append(f"<li><code>{_e(omission)}</code>"
+                         + (f" „{_e(passage)}“" if passage else "") + "</li>")
+        right.append(f'<p class="mb-0">Es fehlt (critical_omissions):</p><ul class="mb-2">{"".join(items)}</ul>')
+    rules = processor.get("applied_rules") or []
+    if rules:
+        right.append('<p class="mb-1">Verwendete Regeln: '
+                     + ", ".join(f"<code>{_e(rule)}</code>" for rule in rules[:100]) + "</p>")
+    notes = (processor.get("diagnostics") or {}).get("notes") if isinstance(processor.get("diagnostics"), dict) else None
+    if notes:
+        right.append('<p class="mb-0">Weggelassen und Hinweise des Processors:</p><ul class="mb-0">'
+                     + "".join(f"<li>{_e(note)}</li>" for note in list(notes)[:50]) + "</ul>")
+    left = (f'<p style="white-space:pre-wrap" class="mb-1">{_e(original)}</p>'
+            f'<div class="text-muted">{utf8_len(original)} Byte</div>' if original
+            else "<p><em>Original zu dieser Revision nicht gespeichert.</em></p>")
+    return (
+        '<div class="border rounded p-2 mb-2">'
+        f'<div class="small mb-2">{head}</div>'
+        '<div class="row g-3 small">'
+        f'<div class="col-md-6"><div class="text-muted">Original (Rev. {en["revision"]})</div>{left}</div>'
+        f'<div class="col-md-6"><div class="text-muted">Kurztext: {_e(count)}</div>{"".join(right)}</div>'
+        "</div></div>"
+    )
+
+
 def _why_none(hub, view: dict) -> str:
     primary = view["primary"] or {}
     if hub.config.mode == "disabled":
@@ -734,23 +869,41 @@ def _candidate_card(hub, c: dict, csrf: str, url: str, can_write: bool, short_id
               "manual_edit": "vom Betreiber bearbeitet", "signal_info": "Signal-Info"}.get(c["origin"], c["origin"])
     channel = "kein Kanal" if c["channel"] < 0 else f"Kanal {c['channel']}"
     attempts = hub.store.all("SELECT * FROM dispatch_attempts WHERE candidate_id = ? ORDER BY id", (c["id"],))
+    # Kurztext aus mehreren Nachrichten: ein Sendeauftrag, dessen Nachrichten einzeln aufgeführt sind
+    parts: List[str] = json.loads(c["parts"]) if c.get("parts") else []
+    done = c.get("parts_sent") or 0
     tries = "".join(
-        f"<li>{_e(local_hm(a['started_at']))}: {_e(a['result'] or 'läuft')}"
+        f"<li>{_e(local_hm(a['started_at']))}: "
+        f"{'Nachricht ' + _e(a['part']) + '/' + _e(a['parts_total']) + ' · ' if parts and a['part'] else ''}"
+        f"{_e(a['result'] or 'läuft')}"
         f"{' · Paket ' + _e(a['packet_ids']) if a['packet_ids'] and a['packet_ids'] != '[]' else ''}"
         f"{' · ' + _e(a['error']) if a['error'] else ''}</li>" for a in attempts)
     tries_html = f'<ul class="small mb-0">{tries}</ul>' if tries else ""
+    started = bool(parts) and done > 0
     actions = ""
     if can_write:
         fields = {"candidate_id": c["id"], "id": short_id}
         if c["state"] == "held":
-            actions += _form(url, csrf, "approve", {**fields, "text_sha256": c["text_sha256"]},
-                             f"Freigeben für {channel}", "success",
-                             "Diese Meldung genau so über Funk senden?")
-        if c["state"] in ("approved", "failed"):
+            if parts:
+                actions += _form(url, csrf, "approve", {**fields, "text_sha256": c["text_sha256"]},
+                                 f"Alle {len(parts)} Nachrichten freigeben für {channel}", "success",
+                                 f"Diese {len(parts)} Nachrichten genau so und in dieser Reihenfolge über Funk senden?")
+            else:
+                actions += _form(url, csrf, "approve", {**fields, "text_sha256": c["text_sha256"]},
+                                 f"Freigeben für {channel}", "success",
+                                 "Diese Meldung genau so über Funk senden?")
+        if c["state"] in ("approved", "failed") and not started:
             actions += " " + _form(url, csrf, "revoke", fields, "Freigabe zurücknehmen", "warning")
-        if c["state"] in ("held", "candidate", "approved", "failed", "uncertain", "shadow"):
+        if c["state"] in ("sending", "failed") and started:
+            actions += " " + _form(url, csrf, "revoke", fields, "Auftrag abbrechen", "warning",
+                                   "Die übrigen Nachrichten nicht mehr senden?")
+        if c["state"] in ("held", "candidate", "approved", "uncertain", "shadow") \
+                or (c["state"] == "failed" and not started):
             actions += " " + _form(url, csrf, "cancel", fields, "Verwerfen", "outline-danger")
-        if c["state"] in ("held", "candidate"):
+        if parts and c["state"] in ("held", "candidate"):
+            actions += (' <small class="text-muted">Freigegeben oder verworfen wird das Ergebnis als Ganzes. '
+                        "Die Nachrichten lassen sich nicht bearbeiten.</small>")
+        if c["state"] in ("held", "candidate") and not parts:
             actions += (
                 f'<form method="post" action="{_e(url)}" class="mt-2">'
                 f'<input type="hidden" name="csrf_token" value="{_e(csrf)}">'
@@ -763,13 +916,32 @@ def _candidate_card(hub, c: dict, csrf: str, url: str, can_write: bool, short_id
                 "bleiben Pflicht. Das Original wird nicht verändert.</small></form>"
             )
     tone = {"approved": "success", "accepted_by_transport": "success", "held": "warning", "failed": "danger",
-            "uncertain": "danger"}.get(c["state"], "secondary")
+            "uncertain": "danger", "sending": "primary", "aborted": "danger"}.get(c["state"], "secondary")
+    state_label = CANDIDATE_STATES.get(c["state"], c["state"])
+    if parts:
+        # Der Auftrag als Ganzes: Zustand mit Fortschritt, darunter jede Nachricht mit ihrer Bytezahl
+        if started and c["state"] in ("failed", "uncertain"):
+            state_label = f"teilweise gesendet, {state_label}"
+        if started or c["state"] in ("sending", "aborted"):
+            state_label += f" – {done} von {len(parts)} Nachrichten gesendet"
+        body = "".join(
+            f'<div><code style="white-space:pre-wrap">{_e(part)}</code> '
+            f'<small class="text-muted">{utf8_len(part)} Byte{" · gesendet" if number <= done else ""}</small></div>'
+            for number, part in enumerate(parts, 1))
+        size = f"{len(parts)} Nachrichten, zusammen {c['bytes']} Byte"
+        completeness = (" · vollständig" if c["complete"]
+                        else " · unvollständig (jede Nachricht trägt „+“; Volltext über !warning "
+                             + _e(short_id) + ")")
+    else:
+        body = f'<div><code style="white-space:pre-wrap">{_e(c["text"])}</code></div>'
+        size = f"{c['bytes']} Byte"
+        completeness = " · vollständig" if c["complete"] else " · gekürzt"
     return (
         '<div class="border rounded p-2 mb-2">'
-        f'<div><code style="white-space:pre-wrap">{_e(c["text"])}</code></div>'
-        f'<div class="small mt-1">{_badge(CANDIDATE_STATES.get(c["state"], c["state"]), tone)} · {_e(origin)} · '
-        f'{c["bytes"]} Byte · {_e(channel)} · Rev. {c["revision"]}'
-        f'{" · vollständig" if c["complete"] else " · gekürzt"}'
+        f'{body}'
+        f'<div class="small mt-1">{_badge(state_label, tone)} · {_e(origin)} · '
+        f'{size} · {_e(channel)} · Rev. {c["revision"]}'
+        f'{completeness}'
         f'{" · freigegeben von " + _e(c["approved_by"]) + " " + _e(local_hm(c["approved_at"])) if c["approved_by"] else ""}'
         f'<br>Hinweise: {_reasons(c["reasons"])}</div>'
         f'{tries_html}'
@@ -797,12 +969,20 @@ def _logs(hub) -> str:
     out.append(_table(["Zeit", "Gateway", "event_id", "Grund"],
                       [[local_hm(c["at"]), c["gateway_id"], c["event_id"], c["reason"]] for c in conflicts]))
     out.append('<h2 class="h5 mt-4">Zustellung</h2>')
+    # Je übergebener Funknachricht eine Zeile. Einträge von vor Schema 4 tragen Text und Kanal nur am Kandidaten.
     attempts = hub.store.all(
-        "SELECT a.*, c.text, c.channel FROM dispatch_attempts a JOIN dispatch_candidates c ON c.id = a.candidate_id"
-        " ORDER BY a.id DESC LIMIT 50")
-    out.append(_table(["Zeit", "Kanal", "Ergebnis", "Paket", "Text"],
-                      [[local_hm(a["started_at"]), a["channel"], a["result"] or "läuft", a["packet_ids"],
-                        a["text"]] for a in attempts]))
+        "SELECT a.id, a.started_at, a.result, a.packet_ids, a.part, a.parts_total, a.bytes, a.alert_id,"
+        " a.revision, a.job_id, a.input_sha256, a.text_sha256, COALESCE(a.text, c.text) AS sent_text,"
+        " COALESCE(a.channel, c.channel) AS sent_channel FROM dispatch_attempts a"
+        " JOIN dispatch_candidates c ON c.id = a.candidate_id ORDER BY a.id DESC LIMIT 50")
+    out.append(_table(
+        ["Zeit", "Kanal", "Teil", "Ergebnis", "Paket", "Byte", "Text", "Warninstanz / Rev.", "Auftrag",
+         "Original (SHA-256)", "Text (SHA-256)"],
+        [[local_hm(a["started_at"]), a["sent_channel"],
+          f"{a['part']}/{a['parts_total']}" if a["part"] else "—", a["result"] or "läuft", a["packet_ids"],
+          a["bytes"] if a["bytes"] is not None else "—", a["sent_text"],
+          f"{a['alert_id']} / {a['revision']}" if a["alert_id"] else "—", a["job_id"] or "—",
+          (a["input_sha256"] or "—")[:16], (a["text_sha256"] or "—")[:16]] for a in attempts]))
     out.append('<h2 class="h5 mt-4">Eingang (letzte 100 Ereignisse)</h2>')
     events = hub.store.all(
         "SELECT seq, received_at, gateway_id, event_type, mode, revision, alert_id, outcome FROM events"
@@ -934,11 +1114,14 @@ def apply(hub, form: Dict[str, str], actor: str, can_admin: bool,
                     return False, "Nicht freigegeben: " + "; ".join(problems), back, ""
                 hub.wake()
                 return True, "Freigegeben. Die Meldung wird gesendet, sobald Sperre und Grenzen es erlauben.", back, ""
-            if action == "revoke":
-                ok = hub.dispatcher.revoke(candidate_id, actor)
-                return ok, "Freigabe zurückgenommen." if ok else "Nicht mehr möglich (schon übergeben?).", back, ""
-            if action == "cancel":
-                ok = hub.dispatcher.cancel(candidate_id, actor)
+            if action in ("revoke", "cancel"):
+                ok = hub.dispatcher.revoke(candidate_id, actor) if action == "revoke"                     else hub.dispatcher.cancel(candidate_id, actor)
+                row = hub.store.one("SELECT state FROM dispatch_candidates WHERE id = ?", (candidate_id,))
+                if ok and row is not None and row["state"] == "aborted":
+                    # Von einem Auftrag aus mehreren Nachrichten war schon ein Teil raus
+                    return True, "Auftrag abgebrochen. Die übrigen Nachrichten werden nicht gesendet.", back, ""
+                if action == "revoke":
+                    return ok, "Freigabe zurückgenommen." if ok else "Nicht mehr möglich (schon übergeben?).", back, ""
                 return ok, "Verworfen." if ok else "In diesem Zustand nicht möglich.", back, ""
             problems = hub.dispatcher.edit(candidate_id, form.get("text", ""), actor)
             if problems:

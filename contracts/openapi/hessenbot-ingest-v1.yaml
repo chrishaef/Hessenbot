@@ -1,9 +1,13 @@
 openapi: 3.1.0
 info:
-  title: Hessenbot Warning Ingest API
+  title: Warning Ingest API (Hessenbot oder eigener Empfänger)
   version: 1.0.0
-  summary: Schnittstelle MeshHessen DAB+ Warning Gateway -> Hessenbot (API v1)
+  summary: Schnittstelle MeshHessen DAB+ Warning Gateway -> Empfänger der Warnungen (API v1)
   description: |
+    Was ein Dienst anbieten muss, um die Ereignisse des Gateways entgegenzunehmen. Gebaut
+    für den Hessenbot, nicht auf ihn festgelegt: "Bot" meint in diesem Dokument den
+    Empfänger. Anleitung: docs/schnittstelle.md, Beispiel: examples/receiver_minimal.py.
+
     Führender Vertrag für beide Entwicklungsaufträge (Gateway-Auftrag Abschnitt 5).
     Der Vertrag transportiert empfangene Informationen, keine fertig formatierten
     Bot-Befehle. Eine Quelle kann über diese Schnittstelle weder einen Sendebefehl
