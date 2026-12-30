@@ -687,7 +687,8 @@ multipart = False
 maxParts = 4
 # Abstand in Sekunden zwischen zwei Nachrichten eines Kurztextes (statt
 # minIntervalSec). Am eigenen Kanal erproben; nach der letzten Nachricht gilt
-# wieder minIntervalSec.
+# wieder minIntervalSec. Kürzer als etwa 1 Sekunde wird der Abstand nicht, auch
+# nicht mit 0: So oft läuft die Sendeschleife höchstens.
 partDelaySec = 10
 # Unvollständige Kurztexte (das Gateway meldet: mehr Nachrichten nötig als erlaubt)
 # automatisch senden. Jede Nachricht trägt dann ein "+" am Zähler ("2/2+"), der

@@ -795,6 +795,81 @@ class JobTests(MultipartCase):
         self.resume()
         self.assertEqual(len(self.sent), 1)
 
+    # Eingriff während der Übergabe einer Nachricht an den Funk (Zustand attempted): Sperren und
+    # Abwählen fassen den Kandidaten in diesem Augenblick nicht an. Die Nachricht in der Übergabe
+    # geht noch raus, die folgenden nicht mehr.
+
+    def three_parts(self, during: int, action, delay: int = 0):
+        """Dreiteiliges Ergebnis einspielen; während der Übergabe von Nachricht during greift action ein."""
+        def send(text, channel, interface, packet_ids):
+            if len(self.sent) + 1 == during:
+                self.assertEqual(self.jobs()[0]["state"], "attempted")
+                action()
+            return self._send(text, channel, interface, packet_ids)
+
+        self.hub.send_fn = send
+        self.hub.config.part_delay_s = delay
+        original = env(text=ORIGINAL)
+        self.feed(original, enriched_parts(original, PARTS + ["Informieren Sie sich im Lokalradio."]))
+
+    def assert_stopped_after(self, sent: int, reason: str):
+        for _ in range(3):
+            self.hub.tick()
+        job, = self.jobs()
+        self.assertEqual((job["state"], job["parts_sent"], len(self.sent)), ("aborted", sent, sent))
+        self.assertIn(reason, self.reasons(job))
+
+    def test_disabling_the_gateway_during_the_first_handover_stops_the_following_parts(self):
+        self.three_parts(1, lambda: self.hub.ingest.set_gateway_enabled("gw-a", False))
+        self.assert_stopped_after(1, "gateway_disabled")
+
+    def test_disabling_the_gateway_during_the_second_handover_stops_the_last_part(self):
+        self.three_parts(2, lambda: self.hub.ingest.set_gateway_enabled("gw-a", False))
+        self.assert_stopped_after(2, "gateway_disabled")
+
+    def test_disabling_the_gateway_during_a_handover_aborts_before_the_next_part_is_due(self):
+        self.three_parts(1, lambda: self.hub.ingest.set_gateway_enabled("gw-a", False), delay=3600)
+        self.assertEqual(self.jobs()[0]["state"], "sending")              # die Übergabe selbst lief zu Ende
+        self.hub.tick()                                                   # der nächste Durchlauf bricht ab,
+        self.assertEqual(self.jobs()[0]["state"], "aborted")              # nicht erst die fällige Nachricht
+        self.hub.config.part_delay_s = 0
+        self.assert_stopped_after(1, "gateway_disabled")
+
+    def test_removing_the_gateway_during_a_handover_stops_the_following_parts(self):
+        self.three_parts(1, lambda: self.hub.ingest.remove_gateway("gw-a"))
+        self.assert_stopped_after(1, "gateway_disabled")
+
+    def test_unticking_the_channel_during_a_handover_stops_the_following_parts(self):
+        def untick():
+            self.hub.dispatcher.save_routes({7: ["dab_test"]}, [7], "op")   # DAB+ in Kanal 2 abgewählt
+            self.hub.dispatcher.reevaluate_open()
+
+        self.three_parts(2, untick)
+        self.assert_stopped_after(2, "channel_unrouted")
+
+    def test_disabling_the_gateway_during_the_last_handover_leaves_nothing_to_stop(self):
+        self.three_parts(3, lambda: self.hub.ingest.set_gateway_enabled("gw-a", False))
+        self.hub.tick()
+        job, = self.jobs()
+        self.assertEqual((job["state"], job["parts_sent"], len(self.sent)), ("accepted_by_transport", 3, 3))
+
+    def test_a_job_of_a_disabled_gateway_cannot_be_released_by_hand(self):
+        """Die Sperre des Gateways gilt für den ganzen Auftrag, auch für die erste Nachricht."""
+        self.hub.dispatcher.save_routes({2: ["dab"]}, [], "op")           # Kanal 2 sendet nur nach Freigabe
+        original = env(text=ORIGINAL)
+        self.feed(original, enriched_parts(original, PARTS))
+        job, = self.jobs()
+        self.assertEqual(job["state"], "held")
+        self.hub.ingest.set_gateway_enabled("gw-a", False)
+        self.assertEqual(self.hub.dispatcher.approve(job["id"], "op", job["text_sha256"]),
+                         ["das Gateway ist gesperrt oder gelöscht"])
+        plain, = self.candidates("origin != 'enrichment' AND channel = 2")
+        self.assertEqual(self.hub.dispatcher._approvable(plain, self.sw(original)), [])   # wie bisher von Hand
+        self.hub.ingest.set_gateway_enabled("gw-a", True)
+        self.assertEqual(self.hub.dispatcher.approve(job["id"], "op", job["text_sha256"]), [])
+        self.hub.tick()
+        self.assertEqual(len(self.sent), 2)
+
     def test_only_the_dispatching_instance_and_only_sending_modes_reach_the_radio(self):
         """A21: Schatten, nicht sendende Instanz und Replay gehen nie auf Funk – für keine einzelne Nachricht."""
         self.start()

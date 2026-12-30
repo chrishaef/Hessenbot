@@ -186,7 +186,7 @@ Schalter lockern zwei dieser Punkte: `autoPartial` (gekürzte Meldung als „Tei
 Innerhalb eines Rangs entscheidet der Eingang. Das ist eine Reihenfolge nach Quelle, keine Einstufung der Gefahr: Eine Warnstufe für MoWaS, Katwarn und NINA leitet der Bot nicht ab.
 
 - `minIntervalSec` (Standard 60) ist der Abstand zwischen zwei Aussendungen und gilt für jede Quelle.
-- `partDelaySec` (Standard 10) ist der Abstand zwischen zwei Nachrichten desselben Kurztextes und gilt dort statt `minIntervalSec`. Ein begonnener Kurztext wird zu Ende gesendet, bevor die nächste Meldung beginnt; nach seiner letzten Nachricht gilt wieder `minIntervalSec`.
+- `partDelaySec` (Standard 10) ist der Abstand zwischen zwei Nachrichten desselben Kurztextes und gilt dort statt `minIntervalSec`. Ein begonnener Kurztext wird zu Ende gesendet, bevor die nächste Meldung beginnt; nach seiner letzten Nachricht gilt wieder `minIntervalSec`. Kürzer als etwa 1 Sekunde wird der Abstand nicht, auch nicht mit `0`: So oft läuft die Sendeschleife höchstens.
 - `maxPerHour` (Standard 6) begrenzt nur die Wetterwarnungen des DWD. Gefahrenwarnungen zählen nicht mit und warten nie auf dieses Kontingent; für sie gilt allein der Mindestabstand.
 
 Was über einer Grenze liegt, bleibt freigegeben in der Schlange und ist im ACP sichtbar; nichts wird stillschweigend verworfen. Die Übersicht nennt die Aussendungen der letzten Stunde und den Anteil der Wetterwarnungen.
@@ -285,6 +285,8 @@ Scheitert eine dieser Prüfungen, wird das ganze Ergebnis nicht gesendet, auch n
 - der Betreiber gesperrt, die Freigabe zurückgenommen oder das Gateway gesperrt hat,
 - der Betriebsmodus keine Aussendung mehr zulässt, `multipart` ausgeschaltet oder der Kanal abgewählt wurde,
 - die Freigabe älter als `maxAgeMin` ist.
+
+Das gilt auch für einen Eingriff genau in dem Augenblick, in dem eine Nachricht an den Funk übergeben wird: Diese Nachricht lässt sich nicht mehr aufhalten, die folgenden gehen nicht mehr raus. Einen Kurztext aus mehreren Nachrichten, dessen Gateway gesperrt oder gelöscht ist, gibt das ACP auch von Hand nicht frei; die Meldung aus dem Originaltext bleibt wie bisher von Hand freigebbar.
 
 Eine neue Revision mit gleichem Text bricht nicht ab, etwa das Ende der Aussendung (`warning.transmission_ended`). Rechnet das Gateway den Kurztext für eine solche Revision neu und übergibt ihn erneut, entsteht kein zweiter Auftrag: Gleicher Originaltext und gleiche Nachrichten ergeben denselben Sendeschlüssel. Nach einem Abbruch wegen einer Entwarnung ist die Entwarnung die nächste Meldung dieser Quelle in der Schlange.
 
@@ -464,7 +466,7 @@ Abnahmefälle der Anpassung „Kurztexte aus mehreren Funknachrichten“. Die Te
 | M13 | `parts[0]` weicht von `summary` ab | Test: nicht gesendet, Grund im ACP |
 | M14 | Ergebnis mit `model_id` | Test: wartet auf Freigabe, auch bei zugelassenem Verfahren und auch als einzelne Nachricht; im Schattenbetrieb nur berechnet |
 
-Weitere Tests dort: Stundenkontingent je Nachricht, Abstand zwischen den Nachrichten, Abbruch durch Sperre, Rücknahme, Entwarnung, geänderten Teststatus, gesperrtes Gateway und abgelaufene Freigabe, Wiederholung einer gescheiterten Nachricht, unklarer Verbleib, Neustart während der Übergabe, Einträge alter Form in `allowedAuxMethods`, Maskierung der Processor-Angaben im ACP und die Migration einer Datenbank im Schema 3.
+Weitere Tests dort: Stundenkontingent je Nachricht, Abstand zwischen den Nachrichten, Abbruch durch Sperre, Rücknahme, Entwarnung, geänderten Teststatus, gesperrtes Gateway und abgelaufene Freigabe, Sperren oder Löschen des Gateways und Abwählen des Kanals während der Übergabe einer Nachricht, Wiederholung einer gescheiterten Nachricht, unklarer Verbleib, Neustart während der Übergabe, Einträge alter Form in `allowedAuxMethods`, Maskierung der Processor-Angaben im ACP und die Migration einer Datenbank im Schema 3.
 
 Zusätzlich am 22.12.2026 von Hand geprüft, alles ohne Funkgerät und ohne SDR. Die Läufe mit Container und mit dem echten Gateway gingen an den eigenen Listener; über den Portal-Port sind sie nicht wiederholt:
 

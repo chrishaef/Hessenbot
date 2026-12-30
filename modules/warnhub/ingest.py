@@ -166,6 +166,11 @@ class IngestService:
         gateway_disabled; sie bleiben gespeichert). Freigegebene, noch nicht gesendete
         Meldungen aus seinen Warnungen warten wieder auf Freigabe. Ein Sendeauftrag aus
         mehreren Nachrichten, von dem schon ein Teil raus ist, wird abgebrochen.
+
+        Eine Nachricht, die in diesem Augenblick an den Funk übergeben wird (Zustand attempted),
+        lässt sich nicht mehr aufhalten und bleibt hier unberührt. Die folgenden Nachrichten
+        desselben Auftrags hält der Versand an: Er prüft das Gateway vor jeder Nachricht
+        (Dispatcher._job_problem).
         """
         now = now_iso()
         events = self.store.execute(

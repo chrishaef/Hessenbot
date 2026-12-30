@@ -613,7 +613,7 @@ class Dispatcher:
                     problems.append(f"Nachricht {number} hat {utf8_len(part)} Byte, erlaubt sind "
                                     f"{self.config.max_bytes}")
             reason = self._job_problem(candidate)
-            if reason and reason not in ("multipart_disabled", "mode_not_live"):
+            if reason and reason not in ("multipart_disabled", "mode_not_live", "channel_unrouted"):
                 problems.append(JOB_PROBLEMS.get(reason, reason))
         return problems
 
@@ -919,8 +919,13 @@ class Dispatcher:
 
         Geprüft vor jeder einzelnen Nachricht: Der Originaltext ist derselbe (eine neue Revision
         mit gleichem Text, etwa das Ende der Aussendung, bricht nicht ab), Art und Teststatus
-        sind unverändert, es liegt keine Entwarnung vor, die Daten sind live, und der
-        Mehrteil-Versand ist eingeschaltet. Sperre, Betriebsmodus und Rücknahme prüft der Versand.
+        sind unverändert, es liegt keine Entwarnung vor, die Daten sind live, der
+        Mehrteil-Versand ist eingeschaltet, das Gateway ist nicht gesperrt oder gelöscht, und
+        die Quelle ist im Kanal noch angehakt. Sperre, Betriebsmodus und Rücknahme prüft der Versand.
+
+        Gateway und Kanal stehen hier, weil Sperren und Abwählen nur Kandidaten anfassen, die
+        gerade nicht in der Übergabe an den Funk sind (Zustand attempted): Wer während der
+        Übergabe einer Nachricht eingreift, hält damit die folgenden an.
         """
         if not self.config.multipart:
             return "multipart_disabled"
@@ -935,6 +940,11 @@ class Dispatcher:
             return "kind_or_test_status_changed"
         if candidate["kind"] != "all_clear" and self._cleared(sw):
             return "all_clear_received"
+        if sw["transport"] != TRANSPORT_ONLINE and not self.store.one(
+                "SELECT 1 FROM gateways WHERE gateway_id = ? AND enabled = 1", (sw["gateway_id"],)):
+            return "gateway_disabled"
+        if candidate["channel"] >= 0 and not self.routed(sw, candidate["channel"]):
+            return "channel_unrouted"
         return None
 
     def _cleared(self, sw: dict) -> bool:
@@ -962,7 +972,7 @@ class Dispatcher:
         """
         if (candidate["parts_sent"] or 0) > 0:
             self._abort(candidate, reason)
-        elif reason in ("multipart_disabled", "mode_not_live"):
+        elif reason in ("multipart_disabled", "mode_not_live", "gateway_disabled"):
             self.store.execute(
                 "UPDATE dispatch_candidates SET approved_by = NULL, approved_at = NULL WHERE id = ?",
                 (candidate["id"],))
@@ -1101,6 +1111,8 @@ JOB_PROBLEMS = {
     "kind_or_test_status_changed": "Art oder Teststatus der Warnung haben sich geändert",
     "all_clear_received": "zu dieser Warnung liegt eine Entwarnung vor",
     "part_already_handed_over": "diese Nachricht wurde schon einmal übergeben",
+    "gateway_disabled": "das Gateway ist gesperrt oder gelöscht",
+    "channel_unrouted": "die Quelle ist in diesem Kanal nicht mehr angehakt",
     "kill_switch": "die Aussendung wurde gesperrt",
     "sending_disabled": "der Betriebsmodus lässt keine Aussendung mehr zu",
     "approval_expired": "die Freigabe ist abgelaufen",
