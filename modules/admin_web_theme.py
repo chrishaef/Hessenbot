@@ -77,8 +77,8 @@ ADMIN_TABS: List[Tuple[str, str, str]] = [
 
 
 # Public link previews (Open Graph / Twitter). Square image stays readable
-# when messengers crop to a small thumbnail.
-SOCIAL_PREVIEW_PATH = "/static/portal/social-preview.png"
+# when messengers crop to a small thumbnail. New filename busts cached wide cards.
+SOCIAL_PREVIEW_PATH = "/static/portal/social-preview-square.png"
 SOCIAL_PREVIEW_SITE = "bot.meshhessen.de"
 SOCIAL_PREVIEW_TITLE = "Der Hessenbot"
 SOCIAL_PREVIEW_DESCRIPTION = "Meshtastic-Bot für Mesh Hessen"
@@ -170,7 +170,7 @@ def portal_social_meta(*, title: str, public: bool) -> str:
         f'  <meta property="og:image:width" content="{SOCIAL_PREVIEW_WIDTH}">\n'
         f'  <meta property="og:image:height" content="{SOCIAL_PREVIEW_HEIGHT}">\n'
         f'  <meta property="og:image:alt" content="Hessenbot – Meshhessen">\n'
-        f'  <meta name="twitter:card" content="summary_large_image">\n'
+        f'  <meta name="twitter:card" content="summary">\n'
         f'  <meta name="twitter:title" content="{title_esc}">\n'
         f'  <meta name="twitter:description" content="{desc_esc}">\n'
         f'  <meta name="twitter:image" content="{image}">'
