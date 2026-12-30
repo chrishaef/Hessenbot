@@ -94,10 +94,71 @@ class PortalSocialPreviewTests(unittest.TestCase):
             self.assertEqual(resp.status_code, 200)
             html = resp.get_data(as_text=True)
             self.assertIn(
+                'property="og:url" content="https://bot.meshhessen.de/befehle"',
+                html,
+            )
+            self.assertIn(
                 'property="og:image" content="https://bot.meshhessen.de/static/portal/social-preview.png"',
                 html,
             )
             self.assertIn('property="og:title" content="Befehle – Hessenbot"', html)
+
+    def test_cf_visitor_https_uses_https_urls(self):
+        with tempfile.TemporaryDirectory() as td:
+            app = _make_app(td)
+            client = app.test_client()
+            resp = client.get(
+                "/",
+                headers={
+                    "Host": "bot.meshhessen.de",
+                    "CF-Visitor": '{"scheme":"https"}',
+                },
+                environ_base={"REMOTE_ADDR": "127.0.0.1"},
+            )
+            self.assertEqual(resp.status_code, 200)
+            html = resp.get_data(as_text=True)
+            self.assertIn(
+                'property="og:url" content="https://bot.meshhessen.de/"',
+                html,
+            )
+            self.assertIn(
+                'property="og:image" content="https://bot.meshhessen.de/static/portal/social-preview.png"',
+                html,
+            )
+
+    def test_lan_http_and_spoofed_proto_stay_http(self):
+        with tempfile.TemporaryDirectory() as td:
+            app = _make_app(td)
+            client = app.test_client()
+            lan = client.get(
+                "/",
+                headers={"Host": "192.168.1.10:5000"},
+                environ_base={"REMOTE_ADDR": "192.168.1.20"},
+            )
+            self.assertEqual(lan.status_code, 200)
+            lan_html = lan.get_data(as_text=True)
+            self.assertIn(
+                'property="og:url" content="http://192.168.1.10:5000/"',
+                lan_html,
+            )
+            self.assertIn(
+                'property="og:image" content="http://192.168.1.10:5000/static/portal/social-preview.png"',
+                lan_html,
+            )
+            spoof = client.get(
+                "/",
+                headers={
+                    "Host": "bot.meshhessen.de",
+                    "X-Forwarded-Proto": "https",
+                },
+                environ_base={"REMOTE_ADDR": "192.168.1.20"},
+            )
+            self.assertEqual(spoof.status_code, 200)
+            spoof_html = spoof.get_data(as_text=True)
+            self.assertIn(
+                'property="og:image" content="http://bot.meshhessen.de/static/portal/social-preview.png"',
+                spoof_html,
+            )
 
     def test_preview_image_url_returns_png(self):
         with tempfile.TemporaryDirectory() as td:

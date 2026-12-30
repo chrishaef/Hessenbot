@@ -115,7 +115,14 @@ def request_public_origin() -> str:
     host = _safe_request_host(getattr(request, "host", "") or "")
     if not host:
         return ""
-    scheme = "https" if request_is_https(request) else "http"
+    trust_cf = True
+    try:
+        from flask import current_app
+
+        trust_cf = bool(current_app.config.get("HB_TRUST_CLOUDFLARE_HEADERS", True))
+    except Exception:
+        trust_cf = True
+    scheme = "https" if request_is_https(request, trust_cloudflare=trust_cf) else "http"
     return f"{scheme}://{host}"
 
 
